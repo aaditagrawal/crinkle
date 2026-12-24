@@ -1,0 +1,549 @@
+/// The thread of the mind: it hears commands and news, lets [[Mind]] decide, and hands the work out. It never waits
+/// for the disk or the network itself.
+namespace core
+
+/// Lyrics and peaks kept at hand, for the current song, the next and a few before.
+priv const NEAR_SONGS: u64 = 8
+
+/// What the window looked like, kept with the settings.
+@derive(Eq)
+pub struct Look {
+    pub width: u32 = 1280
+    pub height: u32 = 800
+    pub maximized: bool = false
+    pub page: str = ""
+}
+
+priv struct Near {
+    song: u32
+    lyrics: Option<Lyrics> = .None
+    /// Asked for since this song came near.
+    asked: bool = false
+    peaks: Vec<u8> = []
+    whole: bool = false
+}
+
+/// What the window was told last, and what the hands need between two calls.
+priv linear struct Runner {
+    mind: Mind
+    deck: sound.Deck
+    /// The words of the last sign in, until they are used.
+    login: Login = Login {}
+    look: Option<Look> = .None
+    plays: Map<u64, store.Play> = Map.new()
+    /// Which song a token stands for, and the switch that ends its feeder.
+    tokens: Vec<Loaded> = []
+    warming: Option<nav.Stop> = .None
+    near: Vec<Near> = []
+    told: Player = Player {}
+    told_rev: u64 = 0
+    told_door: Door = .Opening
+    told_fault: SignInFault = .None
+    told_trouble: Trouble = .None
+    /// The song whose lyrics and peaks the window has.
+    told_song: u32 = NO_SONG
+    /// The server's queue was asked for.
+    looked: bool = false
+    counts: Map<u32, u32> = Map.new()
+    clock: Told = Told {}
+    bars: Vec<sound.Bar> = []
+}
+
+priv struct Login { server: str = "", user: str = "", password: str = "" }
+
+priv struct Loaded {
+    token: u64
+    song: u32
+    stop: nav.Stop
+}
+
+/// Runs the player until `Command.Quit` is carried out, then tells `Event.Over` and returns. It blocks: give it a
+/// task of its own.
+///
+/// ```blood
+/// scope {
+///     let job = fork { c.serve() }
+///     // the window's loop, with `c.send(..)` and `c.next()`
+///     c.send(.Quit)
+///     job.join_ok()
+/// }
+/// c.close()
+/// ```
+pub fn Core.serve(c: Core) needs {
+    http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Net, sound.AlsaSys, sound.QueueSys,
+} {
+    let deck = match move c.decks.try_recv() {
+        .Ok(d) => move d
+        // Served before: there is only one life.
+        .Err(_) => return
+    }
+    scope {
+        let engine = fork { if move c.engine.try_recv() is .Ok(e) { e.run() } }
+        let ear = fork {
+            if move c.decks.try_recv() is .Ok(d) {
+                c.listen(d)
+                d.close()
+            }
+        }
+        let library = fork { c.keep_library() }
+        let disk = fork { c.write_down() }
+        let talk = fork { c.talk() }
+        let look = fork { c.look_up() }
+        let brain = fork { c.think() }
+        let waves = fork { c.draw_waves() }
+        let watch = fork { c.watch_server() }
+        let feed0 = fork { c.feed_songs() }
+        let feed1 = fork { c.feed_songs() }
+        let feed2 = fork { c.feed_songs() }
+        let feed3 = fork { c.feed_songs() }
+        let cover0 = fork { c.fetch_covers() }
+        let cover1 = fork { c.fetch_covers() }
+        let cover2 = fork { c.fetch_covers() }
+        let cover3 = fork { c.fetch_covers() }
+        c.run_mind(move deck)
+        // Everything the mind owed is written. What still runs is of no use to anyone now.
+        c.closing.with({ a => a.store(1, .Release) })
+        c.key.with_mutex({ mut k => k.stop.now() })
+        std.sync.Channel.close(c.library_jobs)
+        std.sync.Channel.close(c.disk_jobs)
+        std.sync.Channel.close(c.talk_jobs)
+        std.sync.Channel.close(c.look_jobs)
+        std.sync.Channel.close(c.taste_jobs)
+        std.sync.Channel.close(c.wave_jobs)
+        std.sync.Channel.close(c.watch_jobs)
+        std.sync.Channel.close(c.feed_jobs)
+        std.sync.Channel.close(c.cover_bell)
+        engine.join_ok()
+        ear.join_ok()
+        library.join_ok()
+        disk.join_ok()
+        talk.join_ok()
+        look.join_ok()
+        brain.join_ok()
+        waves.join_ok()
+        watch.join_ok()
+        feed0.join_ok()
+        feed1.join_ok()
+        feed2.join_ok()
+        feed3.join_ok()
+        cover0.join_ok()
+        cover1.join_ok()
+        cover2.join_ok()
+        cover3.join_ok()
+    }
+    c.post.tell(.Over)
+}
+
+priv fn now_is() -> Now needs { std.sys.Clock } { Now { ms: std.sys.Clock.now() / 1_000_000, wall: wall_ms() } }
+
+/// The clock `Player.position` goes by: milliseconds since some moment before the program began.
+pub fn clock_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+priv fn Core.run_mind(c: Core, move deck: sound.Deck) needs { std.sys.Clock, std.sys.Net } {
+    let r = Runner { mind: Mind.new(now_is()), deck: move deck }
+    c.hand_out(mut r)
+    while !r.mind.over {
+        let nap: u64 = match r.mind.wake_at() {
+            .Some(at) => std.num.min<u64>(at.saturating_sub(std.sys.Clock.now() / 1_000_000), 60_000) * 1_000_000
+            .None => 60_000_000_000
+        }
+        nap = std.num.min(nap, r.clock.nap_ms(r.mind.playing && r.mind.song() != NO_SONG, std.sys.Clock.now() / 1_000_000) * 1_000_000)
+        let first = c.inbox.recv_timeout(nap)
+        if move first is .Ok(n) {
+            c.take_in(mut r, move n)
+            // What waits already goes in before the window is told, so it sees the end of a burst.
+            let more: u64 = 0
+            while more < 64 && !r.mind.over {
+                let next = c.inbox.try_recv()
+                if move next is .Ok(another) { c.take_in(mut r, move another) } else { break }
+                more += 1
+            }
+        } else { r.mind.tick(now_is()) }
+        c.hand_out(mut r)
+        c.ask_clock(mut r)
+        c.hand_out(mut r)
+        c.tell_window(mut r)
+    }
+    let Runner { deck: ours, tokens, warming, .. } = move r
+    for t in move tokens { t.drop() }
+    if move warming is .Some(w) {
+        w.now()
+        w.drop()
+    }
+    ours.quit()
+    ours.close()
+}
+
+priv fn Loaded.drop(move l: Loaded) {
+    let Loaded { stop, .. } = move l
+    stop.now()
+    stop.drop()
+}
+
+/// Lets the mind know where the engine stands, and keeps the shape of the song as far as it was heard.
+priv fn Core.ask_clock(c: Core, mut r: Runner) needs { std.sys.Clock, std.sys.Net } {
+    let s = r.deck.status()
+    let now = now_is()
+    let was = r.clock.moving
+    let news = r.clock.look(s, now.ms)
+    for n in move news { r.mind.hear(move n, now) }
+    if r.clock.moving || !r.mind.playing || was { r.clock.still_since = now.ms }
+    if s.key != 0 && s.bars_version != r.clock.bars && now.ms >= r.clock.bars_at {
+        r.clock.bars = s.bars_version
+        r.clock.bars_at = now.ms + 1000
+        let song = r.song_of(s.key)
+        for x in mut r.near {
+            if x.song == song && !x.whole && r.deck.bars(s.key, mut r.bars) {
+                x.peaks = peaks_of(r.bars)
+                if r.told_song == song { c.post.tell(.Peaks { song, peaks: x.peaks.clone() }) }
+            }
+        }
+    }
+}
+
+priv fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock, std.sys.Net } {
+    let now = now_is()
+    match move n {
+        .Do(cmd) => {
+            match cmd {
+                .SignIn { server, user, password } => r.login = Login { server: server.clone(), user: user.clone(), password: password.clone() }
+                .Search(q) => { let _ = c.taste_jobs.try_send(.Search(q.clone())) }
+                .Remember(look) => {
+                    r.look = .Some(Look { width: look.width, height: look.height, maximized: look.maximized, page: look.page.clone() })
+                }
+                _ => {}
+            }
+            r.mind.obey(move cmd, now)
+        }
+        .Hear(news) => r.mind.hear(move news, now)
+        .Wrote(news) => r.mind.hear(move news, now)
+        .Opened { signed, volume, muted, plays } => {
+            let known = plays.len()
+            for i in 0..known { r.plays.insert(i + 1, plays[i].clone()) }
+            r.mind.hear(.Opened { signed, volume, muted, plays: known }, now)
+        }
+        .Shelf { turn, library, facts } => {
+            let was: Vec<bool> = []
+            for f in facts { was.push(f.starred) }
+            c.post.tell(.Library(move library))
+            r.mind.hear(.Library { turn, facts }, now)
+            r.counts.clear()
+            for i in 0..std.num.min(was.len(), r.mind.stars.len()) {
+                if was[i] != r.mind.stars[i] { c.post.tell(.Star { song: i.to_u32(), on: r.mind.stars[i] }) }
+            }
+            r.told_song = NO_SONG
+            if turn != 0 && r.mind.queue.len() == 0 && !r.looked {
+                r.looked = true
+                let _ = c.look_jobs.try_send(.Queue)
+            }
+        }
+        .Words { song, lyrics } => {
+            if song == r.mind.song() && r.told_song == song { c.post.tell(.Lyrics { song, lyrics: copy_lyrics(lyrics) }) }
+            for x in mut r.near { if x.song == song { x.lyrics = .Some(copy_lyrics(lyrics)) } }
+        }
+        .Peaks { song, peaks } => {
+            for x in mut r.near {
+                if x.song == song {
+                    x.peaks = peaks.clone()
+                    x.whole = true
+                    if r.told_song == song { c.post.tell(.Peaks { song, peaks: peaks.clone() }) }
+                }
+            }
+        }
+        .Whole(song) => {
+            for x in r.near { if x.song == song && !x.whole { let _ = c.wave_jobs.try_send(song) } }
+            // The engine's clock tells only of the song that sounds.
+            let ms = c.songs.with_mutex({ mut held => if held is .Some(all) { all.with({ s => if song.to_u64() < s.len() { s.list[song.to_u64()].duration_ms.to_u64() } else { 0 } }) } else { 0 } })
+            for t in r.tokens { if t.song == song { r.mind.hear(.Buffered { token: t.token, ms, whole: true }, now) } }
+        }
+        .Changed => r.mind.hear(.Changed, now)
+        .Look => {}
+    }
+}
+
+fn copy_lyrics(l: Lyrics) -> Lyrics {
+    let out = Lyrics { synced: l.synced }
+    for x in l.lines { out.lines.push(Line { at_ms: x.at_ms, text: x.text.clone() }) }
+    out
+}
+
+// ---- work ----
+
+/// Hands out what the mind decided, until it is content.
+priv fn Core.hand_out(c: Core, mut r: Runner) needs { std.sys.Clock, std.sys.Net } {
+    let work = r.mind.take()
+    for w in move work { c.do_work(mut r, move w) }
+    for song in std.mem.take(mut r.mind.marks) {
+        let i = song.to_u64()
+        if i >= r.mind.stars.len() { continue }
+        c.post.tell(.Star { song, on: r.mind.stars[i] })
+        c.post.tell(.Marked { song, fault: r.mind.faults[i] })
+        let _ = c.taste_jobs.try_send(.Star { song, on: r.mind.stars[i] })
+        let _ = c.taste_jobs.try_send(.Bar { song, barred: r.mind.faults[i] != .Fine })
+    }
+}
+
+priv fn Core.do_work(c: Core, mut r: Runner, move w: Work) needs { std.sys.Clock, std.sys.Net } {
+    match move w {
+        .Open => { let _ = c.library_jobs.try_send(.Open) }
+        .SignIn { turn } => {
+            // Whatever runs for the session before must not hold it up.
+            let Login { server, user, password } = std.mem.replace(mut r.login, Login {})
+            let _ = c.library_jobs.try_send(.SignIn { turn, server, user, password })
+        }
+        .Forget => {
+            c.key.with_mutex({ mut k => k.stop.now() })
+            r.plays.clear()
+            r.near.clear()
+            r.looked = false
+            let _ = c.library_jobs.try_send(.Forget)
+        }
+        .Sync { turn } => { let _ = c.library_jobs.try_send(.Sync { turn }) }
+        .Probe => { let _ = c.look_jobs.try_send(.Probe) }
+
+        .Load { token, song, from_ms, play } => c.load(mut r, token, song, from_ms, play)
+        .Follow { token, song } => {
+            c.come_near(mut r, song)
+            if move c.track(mut r, token, song, 0) is .Some(t) {
+                let (track, _) = move t
+                let _ = r.deck.enqueue(move track)
+            } else { c.hear(.Failed { token, why: .Unavailable }) }
+        }
+        .Unfollow => {
+            r.deck.unqueue()
+            r.keep_first()
+        }
+        .Skip { token, play } => if r.deck.status().key != token {
+            // The engine has no way to jump ahead, but the song is on this disk by now, or most of it.
+            let song = r.song_of(token)
+            c.load(mut r, token, song, 0, play)
+        } else if play { r.deck.play() }
+        .Resume => r.deck.play()
+        .Pause => r.deck.pause()
+        .SeekTo { token, ms } => r.send_to(token, ms)
+        .Volume { level } => r.deck.set_volume(level)
+        .Unload => {
+            r.deck.stop()
+            let all = std.mem.take(mut r.tokens)
+            for t in move all { t.drop() }
+        }
+        .Pin { songs } => {
+            let ids: Vec<str> = []
+            for s in songs { ids.push(c.id_of(s)) }
+            // The feeders hold this lock for lookups only.
+            let _ = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].songs.pin(ids) } else { () } })
+        }
+        .Warm { song } => c.warm(mut r, song)
+
+        .Shuffle { turn, songs, after } => { let _ = c.taste_jobs.try_send(.Shuffle { turn, songs, after }) }
+        .GoOn { turn, last, queue } => { let _ = c.taste_jobs.try_send(.GoOn { turn, last, queue }) }
+        .Heard { song, at, share, chosen } => { let _ = c.taste_jobs.try_send(.Heard { song, at, share, chosen }) }
+
+        .Report { song, stand, ms } => { let _ = c.talk_jobs.try_send(.Report { song: c.id_of(song), stand, ms }) }
+        .KeepPlay { ticket, song, at } => {
+            let id = c.id_of(song)
+            r.plays.insert(ticket, store.Play { song: id.clone(), played_ms: at })
+            let _ = c.disk_jobs.try_send(.Keep { ticket, song: id, at })
+            let n = (r.counts.lookup(song) ?? (c.songs.with_mutex({ mut held => if held is .Some(all) { all.with({ s => if song.to_u64() < s.len() { s.list[song.to_u64()].plays } else { 0 } }) } else { 0 } }))) + 1
+            r.counts.insert(song, n)
+            c.post.tell(.Plays { song, plays: n })
+        }
+        .SendPlay { ticket } => match r.plays.get_view(ticket) {
+            .Some(p) => { let _ = c.talk_jobs.try_send(.Play { ticket, song: p.song.clone(), at: p.played_ms }) }
+            .None => c.hear(.PlaySent { ticket, answer: .Never })
+        }
+        .Star { song, on } => { let _ = c.talk_jobs.try_send(.Star { song, id: c.id_of(song), on }) }
+
+        .SaveQueue => {
+            let q = r.mind.queue
+            let songs: Vec<str> = []
+            let _ = c.songs.with_mutex({ mut held => if held is .Some(all) { all.with({ s => for e in q.list { songs.push(s.id(e.song.to_u64()).to_owned()) } }) } else { () } })
+            let _ = c.disk_jobs.try_send(.Queue(store.Queue {
+                songs, index: q.at.to_u32(), position_ms: r.mind.position(), source: q.source.clone(), shuffled: q.shuffled
+            }))
+        }
+        .SavePlace { index, ms } => { let _ = c.disk_jobs.try_send(.Place { index, ms }) }
+        .SaveSettings => {
+            let look = std.mem.replace(mut r.look, .None)
+            let _ = c.disk_jobs.try_send(.Settings { volume: r.mind.volume, muted: r.mind.muted, look: move look })
+        }
+        .PushQueue => {
+            let q = r.mind.queue
+            let songs: Vec<str> = []
+            let _ = c.songs.with_mutex({ mut held => if held is .Some(all) { all.with({ s => for e in q.list { songs.push(s.id(e.song.to_u64()).to_owned()) } }) } else { () } })
+            let _ = c.talk_jobs.try_send(.Push { songs, at: q.at, ms: r.mind.position() })
+        }
+        .Bye => {}
+    }
+}
+
+/// What a feeder has to know of the song, or none for a row that is not there.
+fn Core.plan(c: Core, song: u32, from_ms: u64) -> Option<Plan> {
+    c.songs.with_mutex({ mut held => if held is .Some(all) { all.with({ songs => plan_of(songs, song, from_ms) }) } else { .None } })
+}
+
+priv fn plan_of(songs: Catalog, song: u32, from_ms: u64) -> Option<Plan> {
+    let i = song.to_u64()
+    if i >= songs.len() { return .None }
+    let s = songs.list[i]
+    let original = s.is_original()
+    .Some(Plan {
+        song, id: songs.id(i).to_owned(), tag: if original { "${s.size}-${s.updated}" } else { "flac-${s.size}-${s.updated}" }
+        size: s.size, ms: s.duration_ms.to_u64(), original, from_ms: if original { 0 } else { from_ms }
+    })
+}
+
+/// Makes the engine's side of a song and sends a feeder for the other. The second answer is where to seek to at once.
+priv fn Core.track(c: Core, mut r: Runner, token: u64, song: u32, from_ms: u64) -> Option<(sound.Track, u64)> {
+    let plan = c.plan(song, from_ms)?
+    let here = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].songs.has(plan.id, plan.tag) } else { false } })
+    // On the disk even a converted song can start anywhere.
+    if here { plan.from_ms = 0 }
+    let begin = plan.from_ms
+    let options = sound.SourceOptions {
+        total: if plan.original && plan.size != 0 { .Some(plan.size) } else { .None }, seekable: plan.original || here
+        window: 16_777_216
+    }
+    let (feed, source) = sound.Source.open(options)
+    let (gain, peak) = c.gain_of(r, song)
+    let stop = nav.Stop.new()
+    let job = FeedJob { plan: move plan, feed: .Some(move feed), stop: stop.share() }
+    match move c.feed_jobs.try_send(move job) {
+        .Ok(_) => {}
+        .Err(.Full { item }) => item.drop()
+        .Err(.Closed { item }) => item.drop()
+    }
+    r.forget_token(token)
+    r.tokens.push(Loaded { token, song, stop: move stop })
+    .Some((sound.Track.new(token, move source, sound.TrackOptions { gain_db: gain, peak, begin_ms: begin }), if begin == 0 { from_ms } else { 0 }))
+}
+
+/// ReplayGain: the album's where the song stands among its album in the queue, else its own.
+priv fn Core.gain_of(c: Core, r: Runner, song: u32) -> (Option<f32>, Option<f32>) {
+    let q = r.mind.queue
+    let around: Vec<u32> = []
+    for i in 0..q.list.len() {
+        if q.list[i].song != song || i + 2 < q.at || i > q.at + 2 { continue }
+        if i > 0 { around.push(q.list[i - 1].song) }
+        if i + 1 < q.list.len() { around.push(q.list[i + 1].song) }
+    }
+    c.songs.with_mutex({ mut held => if held is .Some(all) { all.with({ songs =>
+        let s = songs.list[song.to_u64()]
+        let together = false
+        for a in around { if !s.album_id.is_empty() && songs.list[a.to_u64()].album_id == s.album_id && a != song { together = true } }
+        if together && s.album_gain is .Some(_) { (s.album_gain, s.album_peak) } else { (s.track_gain, s.track_peak) }
+    }) } else { (.None, .None) } })
+}
+
+priv fn Runner.send_to(mut r: Runner, token: u64, ms: u64) needs { std.sys.Clock } {
+    r.clock.aim(token, ms, clock_ms())
+    r.deck.seek(ms)
+}
+
+priv fn Core.load(c: Core, mut r: Runner, token: u64, song: u32, from_ms: u64, play: bool) needs { std.sys.Clock } {
+    // The feeders of what sounded until now let go first, so the disk's half of the next song is free.
+    let all = std.mem.take(mut r.tokens)
+    for t in move all { t.drop() }
+    if move std.mem.replace(mut r.warming, .None) is .Some(w) {
+        w.now()
+        w.drop()
+    }
+    c.come_near(mut r, song)
+    if play { r.deck.play() } else { r.deck.pause() }
+    if move c.track(mut r, token, song, from_ms) is .Some(t) {
+        let (track, seek) = move t
+        let _ = r.deck.load(move track)
+        if seek > 0 { r.send_to(token, seek) }
+    } else { c.hear(.Failed { token, why: .Unavailable }) }
+}
+
+priv fn Core.warm(c: Core, mut r: Runner, song: u32) {
+    if move std.mem.replace(mut r.warming, .None) is .Some(w) {
+        w.now()
+        w.drop()
+    }
+    let .Some(plan) = c.plan(song, 0) else { return }
+    let stop = nav.Stop.new()
+    match move c.feed_jobs.try_send(FeedJob { plan, feed: .None, stop: stop.share() }) {
+        .Ok(_) => {}
+        .Err(.Full { item }) => item.drop()
+        .Err(.Closed { item }) => item.drop()
+    }
+    let old = std.mem.replace(mut r.warming, .Some(move stop))
+    if move old is .Some(o) { o.drop() }
+}
+
+priv fn Runner.song_of(r: Runner, token: u64) -> u32 {
+    for t in r.tokens { if t.token == token { return t.song } }
+    r.mind.song()
+}
+
+priv fn Runner.forget_token(mut r: Runner, token: u64) {
+    let all = std.mem.take(mut r.tokens)
+    for t in move all { if t.token == token { t.drop() } else { r.tokens.push(move t) } }
+}
+
+/// Only the song that sounds keeps its feeder.
+priv fn Runner.keep_first(mut r: Runner) {
+    let key = r.deck.status().key
+    let all = std.mem.take(mut r.tokens)
+    for t in move all { if t.token != key { t.drop() } else { r.tokens.push(move t) } }
+}
+
+/// A song plays now or next: its words and its shape are wanted.
+priv fn Core.come_near(c: Core, mut r: Runner, song: u32) {
+    for x in r.near { if x.song == song { return } }
+    if r.near.len() >= NEAR_SONGS { let _ = r.near.try_remove(0) }
+    r.near.push(Near { song })
+    let _ = c.look_jobs.try_send(.Lyrics { song })
+    let _ = c.disk_jobs.try_send(.Peaks { song })
+}
+
+// ---- the window ----
+
+/// Tells the window what is different from what it was told before.
+priv fn Core.tell_window(c: Core, mut r: Runner) needs { std.sys.Net } {
+    let m = r.mind
+    if m.door != r.told_door || m.sign_in_fault != r.told_fault {
+        r.told_door = m.door
+        r.told_fault = m.sign_in_fault
+        c.post.tell(.Door { door: m.door, fault: m.sign_in_fault })
+    }
+    if m.trouble != r.told_trouble {
+        r.told_trouble = m.trouble
+        c.post.tell(.Trouble(m.trouble))
+        // What could not be had while the server was away.
+        if m.trouble is .None { for x in r.near { if x.lyrics is .None { let _ = c.look_jobs.try_send(.Lyrics { song: x.song }) } } }
+    }
+    if m.queue.rev != r.told_rev {
+        r.told_rev = m.queue.rev
+        c.post.tell(.Queue { obeyed: m.obeyed, list: m.queue.list.clone(), at: m.queue.at, source: m.queue.source.clone(), shuffled: m.queue.shuffled })
+    }
+    let p = m.player()
+    if says_more(r.told, p) {
+        r.told = p
+        c.post.tell(.Music { obeyed: m.obeyed, now: p })
+    }
+    if p.song != r.told_song {
+        r.told_song = p.song
+        for x in r.near {
+            if x.song != p.song { continue }
+            if x.lyrics is .Some(l) { c.post.tell(.Lyrics { song: p.song, lyrics: copy_lyrics(l) }) }
+            if x.peaks.len() > 0 { c.post.tell(.Peaks { song: p.song, peaks: x.peaks.clone() }) }
+        }
+    }
+}
+
+/// Whether a window could show the difference. A clock that agrees with what time alone would say is none, and what has
+/// arrived counts in hundredths of the song.
+fn says_more(old: Player, new: Player) -> bool {
+    let a = Player { obeyed: 0, at_ms: 0, since_ms: 0, buffered_ms: 0, ..old }
+    let b = Player { obeyed: 0, at_ms: 0, since_ms: 0, buffered_ms: 0, ..new }
+    if a != b { return true }
+    let x = old.position(new.since_ms)
+    let y = new.position(new.since_ms)
+    if (if x > y { x - y } else { y - x }) > 40 { return true }
+    let step = std.num.max<u64>(new.length_ms / 100, 500)
+    let full = new.buffered_ms >= new.length_ms && old.buffered_ms < new.buffered_ms
+    full || new.buffered_ms > old.buffered_ms + step || new.buffered_ms < old.buffered_ms
+}

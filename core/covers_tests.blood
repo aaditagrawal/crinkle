@@ -1,0 +1,36 @@
+namespace core
+
+priv fn ask(n: u32) -> CoverAsk { CoverAsk { cover: n, size: 300 } }
+
+test "the first wish goes first and none goes twice" {
+    let w = Wishes {}
+    w.want([ask(3), ask(1), ask(3), ask(2)])
+    assert w.take() == .Some(ask(3))
+    assert w.take() == .Some(ask(1))
+    // Seen again while 3 and 1 are on their way.
+    w.want([ask(1), ask(2), ask(3)])
+    assert w.take() == .Some(ask(2))
+    assert w.take() == .None
+    w.landed(ask(1))
+    w.want([ask(1)])
+    assert w.take() == .Some(ask(1))
+}
+
+test "what scrolled away is forgotten" {
+    let w = Wishes {}
+    let page: Vec<CoverAsk> = []
+    for i in 1u32..50 { page.push(ask(i)) }
+    w.want(page)
+    let _ = w.take()
+    w.want([ask(99)])
+    assert w.waiting() == 1
+    assert w.take() == .Some(ask(99))
+    assert w.take() == .None
+}
+
+test "another size is another cover" {
+    let w = Wishes {}
+    w.want([ask(1), CoverAsk { cover: 1, size: 64 }])
+    assert w.take() is .Some(_)
+    assert w.take() == .Some(CoverAsk { cover: 1, size: 64 })
+}

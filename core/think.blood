@@ -1,0 +1,188 @@
+/// The thread that knows the listener's taste: shuffles, what comes next, and search. It keeps `taste`'s view of the
+/// library and works on one question at a time.
+namespace core
+
+enum TasteJob {
+    /// The songs are new.
+    Learn { lists: Vec<Known>, albums: Vec<str>, artists: Vec<str> }
+    Shuffle { turn: u64, songs: Vec<u32>, after: u32 }
+    GoOn { turn: u64, last: u32, queue: Vec<u32> }
+    Heard { song: u32, at: i64, share: f32, chosen: bool }
+    Star { song: u32, on: bool }
+    Bar { song: u32, barred: bool }
+    Search(str)
+}
+
+/// A playlist, as far as taste cares.
+struct Known {
+    name: str
+    songs: Vec<u32>
+    /// The server fills it from rules, so it says nothing about what belongs together.
+    smart: bool
+}
+
+/// How many songs one continuation brings.
+priv const MORE: u64 = 20
+priv const SKIPS_MAX: u64 = 20
+
+priv struct Brain {
+    world: taste.World
+    search: taste.Search
+    finder: taste.Finder
+    heard: taste.Heard
+    skipped: Vec<u32> = []
+    /// The rows of the window's albums, artists and playlists, by taste's own.
+    albums: Vec<u32>
+    artists: Vec<u32>
+    dirty: bool = false
+}
+
+fn Core.think(c: Core) needs { std.sys.Clock, std.sys.Net, std.sys.Random } {
+    // One, once there is a library.
+    let brains: Vec<Brain> = []
+    // Asked before the library was there.
+    let early: Vec<TasteJob> = []
+    loop {
+        let job = match move try c.taste_jobs.recv() {
+            .Ok(j) => move j
+            .Err(_) => return
+        }
+        // Of searches only the last one counts.
+        if job is .Search(_) && c.taste_jobs.len() > 0 { continue }
+        match move job {
+            .Learn { lists, albums, artists } => {
+                let old = brains.try_pop()
+                if move c.learn(move old, lists, albums, artists) is .Some(b) {
+                    brains.push(move b)
+                    let first = std.mem.take(mut early)
+                    for j in move first { c.work_out(mut brains[0], move j) }
+                }
+            }
+            j => if brains.len() > 0 { c.work_out(mut brains[0], move j) } else { early.push(move j) }
+        }
+    }
+}
+
+priv fn any_seed() -> u64 needs { std.sys.Random, std.sys.Clock } {
+    let .Some(b) = (move try std.sys.Random.bytes(8)).ok() else { return std.sys.Clock.now() }
+    std.bytes.load_u64_le(b, 0)
+}
+
+priv fn now_of(ms: i64) -> taste.Now { taste.Now { ms } }
+
+priv struct Learnt {
+    lib: taste.Library
+    heard: taste.Heard
+    gone: Vec<u32>
+}
+
+/// The songs as taste takes them.
+priv fn read_songs(songs: Catalog) -> Learnt {
+    let b = taste.Builder.new()
+    let h = taste.Heard {}
+    for i in 0..songs.len() {
+        let s = songs.list[i]
+        let _ = b.song(taste.Row {
+            title: songs.title(i), album_key: songs.get(s.album_id), album: songs.album(i), album_artist: songs.get(s.album_artist)
+            language: songs.get(s.language), compilation: s.compilation, year: s.year, seconds: s.duration_ms / 1000
+            added_at: s.added, disc: s.disc, track: s.track
+        })
+        for p in songs.credits(i) {
+            match p.role {
+                .Artist | .Remixer => b.artist(songs.get(p.id), songs.get(p.name))
+                .Composer | .Lyricist | .Arranger | .Producer | .Conductor => b.credit(songs.get(p.id), songs.get(p.name))
+                _ => {}
+            }
+        }
+        for g in songs.genres(i) { b.genre(songs.get(g)) }
+        for m in songs.moods(i) { b.mood(songs.get(m)) }
+        h.plays.push(s.plays)
+        h.last_at.push(s.played)
+        h.starred.push(if s.starred > 0 { 1 } else { 0 })
+    }
+    Learnt { lib: b.finish(), heard: h, gone: missing_of(songs) }
+}
+
+/// Builds taste's library. What was heard and sent away in this run comes along.
+priv fn Core.learn(c: Core, move old: Option<Brain>, lists: [Known], albums: [str], artists: [str]) -> Option<Brain> needs { std.sys.Clock } {
+    let now = wall_ms()
+    let made: Option<Learnt> = c.songs.with_mutex({ mut held => if held is .Some(all) { .Some(all.with({ songs => read_songs(songs) })) } else { .None } })
+    let .Some(m) = move made else { return .None }
+    let Learnt { lib, heard, gone } = move m
+    for p in lists { heard.lists.push(taste.Playlist { songs: p.songs.clone(), trust: if p.smart { 0.0 } else { 1.0 } }) }
+    let names = taste.Names.new()
+    for p in lists { names.push(p.name) }
+    let world = taste.World.new(move lib, now_of(now))
+    let skipped: Vec<u32> = []
+    if move old is .Some(o) {
+        heard.log = o.heard.log
+        skipped = o.skipped
+    }
+    world.think(heard, now_of(now))
+    for s in gone { world.bar(s, true) }
+    let search = taste.Search.new(world.lib)
+    search.set_lists(names)
+    search.weigh(world)
+    let album_at: Vec<u32> = Vec.filled(world.lib.albums(), NO_SONG)
+    for i in 0..albums.len() { if world.lib.album_keys.find(albums[i]) is .Some(at) { album_at[at.to_u64()] = i.to_u32() } }
+    let artist_at: Vec<u32> = Vec.filled(world.lib.people(), NO_SONG)
+    for i in 0..artists.len() { if world.lib.person_keys.find(artists[i]) is .Some(at) { artist_at[at.to_u64()] = i.to_u32() } }
+    .Some(Brain { world, search, finder: taste.Finder.new(), heard, skipped, albums: album_at, artists: artist_at })
+}
+
+priv fn missing_of(songs: Catalog) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..songs.len() { if songs.list[i].missing { out.push(i.to_u32()) } }
+    out
+}
+
+/// Asks the question and tells the answer.
+priv fn Core.work_out(c: Core, mut b: Brain, move j: TasteJob) needs { std.sys.Clock, std.sys.Net, std.sys.Random } {
+    let now = wall_ms()
+    if b.dirty && j is .Shuffle { .. } | .GoOn { .. } | .Search(_) {
+        b.world.think(b.heard, now_of(now))
+        b.search.weigh(b.world)
+        b.dirty = false
+    }
+    match move j {
+        .Learn { .. } => {}
+        .Shuffle { turn, songs, after } => {
+            let deal = taste.Deal { count: taste.ALL, seed: any_seed(), from: after }
+            let got = b.world.shuffle(.Songs(songs.clone()), deal, [])
+            // Songs that can't play are not dealt; they stay in the queue behind the others.
+            if got.len() < songs.len() {
+                let seen: Set<u32> = []
+                for s in got { seen.insert(s) }
+                for s in songs { if !seen.contains(s) { got.push(s) } }
+            }
+            c.hear(.Shuffled { turn, songs: got })
+        }
+        .GoOn { turn, queue, .. } => {
+            let got = b.world.radio(taste.Session { queue, skipped: b.skipped.clone() }, MORE, any_seed())
+            b.world.spend(got, now)
+            c.hear(.Follows { turn, songs: got })
+        }
+        .Heard { song, at, share, chosen } => {
+            b.heard.log.push(taste.Moment { song, at, how: if chosen { .Tap } else { .Autoplay }, heard: share })
+            if share < 0.25 && !chosen {
+                b.skipped.push(song)
+                if b.skipped.len() > SKIPS_MAX { let _ = b.skipped.try_remove(0) }
+            }
+            b.dirty = true
+        }
+        .Star { song, on } => if song.to_u64() < b.heard.starred.len() {
+            b.heard.starred[song.to_u64()] = if on { 1 } else { 0 }
+            b.dirty = true
+        }
+        .Bar { song, barred } => if song.to_u64() < b.world.lib.len() { b.world.bar(song, barred) }
+        .Search(query) => {
+            let found = Found {}
+            b.search.find(b.world.lib, mut b.finder, query, 50)
+            for h in b.finder.songs { found.songs.push(h.id) }
+            for h in b.finder.albums { if b.albums[h.id.to_u64()] != NO_SONG { found.albums.push(b.albums[h.id.to_u64()]) } }
+            for h in b.finder.artists { if b.artists[h.id.to_u64()] != NO_SONG { found.artists.push(b.artists[h.id.to_u64()]) } }
+            for h in b.finder.lists { found.playlists.push(h.id) }
+            c.post.tell(.Found { query, found: move found })
+        }
+    }
+}

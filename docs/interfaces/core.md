@@ -45,7 +45,7 @@ Covers Search Remember Refresh Sleep Wake Quit`
 - `Search(text)`: of several waiting only the last is answered. An answer names its query.
 - `Remember(Look { width, height, maximized, page })`: saved with the settings, also at quit.
 - Media keys and sleep: `command_of(e: desk.Event) -> Option<Command>` (`core/desk.blood`); `.None` for `Raise`, `Quit` and `SetRepeat`, which are the window's.
-  `now_playing(l: Library, p: Player, now_ms, shuffled) -> desk.NowPlaying` fills what `Desk.publish` takes.
+  `now_playing(l: Library, p: Player, now_ms, shuffled, art = "") -> desk.NowPlaying` fills what `Desk.publish` takes.
 
 ## Events (`core/events.blood`)
 
@@ -71,12 +71,19 @@ once ignores `Music` and `Queue` with fewer than it sent.
 program runs, new ones come at the end; rows of albums, artists and playlists are new with each library: keep their `id`. A song that left the server keeps
 its row with `gone: true` and is in no list but playlists and the queue. Cover 0 is none.
 
-## What it promises (`Mind.fault` checks it after every step of the tests)
+## What it promises (`Mind.fault` in `sim_tests.blood` checks it after every step of the tests)
 
 One current entry at most, and what sounds is that entry. The queue never loses or doubles an entry; keys are never used again. An answer for an older
 command never wins over a newer one. A song that fails is marked and passed over; ten failures in a row stop the music. A play counts once, at half the
 song or 4 minutes of real listening, and is on the disk before it is sent. Losing the output pauses. Quit ends within 1.5 s: it waits for the disk, and for the
 server only that long.
+
+Without a network the library, covers, search and every song that is wholly on the disk go on as before; a song that is not waits, with
+`Trouble(.Offline)`. After a seek or a change of song the place may be corrected once by less than 0.1 s when the sound itself begins.
+
+Times on the test machine (release build, 3251 songs, server 0.3 to 0.5 s away): library from the disk 3 to 18 ms after the start, cold 2.2 s after it
+with the sign in; click to sound 1 to 27 ms from the disk, 0.2 to 0.8 s from the server; seek on the disk 25 to 31 ms. A song at another sample rate
+than the one before takes 0.15 s, which is the engine turning the output.
 
 ## How it is built
 

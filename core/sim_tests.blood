@@ -1,0 +1,315 @@
+/// A world for the mind to live in: a server, a disk, a sound engine and a taste that answer late, in odd order,
+/// wrongly or not at all. Time is a number.
+namespace core
+
+priv struct Mailed { at: u64, order: u64, news: News }
+
+/// How bad this world is, out of 100.
+@derive(Copy)
+priv struct Weather {
+    fail_song: u64 = 0
+    lose_request: u64 = 0
+    /// Answers take up to this long.
+    slow_ms: u64 = 40
+    refuse_seek: u64 = 0
+}
+
+priv struct Sim {
+    m: Mind
+    now: Now = Now {}
+    post: Vec<Mailed> = []
+    order: u64 = 0
+    weather: Weather = Weather {}
+    songs: u32 = 60
+    song_ms: u32 = 180_000
+    /// The engine.
+    token: u64 = 0
+    song: u32 = NO_SONG
+    follow: u64 = 0
+    follow_song: u32 = NO_SONG
+    pos: u64 = 0
+    since: u64 = 0
+    runs: bool = false
+    /// What was asked of the hands, for looking back.
+    kept: Vec<u64> = []
+    sent: Vec<u64> = []
+    saved: u64 = 0
+    pushed: u64 = 0
+    starred: Vec<bool> = []
+    played: Vec<u32> = []
+    byes: u64 = 0
+    loads: u64 = 0
+    skips: u64 = 0
+    more: Vec<u32> = []
+    /// Work that is dropped on purpose.
+    dead_disk: bool = false
+}
+
+priv fn new_sim(songs: u32, w: Weather) -> Sim {
+    let s = Sim { m: Mind.new(Now { ms: 1000, wall: 1_700_000_000_000 }), now: Now { ms: 1000, wall: 1_700_000_000_000 }, weather: w, songs }
+    for _ in 0..songs { s.starred.push(false) }
+    s
+}
+
+priv fn sim_facts(s: Sim) -> Vec<Fact> {
+    let out: Vec<Fact> = []
+    for i in 0..s.songs { out.push(Fact { ms: s.song_ms, starred: s.starred[i.to_u64()], gone: i % 17 == 16 }) }
+    out
+}
+
+priv fn post(mut s: Sim, in_ms: u64, move n: News) {
+    s.order += 1
+    s.post.push(Mailed { at: s.now.ms + in_ms, order: s.order, news: n })
+}
+
+priv fn chance(mut t: std.Tape, percent: u64) -> bool { percent > 0 && t.pick(100) < percent }
+priv fn lag(mut t: std.Tape, s: Sim) -> u64 { t.pick(s.weather.slow_ms + 1) }
+
+priv fn engine_pos(s: Sim) -> u64 { if s.runs { s.pos + (s.now.ms - s.since) } else { s.pos } }
+priv fn engine_set(mut s: Sim, pos: u64, runs: bool) {
+    s.pos = pos
+    s.since = s.now.ms
+    s.runs = runs
+}
+
+/// Carries out what the mind asked for.
+priv fn work_all(mut s: Sim, mut t: std.Tape) {
+    for w in move s.m.take() {
+        match move w {
+            .Open => {
+                post(mut s, lag(mut t, s), .Opened { signed: true, volume: 0.5, muted: false, plays: 2 })
+                s.kept.push(1)
+                s.kept.push(2)
+            }
+            .SignIn { turn } => if chance(mut t, s.weather.lose_request) {
+                post(mut s, lag(mut t, s), .SignInFailed { turn, why: .Unreachable })
+            } else {
+                post(mut s, lag(mut t, s), .SignedIn { turn })
+            }
+            .Forget => {}
+            .Sync { turn } => if chance(mut t, s.weather.lose_request) {
+                post(mut s, lag(mut t, s), .Lost(.Unreachable))
+                post(mut s, lag(mut t, s), .Synced { turn, ok: false })
+            } else {
+                let facts = sim_facts(s)
+                let d = lag(mut t, s)
+                post(mut s, d, .Library { turn, facts })
+                post(mut s, d, .Synced { turn, ok: true })
+            }
+            .Probe => if !chance(mut t, s.weather.lose_request) { post(mut s, lag(mut t, s), .Reached) } else { post(mut s, 1, .Lost(.Offline)) }
+            .Load { token, song, from_ms, play } => {
+                s.loads += 1
+                s.token = token
+                s.song = song
+                s.follow = 0
+                engine_set(mut s, from_ms, false)
+                let d = lag(mut t, s)
+                if chance(mut t, s.weather.fail_song) {
+                    post(mut s, d, .Failed { token, why: .Unplayable })
+                } else {
+                    post(mut s, d, .Buffered { token, ms: 30_000, whole: chance(mut t, 70) })
+                    if play { post(mut s, d, .Began(token)) }
+                }
+            }
+            .Follow { token, song } => {
+                s.follow = token
+                s.follow_song = song
+                if chance(mut t, s.weather.fail_song) {
+                    post(mut s, lag(mut t, s), .Failed { token, why: .Unavailable })
+                } else {
+                    post(mut s, lag(mut t, s), .Buffered { token, ms: 180_000, whole: true })
+                }
+            }
+            .Unfollow => s.follow = 0
+            .Skip { token, play } => {
+                s.skips += 1
+                assert s.follow == token
+                s.token = token
+                s.song = s.follow_song
+                s.follow = 0
+                engine_set(mut s, 0, false)
+                if play { post(mut s, 1, .Began(token)) }
+            }
+            .Resume => post(mut s, 1, .Began(s.token))
+            .Pause => engine_set(mut s, engine_pos(s), false)
+            .SeekTo { token, ms } => if chance(mut t, s.weather.refuse_seek) {
+                post(mut s, 1, .SeekRefused { token, ms })
+            } else {
+                engine_set(mut s, ms, s.runs)
+                post(mut s, 1, .Clock { token, ms, moving: s.runs })
+            }
+            .Volume { .. } | .Pin { .. } | .Warm { .. } | .Heard { .. } | .Report { .. } => {}
+            .SaveSettings => if !s.dead_disk { post(mut s, 2, .SettingsSaved) }
+            .Unload => {
+                s.token = 0
+                s.follow = 0
+                engine_set(mut s, 0, false)
+            }
+            .Shuffle { turn, songs, .. } => {
+                let back: Vec<u32> = []
+                for i in 0..songs.len() { back.push(songs[songs.len() - 1 - i]) }
+                post(mut s, lag(mut t, s), .Shuffled { turn, songs: back })
+            }
+            .GoOn { turn, last, .. } => {
+                let more: Vec<u32> = []
+                if !chance(mut t, s.weather.lose_request) { for i in 1..8 { more.push((last + i.to_u32()) % s.songs) } }
+                post(mut s, lag(mut t, s), .Follows { turn, songs: more })
+            }
+            .KeepPlay { ticket, song, .. } => {
+                s.played.push(song)
+                s.kept.push(ticket)
+                if !s.dead_disk { post(mut s, 2, .PlayKept(ticket)) }
+            }
+            .SendPlay { ticket } => if chance(mut t, s.weather.lose_request) {
+                post(mut s, lag(mut t, s), .PlaySent { ticket, answer: .Later })
+            } else {
+                s.sent.push(ticket)
+                post(mut s, lag(mut t, s), .PlaySent { ticket, answer: .Done })
+            }
+            .Star { song, on } => {
+                let r = t.pick(100)
+                if r < s.weather.lose_request {
+                    post(mut s, lag(mut t, s), .Starred { song, on, answer: if r % 3 == 0 { .Never } else { .Later } })
+                } else {
+                    s.starred[song.to_u64()] = on
+                    post(mut s, lag(mut t, s), .Starred { song, on, answer: .Done })
+                }
+            }
+            .SaveQueue | .SavePlace { .. } => {
+                s.saved += 1
+                if !s.dead_disk { post(mut s, 2, .QueueSaved) }
+            }
+            .PushQueue => {
+                s.pushed += 1
+                if !s.dead_disk { post(mut s, lag(mut t, s), .QueuePushed) }
+            }
+            .Bye => s.byes += 1
+        }
+    }
+}
+
+/// Lets `ms` go by: every answer and every due moment in between happens in its order.
+priv fn pass(mut s: Sim, mut t: std.Tape, ms: u64) {
+    let end = s.now.ms + ms
+    work_all(mut s, mut t)
+    loop {
+        // What comes first: an answer, a timer of the mind, or the end of the song.
+        let at = end
+        let best: Option<u64> = .None
+        for i in 0..s.post.len() {
+            let first = if best is .Some(b) { s.post[i].at < at || (s.post[i].at == at && s.post[i].order < s.post[b].order) } else { s.post[i].at <= at }
+            if first {
+                at = s.post[i].at
+                best = .Some(i)
+            }
+        }
+        let over = if s.runs && s.token != 0 { s.since + s.song_ms.to_u64().saturating_sub(s.pos) } else { std.u64.MAX }
+        let wake = s.m.wake_at() ?? std.u64.MAX
+        if over < at && over <= wake {
+            step_time(mut s, over)
+            song_ends(mut s, mut t)
+        } else if wake < at && wake < end {
+            step_time(mut s, std.num.max(wake, s.now.ms))
+            s.m.tick(s.now)
+            // What was due is done: a timer that stays due would spin the player's thread.
+            assert !(s.m.wake_at() is .Some(w) && w <= s.now.ms)
+        } else if best is .Some(i) {
+            step_time(mut s, at)
+            let mail = s.post.swap_remove(i) ?? Mailed { at: 0, order: 0, news: .Reached }
+            let Mailed { news, .. } = move mail
+            if news is .Began(k) && k == s.token { engine_go(mut s) }
+            s.m.hear(news, s.now)
+        } else {
+            break
+        }
+        work_all(mut s, mut t)
+        check_mind(s)
+    }
+    step_time(mut s, end)
+    s.m.tick(s.now)
+    work_all(mut s, mut t)
+    check_mind(s)
+}
+
+priv fn engine_go(mut s: Sim) {
+    if s.runs { return }
+    engine_set(mut s, s.pos, true)
+    post(mut s, 0, .Clock { token: s.token, ms: s.pos, moving: true })
+}
+
+priv fn step_time(mut s: Sim, to: u64) {
+    if to > s.now.ms { s.now = Now { ms: to, wall: s.now.wall + (to - s.now.ms).to_i64() } }
+}
+
+priv fn song_ends(mut s: Sim, mut t: std.Tape) {
+    if s.follow != 0 {
+        s.token = s.follow
+        s.song = s.follow_song
+        s.follow = 0
+        engine_set(mut s, 0, true)
+        post(mut s, 0, .Began(s.token))
+    } else {
+        let old = s.token
+        s.token = 0
+        engine_set(mut s, 0, false)
+        post(mut s, 0, .Ended(old))
+    }
+    let _ = t.bool()
+}
+
+priv fn check_mind(s: Sim) {
+    let f = s.m.fault()
+    let ok = f.is_empty()
+    if !ok { let _ = dbg(f) }
+    assert ok
+}
+
+priv fn say(mut s: Sim, mut t: std.Tape, move c: Command) {
+    s.m.obey(c, s.now)
+    work_all(mut s, mut t)
+    check_mind(s)
+}
+
+/// A world with a library, ready to play.
+priv fn ready_sim(songs: u32, w: Weather, mut t: std.Tape) -> Sim {
+    let s = new_sim(songs, w)
+    pass(mut s, mut t, 500)
+    s
+}
+
+/// What must hold at any moment. An empty text says all is well.
+fn Queue.fault(q: Queue) -> str {
+    if q.list.is_empty() { return if q.at == 0 { "" } else { "a place in an empty queue" } }
+    if q.at >= q.list.len() { return "the current entry is past the end" }
+    let seen: Set<u64> = Set.new()
+    for e in q.list {
+        if e.key == 0 || e.key > q.serial { return "a key nobody gave out" }
+        if !seen.insert(e.key) { return "one entry stands twice" }
+    }
+    ""
+}
+
+/// The promises, checked. An empty text says all of them hold.
+fn Mind.fault(m: Mind) -> str {
+    let q = m.queue.fault()
+    if !q.is_empty() { return q }
+    if m.cur is .Some(d) {
+        let .Some(e) = m.queue.now() else { return "a song sounds and the queue is empty" }
+        if e.key != d.key { return "what sounds is not the current entry" }
+        if e.song != d.song { return "the entry sounds as another song" }
+        if m.next is .Some(n) && n.token == d.token { return "one song is current and next" }
+    }
+    if m.next is .Some(n) {
+        if m.cur is .None { return "a next song without a current one" }
+        let .Some(i) = m.queue.find(n.key) else { return "the next song is not in the queue" }
+        if i <= m.queue.at { return "the next song is behind" }
+    }
+    if m.moving && !m.playing { return "the place moves while paused" }
+    if m.moving && m.cur is .None { return "the place moves without a song" }
+    if m.playing && m.queue.len() == 0 { return "playing nothing" }
+    if m.playing && m.cur is .None && !m.hungry { return "wants music and does nothing about it" }
+    if m.hungry && m.more_turn == 0 { return "waits for songs nobody was asked for" }
+    if m.over && m.quit_at == 0 { return "over without being asked" }
+    if m.stars.len() != m.facts.len() || m.faults.len() < m.facts.len() { return "marks and songs differ" }
+    ""
+}

@@ -1,0 +1,249 @@
+/// What goes in and out of the player: commands from the window, events back to it, and between the
+/// player's mind and its hands `Work` (please do this) and `News` (this happened).
+namespace core
+
+/// Which side of the sign in we are on.
+@derive(Copy, Eq, Show)
+pub enum Door {
+    /// Looking for a saved session.
+    Opening
+    /// Nobody is signed in: ask.
+    Shut
+    /// The server is being asked.
+    Knocking
+    Open
+}
+
+/// Why the server is out of reach. One line of COPY.md each.
+@derive(Copy, Eq, Show)
+pub enum Trouble { None, Offline, Unreachable, Insecure, NoLibrary }
+
+@derive(Copy, Eq, Show)
+pub enum SignInFault { None, BadAddress, Rejected, Offline, Unreachable, Insecure }
+
+/// Why a song cannot play: `Song unavailable` or `Can't play song`.
+@derive(Copy, Eq, Show)
+pub enum Fault { Fine, Unavailable, Unplayable }
+
+/// What the window asks for. Songs are rows of `Library.songs`, entries are `Entry.key`.
+pub enum Command {
+    SignIn { server: str, user: str, password: str }
+    SignOut
+    /// Plays `songs` from place `at` on. `source` is the app's own note of where they came from.
+    Play { songs: Vec<u32>, at: u32, source: str }
+    /// Shuffles `songs` into the queue and starts.
+    Shuffle { songs: Vec<u32>, source: str }
+    /// Shuffles what comes after the current song, or puts it back in order.
+    SetShuffle(bool)
+    /// This song, then songs that belong with it. When it plays already it plays on.
+    Radio(u32)
+    PlayNext(Vec<u32>)
+    Append(Vec<u32>)
+    /// Plays the entry with this key.
+    Jump(u64)
+    Remove(u64)
+    Move { key: u64, to: u64 }
+    /// Takes back the last edit of the queue.
+    Undo
+    Toggle
+    Resume
+    Pause
+    Next
+    /// The song before, or this one from its start when it has played for three seconds.
+    Previous
+    SeekTo(u64)
+    SeekBy(i64)
+    /// 0 to 1, as the slider stands.
+    Volume(f32)
+    Mute(bool)
+    Star { song: u32, on: bool }
+    /// The covers wanted now, the most urgent first. Replaces the list before: what is not in it any
+    /// more and has not begun is forgotten.
+    Covers(Vec<CoverAsk>)
+    Search(str)
+    /// Keeps the window's size and page for the next start.
+    Remember(Look)
+    /// Asks the server for news now.
+    Refresh
+    /// The machine sleeps or wakes.
+    Sleep
+    Wake
+    Quit
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct CoverAsk {
+    /// A row of `Library.covers`.
+    pub cover: u32
+    /// Longest side in pixels: 64, 300 or 600 hit the server's own cache.
+    pub size: u32
+}
+
+/// The music at a moment. Small and copied: compare it, keep it, throw it away.
+@derive(Copy, Eq)
+pub struct Player {
+    /// How many commands had been carried out. A `Player` from before a click is older than what the click showed.
+    pub obeyed: u64 = 0
+    /// The current entry's key, 0 for none.
+    pub entry: u64 = 0
+    pub song: u32 = NO_SONG
+    /// The listener wants music: show the pause bars.
+    pub playing: bool = false
+    /// Sound is coming out, so the place moves. False while a song is still arriving.
+    pub moving: bool = false
+    /// Where the song stood at `since_ms` of the clock. While `moving`, now is that plus the time since.
+    pub at_ms: u64 = 0
+    pub since_ms: u64 = 0
+    pub length_ms: u64 = 0
+    /// How far the song is here, from its start.
+    pub buffered_ms: u64 = 0
+    pub format: Format = Format {}
+    pub volume: f32 = 1.0
+    pub muted: bool = false
+    /// `Audio output unavailable`, in place of the format.
+    pub no_output: bool = false
+    /// The song asked for that could not play, until the next one starts.
+    pub refused: u32 = NO_SONG
+    pub can_undo: bool = false
+    pub can_next: bool = false
+    pub can_previous: bool = false
+}
+
+/// The stream as it is received. All zero while unknown.
+@derive(Copy, Eq, Show)
+pub struct Format {
+    pub rate: u32 = 0
+    pub bits: u32 = 0
+}
+
+/// The place in the song at `now_ms`, never past its end.
+pub fn Player.position(p: Player, now_ms: u64) -> u64 {
+    let ms = if p.moving && now_ms > p.since_ms { p.at_ms + (now_ms - p.since_ms) } else { p.at_ms }
+    if p.length_ms > 0 { std.num.min<u64>(ms, p.length_ms) } else { ms }
+}
+
+/// Time as the mind sees it: one clock that only goes forward, one that names the day.
+@derive(Copy, Eq, Show)
+pub struct Now {
+    pub ms: u64 = 0
+    /// Unix milliseconds.
+    pub wall: i64 = 0
+}
+
+/// What the mind needs to know of a song.
+@derive(Copy, Eq, Show)
+pub struct Fact {
+    pub ms: u32 = 0
+    pub starred: bool = false
+    /// The server has no file for it.
+    pub gone: bool = false
+}
+
+/// What reporting playback says.
+@derive(Copy, Eq, Show)
+pub enum Stand { Playing, Paused, Stopped }
+
+/// What became of something sent to the server.
+@derive(Copy, Eq, Show)
+pub enum Answer {
+    Done
+    /// Try again later.
+    Later
+    /// Asking again gives the same answer.
+    Never
+}
+
+/// Something for the hands to do. None of it is ever waited for.
+@derive(Eq, Show)
+pub enum Work {
+    /// Reads the saved session, settings, queue, plays and library.
+    Open
+    /// Signs in with the words the window sent last.
+    SignIn { turn: u64 }
+    Forget
+    Sync { turn: u64 }
+    /// Asks whether the server is back.
+    Probe
+
+    /// Drops all sound and gets this song ready. `token` comes back with all news about it.
+    Load { token: u64, song: u32, from_ms: u64, play: bool }
+    /// Gets this song ready to follow without a gap.
+    Follow { token: u64, song: u32 }
+    Unfollow
+    /// Goes to the song that `Follow` named.
+    Skip { token: u64, play: bool }
+    Resume
+    Pause
+    SeekTo { token: u64, ms: u64 }
+    /// 0 to 1, as the slider stands; 0 while muted.
+    Volume { level: f32 }
+    Unload
+    /// Never evict these from the disk.
+    Pin { songs: Vec<u32> }
+    /// Gets a song onto the disk, for the one after the next.
+    Warm { song: u32 }
+
+    /// Puts songs in a good order. The answer is `News.Shuffled` with this turn.
+    Shuffle { turn: u64, songs: Vec<u32>, after: u32 }
+    /// Songs that go well after `last`. The answer is `News.Follows` with this turn.
+    GoOn { turn: u64, last: u32, queue: Vec<u32> }
+    /// A song was heard, wholly or in part: 0 to 1.
+    Heard { song: u32, at: i64, share: f32, chosen: bool }
+
+    Report { song: u32, stand: Stand, ms: u64 }
+    KeepPlay { ticket: u64, song: u32, at: i64 }
+    SendPlay { ticket: u64 }
+    Star { song: u32, on: bool }
+
+    SaveQueue
+    SavePlace { index: u32, ms: u64 }
+    SaveSettings
+    /// Tells the server the queue.
+    PushQueue
+    /// Everything is said: let go of all.
+    Bye
+}
+
+/// Something that happened.
+pub enum News {
+    /// The server says that something is different there.
+    Changed
+    /// The answer to `Open`. `plays` are the ones still to send: their tickets are 1 to `plays`.
+    Opened { signed: bool, volume: f32, muted: bool, plays: u64 }
+    SignedIn { turn: u64 }
+    SignInFailed { turn: u64, why: SignInFault }
+    /// The session is not good any more.
+    SignedOut
+    /// The library is here or anew: from the sync with this turn, 0 for the disk. Rows never change their meaning; new
+    /// ones come at the end.
+    Library { turn: u64, facts: Vec<Fact> }
+    /// The queue as the disk had it.
+    Queue { songs: Vec<u32>, at: u64, ms: u64, source: str, shuffled: bool }
+    Synced { turn: u64, ok: bool }
+    /// A request could not reach the server. Any answer at all is `Reached`.
+    Lost(Trouble)
+    Reached
+
+    /// The first sound of this song came out, or it follows the one before without a gap.
+    Began(u64)
+    /// Where the song stands and whether it moves, told whenever that is not what time alone would say.
+    Clock { token: u64, ms: u64, moving: bool }
+    Format { token: u64, format: Format }
+    Buffered { token: u64, ms: u64, whole: bool }
+    /// The song is over and nothing followed.
+    Ended(u64)
+    Failed { token: u64, why: Fault }
+    /// This stream can't start in the middle: load it again from there.
+    SeekRefused { token: u64, ms: u64 }
+    Output(bool)
+
+    Shuffled { turn: u64, songs: Vec<u32> }
+    Follows { turn: u64, songs: Vec<u32> }
+
+    PlayKept(u64)
+    PlaySent { ticket: u64, answer: Answer }
+    Starred { song: u32, on: bool, answer: Answer }
+    QueueSaved
+    SettingsSaved
+    QueuePushed
+}

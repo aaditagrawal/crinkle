@@ -1,0 +1,82 @@
+# Building Chillifries
+
+Both scripts take one argument, the folder for the result (default `build`), and settings from the environment.
+A finished result replaces the last one; a failed build leaves it alone.
+
+| Setting | Meaning | Default |
+| --- | --- | --- |
+| `ENTRY` | what to build | `app.main`; `app.demo.main` is the window on invented songs, with no server |
+| `VERSION` | the version in file names and the bundle | `version` in `app/package.blood`, else `0.1.0` |
+| `DB` | Blood's store; delete it to build from nothing | `.blood-macos`, `.blood-linux` |
+
+Both need Blood 0.0.22 on `PATH` or in `~/.blood/bin`, and `git`, which Blood fetches its packages with.
+
+## macOS
+
+```
+scripts/build-macos.sh            # build/Chillifries.app
+ZIP=1 scripts/build-macos.sh      # and build/Chillifries-VERSION-macos-arm64.zip
+```
+
+Runs on a Mac with Apple silicon and the Command Line Tools (`xcode-select --install`). Xcode is not needed. The
+result runs on macOS 15 and newer. `BUILD` sets the build number; the default is the number of commits.
+
+The signature is ad hoc. The app opens on the Mac that built it. On another Mac a downloaded copy is stopped by
+Gatekeeper until it is allowed under System Settings, Privacy & Security. Only a Developer ID signature and
+notarisation remove that step, and they need a paid Apple account.
+
+## Linux
+
+```
+scripts/build-wgpu.sh             # once: build/wgpu-lean, the graphics library
+scripts/build-linux.sh            # build/chillifries-linux
+TAR=1 scripts/build-linux.sh      # and build/chillifries-VERSION-linux-x86_64.tar.gz
+```
+
+The build needs clang 16 or newer, binutils and these development packages:
+
+```
+Fedora   clang binutils wayland-devel libxkbcommon-devel libxcb-devel harfbuzz-devel fontconfig-devel freetype-devel alsa-lib-devel
+Debian   clang binutils libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig-dev libfreetype-dev libasound2-dev
+```
+
+Without root, unpack the same packages into a folder and pass its `usr` as `DEV`. The script finds
+`~/.local/share/chillifries-toolchain/root/usr` by itself. `CLANG` names another compiler, and `WGPU` another folder
+with `include/webgpu` and `lib/libwgpu_native.so`.
+
+The result:
+
+```
+bin/chillifries
+lib/chillifries/libwgpu_native.so      found through $ORIGIN, so the folder can be anywhere
+share/chillifries/fonts/
+share/applications, share/metainfo, share/icons, share/licenses
+```
+
+Copy `bin`, `lib` and `share` into `~/.local` or `/usr` to install it. The menu entry starts `chillifries` by name, so
+`bin` has to be on the session's `PATH`.
+
+The other machine needs glibc 2.34, a Haswell or Zen processor (Blood compiles for x86-64-v3), a Vulkan driver, and
+the libraries every desktop has: wayland-client, xkbcommon, xcb, xcb-randr, harfbuzz, fontconfig, freetype, asound.
+
+### Why the script brings its own compiler wrapper
+
+Blood reads C headers only from the system or from the compiler's own prefix, and refuses inline assembly in packages
+from outside the project. `ui` uses inline assembly to name the libraries it links. So the script writes a small `cc`
+into the store that turns that part off, names the libraries itself, and gives the binary its library path.
+
+Do not set `BLOOD_CC` to that wrapper for `blood test`: test programs run from a temporary folder, where the bundled
+library is not beside them.
+
+## Looking at the window without a screen
+
+Every program with a window can draw into a file, on both systems and over ssh:
+
+```
+HOME=$(mktemp -d) CHILLIFRIES_OUTPUT=null build/chillifries-linux/bin/chillifries --headless-render out.png --frames 20
+HOME=$(mktemp -d) CHILLIFRIES_OUTPUT=null build/Chillifries.app/Contents/MacOS/chillifries --headless-render out.png --frames 20
+```
+
+The picture is 2560 by 1600. The empty `HOME` keeps it away from your own account and queue. On Linux also unset
+`XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` and `XDG_RUNTIME_DIR` when they are set. Linux draws with any
+Vulkan driver, Mesa's lavapipe included.

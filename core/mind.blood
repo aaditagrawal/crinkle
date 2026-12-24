@@ -1,0 +1,1019 @@
+/// The player's mind: everything it decides, and nothing else. It gets commands, news and the time, and leaves
+/// work to do in `work`. No clock, disk, network or thread is in here, so a test can live through a year in
+/// a second. The promises it keeps are in `Mind.fault`, beside the tests.
+namespace core
+
+/// Previous goes to the start of the song after this long.
+priv const RESTART_MS: u64 = 3000
+/// The next song is fetched when the current one is whole, or this far ahead.
+priv const AHEAD_MS: u64 = 20_000
+/// With fewer songs than this after the current one, more are asked for.
+priv const LEFT_MIN: u64 = 5
+/// So many songs failing one after the other means it is not the songs.
+priv const FAILS_MAX: u32 = 10
+priv const PLACE_EVERY_MS: u64 = 5000
+priv const SYNC_EVERY_MS: u64 = 900_000
+/// How long quitting may take, all told.
+pub const QUIT_MS: u64 = 1500
+
+/// A song the sound engine has been told about.
+@derive(Copy, Eq, Show)
+priv struct Deck {
+    key: u64
+    song: u32
+    token: u64
+    /// It has made a sound.
+    began: bool = false
+    whole: bool = false
+    buffered_ms: u64 = 0
+    format: Format = Format {}
+}
+
+/// More of it is here. What is whole stays whole: the engine only knows what it holds itself, not what the disk has.
+priv fn Deck.reached(d: Deck, ms: u64, whole: bool) -> Deck {
+    if d.whole { d } else { Deck { buffered_ms: ms, whole, ..d } }
+}
+
+@derive(Copy, Eq)
+priv struct Mail { ticket: u64, busy: bool, kept: bool }
+
+@derive(Copy, Eq)
+priv struct Wish {
+    song: u32
+    want: bool
+    server: bool
+    busy: bool = false
+    tries: u32 = 0
+    /// When the server got it, on the scale of turns. A library asked for before that is older than the wish.
+    settled: u64 = 0
+}
+
+/// Things that must reach the disk or the server before the end.
+@derive(Copy, Eq)
+priv struct Owed { queue: u32 = 0, settings: u32 = 0, push: u32 = 0 }
+
+pub struct Mind {
+    /// What to do, in order. Whoever runs the mind takes it after every call.
+    pub work: Vec<Work> = []
+    pub queue: Queue = Queue {}
+    pub door: Door = .Opening
+    pub sign_in_fault: SignInFault = .None
+    pub trouble: Trouble = .None
+    /// Starred, by song. Shows what the listener did at once.
+    pub stars: Vec<bool> = []
+    pub faults: Vec<Fault> = []
+    pub volume: f32 = 1.0
+    pub muted: bool = false
+    /// The listener wants music.
+    pub playing: bool = false
+    /// Counts what changed besides the player and the queue: stars and faults, in order.
+    pub marks: Vec<u32> = []
+    /// All done after `Quit`: stop calling.
+    pub over: bool = false
+    /// How many commands were carried out.
+    pub obeyed: u64 = 0
+
+    priv now: Now = Now {}
+    priv facts: Vec<Fact> = []
+    priv serial: u64 = 0
+    priv cur: Option<Deck> = .None
+    priv next: Option<Deck> = .None
+    /// Where the current song stood at `since`, and whether it moves.
+    priv at_ms: u64 = 0
+    priv since: u64 = 0
+    priv moving: bool = false
+    priv no_output: bool = false
+    priv refused: u32 = NO_SONG
+    priv fails: u32 = 0
+    /// The last song was asked for by name, so its failure is said out loud.
+    priv chosen: bool = false
+    /// The music ran out of songs while it should go on.
+    priv hungry: bool = false
+
+    /// How long the current song was really heard, up to `soaked`.
+    priv heard_ms: u64 = 0
+    priv soaked: u64 = 0
+    priv counted: bool = false
+    priv began_wall: i64 = 0
+
+    /// The sign in, shuffle, continuation and sync whose answers are still good. 0: none.
+    priv knock: u64 = 0
+    priv shuffle_turn: u64 = 0
+    priv shuffle_source: str = ""
+    /// The shuffle is for the rest of the queue, not a new one.
+    priv shuffle_rest: bool = false
+    priv more_turn: u64 = 0
+    /// The last song for which nothing more was found.
+    priv barren: u64 = 0
+    priv sync_turn: u64 = 0
+
+    priv mail: Vec<Mail> = []
+    priv wishes: Vec<Wish> = []
+    priv pinned: Vec<u32> = []
+    priv warmed: u32 = NO_SONG
+
+    // Moments when something is due; 0 is never.
+    priv save_at: u64 = 0
+    priv place_at: u64 = 0
+    priv settings_at: u64 = 0
+    priv push_at: u64 = 0
+    priv probe_at: u64 = 0
+    priv probes: u32 = 0
+    priv sync_at: u64 = 0
+    priv mail_at: u64 = 0
+    priv star_at: u64 = 0
+    priv seen_rev: u64 = 0
+    priv quit_at: u64 = 0
+    priv owed: Owed = Owed {}
+}
+
+pub fn Mind.new(now: Now) -> Mind {
+    let m = Mind { now, soaked: now.ms, since: now.ms }
+    m.work.push(.Open)
+    m
+}
+
+priv fn turn(mut m: Mind) -> u64 {
+    m.serial += 1
+    m.serial
+}
+
+/// Takes the work that is waiting.
+pub fn Mind.take(mut m: Mind) -> Vec<Work> { std.mem.take(mut m.work) }
+
+pub fn Mind.is_quitting(m: Mind) -> bool { m.quit_at != 0 }
+pub fn Mind.song(m: Mind) -> u32 { if m.queue.now() is .Some(e) { e.song } else { NO_SONG } }
+/// The song that will follow, if it is known.
+pub fn Mind.next_song(m: Mind) -> u32 { if after(m) is .Some(e) { e.song } else { NO_SONG } }
+
+priv fn length(m: Mind, song: u32) -> u64 {
+    if song.to_u64() < m.facts.len() { m.facts[song.to_u64()].ms.to_u64() } else { 0 }
+}
+
+/// Where the current song stands.
+pub fn Mind.position(m: Mind) -> u64 {
+    let ms = if m.moving { m.at_ms + (m.now.ms - m.since) } else { m.at_ms }
+    let end = length(m, m.song())
+    if end > 0 { std.num.min(ms, end) } else { ms }
+}
+
+/// The music as the window shows it.
+pub fn Mind.player(m: Mind) -> Player {
+    let p = Player {
+        obeyed: m.obeyed
+        volume: m.volume
+        muted: m.muted
+        no_output: m.no_output
+        refused: m.refused
+        can_undo: m.queue.can_undo()
+        can_next: m.queue.left() > 0
+        can_previous: m.queue.len() > 0
+    }
+    if m.queue.now() is .Some(e) {
+        p.entry = e.key
+        p.song = e.song
+        p.playing = m.playing
+        p.moving = m.moving
+        p.at_ms = m.at_ms
+        p.since_ms = m.since
+        p.length_ms = length(m, e.song)
+        if m.cur is .Some(d) {
+            p.format = d.format
+            p.buffered_ms = if d.whole { p.length_ms } else { d.buffered_ms }
+        }
+    }
+    p
+}
+
+priv fn playable(m: Mind, song: u32) -> bool {
+    let i = song.to_u64()
+    i < m.facts.len() && !m.facts[i].gone && m.faults[i] == .Fine
+}
+
+/// The entry that comes after the current one: songs that can't play are passed over.
+priv fn after(m: Mind) -> Option<Entry> {
+    for i in m.queue.at + 1..std.num.max(m.queue.len(), m.queue.at + 1) {
+        if playable(m, m.queue.list[i].song) { return .Some(m.queue.list[i]) }
+    }
+    .None
+}
+
+/// Fewer than `LEFT_MIN` songs that can play come after the current one.
+priv fn runs_low(m: Mind) -> bool {
+    let n: u64 = 0
+    for i in m.queue.at + 1..std.num.max(m.queue.len(), m.queue.at + 1) {
+        if playable(m, m.queue.list[i].song) { n += 1 }
+        if n >= LEFT_MIN { return false }
+    }
+    true
+}
+
+priv fn before(m: Mind) -> Option<Entry> {
+    if m.queue.len() == 0 { return .None }
+    for i in 0..m.queue.at {
+        let e = m.queue.list[m.queue.at - 1 - i]
+        if playable(m, e.song) { return .Some(e) }
+    }
+    .None
+}
+
+// ---- time ----
+
+/// Adds what was heard since the last call, and counts the play when it is enough: half the song or four minutes.
+priv fn soak(mut m: Mind, now: Now) {
+    // A clock that jumps back must not trap or count.
+    let ms = std.num.max(now.ms, m.now.ms)
+    if m.moving { m.heard_ms += ms - m.soaked }
+    m.soaked = ms
+    m.now = Now { ms, wall: now.wall }
+    if !m.counted && m.heard_ms >= enough(m) { count_play(mut m) }
+}
+
+priv fn enough(m: Mind) -> u64 {
+    let len = length(m, m.song())
+    if len == 0 { 240_000 } else { std.num.min(len / 2, 240_000) }
+}
+
+priv fn count_play(mut m: Mind) {
+    m.counted = true
+    let song = m.song()
+    if song == NO_SONG { return }
+    m.serial += 1
+    m.mail.push(Mail { ticket: m.serial, busy: true, kept: false })
+    m.work.push(.KeepPlay { ticket: m.serial, song, at: m.began_wall })
+}
+
+/// The current song is left: tells the taste how much of it was heard.
+priv fn leave(mut m: Mind) {
+    if m.cur is .Some(d) {
+        if d.began && m.heard_ms > 0 {
+            let len = length(m, d.song)
+            let share = if len == 0 { 1.0 } else { std.num.min<f32>(m.heard_ms.to_f32() / len.to_f32(), 1.0) }
+            m.work.push(.Heard { song: d.song, at: m.began_wall, share, chosen: m.chosen })
+        }
+    }
+    m.cur = .None
+    m.heard_ms = 0
+    m.counted = false
+    m.moving = false
+}
+
+/// When to call `tick` next, if nothing else happens. `.None`: never.
+pub fn Mind.wake_at(m: Mind) -> Option<u64> {
+    if m.over { return .None }
+    let t: u64 = 0
+    let dues = [m.save_at, m.place_at, m.settings_at, m.push_at, m.probe_at, m.sync_at, m.mail_at, m.star_at, m.quit_at]
+    for i in 0..dues.len() { if dues[i] != 0 && (t == 0 || dues[i] < t) { t = dues[i] } }
+    if m.moving && !m.counted {
+        let due = m.now.ms + enough(m).saturating_sub(m.heard_ms)
+        if t == 0 || due < t { t = due }
+    }
+    if t == 0 { .None } else { .Some(t) }
+}
+
+priv fn due(m: Mind, at: u64) -> bool { at != 0 && at <= m.now.ms }
+priv fn soon(m: Mind, at: u64, in_ms: u64) -> u64 { if at != 0 { at } else { m.now.ms + in_ms } }
+
+/// Time went by.
+pub fn Mind.tick(mut m: Mind, now: Now) {
+    if m.over { return }
+    soak(mut m, now)
+    settle(mut m)
+}
+
+/// Waits 1 s, 2 s, 4 s and so on up to a minute.
+priv fn backoff(tries: u32) -> u64 { std.num.min<u64>(1000 << std.num.min<u32>(tries, 6).to_u64(), 60_000) }
+
+// ---- the sound ----
+
+/// Makes the current entry the one that sounds, from `from_ms`.
+priv fn start(mut m: Mind, from_ms: u64) {
+    leave(mut m)
+    let .Some(e) = m.queue.now() else {
+        stop(mut m)
+        return
+    }
+    m.at_ms = from_ms
+    m.since = m.now.ms
+    m.began_wall = m.now.wall
+    m.hungry = false
+    if m.next is .Some(n) {
+        if n.key == e.key && from_ms == 0 {
+            m.cur = m.next
+            m.next = .None
+            m.work.push(.Skip { token: n.token, play: m.playing })
+            return
+        }
+    }
+    m.next = .None
+    let token = turn(mut m)
+    m.cur = .Some(Deck { key: e.key, song: e.song, token })
+    m.work.push(.Load { token, song: e.song, from_ms, play: m.playing })
+}
+
+/// Leaves the song and lets the engine go of everything. The queue stays as it is.
+priv fn unload(mut m: Mind) {
+    leave(mut m)
+    m.next = .None
+    m.work.push(.Unload)
+}
+
+/// Silence: nothing is loaded and nothing is wanted.
+priv fn stop(mut m: Mind) {
+    unload(mut m)
+    m.playing = false
+    m.hungry = false
+    m.at_ms = 0
+    m.since = m.now.ms
+}
+
+/// The queue was edited. What sounds goes on when it is still the current entry; otherwise the current entry starts.
+priv fn follow_edit(mut m: Mind, from_ms: u64) {
+    let sounding = if m.cur is .Some(d) { d.key } else { 0 }
+    let .Some(e) = m.queue.now() else {
+        stop(mut m)
+        return
+    }
+    if e.key == sounding { return }
+    if m.playing || m.cur is .Some(_) { start(mut m, from_ms) } else { m.at_ms = from_ms }
+}
+
+/// Starts the queue's current entry because the listener asked for it by name.
+priv fn play_chosen(mut m: Mind) {
+    m.playing = true
+    m.chosen = true
+    m.refused = NO_SONG
+    m.fails = 0
+    // Asked for by name, it gets another chance.
+    let song = m.song()
+    if song.to_u64() < m.faults.len() && m.faults[song.to_u64()] != .Fine {
+        m.faults[song.to_u64()] = .Fine
+        m.marks.push(song)
+    }
+    start(mut m, 0)
+}
+
+/// Goes to the entry after this one. Nothing there: waits for more when more is coming, or stops where it is.
+priv fn advance(mut m: Mind) {
+    if after(m) is .Some(e) {
+        let _ = m.queue.jump(e.key)
+        m.chosen = false
+        start(mut m, 0)
+        return
+    }
+    unload(mut m)
+    m.at_ms = 0
+    m.since = m.now.ms
+    m.hungry = m.playing
+}
+
+priv fn pause(mut m: Mind) {
+    if !m.playing { return }
+    m.playing = false
+    m.hungry = false
+    m.at_ms = m.position()
+    m.since = m.now.ms
+    m.moving = false
+    if m.cur is .Some(d) {
+        m.work.push(.Pause)
+        m.work.push(.Report { song: d.song, stand: .Paused, ms: m.at_ms })
+        m.place_at = m.now.ms
+        m.push_at = soon(m, m.push_at, 2000)
+    }
+}
+
+priv fn resume(mut m: Mind) {
+    if m.playing || m.queue.len() == 0 { return }
+    m.playing = true
+    m.fails = 0
+    m.refused = NO_SONG
+    if m.cur is .Some(d) {
+        m.work.push(.Resume)
+        if d.began { m.work.push(.Report { song: d.song, stand: .Playing, ms: m.at_ms }) }
+    } else if playable(m, m.song()) {
+        let at = m.at_ms
+        start(mut m, at)
+    } else {
+        advance(mut m)
+    }
+}
+
+priv fn seek(mut m: Mind, to: u64) {
+    let .Some(e) = m.queue.now() else { return }
+    let end = length(m, e.song)
+    if end > 0 && to >= end && after(m) is .Some(_) {
+        advance(mut m)
+        return
+    }
+    let ms = if end > 0 { std.num.min(to, end.saturating_sub(200)) } else { to }
+    m.at_ms = ms
+    m.since = m.now.ms
+    m.moving = false
+    if m.cur is .Some(d) { m.work.push(.SeekTo { token: d.token, ms }) }
+    m.place_at = soon(m, m.place_at, 500)
+}
+
+/// The song can't play: marks it, and goes on with the next.
+priv fn fail_song(mut m: Mind, token: u64, why: Fault) {
+    let is_cur = m.cur is .Some(d) && d.token == token
+    let is_next = m.next is .Some(d) && d.token == token
+    let song = if is_cur { m.song() } else if m.next is .Some(d) && is_next { d.song } else { return }
+    if song.to_u64() < m.faults.len() {
+        m.faults[song.to_u64()] = why
+        m.marks.push(song)
+    }
+    if is_next {
+        m.next = .None
+        m.work.push(.Unfollow)
+        return
+    }
+    if m.chosen { m.refused = song }
+    m.fails += 1
+    if m.fails >= FAILS_MAX {
+        stop(mut m)
+        return
+    }
+    if m.playing { advance(mut m) } else { unload(mut m) }
+}
+
+// ---- commands ----
+
+/// Does what the listener asked.
+pub fn Mind.obey(mut m: Mind, move c: Command, now: Now) {
+    m.obeyed += 1
+    if m.over || m.is_quitting() { return }
+    soak(mut m, now)
+    let ms = m.position()
+    match move c {
+        .SignIn { .. } => {
+            m.door = .Knocking
+            m.sign_in_fault = .None
+            m.knock = turn(mut m)
+            m.work.push(.SignIn { turn: m.knock })
+        }
+        .SignOut => sign_out(mut m)
+        .Play { songs, at, source } => {
+            if songs.is_empty() { return }
+            forget_answers(mut m)
+            m.queue.replace(songs, at.to_u64(), source, false, ms)
+            play_chosen(mut m)
+        }
+        .Shuffle { songs, source } => {
+            if songs.is_empty() { return }
+            m.shuffle_turn = turn(mut m)
+            m.shuffle_source = source
+            m.shuffle_rest = false
+            m.work.push(.Shuffle { turn: m.shuffle_turn, songs, after: NO_SONG })
+        }
+        .SetShuffle(on) => {
+            if on {
+                if m.queue.left() < 2 { return }
+                let rest: Vec<u32> = []
+                for e in m.queue.list.view_of()[m.queue.at + 1..] { rest.push(e.song) }
+                m.shuffle_turn = turn(mut m)
+                m.shuffle_rest = true
+                m.work.push(.Shuffle { turn: m.shuffle_turn, songs: rest, after: m.song() })
+            } else {
+                m.shuffle_turn = 0
+                m.queue.straighten(ms)
+            }
+        }
+        .Radio(song) => {
+            if song.to_u64() >= m.facts.len() { return }
+            forget_answers(mut m)
+            let on = m.cur is .Some(d) && d.song == song
+            m.queue.replace([song], 0, "radio", false, ms)
+            if on && m.queue.now() is .Some(e) {
+                // It plays already: the new entry takes over the sound.
+                if m.cur is .Some(d) { m.cur = .Some(Deck { key: e.key, ..d }) }
+                resume(mut m)
+            } else {
+                play_chosen(mut m)
+            }
+        }
+        .PlayNext(songs) => {
+            let was = m.queue.len()
+            m.queue.insert_next(songs, ms)
+            if was == 0 { follow_edit(mut m, 0) }
+        }
+        .Append(songs) => {
+            let was = m.queue.len()
+            m.queue.append(songs, ms)
+            if was == 0 { follow_edit(mut m, 0) }
+        }
+        .Jump(key) => if m.queue.jump(key) { play_chosen(mut m) }
+        .Remove(key) => if m.queue.remove(key, ms) { follow_edit(mut m, 0) }
+        .Move { key, to } => m.queue.shift(key, to, ms)
+        .Undo => if m.queue.undo() is .Some(at) {
+            m.shuffle_turn = 0
+            m.more_turn = 0
+            follow_edit(mut m, at)
+        }
+        .Toggle => if m.playing { pause(mut m) } else { resume(mut m) }
+        .Resume => resume(mut m)
+        .Pause => pause(mut m)
+        .Next => if after(m) is .Some(_) || m.playing {
+            m.fails = 0
+            m.refused = NO_SONG
+            advance(mut m)
+        }
+        .Previous => {
+            m.fails = 0
+            m.refused = NO_SONG
+            if ms < RESTART_MS && before(m) is .Some(e) {
+                let _ = m.queue.jump(e.key)
+                m.chosen = true
+                start(mut m, 0)
+            } else if m.queue.len() > 0 {
+                seek(mut m, 0)
+            }
+        }
+        .SeekTo(to) => seek(mut m, to)
+        .SeekBy(by) => seek(mut m, if by >= 0 { ms + by.to_u64() } else { ms.saturating_sub((0 - by).to_u64()) })
+        .Volume(level) => {
+            m.volume = if level.is_nan() { m.volume } else { std.num.clamp<f32>(level, 0.0, 1.0) }
+            m.muted = false
+            loudness(mut m)
+        }
+        .Mute(on) => {
+            m.muted = on
+            loudness(mut m)
+        }
+        .Star { song, on } => star(mut m, song, on)
+        .Refresh => sync(mut m)
+        .Sleep => {
+            pause(mut m)
+            m.save_at = if m.save_at != 0 { m.now.ms } else { 0 }
+            m.place_at = m.now.ms
+            m.push_at = if m.push_at != 0 { m.now.ms } else { 0 }
+        }
+        .Wake => if m.door is .Open {
+            // The network comes back a moment after the machine.
+            m.probe_at = m.now.ms + 1500
+            m.sync_at = m.now.ms + 3000
+        }
+        // The runner answers these two; nothing here depends on them.
+        .Covers(_) | .Search(_) => {}
+        .Remember(_) => m.settings_at = soon(m, m.settings_at, 1000)
+        .Quit => quit(mut m)
+    }
+    settle(mut m)
+}
+
+/// A new queue makes the answers for the old one worthless.
+priv fn forget_answers(mut m: Mind) {
+    m.shuffle_turn = 0
+    m.more_turn = 0
+    m.barren = 0
+}
+
+priv fn loudness(mut m: Mind) {
+    m.work.push(.Volume { level: if m.muted { 0.0 } else { m.volume } })
+    m.settings_at = soon(m, m.settings_at, 1000)
+}
+
+priv fn sign_out(mut m: Mind) {
+    m.queue.replace([], 0, "", false, 0)
+    m.queue = Queue { serial: m.queue.serial, rev: m.queue.rev }
+    stop(mut m)
+    forget_answers(mut m)
+    m.door = .Shut
+    m.knock = 0
+    m.sync_turn = 0
+    m.facts = []
+    m.stars = []
+    m.faults = []
+    m.wishes = []
+    m.mail = []
+    m.trouble = .None
+    m.pinned = []
+    m.warmed = NO_SONG
+    m.save_at = 0
+    m.place_at = 0
+    m.push_at = 0
+    m.probe_at = 0
+    m.sync_at = 0
+    m.mail_at = 0
+    m.star_at = 0
+    m.seen_rev = m.queue.rev
+    m.work.push(.Forget)
+}
+
+priv fn quit(mut m: Mind) {
+    pause(mut m)
+    if m.cur is .Some(d) { m.work.push(.Report { song: d.song, stand: .Stopped, ms: m.at_ms }) }
+    let changed = m.queue.rev != m.seen_rev || m.save_at != 0
+    unload(mut m)
+    m.quit_at = m.now.ms + QUIT_MS
+    m.place_at = 0
+    m.save_at = 0
+    if m.door is .Open {
+        if changed { m.save_at = m.now.ms } else { m.place_at = m.now.ms }
+        if m.push_at != 0 || changed { m.push_at = m.now.ms }
+    }
+    if m.settings_at != 0 { m.settings_at = m.now.ms }
+    m.seen_rev = m.queue.rev
+}
+
+// ---- stars, plays, server ----
+
+priv fn star(mut m: Mind, song: u32, on: bool) {
+    let i = song.to_u64()
+    if i >= m.stars.len() { return }
+    let was = m.stars[i]
+    if was == on { return }
+    m.stars[i] = on
+    m.marks.push(song)
+    for w in mut m.wishes {
+        if w.song == song {
+            w.want = on
+            w.tries = 0
+            w.settled = 0
+            m.star_at = m.now.ms
+            return
+        }
+    }
+    m.wishes.push(Wish { song, want: on, server: was })
+    m.star_at = m.now.ms
+}
+
+/// Sends what the listener wants and the server doesn't have. One request a song at a time, so the last wish wins.
+priv fn send_stars(mut m: Mind) {
+    m.star_at = 0
+    for w in mut m.wishes {
+        if !w.busy && w.want != w.server {
+            w.busy = true
+            m.work.push(.Star { song: w.song, on: w.want })
+        }
+    }
+}
+
+priv fn star_answer(mut m: Mind, song: u32, on: bool, answer: Answer) {
+    let undo = false
+    let settled = turn(mut m)
+    for w in mut m.wishes {
+        if w.song == song {
+            w.busy = false
+            match answer {
+                .Done => w.server = on
+                .Later => {
+                    w.tries += 1
+                    if w.tries >= 5 { undo = true }
+                }
+                .Never => undo = w.want == on
+            }
+            if undo { w.want = w.server }
+            if undo && song.to_u64() < m.stars.len() {
+                m.stars[song.to_u64()] = w.server
+                m.marks.push(song)
+            }
+            if w.want == w.server { w.settled = settled }
+            m.star_at = if answer is .Later { m.now.ms + backoff(w.tries) } else { m.now.ms }
+        }
+    }
+}
+
+priv fn send_mail(mut m: Mind) {
+    m.mail_at = 0
+    if !(m.trouble is .None) || !(m.door is .Open) { return }
+    for p in m.mail { if p.busy && p.kept { return } }
+    for p in mut m.mail {
+        if p.kept {
+            p.busy = true
+            m.work.push(.SendPlay { ticket: p.ticket })
+            return
+        }
+    }
+}
+
+priv fn sync(mut m: Mind) {
+    if !(m.door is .Open) || m.sync_turn != 0 { return }
+    m.sync_turn = turn(mut m)
+    m.sync_at = 0
+    m.work.push(.Sync { turn: m.sync_turn })
+}
+
+priv fn lost(mut m: Mind, why: Trouble) {
+    if why is .None { return }
+    // No library is the graver line, and only a library takes it away.
+    if !(m.trouble is .NoLibrary) { m.trouble = why }
+    if m.probe_at == 0 { m.probe_at = m.now.ms + backoff(m.probes) }
+}
+
+priv fn reached(mut m: Mind) { if !(m.trouble is .None) { recover(mut m) } }
+
+priv fn recover(mut m: Mind) {
+    m.probes = 0
+    m.probe_at = 0
+    m.trouble = .None
+    m.mail_at = m.now.ms
+    m.star_at = m.now.ms
+    m.push_at = soon(m, m.push_at, 1000)
+    if m.sync_turn == 0 { m.sync_at = m.now.ms }
+}
+
+// ---- news ----
+
+/// Takes in what happened.
+pub fn Mind.hear(mut m: Mind, move n: News, now: Now) {
+    if m.over { return }
+    soak(mut m, now)
+    match move n {
+        .Opened { signed, volume, muted, plays } => {
+            m.volume = if volume.is_nan() { 1.0 } else { std.num.clamp<f32>(volume, 0.0, 1.0) }
+            m.muted = muted
+            m.work.push(.Volume { level: if muted { 0.0 } else { m.volume } })
+            if m.door is .Opening { m.door = if signed { .Open } else { .Shut } }
+            m.serial = std.num.max(m.serial, plays)
+            for i in 1..plays + 1 { m.mail.push(Mail { ticket: i, busy: false, kept: true }) }
+            if signed {
+                m.mail_at = m.now.ms
+                sync(mut m)
+            }
+        }
+        .SignedIn { turn } => if turn == m.knock {
+            m.knock = 0
+            m.door = .Open
+            m.trouble = .None
+            sync(mut m)
+        }
+        .SignInFailed { turn, why } => if turn == m.knock {
+            m.knock = 0
+            m.door = .Shut
+            m.sign_in_fault = why
+        }
+        .SignedOut => if m.door is .Open {
+            // The song in hand can't arrive any more; it is loaded again from here after the next sign in.
+            let ms = m.position()
+            pause(mut m)
+            unload(mut m)
+            m.at_ms = ms
+            m.since = m.now.ms
+            m.door = .Shut
+            m.sync_turn = 0
+            m.sync_at = 0
+            m.probe_at = 0
+        }
+        .Library { turn, facts } => library(mut m, turn, facts)
+        .Queue { songs, at, ms, source, shuffled } => if m.queue.len() == 0 && !songs.is_empty() && !m.playing {
+            m.queue.replace(songs, at, source, shuffled, 0)
+            m.seen_rev = m.queue.rev
+            m.at_ms = ms
+            m.since = m.now.ms
+            // Ready before it is asked for, so that play is instant.
+            if playable(m, m.song()) { start(mut m, ms) }
+        }
+        .Synced { turn, ok } => if turn == m.sync_turn {
+            m.sync_turn = 0
+            m.sync_at = m.now.ms + SYNC_EVERY_MS
+            if !ok && m.facts.is_empty() { m.trouble = .NoLibrary }
+            if !ok && m.probe_at == 0 { m.probe_at = m.now.ms + backoff(m.probes) }
+        }
+        // Several of these come at once.
+        .Changed => if m.door is .Open { m.sync_at = m.now.ms + 2000 }
+        .Lost(why) => lost(mut m, why)
+        .Reached => reached(mut m)
+        .Began(token) => began(mut m, token)
+        .Clock { token, ms, moving } => if m.cur is .Some(d) && d.token == token {
+            m.at_ms = ms
+            m.since = m.now.ms
+            // A pause the engine has not heard of yet wins over its clock.
+            m.moving = moving && m.playing
+        }
+        .Format { token, format } => {
+            if m.cur is .Some(d) && d.token == token { m.cur = .Some(Deck { format, ..d }) }
+            if m.next is .Some(d) && d.token == token { m.next = .Some(Deck { format, ..d }) }
+        }
+        .Buffered { token, ms, whole } => {
+            if m.cur is .Some(d) && d.token == token { m.cur = .Some(d.reached(ms, whole)) }
+            if m.next is .Some(d) && d.token == token { m.next = .Some(d.reached(ms, whole)) }
+        }
+        .Ended(token) => if m.cur is .Some(d) && d.token == token { advance(mut m) }
+        .Failed { token, why } => fail_song(mut m, token, why)
+        .SeekRefused { token, ms } => if m.cur is .Some(d) && d.token == token {
+            let fresh = turn(mut m)
+            m.cur = .Some(Deck { token: fresh, whole: false, buffered_ms: 0, ..d })
+            m.next = .None
+            m.at_ms = ms
+            m.since = m.now.ms
+            m.moving = false
+            m.work.push(.Load { token: fresh, song: d.song, from_ms: ms, play: m.playing })
+        }
+        .Output(ok) => {
+            // A lost output pauses: the music must not go on from the loudspeakers.
+            if !ok && !m.no_output { pause(mut m) }
+            m.no_output = !ok
+        }
+        .Shuffled { turn, songs } => if turn == m.shuffle_turn && turn != 0 {
+            m.shuffle_turn = 0
+            if m.shuffle_rest {
+                m.queue.deal(songs, m.position())
+            } else if !songs.is_empty() {
+                let ms = m.position()
+                let source = m.shuffle_source.clone()
+                forget_answers(mut m)
+                m.queue.replace(songs, 0, source, true, ms)
+                play_chosen(mut m)
+            }
+        }
+        .Follows { turn, songs } => if turn == m.more_turn && turn != 0 {
+            m.more_turn = 0
+            if m.queue.len() == 0 { return }
+            let good: Vec<u32> = []
+            for s in songs { if playable(m, s) { good.push(s) } }
+            if good.is_empty() {
+                m.barren = m.queue.list[m.queue.len() - 1].key
+                if m.hungry { stop(mut m) }
+            } else {
+                m.queue.go_on(good)
+                if m.hungry { advance(mut m) }
+            }
+        }
+        .PlayKept(ticket) => {
+            for p in mut m.mail {
+                if p.ticket == ticket {
+                    p.busy = false
+                    p.kept = true
+                }
+            }
+            m.mail_at = m.now.ms
+        }
+        .PlaySent { ticket, answer } => {
+            for p in mut m.mail { if p.ticket == ticket { p.busy = false } }
+            if answer is .Later {
+                m.mail_at = m.now.ms + 30_000
+            } else {
+                m.mail.retain { p => p.ticket != ticket }
+                m.mail_at = m.now.ms
+            }
+        }
+        .Starred { song, on, answer } => star_answer(mut m, song, on, answer)
+        .QueueSaved => m.owed.queue = m.owed.queue.saturating_sub(1)
+        .SettingsSaved => m.owed.settings = m.owed.settings.saturating_sub(1)
+        .QueuePushed => m.owed.push = m.owed.push.saturating_sub(1)
+    }
+    settle(mut m)
+}
+
+priv fn began(mut m: Mind, token: u64) {
+    if m.next is .Some(n) && n.token == token {
+        // The engine went on by itself, without a gap.
+        if m.cur is .Some(_) { leave(mut m) }
+        if !m.queue.jump(n.key) { return }
+        m.cur = m.next
+        m.next = .None
+        m.chosen = false
+        m.began_wall = m.now.wall
+        m.at_ms = 0
+        m.since = m.now.ms
+        m.moving = m.playing
+    }
+    if m.cur is .Some(d) && d.token == token {
+        if !d.began { m.began_wall = m.now.wall }
+        m.cur = .Some(Deck { began: true, ..d })
+        m.fails = 0
+        if !m.chosen || m.refused != d.song { m.refused = NO_SONG }
+        m.work.push(.Report { song: d.song, stand: if m.playing { .Playing } else { .Paused }, ms: m.position() })
+    }
+}
+
+priv fn library(mut m: Mind, asked: u64, move facts: Vec<Fact>) {
+    let old = m.stars.len()
+    m.facts = facts
+    while m.faults.len() < m.facts.len() { m.faults.push(.Fine) }
+    m.stars.clear()
+    for f in m.facts { m.stars.push(f.starred) }
+    // What the listener did since it was asked for is newer than what it says.
+    m.wishes.retain { w => w.settled == 0 || w.settled > asked }
+    for w in m.wishes { if w.song.to_u64() < m.stars.len() { m.stars[w.song.to_u64()] = w.want } }
+    if m.trouble is .NoLibrary { recover(mut m) }
+    if old == 0 { m.barren = 0 }
+}
+
+// ---- after everything ----
+
+/// Brings everything in line with what was just decided. Runs after every command, news and tick.
+priv fn settle(mut m: Mind) {
+    if m.is_quitting() {
+        // Nothing of this is worth waiting for any more, and left due it would keep the player awake for nothing.
+        m.probe_at = 0
+        m.sync_at = 0
+        m.mail_at = 0
+        m.star_at = 0
+        flush(mut m)
+        let left = m.owed.queue + m.owed.settings + m.owed.push
+        for p in m.mail { if !p.kept { left += 1 } }
+        if left == 0 || due(m, m.quit_at) {
+            m.over = true
+            m.work.push(.Bye)
+        }
+        return
+    }
+    // More songs before the last one ends.
+    if m.door is .Open && m.more_turn == 0 && m.queue.len() > 0 && runs_low(m) && (m.playing || m.cur is .Some(_)) {
+        let last = m.queue.list[m.queue.len() - 1]
+        if m.barren != last.key {
+            m.more_turn = turn(mut m)
+            let songs: Vec<u32> = []
+            let from = m.queue.len().saturating_sub(300)
+            for e in m.queue.list.view_of()[from..] { songs.push(e.song) }
+            m.work.push(.GoOn { turn: m.more_turn, last: last.song, queue: songs })
+        }
+    }
+    if m.hungry && m.more_turn == 0 { stop(mut m) }
+    line_up(mut m)
+    if m.queue.rev != m.seen_rev {
+        m.seen_rev = m.queue.rev
+        m.save_at = soon(m, m.save_at, 300)
+        m.push_at = soon(m, m.push_at, 3000)
+    }
+    if m.moving && m.place_at == 0 { m.place_at = m.now.ms + PLACE_EVERY_MS }
+    flush(mut m)
+    if due(m, m.mail_at) { send_mail(mut m) }
+    if due(m, m.star_at) { if m.trouble is .None { send_stars(mut m) } else { m.star_at = 0 } }
+    if due(m, m.probe_at) {
+        m.probes += 1
+        m.probe_at = if m.trouble is .None { 0 } else { m.now.ms + backoff(m.probes) }
+        m.work.push(.Probe)
+    }
+    if due(m, m.sync_at) {
+        m.sync_at = 0
+        sync(mut m)
+    }
+}
+
+/// Keeps the song after this one ready, and the pins in line with it.
+priv fn line_up(mut m: Mind) {
+    let .Some(c) = m.cur else {
+        return
+    }
+    let want = after(m)
+    let held = if m.next is .Some(n) { n.key } else { 0 }
+    let key = if want is .Some(e) { e.key } else { 0 }
+    if held != 0 && held != key {
+        m.next = .None
+        held = 0
+        m.work.push(.Unfollow)
+    }
+    let ready = c.whole || (c.began && c.buffered_ms >= m.position() + AHEAD_MS)
+    if want is .Some(e) {
+        if held == 0 && ready {
+            let token = turn(mut m)
+            m.next = .Some(Deck { key: e.key, song: e.song, token })
+            m.work.push(.Follow { token, song: e.song })
+        }
+    }
+    let pins: Vec<u32> = [c.song]
+    if want is .Some(e) {
+        pins.push(e.song)
+        if after_that(m, e.key) is .Some(f) {
+            pins.push(f.song)
+            if m.next is .Some(n) && n.whole && m.warmed != f.song {
+                m.warmed = f.song
+                m.work.push(.Warm { song: f.song })
+            }
+        }
+    }
+    if pins != m.pinned {
+        m.pinned = pins.clone()
+        m.work.push(.Pin { songs: pins })
+    }
+}
+
+priv fn after_that(m: Mind, key: u64) -> Option<Entry> {
+    let i = (m.queue.find(key) ?? m.queue.len()) + 1
+    for k in i..std.num.max(m.queue.len(), i) {
+        if playable(m, m.queue.list[k].song) { return .Some(m.queue.list[k]) }
+    }
+    .None
+}
+
+/// Saves what is due.
+priv fn flush(mut m: Mind) {
+    if due(m, m.save_at) {
+        m.save_at = 0
+        // The whole queue carries the place too.
+        m.place_at = 0
+        m.owed.queue += 1
+        m.work.push(.SaveQueue)
+    }
+    if due(m, m.place_at) {
+        m.place_at = 0
+        if m.queue.len() > 0 {
+            m.owed.queue += 1
+            m.work.push(.SavePlace { index: m.queue.at.to_u32(), ms: m.position() })
+        }
+    }
+    if due(m, m.settings_at) {
+        m.settings_at = 0
+        m.owed.settings += 1
+        m.work.push(.SaveSettings)
+    }
+    if due(m, m.push_at) {
+        m.push_at = 0
+        if m.door is .Open && m.trouble is .None {
+            m.owed.push += 1
+            m.work.push(.PushQueue)
+        }
+    }
+}

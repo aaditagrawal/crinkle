@@ -1,0 +1,200 @@
+/// What the player's threads share: the way in, the way out, the disk, the session and the songs.
+/// Every lock here is held for a lookup or one small write, never while the network is asked.
+namespace core
+
+/// How to start.
+pub struct Options {
+    pub places: store.Places
+    /// `.Null` plays into nothing, at the speed of music.
+    pub output: sound.Output = .System { device: "default" }
+}
+
+/// Another Chillifries has these folders open, or the disk refuses them.
+@derive(Copy, Eq, Show)
+pub enum OpenError { Busy, Disk }
+
+/// What reaches the thread of the mind.
+enum Note {
+    Do(Command)
+    Hear(News)
+    /// The saved session, settings and plays.
+    Opened { signed: bool, volume: f32, muted: bool, plays: Vec<store.Play> }
+    /// The songs in `Core.songs` are new.
+    Shelf { turn: u64, library: Library, facts: Vec<Fact> }
+    Words { song: u32, lyrics: Lyrics }
+    /// The whole song's peaks.
+    Peaks { song: u32, peaks: Vec<u8> }
+    /// All of the song is on this disk.
+    Whole(u32)
+    Wrote(News)
+    /// The engine's clock is worth a look.
+    Look
+    /// The server says something changed.
+    Changed
+}
+
+/// Who is signed in. `serial` tells one sign in from the next, so a late refusal of the old one says nothing about the new.
+struct Key {
+    session: Option<nav.Session> = .None
+    stop: nav.Stop
+    serial: u64 = 1
+}
+
+/// The player. Make it with [[open]], give [[Core.serve]] a thread of its own, talk to it from any other.
+/// Not marked linear, since a `linear struct` cannot be lent to a `fork`; [[Core.close]] ends it.
+pub struct Core {
+    inbox: std.sync.Channel<Note>
+    post: Post
+    home: store.Home
+    places: store.Places
+    settings: store.Settings
+    lock: Shared<Mutex<Option<store.Lock>>>
+    /// One account's, or none.
+    vault: Shared<Mutex<Vec<Vault>>>
+    key: Shared<Mutex<Key>>
+    songs: Shared<Mutex<Option<Shared<Catalog>>>>
+    names: Shared<Mutex<CoverNames>>
+    wishes: Shared<Mutex<Wishes>>
+    heads: Shared<Mutex<Vec<Head>>>
+    cover_bell: std.sync.Channel<u8>
+    library_jobs: std.sync.Channel<LibraryJob>
+    disk_jobs: std.sync.Channel<DiskJob>
+    talk_jobs: std.sync.Channel<TalkJob>
+    look_jobs: std.sync.Channel<LookJob>
+    taste_jobs: std.sync.Channel<TasteJob>
+    wave_jobs: std.sync.Channel<u32>
+    watch_jobs: std.sync.Channel<u8>
+    feed_jobs: std.sync.Channel<FeedJob>
+    engine: std.sync.Channel<sound.Engine>
+    decks: std.sync.Channel<sound.Deck>
+    /// 1 while the server was last seen to be out of reach.
+    troubled: Shared<Atomic<u64>>
+    /// 1 once the player ends.
+    closing: Shared<Atomic<u64>>
+}
+
+/// Makes a player: takes the folders and builds the queues. No network, and of the disk only the settings.
+pub fn open(move o: Options) -> Core needs { std.sys.Fs, std.sys.Unix } fails { OpenError } {
+    let Options { places, output } = move o
+    let taken = store.Lock.take(places) catch { _ => fail OpenError.Disk }
+    let .Some(lock) = move taken else { fail OpenError.Busy }
+    let home = lock.home()
+    let kept: Shared<Mutex<Option<store.Lock>>> = Shared.new_mutex(Option.Some(move lock))
+    errdefer Shared.release_mutex_with(move kept, { move l => if move l is .Some(l) { l.release() } })
+    let post = Post.new() catch { _ => fail OpenError.Disk }
+    let (engine, deck) = sound.Engine.new(sound.EngineOptions { output })
+    let engines: std.sync.Channel<sound.Engine> = std.sync.Channel.new(1)
+    if move engines.try_send(move engine) is .Err(e) { discard_engine(move e) }
+    let decks: std.sync.Channel<sound.Deck> = std.sync.Channel.new(4)
+    hand_deck(decks, deck.share())
+    hand_deck(decks, move deck)
+    let settings = home.load_settings()
+    Core {
+        inbox: std.sync.Channel.new(0), post: move post, home, places, settings, lock: move kept
+        vault: Shared.new_mutex(Vec.new_linear<Vault>())
+        key: Shared.new_mutex(Key { stop: nav.Stop.new() })
+        songs: Shared.new_mutex(Option.None)
+        names: Shared.new_mutex(CoverNames.new())
+        wishes: Shared.new_mutex(Wishes {})
+        heads: Shared.new_mutex([])
+        cover_bell: std.sync.Channel.new(0)
+        library_jobs: std.sync.Channel.new(0), disk_jobs: std.sync.Channel.new(0), talk_jobs: std.sync.Channel.new(0)
+        look_jobs: std.sync.Channel.new(0), taste_jobs: std.sync.Channel.new(0), wave_jobs: std.sync.Channel.new(0)
+        watch_jobs: std.sync.Channel.new(0), feed_jobs: std.sync.Channel.new(0)
+        engine: move engines, decks: move decks
+        troubled: Shared.new_atomic<u64>(0), closing: Shared.new_atomic<u64>(0)
+    }
+}
+
+priv fn discard_engine(move e: std.sync.SendError<sound.Engine>) {
+    match move e {
+        .Full { item } => item.discard()
+        .Closed { item } => item.discard()
+    }
+}
+
+fn hand_deck(to: std.sync.Channel<sound.Deck>, move d: sound.Deck) {
+    match move to.try_send(move d) {
+        .Ok(_) => {}
+        .Err(.Full { item }) => item.close()
+        .Err(.Closed { item }) => item.close()
+    }
+}
+
+/// Asks for something. From any thread; never waits. Commands are carried out in the order they were sent.
+pub fn Core.send(c: Core, move cmd: Command) {
+    match move cmd {
+        // The mind has no part in covers, so they need not wait for it.
+        .Covers(asks) => c.want_covers(asks)
+        other => { let _ = c.inbox.try_send(.Do(move other)) }
+    }
+}
+
+priv fn Core.want_covers(c: Core, asks: [CoverAsk]) {
+    let n = c.wishes.with_mutex { mut w =>
+        w.want(asks)
+        w.waiting()
+    }
+    for _ in 0..std.num.min(n, 64) { let _ = c.cover_bell.try_send(1) }
+}
+
+/// The next event, or `.None`. Never waits. After a wake, take events until it says `.None`.
+pub fn Core.next(c: Core) -> Option<Event> needs { std.sys.Net } { c.post.next() }
+
+/// A descriptor that is readable while events wait. Give it to `Shell.fd`.
+pub fn Core.wake_fd(c: Core) -> i32 { c.post.fd() }
+
+/// Volume, window size and page as they were saved.
+pub fn Core.settings(c: Core) -> view store.Settings from { c } { c.settings }
+
+/// Whose session was saved, for the sign in page: address and user, empty on a first start.
+pub fn Core.account(c: Core) -> (str, str) needs { std.sys.Fs, std.sys.Random } {
+    match load_session(c.home) {
+        .Some(s) => (s.server().to_owned(), s.user().to_owned())
+        .None => ("", "")
+    }
+}
+
+/// Gives everything back. Call it after `serve` has returned.
+pub fn Core.close(move c: Core) needs { std.sys.Fs, std.sys.Net } {
+    let Core {
+        inbox, post, lock, vault, key, songs, names, wishes, heads, cover_bell, library_jobs, disk_jobs, talk_jobs, look_jobs
+        taste_jobs, wave_jobs, watch_jobs, feed_jobs, engine, decks, troubled, closing, ..
+    } = move c
+    std.sync.Channel.release(move inbox)
+    std.sync.Channel.release(move cover_bell)
+    std.sync.Channel.release(move library_jobs)
+    std.sync.Channel.release(move disk_jobs)
+    std.sync.Channel.release(move talk_jobs)
+    std.sync.Channel.release(move look_jobs)
+    std.sync.Channel.release(move taste_jobs)
+    std.sync.Channel.release(move wave_jobs)
+    std.sync.Channel.release(move watch_jobs)
+    feed_jobs.close_drain({ move j => j.drop() })
+    engine.close_drain({ move e => e.discard() })
+    decks.close_drain({ move d => d.close() })
+    Shared.release_atomic(move troubled)
+    Shared.release_atomic(move closing)
+    Shared.release_mutex(move names)
+    Shared.release_mutex(move wishes)
+    Shared.release_mutex(move heads)
+    Shared.release_mutex_with(move songs, { move s => if move s is .Some(s) { Shared.release(move s) } })
+    Shared.release_mutex_with(move key, { move k =>
+        let Key { stop, .. } = move k
+        stop.drop()
+    })
+    Shared.release_mutex_with(move vault, { move v => v.drain_with({ move one => one.close() }) })
+    // Last: from here on another copy may write.
+    Shared.release_mutex_with(move lock, { move l => if move l is .Some(l) { l.release() } })
+    post.close()
+}
+
+fn Core.is_closing(c: Core) -> bool { c.closing.with({ a => a.load(.Acquire) }) != 0 }
+fn Core.hear(c: Core, move n: News) { let _ = c.inbox.try_send(.Hear(move n)) }
+fn Core.note(c: Core, move n: Note) { let _ = c.inbox.try_send(move n) }
+
+fn Core.id_of(c: Core, song: u32) -> str {
+    c.songs.with_mutex({ mut held => if held is .Some(all) { all.with({ s => if song.to_u64() < s.len() { s.id(song.to_u64()).to_owned() } else { "" } }) } else { "" } })
+}
+
+fn wall_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }

@@ -1,0 +1,216 @@
+/// Every song known, in the order they became known: rows never change their meaning. `nav.Songs` holds what one
+/// answer of the server said; this holds it over time, and on the disk.
+namespace core
+
+/// The songs and all their words, each word once: two equal texts of one catalog are the same `nav.Text`.
+pub struct Catalog {
+    pub list: Vec<nav.Song> = []
+    pub labels: Vec<nav.Text> = []
+    pub people: Vec<nav.Credit> = []
+    priv text: str = ""
+    priv rows: Map<str, u32> = Map.new()
+}
+
+pub fn Catalog.len(c: Catalog) -> u64 { c.list.len() }
+
+@inline
+pub fn Catalog.get(c: Catalog, t: nav.Text) -> view str from { c } {
+    let from = t.at.to_u64()
+    let out: view str = c.text[from..from + t.len.to_u64()]
+    out
+}
+
+pub fn Catalog.id(c: Catalog, i: u64) -> view str from { c } { c.get(c.list[i].id) }
+pub fn Catalog.title(c: Catalog, i: u64) -> view str from { c } { c.get(c.list[i].title) }
+pub fn Catalog.artist(c: Catalog, i: u64) -> view str from { c } { c.get(c.list[i].artist) }
+pub fn Catalog.album(c: Catalog, i: u64) -> view str from { c } { c.get(c.list[i].album) }
+
+/// The id to ask covers for: the album's, or the song's own on a compilation.
+pub fn Catalog.cover(c: Catalog, i: u64) -> view str from { c } {
+    if c.list[i].compilation || c.list[i].album_id.is_empty() { c.id(i) } else { c.get(c.list[i].album_id) }
+}
+
+pub fn Catalog.genres(c: Catalog, i: u64) -> [nav.Text] from { c } { c.labels_in(c.list[i].genres) }
+pub fn Catalog.moods(c: Catalog, i: u64) -> [nav.Text] from { c } { c.labels_in(c.list[i].moods) }
+priv fn Catalog.labels_in(c: Catalog, r: nav.Span) -> [nav.Text] from { c } {
+    c.labels.view_of()[r.at.to_u64()..(r.at + r.len).to_u64()]
+}
+
+pub fn Catalog.credits(c: Catalog, i: u64) -> [nav.Credit] from { c } {
+    let r = c.list[i].credits
+    c.people.view_of()[r.at.to_u64()..(r.at + r.len).to_u64()]
+}
+
+pub fn Catalog.find(c: Catalog, id: view str) -> Option<u64> { if c.rows.lookup(id) is .Some(at) { .Some(at.to_u64()) } else { .None } }
+
+/// Puts a catalog together, song by song.
+priv struct Binder {
+    out: Catalog
+    words: Map<str, nav.Text>
+}
+
+priv fn Binder.word(mut b: Binder, w: view str) -> nav.Text {
+    if w.is_empty() { return nav.Text {} }
+    if b.words.lookup(w) is .Some(t) { return t }
+    let t = nav.Text { at: b.out.text.len().to_u32(), len: w.len().to_u32() }
+    b.out.text.push(w)
+    b.words.insert(w.to_owned(), t)
+    t
+}
+
+/// Copies one song with everything it says. `get` reads its words where it comes from.
+priv fn Binder.add(mut b: Binder, s: nav.Song, genres: [nav.Text], moods: [nav.Text], credits: [nav.Credit], get: |nav.Text| -> view str from { get }) {
+    let one = nav.Song {
+        id: b.word(get(s.id)), title: b.word(get(s.title)), artist: b.word(get(s.artist)), artist_id: b.word(get(s.artist_id))
+        album: b.word(get(s.album)), album_id: b.word(get(s.album_id)), album_artist: b.word(get(s.album_artist))
+        album_artist_id: b.word(get(s.album_artist_id)), sort_title: b.word(get(s.sort_title)), language: b.word(get(s.language))
+        ..s
+    }
+    let at = b.out.labels.len().to_u32()
+    for t in genres { b.out.labels.push(b.word(get(t))) }
+    one.genres = nav.Span { at, len: genres.len().to_u32() }
+    one.moods = nav.Span { at: at + genres.len().to_u32(), len: moods.len().to_u32() }
+    for t in moods { b.out.labels.push(b.word(get(t))) }
+    one.credits = nav.Span { at: b.out.people.len().to_u32(), len: credits.len().to_u32() }
+    for c in credits { b.out.people.push(nav.Credit { role: c.role, id: b.word(get(c.id)), name: b.word(get(c.name)) }) }
+    b.out.rows.insert(get(s.id).to_owned(), b.out.list.len().to_u32())
+    b.out.list.push(one)
+}
+
+/// `old` with the server's whole library laid over it. Rows of `old` keep their meaning, new songs come at the end,
+/// and what the server no longer lists is marked missing.
+pub fn Catalog.renew(old: Catalog, fresh: nav.Songs) -> Catalog {
+    let b = Binder { out: Catalog {}, words: Map.new() }
+    for i in 0..old.len() {
+        match fresh.find(old.id(i).to_owned()) {
+            .Some(at) => b.add(fresh.list[at], fresh.genres(at), fresh.moods(at), fresh.credits(at), { t => fresh.get(t) })
+            .None => b.add(nav.Song { missing: true, ..old.list[i] }, old.genres(i), old.moods(i), old.credits(i), { t => old.get(t) })
+        }
+    }
+    for i in 0..fresh.len() {
+        if old.find(fresh.id(i)) is .None { b.add(fresh.list[i], fresh.genres(i), fresh.moods(i), fresh.credits(i), { t => fresh.get(t) }) }
+    }
+    let Binder { out, .. } = move b
+    out
+}
+
+/// `old` with these stars and these plays. `.None` when nothing is different.
+pub fn Catalog.touch_up(old: Catalog, starred: nav.Songs, played: nav.Songs) -> Option<Catalog> {
+    let list = old.list.clone()
+    let news = false
+    for i in 0..played.len() {
+        if old.find(played.id(i)) is .Some(at) && (list[at].plays != played.list[i].plays || list[at].played != played.list[i].played) {
+            list[at].plays = played.list[i].plays
+            list[at].played = played.list[i].played
+            news = true
+        }
+    }
+    for i in 0..list.len() {
+        let now: i64 = if starred.find(old.id(i).to_owned()) is .Some(at) { std.num.max<i64>(starred.list[at].starred, 1) } else { 0 }
+        if (list[i].starred > 0) != (now > 0) {
+            list[i].starred = now
+            news = true
+        }
+    }
+    if !news { return .None }
+    let c = old.clone()
+    c.list = move list
+    .Some(move c)
+}
+
+// ---- on the disk ----
+
+priv fn put_text(mut b: std.bytes.Bytes, t: nav.Text) {
+    b.push_u32_le(t.at)
+    b.push_u32_le(t.len)
+}
+
+priv fn put_span(mut b: std.bytes.Bytes, t: nav.Span) {
+    b.push_u32_le(t.at)
+    b.push_u32_le(t.len)
+}
+
+priv fn put_gain(mut b: std.bytes.Bytes, g: Option<f32>) { b.push_u32_le((g ?? std.f32.NAN).to_bits()) }
+
+/// The catalog as bytes: counts, words, labels, people, songs. What a reader must not trust is checked by the file's sum.
+pub fn Catalog.write(c: Catalog, mut b: std.bytes.Bytes) {
+    b.push_u64_le(c.text.len())
+    b.push_u64_le(c.labels.len())
+    b.push_u64_le(c.people.len())
+    b.push_u64_le(c.list.len())
+    b.push_str(c.text)
+    for t in c.labels { put_text(mut b, t) }
+    for p in c.people {
+        b.push_u32_le(role_code(p.role))
+        put_text(mut b, p.id)
+        put_text(mut b, p.name)
+    }
+    for s in c.list {
+        for t in [s.id, s.title, s.artist, s.artist_id, s.album, s.album_id, s.album_artist, s.album_artist_id, s.sort_title, s.language] { put_text(mut b, t) }
+        for r in [s.genres, s.moods, s.credits] { put_span(mut b, r) }
+        b.push_u64_le(s.size)
+        for n in [s.added, s.updated, s.played, s.starred] { b.push_u64_le(std.num.max<i64>(n, 0).to_u64()) }
+        for n in [s.duration_ms, s.plays, s.sample_rate, s.kbps] { b.push_u32_le(n) }
+        for g in [s.track_gain, s.album_gain, s.track_peak, s.album_peak] { put_gain(mut b, g) }
+        for n in [s.track, s.disc, s.year, s.bpm] { b.push_u16_le(n) }
+        b.push_byte(s.bits)
+        b.push_byte(s.channels)
+        b.push_byte(s.rating)
+        b.push_byte(codec_code(s.codec))
+        b.push_u32_le((if s.missing { 1u32 } else { 0 }) | (if s.compilation { 2 } else { 0 }) | (if s.explicit { 4 } else { 0 }) | (if s.has_lyrics { 8 } else { 0 }))
+    }
+}
+
+priv fn read_text(mut r: std.bytes.Reader) -> Option<nav.Text> { .Some(nav.Text { at: r.u32_le()?, len: r.u32_le()? }) }
+priv fn read_span(mut r: std.bytes.Reader) -> Option<nav.Span> { .Some(nav.Span { at: r.u32_le()?, len: r.u32_le()? }) }
+priv fn read_gain(mut r: std.bytes.Reader) -> Option<Option<f32>> {
+    let g = std.f32.from_bits(r.u32_le()?)
+    .Some(if g.is_nan() { .None } else { .Some(g) })
+}
+
+/// Reads what `write` wrote. `.None` when it ends early or makes no sense.
+pub fn Catalog.read(mut r: std.bytes.Reader) -> Option<Catalog> {
+    let words = r.u64_le()?
+    let labels = r.u64_le()?
+    let people = r.u64_le()?
+    let songs = r.u64_le()?
+    if labels > 100_000_000 || people > 100_000_000 || songs > 100_000_000 { return .None }
+    let c = Catalog { text: (try std.text.from_utf8_slice(r.take(words)?)).ok()? }
+    for _ in 0..labels { c.labels.push(read_text(mut r)?) }
+    for _ in 0..people { c.people.push(nav.Credit { role: role_of(r.u32_le()?), id: read_text(mut r)?, name: read_text(mut r)? }) }
+    c.list.reserve(std.num.min(songs, 1_000_000))
+    for i in 0..songs {
+        let s = nav.Song {
+            id: read_text(mut r)?, title: read_text(mut r)?, artist: read_text(mut r)?, artist_id: read_text(mut r)?, album: read_text(mut r)?
+            album_id: read_text(mut r)?, album_artist: read_text(mut r)?, album_artist_id: read_text(mut r)?, sort_title: read_text(mut r)?
+            language: read_text(mut r)?, genres: read_span(mut r)?, moods: read_span(mut r)?, credits: read_span(mut r)?, size: r.u64_le()?
+            added: r.i64_le()?, updated: r.i64_le()?, played: r.i64_le()?, starred: r.i64_le()?
+            duration_ms: r.u32_le()?, plays: r.u32_le()?, sample_rate: r.u32_le()?, kbps: r.u32_le()?
+            track_gain: read_gain(mut r)?, album_gain: read_gain(mut r)?, track_peak: read_gain(mut r)?, album_peak: read_gain(mut r)?
+            track: r.u16_le()?, disc: r.u16_le()?, year: r.u16_le()?, bpm: r.u16_le()?
+            bits: r.u8()?, channels: r.u8()?, rating: r.u8()?, codec: codec_of(r.u8()?)
+        }
+        let flags = r.u32_le()?
+        s.missing = flags & 1 != 0
+        s.compilation = flags & 2 != 0
+        s.explicit = flags & 4 != 0
+        s.has_lyrics = flags & 8 != 0
+        c.list.push(s)
+        c.rows.insert(c.id(i).to_owned(), i.to_u32())
+    }
+    .Some(move c)
+}
+
+priv const CODECS: [nav.Codec; 7] = [.Other, .Flac, .Wav, .Mp3, .Aac, .Vorbis, .Opus]
+priv const ROLES: [nav.Role; 14] = [.Artist, .AlbumArtist, .Composer, .Lyricist, .Producer, .Remixer, .Performer, .Arranger, .Conductor, .Engineer, .Mixer, .Dj, .Director, .Other]
+
+priv fn codec_code(c: nav.Codec) -> u8 {
+    for i in 0..CODECS.len() { if CODECS[i] == c { return i.to_u8() } }
+    0
+}
+priv fn codec_of(n: u8) -> nav.Codec { if n.to_u64() < CODECS.len() { CODECS[n.to_u64()] } else { .Other } }
+priv fn role_code(r: nav.Role) -> u32 {
+    for i in 0..ROLES.len() { if ROLES[i] == r { return i.to_u32() } }
+    13
+}
+priv fn role_of(n: u32) -> nav.Role { if n.to_u64() < ROLES.len() { ROLES[n.to_u64()] } else { .Other } }

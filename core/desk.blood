@@ -1,0 +1,43 @@
+/// Between the player and the desktop: what a media key means, and what the desktop shows.
+namespace core
+
+/// The command behind something the desktop asked for. `.None` for what only the window can do.
+pub fn command_of(e: desk.Event) -> Option<Command> {
+    match e {
+        .PlayPause => .Some(.Toggle)
+        .Play => .Some(.Resume)
+        .Pause | .Stop => .Some(.Pause)
+        .Next => .Some(.Next)
+        .Previous => .Some(.Previous)
+        .SeekTo { ms } => .Some(.SeekTo(ms))
+        .SeekBy { ms } => .Some(.SeekBy(ms))
+        .SetVolume { level } => .Some(.Volume(level.to_f32()))
+        .SetShuffle { on } => .Some(.SetShuffle(on))
+        .Sleep => .Some(.Sleep)
+        .Wake => .Some(.Wake)
+        .Raise { .. } | .Quit | .SetRepeat { .. } => .None
+    }
+}
+
+/// What the desktop shows for the player as it is. `now_ms` is `clock_ms()`; `art` is a cover file on the disk, or empty.
+pub fn now_playing(l: Library, p: Player, now_ms: u64, shuffled: bool, art: str = "") -> desk.NowPlaying {
+    let n = desk.NowPlaying {
+        volume: (if p.muted { 0.0 } else { p.volume }).to_f64(), shuffle: shuffled, can_next: p.can_next, can_previous: p.can_previous
+    }
+    let i = p.song.to_u64()
+    if i >= l.songs.len() { return n }
+    n.id = l.songs[i].id.clone()
+    n.title = l.songs[i].title.clone()
+    n.artist = l.songs[i].artist.clone()
+    n.album = l.songs[i].album.clone()
+    if l.songs[i].album_ix != NO_SONG { n.album_artist = l.albums[l.songs[i].album_ix.to_u64()].artist.clone() }
+    n.art_path = art.clone()
+    n.track = l.songs[i].track
+    n.disc = l.songs[i].disc
+    n.length_ms = p.length_ms
+    n.position_ms = p.position(now_ms)
+    n.status = if p.playing { .Playing } else { .Paused }
+    n.can_play = true
+    n.can_seek = p.length_ms > 0
+    n
+}

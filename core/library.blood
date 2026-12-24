@@ -1,0 +1,314 @@
+/// The library as the window shows it, made from what the server and the disk gave. Rows of `songs` and of covers
+/// keep their meaning as long as the program runs; all else is made anew with each library.
+namespace core
+
+/// A song unheard for longer than this after it was added is no longer new.
+priv const NEW_MS: i64 = 45 * 86_400_000
+/// Albums on a shelf.
+priv const SHELF: u64 = 60
+
+pub struct Song {
+    pub id: str = ""
+    pub title: str = ""
+    /// As the file names them, several in one line.
+    pub artist: str = ""
+    pub album: str = ""
+    /// Rows of `albums` and `artists`, or `NO_SONG`.
+    pub album_ix: u32 = NO_SONG
+    pub artist_ix: u32 = NO_SONG
+    /// What to ask covers for; 0 is none.
+    pub cover: u32 = 0
+    pub disc: u32 = 0
+    pub track: u32 = 0
+    pub ms: u32 = 0
+    pub plays: u32 = 0
+    pub starred: bool = false
+    /// It left the server. The row stays so that others keep theirs; no list below names it, only playlists may.
+    pub gone: bool = false
+}
+
+pub struct Album {
+    pub id: str = ""
+    pub title: str = ""
+    pub artist: str = ""
+    pub artist_ix: u32 = NO_SONG
+    pub year: u32 = 0
+    pub cover: u32 = 0
+    /// By disc and track.
+    pub songs: Vec<u32> = []
+}
+
+pub struct Artist {
+    pub id: str = ""
+    pub name: str = ""
+    pub cover: u32 = 0
+    /// The newest first.
+    pub albums: Vec<u32> = []
+    pub songs: Vec<u32> = []
+}
+
+pub struct Playlist {
+    pub id: str = ""
+    pub name: str = ""
+    pub cover: u32 = 0
+    pub songs: Vec<u32> = []
+}
+
+pub struct Library {
+    pub songs: Vec<Song> = []
+    /// Songs that are there, by title.
+    pub order: Vec<u32> = []
+    /// By title.
+    pub albums: Vec<Album> = []
+    /// By name.
+    pub artists: Vec<Artist> = []
+    pub playlists: Vec<Playlist> = []
+    /// Starred, Played (the most first), New, Unplayed. Every song that is there is in one of them.
+    pub rings: Vec<Vec<u32>> = []
+    pub recent: Vec<u32> = []
+    pub newest: Vec<u32> = []
+}
+
+/// A playlist as the server has it: songs by id.
+@derive(Eq)
+pub struct PlaylistFile {
+    pub id: str = ""
+    pub name: str = ""
+    /// Changes with the playlist.
+    pub stamp: i64 = 0
+    pub count: u32 = 0
+    pub smart: bool = false
+    pub songs: Vec<str> = []
+}
+
+/// A cover's name at the server, and when it may last have changed.
+pub struct CoverName {
+    pub id: str
+    pub stamp: i64
+}
+
+/// The covers by row. Rows are only added.
+pub struct CoverNames {
+    pub list: Vec<CoverName> = []
+    priv rows: Map<str, u32> = Map.new()
+}
+
+pub fn CoverNames.new() -> CoverNames { CoverNames { list: [CoverName { id: "", stamp: 0 }] } }
+
+priv fn CoverNames.row(mut c: CoverNames, id: view str, stamp: i64) -> u32 {
+    if id.is_empty() { return 0 }
+    if c.rows.lookup(id) is .Some(at) {
+        let i = at.to_u64()
+        if stamp > c.list[i].stamp { c.list[i].stamp = stamp }
+        return at
+    }
+    let at = c.list.len().to_u32()
+    c.rows.insert(id.to_owned(), at)
+    c.list.push(CoverName { id: id.to_owned(), stamp })
+    at
+}
+
+/// What the mind has to know of every song.
+pub fn facts_of(songs: Catalog) -> Vec<Fact> {
+    let out: Vec<Fact> = Vec.with_capacity(songs.len())
+    for s in songs.list { out.push(Fact { ms: s.duration_ms, starred: s.starred > 0, gone: s.missing }) }
+    out
+}
+
+/// Small letters, and no article in front.
+priv fn sort_name(name: str) -> str {
+    let low: str = ""
+    low.push(std.text.ascii_lower_str(name))
+    if low.starts_with("the ") { low[4..].clone() } else { low }
+}
+
+priv struct Named { name: str, row: u32 }
+
+/// The rows by name, and equal names by row.
+priv fn sorted(move names: Vec<Named>) -> Vec<u32> {
+    names.sort_by { a, b => a.name.cmp(b.name).then(a.row.cmp(b.row)) }
+    let out: Vec<u32> = Vec.with_capacity(names.len())
+    for n in names { out.push(n.row) }
+    out
+}
+
+/// Row `i` of `from` is row `out[i]` of the order.
+priv fn turned(order: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = Vec.filled(order.len(), 0u32)
+    for i in 0..order.len() { out[order[i].to_u64()] = i.to_u32() }
+    out
+}
+
+priv fn put_in_order<T: std.Storable>(move rows: Vec<T>, order: [u32]) -> Vec<T> {
+    let slots: Vec<Option<T>> = Vec.with_capacity(rows.len())
+    for r in move rows { slots.push(.Some(move r)) }
+    let out: Vec<T> = Vec.with_capacity(order.len())
+    for i in order {
+        let one = std.mem.replace(mut slots[i.to_u64()], .None)
+        if move one is .Some(r) { out.push(move r) }
+    }
+    out
+}
+
+/// Makes the window's library. About 10 ms for 3400 songs: do it on a worker. `now` is Unix ms.
+pub fn build_library(songs: Catalog, lists: [PlaylistFile], mut covers: CoverNames, now: i64) -> Library {
+    let n = songs.len()
+    let l = Library { songs: Vec.with_capacity(n) }
+    let album_of: Map<u32, u32> = Map.new()
+    let artist_of: Map<u32, u32> = Map.new()
+    let added: Vec<i64> = []
+    let played: Vec<i64> = []
+    let titles: Vec<Named> = Vec.with_capacity(n)
+    for i in 0..n {
+        let s = songs.list[i]
+        let row = i.to_u32()
+        let cover = covers.row(songs.cover(i).to_owned(), s.updated)
+        let one = Song {
+            id: songs.id(i).to_owned(), title: songs.title(i).to_owned(), artist: songs.artist(i).to_owned(), album: songs.album(i).to_owned()
+            cover, disc: s.disc.to_u32(), track: s.track.to_u32(), ms: s.duration_ms, plays: s.plays
+            starred: s.starred > 0, gone: s.missing
+        }
+        if !s.missing {
+            titles.push(Named { name: (if s.sort_title.is_empty() { sort_name(songs.title(i)) } else { songs.get(s.sort_title).to_owned() }), row })
+            let people: u64 = 0
+            for c in songs.credits(i) {
+                if !(c.role is .Artist) { continue }
+                let a = artist_row(mut l, mut artist_of, songs, c.id, c.name)
+                if people == 0 { one.artist_ix = a }
+                people += 1
+                if l.artists[a.to_u64()].songs.is_empty() || l.artists[a.to_u64()].songs[l.artists[a.to_u64()].songs.len() - 1] != row {
+                    l.artists[a.to_u64()].songs.push(row)
+                }
+            }
+            if people == 0 && !s.artist.is_empty() {
+                let a = artist_row(mut l, mut artist_of, songs, if s.artist_id.is_empty() { s.artist } else { s.artist_id }, s.artist)
+                one.artist_ix = a
+                l.artists[a.to_u64()].songs.push(row)
+            }
+            if !s.album_id.is_empty() {
+                let at = album_of.lookup(s.album_id.at) ?? l.albums.len().to_u32()
+                if at.to_u64() == l.albums.len() {
+                    album_of.insert(s.album_id.at, at)
+                    let by = if s.album_artist.is_empty() { s.artist } else { s.album_artist }
+                    l.albums.push(Album { id: songs.get(s.album_id).to_owned(), title: songs.album(i).to_owned(), artist: songs.get(by).to_owned() })
+                    if !s.album_artist.is_empty() {
+                        let id = if s.album_artist_id.is_empty() { s.album_artist } else { s.album_artist_id }
+                        l.albums[at.to_u64()].artist_ix = artist_row(mut l, mut artist_of, songs, id, s.album_artist)
+                    } else { l.albums[at.to_u64()].artist_ix = one.artist_ix }
+                    added.push(0)
+                    played.push(0)
+                }
+                let a = at.to_u64()
+                one.album_ix = at
+                l.albums[a].songs.push(row)
+                l.albums[a].cover = if l.albums[a].cover == 0 { cover } else { l.albums[a].cover }
+                l.albums[a].year = std.num.max(l.albums[a].year, s.year.to_u32())
+                added[a] = std.num.max(added[a], s.added)
+                played[a] = std.num.max(played[a], s.played)
+            }
+        }
+        l.songs.push(move one)
+    }
+    l.order = sorted(move titles)
+    for al in mut l.albums {
+        al.songs.sort_by { a, b =>
+            let x = songs.list[a.to_u64()]
+            let y = songs.list[b.to_u64()]
+            x.disc.cmp(y.disc).then(x.track.cmp(y.track)).then(a.cmp(b))
+        }
+    }
+    let by_title: Vec<Named> = []
+    for i in 0..l.albums.len() { by_title.push(Named { name: sort_name(l.albums[i].title), row: i.to_u32() }) }
+    let album_order = sorted(move by_title)
+    let by_name: Vec<Named> = []
+    for i in 0..l.artists.len() { by_name.push(Named { name: sort_name(l.artists[i].name), row: i.to_u32() }) }
+    let artist_order = sorted(move by_name)
+    renumber(mut l, album_order, artist_order)
+    l.recent = latest(album_order, played, l.albums.len())
+    l.newest = latest(album_order, added, l.albums.len())
+    link_artists(mut l)
+    l.rings = rings_of(songs, l.order, now)
+    l.playlists = lists_of(songs, l, lists)
+    l
+}
+
+priv fn artist_row(mut l: Library, mut rows: Map<u32, u32>, songs: Catalog, id: nav.Text, name: nav.Text) -> u32 {
+    let key = if id.is_empty() { name } else { id }
+    if rows.lookup(key.at) is .Some(at) { return at }
+    let at = l.artists.len().to_u32()
+    rows.insert(key.at, at)
+    l.artists.push(Artist { id: songs.get(id).to_owned(), name: songs.get(name).to_owned() })
+    at
+}
+
+priv fn renumber(mut l: Library, album_order: [u32], artist_order: [u32]) {
+    let album_at = turned(album_order)
+    let artist_at = turned(artist_order)
+    let albums = std.mem.take(mut l.albums)
+    let artists = std.mem.take(mut l.artists)
+    l.albums = put_in_order(move albums, album_order)
+    l.artists = put_in_order(move artists, artist_order)
+    for s in mut l.songs {
+        if s.album_ix != NO_SONG { s.album_ix = album_at[s.album_ix.to_u64()] }
+        if s.artist_ix != NO_SONG { s.artist_ix = artist_at[s.artist_ix.to_u64()] }
+    }
+    for a in mut l.albums { if a.artist_ix != NO_SONG { a.artist_ix = artist_at[a.artist_ix.to_u64()] } }
+}
+
+/// Albums with the latest `when` first. `when` goes by the old rows, `order` says which are where now.
+priv fn latest(order: [u32], when: [i64], n: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..n { if when[order[i].to_u64()] > 0 { out.push(i.to_u32()) } }
+    out.sort_by { a, b => when[order[b.to_u64()].to_u64()].cmp(when[order[a.to_u64()].to_u64()]).then(a.cmp(b)) }
+    out.truncate(SHELF)
+    out
+}
+
+/// Gives artists their albums, and the cover of the newest.
+priv fn link_artists(mut l: Library) {
+    for i in 0..l.albums.len() {
+        let who: Vec<u32> = []
+        if l.albums[i].artist_ix != NO_SONG { who.push(l.albums[i].artist_ix) }
+        for s in l.albums[i].songs {
+            let a = l.songs[s.to_u64()].artist_ix
+            if a != NO_SONG && !who.contains(a) { who.push(a) }
+        }
+        for a in who { l.artists[a.to_u64()].albums.push(i.to_u32()) }
+    }
+    let years: Vec<u32> = []
+    for a in l.albums { years.push(a.year) }
+    for a in mut l.artists { a.albums.sort_by { x, y => years[y.to_u64()].cmp(years[x.to_u64()]).then(x.cmp(y)) } }
+    for a in mut l.artists {
+        a.cover = if a.albums.len() > 0 { l.albums[a.albums[0].to_u64()].cover } else if a.songs.len() > 0 { l.songs[a.songs[0].to_u64()].cover } else { 0 }
+    }
+}
+
+priv fn rings_of(songs: Catalog, order: [u32], now: i64) -> Vec<Vec<u32>> {
+    let out: Vec<Vec<u32>> = [[], [], [], []]
+    for row in order {
+        let s = songs.list[row.to_u64()]
+        let ring: u64 = if s.starred > 0 { 0 } else if s.plays > 0 { 1 } else if s.added > 0 && now - s.added <= NEW_MS { 2 } else { 3 }
+        out[ring].push(row)
+    }
+    // A stable sort: equal counts stay by title.
+    let rank = turned_rows(order, songs.len())
+    out[1].sort_by { a, b => songs.list[b.to_u64()].plays.cmp(songs.list[a.to_u64()].plays).then(rank[a.to_u64()].cmp(rank[b.to_u64()])) }
+    out
+}
+
+priv fn turned_rows(order: [u32], n: u64) -> Vec<u32> {
+    let out: Vec<u32> = Vec.filled(n, 0u32)
+    for i in 0..order.len() { out[order[i].to_u64()] = i.to_u32() }
+    out
+}
+
+priv fn lists_of(songs: Catalog, l: Library, lists: [PlaylistFile]) -> Vec<Playlist> {
+    let out: Vec<Playlist> = []
+    for p in lists {
+        let one = Playlist { id: p.id.clone(), name: p.name.clone() }
+        for id in p.songs { if songs.find(id) is .Some(i) { one.songs.push(i.to_u32()) } }
+        for s in one.songs { if one.cover == 0 { one.cover = l.songs[s.to_u64()].cover } }
+        out.push(move one)
+    }
+    out
+}

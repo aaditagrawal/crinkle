@@ -1,0 +1,37 @@
+/// Which covers are wanted, which are on their way, and what to fetch next. No thread and no server in here.
+namespace core
+
+/// The window's wishes, the most urgent first. A new list replaces the old one, so what scrolled away before
+/// anyone began it is never fetched.
+pub struct Wishes {
+    priv wanted: Vec<CoverAsk> = []
+    /// How far `wanted` was handed out.
+    priv at: u64 = 0
+    priv flying: Vec<CoverAsk> = []
+}
+
+/// Takes the window's new list. One that is on its way is not asked for twice.
+pub fn Wishes.want(mut w: Wishes, asks: [CoverAsk]) {
+    w.wanted.clear()
+    w.at = 0
+    for a in asks { if !w.wanted.contains(a) { w.wanted.push(a) } }
+}
+
+/// The next cover to fetch, and that somebody does.
+pub fn Wishes.take(mut w: Wishes) -> Option<CoverAsk> {
+    while w.at < w.wanted.len() {
+        let a = w.wanted[w.at]
+        w.at += 1
+        if !w.flying.contains(a) {
+            w.flying.push(a)
+            return .Some(a)
+        }
+    }
+    .None
+}
+
+/// It arrived or can't be had.
+pub fn Wishes.landed(mut w: Wishes, a: CoverAsk) { w.flying.retain { x => x != a } }
+
+/// How many wishes nobody has taken up.
+pub fn Wishes.waiting(w: Wishes) -> u64 { w.wanted.len() - w.at }

@@ -1,0 +1,116 @@
+namespace core
+
+/// Songs as the server would send them. The entries are the insides of a playlist answer.
+priv fn sent(entries: str) -> nav.Songs fails { nav.Error } {
+    let body = r#"{"subsonic-response":{"status":"ok","playlist":{"entry":[__]}}}"#.replace("__", entries)
+    let stub = http.ClientStubConfig { default_reply: .Some(.Ok { status: 200, body: std.bytes.of_str(body) }) }
+    provide { std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(move stub) } {
+        let me = nav.Session.from_keys(nav.Keys { server: "https://music.test", user: "me", user_id: "", salt: "pepper", token: "t0ken", jwt: "" })?
+        nav.playlist_songs(me, "p")?
+    }
+}
+
+priv const ASH: str = r#"{"id":"s-ash","title":"Ash","album":"Low","albumId":"al-low","artist":"Ana","artistId":"ar-ana","track":2,"year":2001,"duration":61,"playCount":4,"created":"2025-01-01T00:00:00Z","starred":"2025-01-01T00:00:00Z","suffix":"flac","samplingRate":44100,"bitDepth":16,"genres":[{"name":"Calm"}],"artists":[{"id":"ar-ana","name":"Ana"},{"id":"ar-bo","name":"Bo"}],"replayGain":{"trackGain":-3.5}}"#
+priv const BAY: str = r#"{"id":"s-bay","title":"The Bay","album":"Low","albumId":"al-low","artist":"Ana","artistId":"ar-ana","track":1,"year":2001,"duration":90,"playCount":9,"created":"2025-01-01T00:00:00Z","suffix":"mp3"}"#
+priv const COVE: str = r#"{"id":"s-cove","title":"Cove","album":"High","albumId":"al-high","artist":"Bo","artistId":"ar-bo","track":1,"year":2020,"duration":30,"created":"2025-05-31T00:00:00Z","suffix":"flac"}"#
+priv const DUNE: str = r#"{"id":"s-dune","title":"Dune","artist":"Cy","duration":10,"created":"2020-01-01T00:00:00Z","suffix":"flac"}"#
+priv const NEW: str = r#"{"id":"s-new","title":"New","duration":5}"#
+/// The first of June 2025.
+priv const JUNE: i64 = 1_748_736_000_000
+
+priv fn first_catalog() -> Catalog fails { nav.Error } { (Catalog {}).renew(sent("$ASH,$BAY,$COVE,$DUNE")?) }
+
+priv fn same_words(a: Catalog, b: Catalog) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a.id(i) != b.id(i) || a.title(i) != b.title(i) || a.artist(i) != b.artist(i) || a.album(i) != b.album(i) || a.cover(i) != b.cover(i) { return false }
+        let x = a.list[i]
+        let y = b.list[i]
+        if x.plays != y.plays || x.starred != y.starred || x.duration_ms != y.duration_ms || x.missing != y.missing || !(x.codec == y.codec) { return false }
+        if x.track_gain != y.track_gain || x.added != y.added || x.track != y.track || x.year != y.year || x.sample_rate != y.sample_rate { return false }
+        if a.genres(i).len() != b.genres(i).len() || a.credits(i).len() != b.credits(i).len() { return false }
+        for k in 0..a.genres(i).len() { if a.get(a.genres(i)[k]) != b.get(b.genres(i)[k]) { return false } }
+        for k in 0..a.credits(i).len() {
+            if a.get(a.credits(i)[k].name) != b.get(b.credits(i)[k].name) || !(a.credits(i)[k].role == b.credits(i)[k].role) { return false }
+        }
+    }
+    true
+}
+
+test "a song keeps its row whatever the server says later" {
+    let old = first_catalog()?
+    // The bay left, a new song came first, the ash has another title.
+    let again = ASH.replace("\"Ash\"", "\"Ash again\"")
+    let now = old.renew(sent("$NEW,$again,$COVE,$DUNE")?)
+    assert now.len() == 5
+    assert now.id(0) == "s-ash" && now.title(0) == "Ash again"
+    assert now.id(1) == "s-bay" && now.title(1) == "The Bay" && now.list[1].missing
+    assert now.id(4) == "s-new" && now.find("s-new") == .Some(4) && now.find("nobody") == .None
+    assert now.get(now.genres(0)[0]) == "Calm" && now.credits(0).len() == old.credits(0).len()
+    // It comes back to where it was.
+    let back = now.renew(sent("$BAY")?)
+    assert back.id(1) == "s-bay" && !back.list[1].missing && back.list[0].missing && back.len() == 5
+}
+
+test "stars and plays are laid over, and nothing new says so" {
+    let old = first_catalog()?
+    let none = sent("")?
+    let same = sent("$ASH")?
+    assert old.touch_up(same, none) is .None
+    let .Some(c) = old.touch_up(sent("$COVE")?, sent(BAY.replace("\"playCount\":9", "\"playCount\":10"))?) else { assert false; return }
+    assert c.list[0].starred == 0 && c.list[2].starred > 0 && c.list[1].plays == 10 && c.title(1) == "The Bay"
+}
+
+test "the library file gives back what it was given, and a damaged one gives nothing" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/a")?
+        let songs = first_catalog()?
+        let shelf = Shelf {
+            mark: nav.Mark { scanned: 77, songs: 4, folders: 2 }
+            lists: [PlaylistFile { id: "p1", name: "Mix é", stamp: 5, count: 2, smart: true, songs: ["s-bay", "gone"] }]
+        }
+        assert load_library("/a/l") is .None
+        save_library("/a/l", songs, shelf)?
+        let .Some((c, s)) = load_library("/a/l") else { assert false; return }
+        assert same_words(c, songs) && s.lists == shelf.lists && s.mark.scanned == 77 && s.mark.songs == 4 && s.mark.folders == 2
+        assert c.find("s-dune") == .Some(3)
+        let whole = std.sys.Fs.read("/a/l")?
+        for at in [0u64, 9, 17, whole.len() / 2, whole.len() - 1] {
+            let bytes: Vec<u8> = whole.view_of().to_vec()
+            bytes[at] = bytes[at] ^ 0x40
+            std.sys.Fs.write("/a/b", bytes)?
+            assert load_library("/a/b") is .None
+        }
+        for n in [0u64, 7, 16, whole.len() - 1] {
+            std.sys.Fs.write("/a/b", whole.view_range(0, n).to_vec())?
+            assert load_library("/a/b") is .None
+        }
+    }
+}
+
+test "the library is in order, and every song is in one ring" {
+    let covers = CoverNames.new()
+    let songs = first_catalog()?
+    let l = build_library(songs, [PlaylistFile { id: "p", name: "Mix", songs: ["s-cove", "nobody", "s-ash", "s-cove"] }], mut covers, JUNE)
+    // Ash, The Bay, Cove, Dune.
+    assert l.order == [0, 1, 2, 3]
+    assert l.albums.len() == 2 && l.albums[0].title == "High" && l.albums[1].title == "Low"
+    assert l.albums[1].songs == [1, 0] && l.albums[1].year == 2001 && l.songs[0].album_ix == 1 && l.songs[3].album_ix == NO_SONG
+    assert l.artists.len() == 3 && l.artists[0].name == "Ana" && l.artists[1].name == "Bo" && l.artists[2].name == "Cy"
+    // Bo sings along on Ash, which makes it his song and not his album.
+    assert l.artists[1].songs == [0, 2] && l.artists[1].albums == [0] && l.songs[0].artist_ix == 0
+    assert l.rings.len() == 4 && l.rings[0] == [0] && l.rings[1] == [1] && l.rings[2] == [2] && l.rings[3] == [3]
+    assert l.playlists[0].songs == [2, 0, 2] && l.playlists[0].cover == l.songs[2].cover
+    assert covers.list[l.albums[1].cover.to_u64()].id == "al-low" && l.songs[0].cover == l.songs[1].cover
+}
+
+test "a song that left is on no list but keeps its row and its cover" {
+    let covers = CoverNames.new()
+    let songs = first_catalog()?
+    let before = build_library(songs, [], mut covers, JUNE)
+    let l = build_library(songs.renew(sent("$BAY,$COVE,$DUNE")?), [], mut covers, JUNE)
+    assert l.songs.len() == 4 && l.songs[0].gone && l.songs[0].title == "Ash" && l.songs[0].cover == before.songs[0].cover
+    assert l.order == [1, 2, 3] && l.albums[1].songs == [1] && l.rings[0].is_empty()
+    let facts = facts_of(songs.renew(sent("$BAY")?))
+    assert facts[0].gone && !facts[1].gone && facts[1].ms == 90_000
+}

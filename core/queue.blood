@@ -1,0 +1,245 @@
+/// The queue: an ordered list of entries, which of them is current, and the way back from every edit.
+/// Songs are rows of the library. An entry has a key that is never used again, so the same song can
+/// stand in the queue twice and each stays itself.
+namespace core
+
+pub const NO_SONG: u32 = 4294967295
+
+@derive(Copy, Eq, Show)
+pub struct Entry {
+    /// Never 0.
+    pub key: u64
+    pub song: u32
+    /// Its place before the queue was shuffled.
+    pub nth: u32
+    /// Added by itself so that the music goes on.
+    pub auto: bool = false
+}
+
+/// A queue as it was before an edit.
+priv struct Past {
+    list: Vec<Entry>
+    at: u64
+    source: str
+    shuffled: bool
+    /// Where the current song stood, for coming back to it.
+    ms: u64
+}
+
+/// Edits that can be taken back, and how many entries all of them may hold together.
+priv const PAST_MAX: u64 = 32
+priv const PAST_ENTRIES: u64 = 200_000
+
+pub struct Queue {
+    pub list: Vec<Entry> = []
+    /// The current entry. 0 when the queue is empty.
+    pub at: u64 = 0
+    /// What it was made from, in the app's own spelling.
+    pub source: str = ""
+    pub shuffled: bool = false
+    /// Changes with every edit and every step.
+    pub rev: u64 = 0
+    priv serial: u64 = 0
+    priv past: Vec<Past> = []
+}
+
+pub fn Queue.len(q: Queue) -> u64 { q.list.len() }
+
+/// The current entry.
+pub fn Queue.now(q: Queue) -> Option<Entry> {
+    if q.at < q.list.len() { .Some(q.list[q.at]) } else { .None }
+}
+
+pub fn Queue.find(q: Queue, key: u64) -> Option<u64> {
+    for i in 0..q.list.len() { if q.list[i].key == key { return .Some(i) } }
+    .None
+}
+
+/// How many entries come after the current one.
+pub fn Queue.left(q: Queue) -> u64 { if q.list.len() == 0 { 0 } else { q.list.len() - 1 - q.at } }
+
+pub fn Queue.can_undo(q: Queue) -> bool { !q.past.is_empty() }
+
+priv fn fresh(mut q: Queue, song: u32, nth: u32, auto: bool) -> Entry {
+    q.serial += 1
+    Entry { key: q.serial, song, nth, auto }
+}
+
+/// Remembers the queue as it is, before an edit. `ms` is where the current song stands.
+priv fn remember(mut q: Queue, ms: u64) {
+    if q.list.is_empty() { return }
+    q.past.push(Past { list: q.list.clone(), at: q.at, source: q.source.clone(), shuffled: q.shuffled, ms })
+    let sum: u64 = 0
+    for p in q.past { sum += p.list.len() }
+    while q.past.len() > PAST_MAX || (sum > PAST_ENTRIES && q.past.len() > 1) {
+        sum -= q.past[0].list.len()
+        q.past.drop_front(1)
+    }
+}
+
+/// Everything anew: `songs`, starting at `at`.
+pub fn Queue.replace(mut q: Queue, songs: [u32], at: u64, source: str, shuffled: bool, ms: u64) {
+    remember(mut q, ms)
+    q.list.clear()
+    for i in 0..songs.len() {
+        let e = fresh(mut q, songs[i], i.to_u32(), false)
+        q.list.push(e)
+    }
+    q.at = if at < songs.len() { at } else { 0 }
+    q.source = source.clone()
+    q.shuffled = shuffled
+    q.rev += 1
+}
+
+/// Puts songs right after the current one.
+pub fn Queue.insert_next(mut q: Queue, songs: [u32], ms: u64) {
+    if songs.len() == 0 { return }
+    remember(mut q, ms)
+    let to = if q.list.is_empty() { 0 } else { q.at + 1 }
+    let nth = if q.list.is_empty() { 0 } else { q.list[q.at].nth }
+    let add: Vec<Entry> = []
+    for s in songs { add.push(fresh(mut q, s, nth, false)) }
+    let tail = q.list.slice(to, q.list.len())
+    q.list.truncate(to)
+    q.list.append_copy(add)
+    q.list.append_copy(tail)
+    q.rev += 1
+}
+
+/// Puts songs behind the ones that were asked for and before the ones that came by themselves.
+pub fn Queue.append(mut q: Queue, songs: [u32], ms: u64) {
+    if songs.len() == 0 { return }
+    remember(mut q, ms)
+    let to = q.list.len()
+    while to > 0 && to - 1 > q.at && q.list[to - 1].auto { to -= 1 }
+    let nth = q.list.len().to_u32()
+    let add: Vec<Entry> = []
+    for s in songs { add.push(fresh(mut q, s, nth, false)) }
+    let tail = q.list.slice(to, q.list.len())
+    q.list.truncate(to)
+    q.list.append_copy(add)
+    q.list.append_copy(tail)
+    q.rev += 1
+}
+
+/// Adds songs that come by themselves. Not an edit, so nothing to take back.
+pub fn Queue.go_on(mut q: Queue, songs: [u32]) {
+    let nth = q.list.len().to_u32()
+    for s in songs {
+        let e = fresh(mut q, s, nth, true)
+        q.list.push(e)
+    }
+    if songs.len() > 0 { q.rev += 1 }
+}
+
+/// Drops what came by itself and was not reached yet.
+pub fn Queue.drop_auto(mut q: Queue) {
+    let keep = q.list.len()
+    while keep > 0 && keep - 1 > q.at && q.list[keep - 1].auto { keep -= 1 }
+    if keep == q.list.len() { return }
+    q.list.truncate(keep)
+    q.rev += 1
+}
+
+/// Takes one entry out. `true`: it was the current one, and what followed it is current now.
+pub fn Queue.remove(mut q: Queue, key: u64, ms: u64) -> bool {
+    let .Some(i) = q.find(key) else { return false }
+    remember(mut q, ms)
+    let was = i == q.at
+    let _ = q.list.try_remove(i)
+    if i < q.at || (q.at > 0 && q.at >= q.list.len()) { q.at -= 1 }
+    q.rev += 1
+    was
+}
+
+/// Moves an entry so that it stands at `to`. The current song stays current.
+pub fn Queue.shift(mut q: Queue, key: u64, to: u64, ms: u64) {
+    let .Some(from) = q.find(key) else { return }
+    let goal = std.num.min(to, q.list.len() - 1)
+    if goal == from { return }
+    remember(mut q, ms)
+    let held = q.list[q.at].key
+    let e = q.list[from]
+    if from < goal {
+        for i in from..goal { q.list[i] = q.list[i + 1] }
+    } else {
+        for i in 0..from - goal { q.list[from - i] = q.list[from - i - 1] }
+    }
+    q.list[goal] = e
+    q.at = q.find(held) ?? 0
+    q.rev += 1
+}
+
+/// Makes the entry current. `false`: it is not here.
+pub fn Queue.jump(mut q: Queue, key: u64) -> bool {
+    let .Some(i) = q.find(key) else { return false }
+    if i != q.at {
+        q.at = i
+        q.rev += 1
+    }
+    true
+}
+
+/// Puts what comes after the current song into the order of `songs`, which holds the same songs.
+/// Anything `songs` gets wrong is ignored: every entry keeps its place in the queue, exactly once.
+pub fn Queue.deal(mut q: Queue, songs: [u32], ms: u64) {
+    if q.left() == 0 { return }
+    remember(mut q, ms)
+    let first = q.at + 1
+    let rest = q.list.slice(first, q.list.len())
+    let used: Vec<bool> = Vec.filled(rest.len(), false)
+    // The places of each song in `rest`, as a chain in order: `head` and `link` hold a place + 1.
+    let head: Map<u32, u64> = Map.new()
+    let link: Vec<u64> = Vec.filled(rest.len(), 0)
+    for i in 0..rest.len() {
+        let at = rest.len() - 1 - i
+        link[at] = head.lookup(rest[at].song) ?? 0
+        head.insert(rest[at].song, at + 1)
+    }
+    let to = first
+    for s in songs {
+        let i = head.lookup(s) ?? 0
+        if i != 0 {
+            q.list[to] = rest[i - 1]
+            used[i - 1] = true
+            head.insert(s, link[i - 1])
+            to += 1
+        }
+    }
+    for i in 0..rest.len() {
+        if !used[i] {
+            q.list[to] = rest[i]
+            to += 1
+        }
+    }
+    q.shuffled = true
+    q.rev += 1
+}
+
+/// Back to the order the songs had before they were shuffled. The current song stays current.
+pub fn Queue.straighten(mut q: Queue, ms: u64) {
+    if !q.shuffled { return }
+    remember(mut q, ms)
+    let held = if q.now() is .Some(e) { e.key } else { 0 }
+    // The key breaks ties, so the order is one and the same every time.
+    q.list.sort_by { a, b => if a.nth != b.nth { a.nth.cmp(b.nth) } else { a.key.cmp(b.key) } }
+    q.at = q.find(held) ?? 0
+    q.shuffled = false
+    q.rev += 1
+}
+
+/// Takes back the last edit. What plays now goes on if the queue still has it; otherwise the entry that was
+/// current then is current again, and the answer says where it stood. `.None`: nothing to take back.
+pub fn Queue.undo(mut q: Queue) -> Option<u64> {
+    let held = if q.now() is .Some(e) { e.key } else { 0 }
+    let .Ok(p) = try q.past.pop() else { return .None }
+    let ms = p.ms
+    let Past { list, at, source, shuffled, .. } = move p
+    q.list = list
+    q.at = at
+    q.source = source
+    q.shuffled = shuffled
+    if q.find(held) is .Some(i) { q.at = i }
+    q.rev += 1
+    .Some(ms)
+}

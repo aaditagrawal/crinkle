@@ -1,6 +1,0 @@
-namespace core
-
-/// Placeholder until this package lands.
-pub fn ready() -> bool { true }
-
-test "core loads" { assert ready() }

@@ -1,0 +1,223 @@
+/// The threads that write to the disk, tell the server things, and fetch lyrics, covers and waveforms.
+namespace core
+
+/// Small writes, in order.
+enum DiskJob {
+    Queue(store.Queue)
+    Place { index: u32, ms: u64 }
+    Settings { volume: f32, muted: bool, look: Option<Look> }
+    Keep { ticket: u64, song: str, at: i64 }
+    /// The peaks that were kept for a song, or making them.
+    Peaks { song: u32 }
+}
+
+/// Things the server is told, in order.
+enum TalkJob {
+    Report { song: str, stand: Stand, ms: u64 }
+    Play { ticket: u64, song: str, at: i64 }
+    Star { song: u32, id: str, on: bool }
+    Push { songs: Vec<str>, at: u64, ms: u64 }
+}
+
+/// Small questions.
+@derive(Copy)
+enum LookJob {
+    Lyrics { song: u32 }
+    Probe
+    /// The queue the server keeps, for a first start with nothing of our own.
+    Queue
+}
+
+fn Core.write_down(c: Core) needs { std.sys.Fs } {
+    let set = c.settings.clone()
+    loop {
+        let job = match move try c.disk_jobs.recv() {
+            .Ok(j) => move j
+            .Err(_) => return
+        }
+        match move job {
+            .Queue(q) => {
+                let _ = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { (try v[0].queue.save(q)).is_ok() } else { false } })
+                c.note(.Wrote(.QueueSaved))
+            }
+            .Place { index, ms } => {
+                let _ = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { (try v[0].queue.save_place(index, ms)).is_ok() } else { false } })
+                c.note(.Wrote(.QueueSaved))
+            }
+            .Settings { volume, muted, look } => {
+                set.volume = volume
+                set.muted = muted
+                if look is .Some(l) {
+                    set.width = l.width
+                    set.height = l.height
+                    set.maximized = l.maximized
+                    set.page = l.page.clone()
+                }
+                let _ = try c.home.save_settings(set)
+                c.note(.Wrote(.SettingsSaved))
+            }
+            .Keep { ticket, song, at } => {
+                let _ = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { (try v[0].outbox.add(song, at)).is_ok() } else { false } })
+                c.note(.Wrote(.PlayKept(ticket)))
+            }
+            .Peaks { song } => {
+                let key = c.peaks_key(song)
+                let out = std.bytes.Bytes.new()
+                let has = !key.is_empty() && (c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].peaks.get(key, mut out) } else { false } }))
+                if has { c.note(.Peaks { song, peaks: out.view_of().to_vec() }) } else { let _ = c.wave_jobs.try_send(song) }
+            }
+        }
+    }
+}
+
+/// Peaks belong to one version of a file.
+fn Core.peaks_key(c: Core, song: u32) -> str {
+    if c.plan(song, 0) is .Some(p) { "${p.id} ${p.tag}" } else { "" }
+}
+
+/// Makes the peaks of songs that are wholly on this disk. One at a time: it decodes the whole song.
+fn Core.draw_waves(c: Core) needs { std.sys.Fs, std.sys.Clock } {
+    loop {
+        let song = match try c.wave_jobs.recv() {
+            .Ok(s) => s
+            .Err(_) => return
+        }
+        // Only what plays now or next is worth it: old wishes give way.
+        if c.wave_jobs.len() > 2 { continue }
+        let .Some(p) = c.plan(song, 0) else { continue }
+        let key = "${p.id} ${p.tag}"
+        let now = wall_ms()
+        let file = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { if v[0].peaks.has(key) { Option.None } else { v[0].songs.open_song(p.id, p.tag, now) } } else { Option.None } })
+        let .Some(f) = move file else { continue }
+        let size = f.len() ?? 0
+        let bytes = std.bytes.Bytes.with_capacity(size)
+        let _ = try f.read_at(0, size, mut bytes)
+        f.close()
+        if bytes.len() != size || size == 0 || size > 268_435_456 { continue }
+        let bars = (move try sound.waveform(bytes.view_of().to_vec())).ok() ?? []
+        if bars.is_empty() { continue }
+        let peaks = peaks_of(bars)
+        let _ = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { (try v[0].peaks.put(key, peaks)).is_ok() } else { false } })
+        c.note(.Peaks { song, peaks })
+    }
+}
+
+fn stand_of(s: Stand) -> nav.Playing {
+    match s {
+        .Playing => .Playing
+        .Paused => .Paused
+        .Stopped => .Stopped
+    }
+}
+
+fn Core.talk(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs } {
+    loop {
+        let job = match move try c.talk_jobs.recv() {
+            .Ok(j) => move j
+            .Err(_) => return
+        }
+        match move job {
+            // Worth nothing later, so an outage drops it.
+            .Report { song, stand, ms } => if !c.is_troubled() {
+                let _ = c.ask({ s => try nav.report(s, song, stand_of(stand), ms) })
+            }
+            .Play { ticket, song, at } => c.hear(.PlaySent { ticket, answer: c.send_play(song, at) })
+            .Star { song, id, on } => {
+                let got = c.ask({ s => try nav.set_star(s, [id.clone()], on) })
+                c.hear(.Starred { song, on, answer: answer_of(got) })
+            }
+            .Push { songs, at, ms } => {
+                if !c.is_troubled() && !songs.is_empty() { let _ = c.ask({ s => try nav.save_queue(s, songs, at, ms) }) }
+                c.note(.Wrote(.QueuePushed))
+            }
+        }
+    }
+}
+
+/// Sends a play so that the server counts it once, whatever happened to an earlier try.
+priv fn Core.send_play(c: Core, song: str, at: i64) -> Answer needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs } {
+    let tried = c.vault.with_mutex({ mut v => if v.len_linear() > 0 {
+        let found = false
+        for p in v[0].outbox.waiting() { if p.song == song && p.played_ms == at { found = p.tried } }
+        found
+    } else { false } })
+    if tried {
+        let there = c.ask({ s =>
+            let mine = s.clone()
+            match try nav.has_play(mut mine, song, at) {
+                // Only the server's own API knows, and it turned the old pass away. Better a play lost than one counted twice.
+                .Err(.SignedOut) => .Ok(true)
+                r => r
+            }
+        })
+        match there {
+            .Ok(true) => {
+                let _ = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { (try v[0].outbox.done(song, at)).is_ok() } else { false } })
+                return .Done
+            }
+            .Ok(false) => {}
+            .Err(_) => return .Later
+        }
+    }
+    let _ = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { (try v[0].outbox.trying(song, at)).is_ok() } else { false } })
+    let got = c.ask({ s => try nav.send_plays(s, [nav.Play { song: song.clone(), at }]) })
+    let answer = answer_of(got)
+    if !(answer is .Later) { let _ = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { (try v[0].outbox.done(song, at)).is_ok() } else { false } }) }
+    answer
+}
+
+fn Core.look_up(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs } {
+    loop {
+        let job = match move try c.look_jobs.recv() {
+            .Ok(j) => move j
+            .Err(_) => return
+        }
+        match move job {
+            .Lyrics { song } => {
+                let id = c.id_of(song)
+                if id.is_empty() || c.is_troubled() { continue }
+                if move c.ask({ s => try nav.load_lyrics(s, id) }) is .Ok(l) {
+                    let out = Lyrics { synced: l.timed }
+                    for line in l.lines { out.lines.push(Line { at_ms: std.num.clamp<i64>(line.at, 0, 4_000_000_000).to_u32(), text: line.text.clone() }) }
+                    c.note(.Words { song, lyrics: move out })
+                }
+            }
+            .Probe => if c.ask({ s => try nav.library_mark(s) }) is .Ok(_) { c.hear(.Reached) }
+            .Queue => if move c.ask({ s => try nav.load_queue(s) }) is .Ok(q) {
+                let ids: Vec<str> = []
+                for i in 0..q.songs.len() { ids.push(q.songs.id(i).to_owned()) }
+                c.show_queue(ids, q.current, q.position_ms, "", false)
+            }
+        }
+    }
+}
+
+fn Core.fetch_covers(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Net } {
+    loop {
+        if (try c.cover_bell.recv()).is_err() { return }
+        loop {
+            let ask = c.wishes.with_mutex({ mut w => w.take() })
+            let .Some(a) = ask else { break }
+            let file = c.load_cover(a)
+            c.wishes.with_mutex({ mut w => w.landed(a) })
+            c.post.tell(.Cover { ask: a, file })
+        }
+    }
+}
+
+/// One cover, from the disk or the server. Blocks: only for a worker's thread. `.None` when there is none, or no way
+/// to get it now.
+pub fn Core.load_cover(c: Core, a: CoverAsk) -> Option<Vec<u8>> needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs } {
+    let (id, stamp) = c.names.with_mutex { mut n =>
+        if a.cover == 0 || a.cover.to_u64() >= n.list.len() { ("", 0i64) } else { (n.list[a.cover.to_u64()].id.clone(), n.list[a.cover.to_u64()].stamp) }
+    }
+    if id.is_empty() { return .None }
+    let key = "$id@${a.size}@$stamp"
+    let out = std.bytes.Bytes.new()
+    if (c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].covers.get(key, mut out) } else { false } })) { return .Some(out.view_of().to_vec()) }
+    // Known to be away: the disk is all there is, and the window asks again when the server is back.
+    if c.is_troubled() { return .None }
+    let got = (move c.ask({ s => try nav.load_cover(s, id, a.size.to_u64()) })).ok()
+    if got is .Some(bytes) { let _ = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { (try v[0].covers.put(key, bytes)).is_ok() } else { false } }) }
+    got
+}

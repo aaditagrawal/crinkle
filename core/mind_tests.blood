@@ -1,0 +1,391 @@
+namespace core
+
+priv fn row(from: u32, to: u32) -> Vec<u32> {
+    let v: Vec<u32> = []
+    for i in from..to { v.push(i) }
+    v
+}
+
+priv fn calm() -> Weather { Weather {} }
+
+test "a queue plays through without a gap and never repeats a song" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    say(mut s, mut t, .Play { songs: row(0, 10), at: 2, source: "album" })
+    pass(mut s, mut t, 1000)
+    assert s.m.player().song == 2 && s.m.player().moving
+    assert s.loads == 1
+    pass(mut s, mut t, 180_000 * 3)
+    // Three gapless changes, no new load.
+    assert s.m.player().song == 5
+    assert s.loads == 1
+    assert s.played.len() == 3
+}
+
+test "next takes the song that is ready" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    say(mut s, mut t, .Play { songs: row(0, 10), at: 0, source: "" })
+    pass(mut s, mut t, 1000)
+    say(mut s, mut t, .Next)
+    assert s.skips == 1 && s.loads == 1
+    pass(mut s, mut t, 100)
+    assert s.m.player().song == 1 && s.m.player().moving
+}
+
+test "previous starts the song again after three seconds and goes back before" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    say(mut s, mut t, .Play { songs: row(0, 10), at: 4, source: "" })
+    pass(mut s, mut t, 5000)
+    say(mut s, mut t, .Previous)
+    pass(mut s, mut t, 100)
+    assert s.m.player().song == 4 && s.m.position() < 200
+    say(mut s, mut t, .Previous)
+    pass(mut s, mut t, 100)
+    assert s.m.player().song == 3
+}
+
+test "music goes on by itself when the queue runs out" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    say(mut s, mut t, .Play { songs: [5], at: 0, source: "" })
+    pass(mut s, mut t, 1000)
+    assert s.m.queue.len() > 5 && s.m.queue.list[1].auto
+    pass(mut s, mut t, 180_000 * 12)
+    assert s.m.playing && s.m.queue.at >= 11
+}
+
+test "a play counts at half the song or four minutes, once" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    say(mut s, mut t, .Play { songs: row(0, 3), at: 0, source: "" })
+    pass(mut s, mut t, 89_000)
+    assert s.played.len() == 0
+    // Seeking to the end is not listening.
+    say(mut s, mut t, .SeekTo(170_000))
+    pass(mut s, mut t, 500)
+    assert s.played.len() == 0
+    say(mut s, mut t, .SeekTo(1000))
+    pass(mut s, mut t, 2000)
+    assert s.played.len() == 1
+    pass(mut s, mut t, 100_000)
+    assert s.played.len() == 1
+    // The two from the disk and this one all went out, each once.
+    assert s.sent.len() == 3
+}
+
+test "a long song counts after four minutes" {
+    let t = std.tape.zeros()
+    let s = new_sim(20, calm())
+    s.song_ms = 3_600_000
+    pass(mut s, mut t, 500)
+    say(mut s, mut t, .Play { songs: [1], at: 0, source: "" })
+    pass(mut s, mut t, 239_000)
+    assert s.played.len() == 0
+    pass(mut s, mut t, 3000)
+    assert s.played.len() == 1
+}
+
+test "a song that can't play is marked and passed over" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    say(mut s, mut t, .Play { songs: row(0, 6), at: 0, source: "" })
+    let token = s.token
+    s.m.hear(.Failed { token, why: .Unplayable }, s.now)
+    work_all(mut s, mut t)
+    assert s.m.faults[0] == .Unplayable
+    assert s.m.player().song == 1 && s.m.playing
+    assert s.m.player().refused == 0
+    pass(mut s, mut t, 500)
+    // The next song started, so the line goes away.
+    assert s.m.player().refused == NO_SONG
+    // Asked for by name it gets another chance.
+    say(mut s, mut t, .Play { songs: row(0, 6), at: 0, source: "" })
+    pass(mut s, mut t, 500)
+    assert s.m.player().song == 0 && s.m.faults[0] == .Fine
+}
+
+test "when every song fails it stops instead of storming" {
+    let t = std.tape.fresh(3)
+    let s = ready_sim(60, Weather { fail_song: 100 }, mut t)
+    say(mut s, mut t, .Play { songs: row(0, 50), at: 0, source: "" })
+    pass(mut s, mut t, 60_000)
+    assert !s.m.playing
+    assert s.loads <= FAILS_MAX.to_u64() + 1
+}
+
+test "a star shows at once and goes back when the server says no" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    say(mut s, mut t, .Star { song: 3, on: true })
+    assert s.m.stars[3]
+    s.post.clear()
+    s.m.hear(.Starred { song: 3, on: true, answer: .Never }, s.now)
+    assert !s.m.stars[3]
+}
+
+test "the last of several stars wins" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    say(mut s, mut t, .Star { song: 3, on: true })
+    say(mut s, mut t, .Star { song: 3, on: false })
+    say(mut s, mut t, .Star { song: 3, on: true })
+    say(mut s, mut t, .Star { song: 3, on: false })
+    pass(mut s, mut t, 1000)
+    assert !s.m.stars[3] && !s.starred[3]
+    assert s.m.wishes.len() == 1 && s.m.wishes[0].settled != 0
+}
+
+test "undo brings the old queue back where it was" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    say(mut s, mut t, .Play { songs: row(0, 10), at: 4, source: "one" })
+    pass(mut s, mut t, 30_000)
+    let at = s.m.position()
+    say(mut s, mut t, .Play { songs: row(20, 30), at: 0, source: "two" })
+    pass(mut s, mut t, 1000)
+    say(mut s, mut t, .Undo)
+    assert s.m.queue.source == "one" && s.m.player().song == 4
+    assert s.m.position() == at
+}
+
+test "undo of an edit does not disturb the music" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    say(mut s, mut t, .Play { songs: row(0, 10), at: 0, source: "" })
+    pass(mut s, mut t, 1000)
+    say(mut s, mut t, .PlayNext([20, 21]))
+    assert s.m.queue.list[1].song == 20 && s.m.queue.list[3].song == 1
+    say(mut s, mut t, .Undo)
+    assert s.loads == 1 && s.m.queue.list[1].song == 1 && s.m.player().moving
+}
+
+test "radio from the song that plays does not start it again" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    say(mut s, mut t, .Play { songs: row(0, 10), at: 3, source: "" })
+    pass(mut s, mut t, 10_000)
+    say(mut s, mut t, .Radio(3))
+    pass(mut s, mut t, 1000)
+    assert s.loads == 1 && s.m.position() > 10_000
+    assert s.m.queue.at == 0 && s.m.queue.len() > 5
+}
+
+test "an old shuffle never wins over a newer play" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    s.m.obey(.Shuffle { songs: row(0, 20), source: "" }, s.now)
+    let turn = s.m.shuffle_turn
+    s.m.obey(.Play { songs: [9], at: 0, source: "" }, s.now)
+    s.m.hear(.Shuffled { turn, songs: row(0, 20) }, s.now)
+    assert s.m.player().song == 9
+}
+
+test "shuffling the rest and back keeps the order it had" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    say(mut s, mut t, .Play { songs: row(0, 10), at: 2, source: "" })
+    pass(mut s, mut t, 1000)
+    say(mut s, mut t, .SetShuffle(true))
+    pass(mut s, mut t, 100)
+    assert s.m.queue.shuffled && s.m.queue.list[3].song == 9 && s.m.queue.list[2].song == 2
+    say(mut s, mut t, .SetShuffle(false))
+    for i in 0..10u64 { assert s.m.queue.list[i].song == i.to_u32() }
+    assert s.loads == 1
+}
+
+test "quitting ends in time when the disk never answers, and at once when it does" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    say(mut s, mut t, .Play { songs: row(0, 10), at: 0, source: "" })
+    pass(mut s, mut t, 1000)
+    say(mut s, mut t, .Volume(0.3))
+    say(mut s, mut t, .Quit)
+    pass(mut s, mut t, 100)
+    assert s.m.over && s.byes == 1
+    let u = ready_sim(60, calm(), mut t)
+    u.dead_disk = true
+    say(mut u, mut t, .Play { songs: row(0, 10), at: 0, source: "" })
+    pass(mut u, mut t, 1000)
+    say(mut u, mut t, .Quit)
+    pass(mut u, mut t, 1000)
+    assert !u.m.over
+    pass(mut u, mut t, 1000)
+    assert u.m.over && u.byes == 1
+}
+
+test "an outage keeps plays and stars, and recovery sends them" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    s.m.hear(.Lost(.Offline), s.now)
+    assert s.m.trouble == .Offline
+    say(mut s, mut t, .Play { songs: row(0, 10), at: 0, source: "" })
+    let sent = s.sent.len()
+    s.weather.lose_request = 100
+    pass(mut s, mut t, 95_000)
+    assert s.sent.len() == sent && s.played.len() == 1
+    s.weather.lose_request = 0
+    pass(mut s, mut t, 90_000)
+    assert s.m.trouble == .None
+    assert s.sent.len() == sent + 1
+}
+
+test "a queue from the disk is ready and silent" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    s.m.hear(.Queue { songs: row(0, 10), at: 4, ms: 61_000, source: "x", shuffled: false }, s.now)
+    pass(mut s, mut t, 1000)
+    assert s.m.player().song == 4 && !s.m.playing && s.m.position() == 61_000
+    assert s.loads == 1
+    say(mut s, mut t, .Toggle)
+    pass(mut s, mut t, 1000)
+    assert s.m.playing && s.m.position() > 61_500 && s.loads == 1
+}
+
+// ---- any commands, any weather ----
+
+priv fn any_songs(mut t: std.Tape, songs: u32) -> Vec<u32> {
+    let v: Vec<u32> = []
+    for _ in 0..t.pick(12) { v.push(t.pick(songs.to_u64()).to_u32()) }
+    v
+}
+
+priv fn any_key(mut t: std.Tape, m: Mind) -> u64 {
+    if m.queue.len() == 0 || t.pick(10) == 0 { return t.pick(50) }
+    m.queue.list[t.pick(m.queue.len())].key
+}
+
+priv fn any_command(mut t: std.Tape, s: Sim) -> Command {
+    match t.pick(22) {
+        0 => .Play { songs: any_songs(mut t, s.songs), at: t.pick(14).to_u32(), source: "p" }
+        1 => .Shuffle { songs: any_songs(mut t, s.songs), source: "s" }
+        2 => .SetShuffle(t.bool())
+        3 => .Radio(t.pick(s.songs.to_u64() + 2).to_u32())
+        4 => .PlayNext(any_songs(mut t, s.songs))
+        5 => .Append(any_songs(mut t, s.songs))
+        6 => .Jump(any_key(mut t, s.m))
+        7 => .Remove(any_key(mut t, s.m))
+        8 => .Move { key: any_key(mut t, s.m), to: t.pick(20) }
+        9 => .Undo
+        10 => .Toggle
+        11 => .Resume
+        12 => .Pause
+        13 => .Next
+        14 => .Previous
+        15 => .SeekTo(t.pick(200_000))
+        16 => .SeekBy(t.pick(60_000).to_i64() - 30_000)
+        17 => .Volume(t.pick(120).to_f32() / 100.0)
+        18 => .Star { song: t.pick(s.songs.to_u64() + 2).to_u32(), on: t.bool() }
+        19 => .Refresh
+        20 => .Sleep
+        _ => .Wake
+    }
+}
+
+/// How often each song stands in the queue, for comparing before and after.
+priv fn count_songs(q: Queue) -> Vec<u32> {
+    let v: Vec<u32> = []
+    for e in q.list { v.push(e.song) }
+    v.sort()
+    v
+}
+
+/// A queue edit does exactly what it says: nothing lost, nothing twice.
+priv fn obeyed(mut s: Sim, mut t: std.Tape, move c: Command) -> bool {
+    let before = count_songs(s.m.queue)
+    let expect = before.clone()
+    let kind: u32 = 0
+    match c {
+        .PlayNext(v) | .Append(v) => {
+            for x in v { expect.push(x) }
+            kind = 1
+        }
+        .Move { .. } | .Next | .Previous | .Jump(_) | .Pause | .SeekTo(_) | .Volume(_) => kind = 1
+        .Play { songs, .. } => if !songs.is_empty() {
+            expect = songs.clone()
+            kind = 1
+        }
+        .Remove(key) => {
+            kind = 1
+            if s.m.queue.find(key) is .Some(i) {
+                let song = s.m.queue.list[i].song
+                for k in 0..expect.len() {
+                    if expect[k] == song {
+                        let _ = expect.try_remove(k)
+                        break
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    s.m.obey(c, s.now)
+    let after = count_songs(s.m.queue)
+    expect.sort()
+    work_all(mut s, mut t)
+    check_mind(s)
+    kind == 0 || after == expect
+}
+
+/// Prints what was wrong, for the seed that found it.
+priv fn wrong(what: str) -> bool {
+    let _ = dbg(what.clone())
+    false
+}
+
+priv fn live(mut t: std.Tape, weather: Weather) -> bool {
+    let s = ready_sim(40, weather, mut t)
+    for _ in 0..20 + t.pick(40) {
+        let c = any_command(mut t, s)
+        if !obeyed(mut s, mut t, c) { return wrong("a queue edit lost or doubled a song") }
+        // Often no time at all, sometimes a whole song.
+        let wait = match t.pick(6) { 0 | 1 => 0, 2 => t.pick(50), 3 => t.pick(2000), 4 => t.pick(20_000), _ => t.pick(400_000) }
+        pass(mut s, mut t, wait)
+    }
+    // Every play that was kept is sent once the weather clears, and only once.
+    s.weather = Weather {}
+    pass(mut s, mut t, 200_000)
+    s.m.obey(.Pause, s.now)
+    pass(mut s, mut t, 300_000)
+    if s.sent.len() != s.kept.len() { return wrong("${s.kept.len()} plays kept, ${s.sent.len()} sent") }
+    s.sent.sort()
+    for i in 1..std.num.max(s.sent.len(), 1) { if s.sent[i] == s.sent[i - 1] { return wrong("a play was sent twice") } }
+    // The server and the window agree about every star.
+    for i in 0..s.starred.len() { if s.starred[i] != s.m.stars[i] { return wrong("star $i") } }
+    // And it can always be left.
+    s.dead_disk = t.bool()
+    s.m.obey(.Quit, s.now)
+    pass(mut s, mut t, QUIT_MS + 1)
+    if !(s.m.over && s.byes == 1) { return wrong("it did not end") }
+    true
+}
+
+test "a sync that falls due while quitting does not keep the player awake" {
+    let t = std.tape.fresh(9)
+    let s = ready_sim(20, Weather {}, mut t)
+    s.dead_disk = true
+    s.m.obey(.Play { songs: [1, 2, 3], at: 0, source: "" }, s.now)
+    pass(mut s, mut t, 50)
+    s.m.hear(.Changed, s.now)
+    pass(mut s, mut t, 1000)
+    s.m.obey(.Quit, s.now)
+    s.m.hear(.Changed, s.now)
+    pass(mut s, mut t, QUIT_MS + 1)
+    assert s.m.over && s.byes == 1
+}
+
+test "any commands in good weather" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    assert live(mut t, Weather {})
+}
+
+test "any commands in bad weather" (seed: u64) {
+    let t = std.tape.fresh(seed + 1000)
+    assert live(mut t, Weather { fail_song: 15, lose_request: 30, slow_ms: 3000, refuse_seek: 30 })
+}
+
+test "any commands in a storm" (seed: u64) {
+    let t = std.tape.fresh(seed + 2000)
+    assert live(mut t, Weather { fail_song: 60, lose_request: 80, slow_ms: 20_000, refuse_seek: 100 })
+}

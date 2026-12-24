@@ -1,0 +1,83 @@
+/// How the player asks the server: every request goes through [[Core.ask]], which can be ended from outside and
+/// tells the mind how the server is.
+namespace core
+
+/// Whether this machine has any way out. Where that can't be read, it is taken to have one.
+priv fn has_network() -> bool needs { std.sys.Fs } {
+    if !(std.os.target() is .Linux) { return true }
+    let known = false
+    for path in ["/proc/net/route", "/proc/net/ipv6_route"] {
+        let .Some(table) = (move try std.sys.Fs.read(path)).ok() else { continue }
+        known = true
+        let text = std.text.from_utf8_lossy(table)
+        for line in text.split("\n") {
+            let first = line.trim()
+            // IPv6 lines end with the device; `lo` leads nowhere. IPv4 has a line of names first.
+            if first.is_empty() || first.starts_with("Iface") || first.starts_with("lo\t") || first.ends_with(" lo") { continue }
+            return true
+        }
+    }
+    !known
+}
+
+/// The line that says it best.
+fn trouble_of(e: nav.Error) -> Trouble needs { std.sys.Fs } {
+    match e {
+        .Untrusted | .Downgrade => .Insecure
+        .Offline => if has_network() { .Unreachable } else { .Offline }
+        _ => .Unreachable
+    }
+}
+
+fn sign_in_fault(e: nav.Error) -> SignInFault needs { std.sys.Fs } {
+    match e {
+        .BadAddress => .BadAddress
+        .SignedOut | .Forbidden | .Refused(_) => .Rejected
+        _ => match trouble_of(e) {
+            .Insecure => .Insecure
+            .Offline => .Offline
+            _ => .Unreachable
+        }
+    }
+}
+
+fn answer_of<T>(r: Result<T, nav.Error>) -> Answer {
+    match r {
+        .Ok(_) => .Done
+        .Err(e) => if e.is_final() { .Never } else { .Later }
+    }
+}
+
+/// Asks the server as the one who is signed in. Fails `.Stopped` when nobody is, when they sign out meanwhile and at
+/// the end. Tells the mind of an outage and of its end, and when the session is not good any more.
+fn Core.ask<T: ?Discard + std.Portable>(c: Core, work: (nav.Session) -> Result<T, nav.Error>) -> Result<T, nav.Error>
+    needs { std.tasks.Tasks, std.sys.Fs } {
+    let (session, stop, serial) = c.key.with_mutex { mut k => (k.session.clone(), k.stop.share(), k.serial) }
+    defer stop.drop()
+    let .Some(s) = session else { return .Err(.Stopped) }
+    let got: Result<T, nav.Error> = try stop.run({ => work(s) })
+    if got is .Err(e) {
+        if e is .SignedOut {
+            let same = c.key.with_mutex { mut k => k.serial == serial }
+            if same { c.hear(.SignedOut) }
+        } else if e.is_outage() || e is .Untrusted | .Downgrade {
+            c.troubled.with({ a => a.store(1, .Release) })
+            c.hear(.Lost(trouble_of(e)))
+        } else if !(e is .Stopped) { c.reached() }
+    } else { c.reached() }
+    got
+}
+
+fn Core.reached(c: Core) { if c.troubled.with({ a => a.swap(0, .AcqRel) }) != 0 { c.hear(.Reached) } }
+fn Core.is_troubled(c: Core) -> bool { c.troubled.with({ a => a.load(.Acquire) }) != 0 }
+
+/// Someone else is signed in from now on, or nobody. What still runs for the one before ends.
+fn Core.change_key(c: Core, move session: Option<nav.Session>) {
+    let old = c.key.with_mutex { mut k =>
+        k.session = move session
+        k.serial += 1
+        std.mem.replace(mut k.stop, nav.Stop.new())
+    }
+    old.now()
+    old.drop()
+}

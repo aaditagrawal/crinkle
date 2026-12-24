@@ -1,0 +1,211 @@
+/// A check against a real server: signs in, waits for the library, plays, and prints times and counts, never a title,
+/// an address or a key. Sound goes into nothing at the speed of music. Its files live in a folder of their own.
+/// `CORE_SUNG` may name a song (its id at the server) that has lyrics.
+/// `CORE_SERVER=… CORE_USER=… CORE_PASSWORD=… CORE_DIR=/tmp/x blood run --release core.probe.main`
+namespace core.probe
+
+priv struct Seen {
+    ready_ns: u64 = 0
+    songs: Vec<(u32, bool)> = []
+    began_ns: u64 = 0
+    entry: u64 = 0
+    p: core.Player = core.Player {}
+    over: bool = false
+    door: core.Door = .Opening
+    fault: core.SignInFault = .None
+    trouble: core.Trouble = .None
+    changes: u64 = 0
+    queue: u64 = 0
+    marked: u64 = 0
+    libraries: u64 = 0
+    lyrics: u64 = 0
+    words: u64 = 0
+    peaks: u64 = 0
+    covers: u64 = 0
+    cover_bytes: u64 = 0
+    found: u64 = 0
+    list: Vec<core.Entry> = []
+    /// The song that has lyrics: its id, and its row once the library is here.
+    sung: str = ""
+    sung_row: Option<u32> = .None
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+
+priv fn now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(nav.network()), http.Client.DecompressWith(nav.unpacking()), sound.Native,
+    } {
+        try {
+            let dir = std.sys.Env.var("CORE_DIR").get()?
+            let server = std.sys.Env.var("CORE_SERVER").get()?
+            let user = std.sys.Env.var("CORE_USER").get()?
+            let password = std.sys.Env.var("CORE_PASSWORD").get()?
+            let seconds = (std.sys.Env.var("CORE_SECONDS") ?? "30").parse_u64() ?? 30
+            let sung = std.sys.Env.var("CORE_SUNG") ?? ""
+            let places = store.Places { config: "$dir/config", state: "$dir/state", cache: "$dir/cache" }
+            say("== first run, nothing on the disk")
+            run(places, server, user, password, seconds, sung)?
+            say("== second run, from the disk")
+            run(places, server, user, password, 4, sung)?
+            0
+        } catch {
+            std.NotFound { .. } => { say("set CORE_DIR, CORE_SERVER, CORE_USER and CORE_PASSWORD"); 2 },
+            e => { say("failed: $e"); 1 },
+        }
+    }
+}
+
+priv fn run(places: store.Places, server: str, user: str, password: str, seconds: u64, sung: str) needs {
+    std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Random, std.tasks.Tasks, http.Client, sound.AlsaSys, sound.QueueSys,
+} fails { core.OpenError } {
+    let start = now()
+    let c = core.open(core.Options { places: places.clone(), output: .Null })?
+    scope {
+        let job = fork { c.serve() }
+        play_along(c, start, server, user, password, seconds, sung)
+        let t = now()
+        c.send(.Quit)
+        let s = Seen {}
+        wait(c, mut s, 5000, { s => s.over })
+        say("quit to over: ${ms(t)} ms")
+        job.join_ok()
+        say("quit to all threads gone: ${ms(t)} ms")
+    }
+    c.close()
+}
+
+priv fn ms(from: u64) -> str needs { std.sys.Clock } {
+    let us = (now() - from) / 1000
+    "${us / 1000}.${us % 1000 / 100}"
+}
+
+/// Takes in events until `ok` or `most` milliseconds. Answers whether it came to be.
+priv fn wait(c: core.Core, mut s: Seen, most: u64, ok: (Seen) -> bool) -> bool needs { std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
+    let until = now() + most * 1_000_000
+    loop {
+        while c.next() is .Some(e) { take_in(mut s, e) }
+        if ok(s) { return true }
+        if now() > until { return false }
+        let _ = try std.tasks.sleep(std.time.millis(1))
+    }
+}
+
+priv fn take_in(mut s: Seen, e: core.Event) needs { std.sys.Clock } {
+    s.changes += 1
+    match e {
+        .Library(l) => {
+            s.ready_ns = now()
+            s.libraries += 1
+            s.songs.clear()
+            for i in l.order {
+                s.songs.push((i, l.songs[i.to_u64()].cover != 0))
+                if l.songs[i.to_u64()].id == s.sung { s.sung_row = .Some(i) }
+            }
+        }
+        .Music { now: p, .. } => {
+            if p.moving && (!s.p.moving || p.entry != s.entry) {
+                s.began_ns = now()
+                s.entry = p.entry
+            }
+            s.p = p
+        }
+        .Queue { list, .. } => {
+            s.queue = list.len()
+            s.list = list.clone()
+        }
+        .Marked { fault, .. } => if fault != .Fine { s.marked += 1 }
+        .Lyrics { lyrics, .. } => {
+            s.lyrics = std.num.max(s.lyrics, lyrics.lines.len())
+            s.words += 1
+        }
+        .Peaks { peaks, .. } => {
+            s.peaks = 0
+            for p in peaks { if p > 0 { s.peaks += 1 } }
+        }
+        .Found { found, .. } => s.found = found.songs.len()
+        .Cover { file, .. } => if file is .Some(b) {
+            s.covers += 1
+            s.cover_bytes += b.len()
+        }
+        .Door { door, fault } => {
+            s.door = door
+            s.fault = fault
+        }
+        .Trouble(t) => s.trouble = t
+        .Over => s.over = true
+        _ => {}
+    }
+}
+
+priv fn play_along(c: core.Core, start: u64, server: str, user: str, password: str, seconds: u64, sung: str)
+    needs { std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
+    let s = Seen { sung: sung.clone() }
+    if !wait(c, mut s, 5000, { s => !(s.door is .Opening) }) { say("nobody at the door"); return }
+    say("start to door: ${ms(start)} ms, ${s.door}")
+    if s.door is .Shut {
+        let t = now()
+        c.send(.SignIn { server: server.clone(), user: user.clone(), password: password.clone() })
+        if !wait(c, mut s, 20_000, { s => s.door is .Open || !(s.fault is .None) }) { say("no answer to the sign in"); return }
+        say("sign in: ${ms(t)} ms, ${s.door} ${s.fault}")
+    }
+    if !wait(c, mut s, 30_000, { s => s.libraries > 0 }) { say("no library, ${s.trouble}"); return }
+    say("start to library ready: ${(s.ready_ns - start) / 100_000 / 10} ms, ${s.songs.len()} songs")
+
+    let asks: Vec<core.CoverAsk> = []
+    for i in 1u32..25 { asks.push(core.CoverAsk { cover: i, size: 300 }) }
+    let t = now()
+    c.send(.Covers(asks))
+    let _ = wait(c, mut s, 10_000, { s => s.covers >= 24 })
+    say("24 covers: ${ms(t)} ms, ${s.covers} came, ${s.cover_bytes / 1024} KB")
+
+    t = now()
+    c.send(.Search("a"))
+    let _ = wait(c, mut s, 5000, { s => s.found > 0 })
+    say("search: ${ms(t)} ms, ${s.found} songs")
+
+    if s.songs.len() < 40 { return }
+    // The same songs in both runs, so the second finds them on the disk.
+    let songs: Vec<u32> = []
+    for i in 0..12u64 { songs.push(s.songs[(i * 271 + 17) % s.songs.len()].0) }
+    click(c, mut s, "play, first sample", .Play { songs, at: 0, source: "probe" })
+    let _ = wait(c, mut s, 8000, { s => s.p.buffered_ms >= s.p.length_ms && s.p.length_ms > 0 })
+    say("bytes here: ${s.p.buffered_ms / 1000} of ${s.p.length_ms / 1000} s, ${s.p.format}")
+    let _ = wait(c, mut s, 1500, { _s => false })
+    click(c, mut s, "next, prefetched", .Next)
+    let _ = wait(c, mut s, 1000, { _s => false })
+    click(c, mut s, "next again at once", .Next)
+    click(c, mut s, "jump far, not prefetched", .Jump(s.list[9].key))
+    let mid = s.p.length_ms / 2
+    click(c, mut s, "seek to the middle", .SeekTo(mid))
+    let at = s.p.position(core.clock_ms())
+    say("stands at ${at / 1000} s of ${s.p.length_ms / 1000}, wanted ${mid / 1000}")
+    click(c, mut s, "seek back", .SeekTo(10_000))
+    let from = now()
+    let place = s.p.position(core.clock_ms())
+    let entry = s.p.entry
+    let quiet = s.changes
+    let _ = wait(c, mut s, seconds * 1000, { _s => false })
+    say("played ${ms(from)} ms of wall, ${s.p.position(core.clock_ms()).saturating_sub(place)} ms of song, same song ${s.p.entry == entry}, events ${s.changes - quiet}")
+    say("queue ${s.queue}, marked ${s.marked}, lyrics of ${s.words} songs, at most ${s.lyrics} lines, peaks ${s.peaks} of 512, trouble ${s.trouble}, libraries ${s.libraries}")
+    if s.sung_row is .Some(row) {
+        s.lyrics = 0
+        click(c, mut s, "the song with lyrics", .Play { songs: [row], at: 0, source: "probe" })
+        let _ = wait(c, mut s, 3000, { s => s.lyrics > 0 })
+        say("lyrics: ${s.lyrics} lines")
+    }
+    c.send(.Pause)
+    let _ = wait(c, mut s, 1000, { s => !s.p.playing })
+}
+
+/// Sends a command and says how long it took until sound came out.
+priv fn click(c: core.Core, mut s: Seen, what: str, move cmd: core.Command) needs { std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
+    let t = now()
+    s.p.moving = false
+    s.began_ns = 0
+    c.send(move cmd)
+    let ok = wait(c, mut s, 15_000, { s => s.began_ns > t })
+    say("$what: ${if ok { "${(s.began_ns - t) / 100_000 / 10} ms at ${s.p.format.rate} Hz" } else { "never, ${s.trouble}" }}")
+}

@@ -1,0 +1,87 @@
+/// What the player tells the window, and the bell that wakes it.
+namespace core
+
+pub struct Line {
+    pub at_ms: u32 = 0
+    pub text: str = ""
+}
+
+/// The words of a song. `lines` is empty when it has none.
+pub struct Lyrics {
+    /// The lines carry times and follow the music.
+    pub synced: bool = false
+    pub lines: Vec<Line> = []
+}
+
+/// What a search found, as rows of the library, the best first.
+pub struct Found {
+    pub songs: Vec<u32> = []
+    pub albums: Vec<u32> = []
+    pub artists: Vec<u32> = []
+    pub playlists: Vec<u32> = []
+}
+
+/// Something the window could show. `obeyed` is how many commands had been carried out when it was made.
+pub enum Event {
+    /// The library is here, or anew. Rows of songs and covers keep their meaning; other rows don't.
+    Library(Library)
+    Music { obeyed: u64, now: Player }
+    Queue { obeyed: u64, list: Vec<Entry>, at: u64, source: str, shuffled: bool }
+    /// The queue is as it was and stands at another place.
+    Place { obeyed: u64, at: u64 }
+    Star { song: u32, on: bool }
+    /// A play was counted: how many it has now.
+    Plays { song: u32, plays: u32 }
+    Marked { song: u32, fault: Fault }
+    /// For the current song, as soon as they are known.
+    Lyrics { song: u32, lyrics: Lyrics }
+    /// The loudest sample of each slice of the song, 0 to 255, zeros where it has not arrived. Told again as it grows.
+    Peaks { song: u32, peaks: Vec<u8> }
+    Found { query: str, found: Found }
+    /// The file as the server sent it, or none when it has none or can't be reached.
+    Cover { ask: CoverAsk, file: Option<Vec<u8>> }
+    Door { door: Door, fault: SignInFault }
+    Trouble(Trouble)
+    /// Everything is written; `Core.serve` returns.
+    Over
+}
+
+/// The way from the player to the window: a queue, and a descriptor that is readable while something waits in it.
+/// Not marked linear, since a `linear struct` cannot be lent to a `fork`.
+pub struct Post {
+    priv events: std.sync.Channel<Event>
+    priv ear: std.os.Fd
+    priv bell: std.os.Fd
+    /// 1 while a ring is on its way.
+    priv rung: Shared<Atomic<u64>>
+}
+
+fn Post.new() -> Post needs { std.sys.Unix } fails { std.sys.IoError } {
+    let (ear, bell) = std.sys.Unix.pair_nonblocking()?
+    Post { events: std.sync.Channel.new(0), ear: move ear, bell: move bell, rung: Shared.new_atomic<u64>(0) }
+}
+
+fn Post.tell(p: Post, move e: Event) needs { std.sys.Net } {
+    let _ = p.events.try_send(move e)
+    if p.rung.with({ a => a.swap(1, .AcqRel) }) == 0 { let _ = try std.sys.Net.send(p.bell, b"!") }
+}
+
+/// The next event. Never waits. After a wake, take them until it says `.None`.
+fn Post.next(p: Post) -> Option<Event> needs { std.sys.Net } {
+    if move p.events.try_recv() is .Ok(e) { return .Some(move e) }
+    // Hush the bell first and look again after, so that no event falls between the two.
+    let got: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64)
+    let _ = try std.sys.Net.recv(p.ear, mut got)
+    p.rung.with({ a => a.store(0, .Release) })
+    (move p.events.try_recv()).ok()
+}
+
+fn Post.fd(p: Post) -> i32 { p.ear.borrow().raw_fd() }
+
+fn Post.close(move p: Post) needs { std.sys.Net } {
+    let Post { events, ear, bell, rung } = move p
+    std.sync.Channel.release(move events)
+    std.sys.Net.close_quiet(move ear)
+    std.sys.Net.close_quiet(move bell)
+    Shared.release_atomic(move rung)
+}

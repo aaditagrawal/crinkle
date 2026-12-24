@@ -1,0 +1,118 @@
+/// Hears the sound engine: turns its events and its clock into news, said only when they say something new.
+namespace core
+
+/// The clock may stray this far from what the time says before it is told.
+priv const STRAY_MS: u64 = 60
+
+/// What the engine's clock said last.
+@derive(Copy)
+struct Told {
+    key: u64 = 0
+    ms: u64 = 0
+    at: u64 = 0
+    moving: bool = false
+    rate: u32 = 0
+    buffered: u64 = 0
+    whole: bool = false
+    bars: u32 = 0
+    bars_at: u64 = 0
+    /// Since when the music should move and doesn't.
+    still_since: u64 = 0
+    /// The song that was sent to `aim_ms` at `aim_at`, 0 for none. Until the engine gets there, its clock is from before.
+    aim_key: u64 = 0
+    aim_ms: u64 = 0
+    aim_at: u64 = 0
+}
+
+/// Passes on the engine's events until the player ends.
+fn Core.listen(c: Core, d: sound.Deck) {
+    while !c.is_closing() { if d.next_event(500) is .Some(e) { c.pass_on(e) } }
+}
+
+/// How loud each slice is, as a byte. The body looks like the song where the peak looks like a wall.
+fn peaks_of(bars: [sound.Bar]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(bars.len())
+    for b in bars { out.push((std.num.clamp<f32>(b.body * 1.6, 0.0, 1.0) * 255.0).to_u8()) }
+    out
+}
+
+priv fn Core.pass_on(c: Core, e: sound.Event) {
+    match e {
+        .Started { key, .. } => c.hear(.Began(key))
+        .Ended { key, .. } => c.hear(.Ended(key))
+        .Failed { key, fault, .. } => c.hear(.Failed { token: key, why: if fault is .Refused(code) && code == GONE { .Unavailable } else { .Unplayable } })
+        .SeekRefused { key, ms, .. } => c.hear(.SeekRefused { token: key, ms })
+        .DeviceLost => c.hear(.Output(false))
+        .DeviceBack => c.hear(.Output(true))
+        // Only the clock matters here, and it is asked anyway: this wakes the one who asks.
+        .Starved { .. } | .Recovered { .. } => c.note(.Look)
+    }
+}
+
+/// The song was sent somewhere else.
+fn Told.aim(mut t: Told, key: u64, ms: u64, now: u64) {
+    t.aim_key = key
+    t.aim_ms = ms
+    t.aim_at = now
+    t.still_since = now
+    if t.key == key {
+        t.ms = ms
+        t.moving = false
+    }
+}
+
+/// Whether the engine still stands where it stood before it was sent away.
+priv fn Told.is_behind(t: Told, s: sound.Status, now: u64) -> bool {
+    if t.aim_key == 0 || s.key != t.aim_key || now > t.aim_at + 3000 { return false }
+    s.position_ms + STRAY_MS < t.aim_ms || s.position_ms > t.aim_ms + (now - t.aim_at) + STRAY_MS
+}
+
+/// When the engine's clock is worth another look: soon while something is about to begin, rarely while it runs as told.
+fn Told.nap_ms(t: Told, wanted: bool, now: u64) -> u64 {
+    if !wanted { return if t.key != 0 && !t.whole { 500 } else { 60_000 } }
+    if t.moving { return 250 }
+    if now < t.still_since + 3000 { 5 } else { 100 }
+}
+
+/// Compares the engine's clock with what time alone would say, and answers the news.
+fn Told.look(mut told: Told, s: sound.Status, now: u64) -> Vec<News> {
+    let out: Vec<News> = []
+    if s.key == 0 {
+        told.key = 0
+        told.moving = false
+        return out
+    }
+    let moving = s.phase is .Playing
+    let due = if told.moving { told.ms + (now - told.at) } else { told.ms }
+    let stray = if due > s.position_ms { due - s.position_ms } else { s.position_ms - due }
+    if s.key != told.key {
+        told.rate = 0
+        told.whole = false
+        told.buffered = 0
+    }
+    if s.rate != told.rate {
+        told.rate = s.rate
+        out.push(.Format { token: s.key, format: Format { rate: s.rate, bits: s.bits.to_u32() } })
+    }
+    let whole = s.length_ms > 0 && s.buffered_ms + 1 >= s.length_ms
+    if whole != told.whole || s.buffered_ms > told.buffered + 1000 + s.length_ms / 50 || s.buffered_ms < told.buffered {
+        told.whole = whole
+        told.buffered = s.buffered_ms
+        out.push(.Buffered { token: s.key, ms: s.buffered_ms, whole })
+    }
+    if told.is_behind(s, now) {
+        told.key = s.key
+        told.ms = told.aim_ms
+        told.moving = false
+        return out
+    }
+    if s.key == told.aim_key { told.aim_key = 0 }
+    if s.key != told.key || moving != told.moving || stray > STRAY_MS {
+        told.key = s.key
+        told.ms = s.position_ms
+        told.at = now
+        told.moving = moving
+        out.push(.Clock { token: s.key, ms: s.position_ms, moving })
+    }
+    out
+}
