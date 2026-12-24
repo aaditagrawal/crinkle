@@ -1,0 +1,137 @@
+/// Songs made up for the tests: tones and noise whose every sample is known.
+namespace sound
+
+/// A sine in each ear, 16 bits, with a little noise so the encoder has to work.
+fn wave(i: u64, ear: u64, rate: u32) -> i32 {
+    let hertz: f64 = if ear == 0 { 440.0 } else { 554.0 }
+    let turn = (i.to_f64() * hertz / rate.to_f64()).fract() * 6.283185307179586
+    let grain = ((i * 2654435761 + ear * 97) % 65536).to_i64() - 32768
+    (std.f64.sin(turn) * 14000.0).to_i32() + (grain / 1024).to_i32()
+}
+
+/// `count` frames of the wave from `from` on, `bits` wide, as little-endian PCM.
+fn wave_pcm(from: u64, count: u64, rate: u32, bits: u8) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(count * 8)
+    for i in from..from + count {
+        for ear in 0..2 {
+            let v = wave(i, ear, rate)
+            if bits == 24 {
+                // The low byte carries something too.
+                v = v * 256 + (i % 251).to_i32()
+            } else if bits == 32 {
+                v = v * 65536 + (i % 65521).to_i32()
+            }
+            let u = v.to_u32()
+            for b in 0..(bits.to_u32() / 8) { out.push((u >> (b * 8)).to_u8()) }
+        }
+    }
+    out
+}
+
+/// What the ring holds for frame `i` of the wave.
+fn wave_frame(i: u64, rate: u32, bits: u8) -> (i32, i32) {
+    let pcm = wave_pcm(i, 1, rate, bits)
+    let w = bits.to_u64() / 8
+    let left: u32 = 0
+    let right: u32 = 0
+    for b in 0..w {
+        left = left | (pcm[b].to_u32() << (32 - 8 * (w - b)).to_u32())
+        right = right | (pcm[w + b].to_u32() << (32 - 8 * (w - b)).to_u32())
+    }
+    (left.to_i32(), right.to_i32())
+}
+
+fn flac_of(from: u64, count: u64, rate: u32 = 44100, bits: u8 = 16) -> Vec<u8> {
+    let format = flac.Format { sample_rate: rate, channels: 2, bits_per_sample: bits }
+    let made: Result<Vec<u8>, flac.Error> = try { .Ok(flac.encode(format, wave_pcm(from, count, rate, bits))?) } catch { e => .Err(e) }
+    // No file at all fails every test that asks for one.
+    match move made {
+        .Ok(file) => file
+        .Err(_) => []
+    }
+}
+
+/// Gives other threads `ms` milliseconds to get on.
+fn nap(ms: u64) {
+    let flag = std.sync.WaitFlag.new()
+    let _ = flag.wait_timeout(ms * 1_000_000)
+    flag.close()
+}
+
+fn put_u32(mut out: Vec<u8>, x: u32) { for b in 0..4 { out.push((x >> (b.to_u32() * 8)).to_u8()) } }
+
+/// A WAV file. `tag` 1 is integer, 3 float; `extra` writes the extensible form.
+fn wav_of(pcm: [u8], rate: u32, bits: u8, tag: u32 = 1, extra: bool = false) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let stride = 2 * bits.to_u32() / 8
+    out.push_str("RIFF")
+    put_u32(mut out, pcm.len().to_u32() + 48)
+    out.push_str("WAVELIST")
+    put_u32(mut out, 4)
+    out.push_str("INFOfmt ")
+    put_u32(mut out, if extra { 40 } else { 16 })
+    put_u32(mut out, (if extra { 0xFFFE } else { tag }) | (2 << 16))
+    put_u32(mut out, rate)
+    put_u32(mut out, rate * stride)
+    put_u32(mut out, stride | (bits.to_u32() << 16))
+    if extra {
+        put_u32(mut out, 22 | (bits.to_u32() << 16))
+        put_u32(mut out, 3)
+        put_u32(mut out, tag)
+        put_u32(mut out, 0x00100000)
+        put_u32(mut out, 0xAA000080)
+        put_u32(mut out, 0x719B3800)
+    }
+    out.push_str("data")
+    put_u32(mut out, pcm.len().to_u32())
+    out.push_bytes(pcm)
+    out
+}
+
+/// Every sample a reader gives, left-justified, or why it stopped.
+struct Heard {
+    first: u64 = 0
+    frames: Vec<(i32, i32)>
+    fault: Option<Fault> = .None
+    waited: bool = false
+}
+
+/// Reads until the reader ends, fails or waits, but no more than `most` frames.
+fn listen(mut r: Reader, s: Source, most: u64 = 100000000) -> Heard {
+    let c = Core.new(65536)
+    let out = Heard { frames: [] }
+    let k = Sketch {}
+    let started = false
+    while out.frames.len() < most {
+        match r.step(s) {
+            .Pcm { first, count } => {
+                if !started { out.first = first }
+                started = true
+                let at = c.head.value.load(.Relaxed)
+                deal(c, r, mut k, 1.0, first, 0, count)
+                let ring = c.ring.view_of()
+                for i in 0..count {
+                    let frame = ring[(at + i) & c.mask].load(.Relaxed)
+                    out.frames.push((frame.to_u32().to_i32(), (frame >> 32).to_u32().to_i32()))
+                }
+            }
+            .Wait => {
+                out.waited = true
+                return out
+            }
+            .End => { return out }
+            .Fail(why) => {
+                out.fault = .Some(why)
+                return out
+            }
+        }
+    }
+    out
+}
+
+/// How many of the frames differ from the wave from `from` on.
+fn wrong(h: Heard, from: u64, rate: u32 = 44100, bits: u8 = 16) -> u64 {
+    let bad: u64 = 0
+    for i in 0..h.frames.len() { if h.frames[i] != wave_frame(from + i, rate, bits) { bad += 1 } }
+    bad
+}

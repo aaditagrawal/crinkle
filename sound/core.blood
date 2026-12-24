@@ -1,0 +1,296 @@
+/// What the decoder thread, the output thread and the app share: a ring of stereo frames with one
+/// writer and one reader, and the numbers that say where the music is. Everything here is an
+/// atomic, so nobody ever waits for anybody.
+///
+/// Ring positions count frames since the engine opened and never go back; `position & mask` is the
+/// slot. One slot is one stereo frame: left in the low 32 bits, right in the high 32, both signed
+/// and left-justified, which in memory is exactly interleaved 32-bit little-endian PCM.
+namespace sound
+
+const NEVER: u64 = 18446744073709551615
+/// Songs the position table remembers. More never overlap in one ring.
+priv const ROWS: u64 = 8
+priv const ROW_WORDS: u64 = 8
+
+pub struct Core {
+    ring: Vec<Atomic<u64>>
+    mask: u64
+
+    // Written by the decoder thread.
+    /// Frames written.
+    head: std.sync.CachePadded<Atomic<u64>>
+    /// The reader may not pass this. Used to take back frames it has not reached.
+    limit: Atomic<u64>
+    /// Position of the end of all music, or `NEVER` while more is coming.
+    last: Atomic<u64>
+    /// Skip to a position: `position << 1 | soft`, `soft` asking for a fade in.
+    skip: Atomic<u64>
+    /// From a position on the sample rate is another: `position << 20 | rate`, 0 for none.
+    turn: Atomic<u64>
+    /// Frames that must be there before the music starts, and before it goes on after running dry.
+    start_at: Atomic<u64>
+    again_at: Atomic<u64>
+    /// Frames of the heard song that are here already, from the song's start.
+    reach: Atomic<u64>
+    /// Heap allocations the decoder thread made so far.
+    work_allocs: Atomic<u64>
+    /// 1 while the row after the table's last describes a song that has no sound yet.
+    pending: Atomic<u64>
+    rows_seq: Atomic<u64>
+    row_count: Atomic<u64>
+    rows: Vec<Atomic<u64>>
+
+    // Written by whoever holds the engine.
+    play: Atomic<u32>
+    /// Amplitude, as the bits of an `f32`.
+    volume: Atomic<u32>
+    /// Songs loaded or enqueued so far.
+    generations: Atomic<u64>
+    quit: Atomic<u32>
+
+    // Written by the output thread.
+    /// Frames taken.
+    tail: std.sync.CachePadded<Atomic<u64>>
+    /// Odd while the reader is inside the ring.
+    pulls: Atomic<u64>
+    /// 1 while the output thread sleeps and wants a wake for new frames.
+    napping: Atomic<u32>
+    /// 1 while playing is wanted but the ring ran dry.
+    starved: Atomic<u32>
+    /// 1 while no output device can be opened.
+    lost: Atomic<u32>
+    clock_seq: Atomic<u64>
+    clock_taken: Atomic<u64>
+    clock_lag: Atomic<u64>
+    clock_at: Atomic<u64>
+    clock_rate: Atomic<u64>
+    xruns: Atomic<u64>
+    opens: Atomic<u64>
+    /// Heap allocations the output thread made so far.
+    out_allocs: Atomic<u64>
+
+    /// What the Memory output was given, and how much it may take. Its size is 0 for the others.
+    tap: Vec<Atomic<u64>>
+    tap_count: Atomic<u64>
+    tap_allow: Atomic<u64>
+    /// Test outputs act as if the device was unplugged.
+    unplugged: Atomic<u32>
+
+    /// Waveforms being drawn: see bars.blood.
+    bars: Vec<Atomic<u32>>
+    bars_key: Vec<Atomic<u64>>
+    bars_done: Atomic<u64>
+}
+
+fn Core.new(ring_frames: u64, tap_frames: u64 = 0) -> Core {
+    let size: u64 = 1024
+    while size < ring_frames { size *= 2 }
+    Core {
+        ring: Vec.zeroed_atomic_u64(size), mask: size - 1
+        head: std.sync.CachePadded.new(move Atomic.new(0u64))
+        limit: Atomic.new(NEVER), last: Atomic.new(NEVER)
+        skip: Atomic.new(0u64), turn: Atomic.new(0u64)
+        start_at: Atomic.new(1u64), again_at: Atomic.new(1u64)
+        reach: Atomic.new(0u64), work_allocs: Atomic.new(0u64), pending: Atomic.new(0u64)
+        rows_seq: Atomic.new(0u64), row_count: Atomic.new(0u64)
+        rows: Vec.zeroed_atomic_u64((ROWS + 1) * ROW_WORDS)
+        play: Atomic.new(0u32), volume: Atomic.new(std.f32.to_bits(1.0)), quit: Atomic.new(0u32), generations: Atomic.new(0u64)
+        tail: std.sync.CachePadded.new(move Atomic.new(0u64))
+        pulls: Atomic.new(0u64), napping: Atomic.new(0u32), starved: Atomic.new(0u32), lost: Atomic.new(0u32)
+        clock_seq: Atomic.new(0u64), clock_taken: Atomic.new(0u64), clock_lag: Atomic.new(0u64)
+        clock_at: Atomic.new(0u64), clock_rate: Atomic.new(0u64)
+        xruns: Atomic.new(0u64), opens: Atomic.new(0u64), out_allocs: Atomic.new(0u64)
+        tap: Vec.zeroed_atomic_u64(tap_frames), tap_count: Atomic.new(0u64)
+        tap_allow: Atomic.new(NEVER), unplugged: Atomic.new(0u32)
+        bars: Vec.zeroed_atomic_u32(BAR_SLOTS * BARS)
+        bars_key: Vec.zeroed_atomic_u64(BAR_SLOTS)
+        bars_done: Atomic.new(0u64)
+    }
+}
+
+/// Slots the writer may fill now.
+fn Core.space(c: Core) -> u64 {
+    (c.mask + 1).saturating_sub(c.head.value.load(.Relaxed) - c.tail.value.load(.Acquire))
+}
+
+/// One song's row in the position table.
+@derive(Copy, Eq, Show)
+struct Row {
+    start: u64 = 0
+    key: u64 = 0
+    generation: u64 = 0
+    /// Position in the song, in frames, of ring position `start`.
+    base: u64 = 0
+    total: u64 = 0
+    rate: u32 = 0
+    channels: u8 = 0
+    bits: u8 = 0
+}
+
+priv fn Row.shape_word(r: Row) -> u64 {
+    r.rate.to_u64() | (r.channels.to_u64() << 32) | (r.bits.to_u64() << 40)
+}
+
+priv fn Core.open_rows(c: Core) {
+    c.rows_seq.store(c.rows_seq.load(.Relaxed) + 1, .Relaxed)
+    std.sync.fence(.Release)
+}
+
+priv fn Core.close_rows(c: Core) {
+    c.rows_seq.store(c.rows_seq.load(.Relaxed) + 1, .Release)
+}
+
+/// Says that from `row.start` on the ring holds this song. Writer only.
+fn Core.put_row(c: Core, row: Row) {
+    let rows = c.rows.view_of()
+    c.open_rows()
+    let n = c.row_count.load(.Relaxed)
+    // A row that starts where another does replaces it.
+    if n > 0 && rows[((n - 1) % ROWS) * ROW_WORDS].load(.Relaxed) == row.start { n -= 1 }
+    c.fill_row((n % ROWS) * ROW_WORDS, row)
+    c.row_count.store(n + 1, .Relaxed)
+    c.pending.store(0, .Relaxed)
+    c.close_rows()
+}
+
+priv fn Core.fill_row(c: Core, at: u64, row: Row) {
+    let rows = c.rows.view_of()
+    rows[at].store(row.start, .Relaxed)
+    rows[at + 1].store(row.key, .Relaxed)
+    rows[at + 2].store(row.generation, .Relaxed)
+    rows[at + 3].store(row.base, .Relaxed)
+    rows[at + 4].store(row.total, .Relaxed)
+    rows[at + 5].store(row.shape_word(), .Relaxed)
+}
+
+priv fn Core.load_row(c: Core, at: u64) -> Row {
+    let rows = c.rows.view_of()
+    let shape = rows[at + 5].load(.Relaxed)
+    Row {
+        start: rows[at].load(.Relaxed)
+        key: rows[at + 1].load(.Relaxed)
+        generation: rows[at + 2].load(.Relaxed)
+        base: rows[at + 3].load(.Relaxed)
+        total: rows[at + 4].load(.Relaxed)
+        rate: shape.to_u32()
+        channels: (shape >> 32).to_u8()
+        bits: (shape >> 40).to_u8()
+    }
+}
+
+/// A song that was asked for but has no sound in the ring yet; forgets all others. Writer only.
+fn Core.put_pending(c: Core, row: Row) {
+    c.open_rows()
+    c.fill_row(ROWS * ROW_WORDS, row)
+    c.pending.store(1, .Relaxed)
+    c.row_count.store(0, .Relaxed)
+    c.close_rows()
+}
+
+/// The song asked for last, while it has no sound yet.
+fn Core.pending_row(c: Core) -> Option<Row> {
+    loop {
+        let seq = c.rows_seq.load(.Acquire)
+        let found: Option<Row> = if c.pending.load(.Relaxed) != 0 { .Some(c.load_row(ROWS * ROW_WORDS)) } else { .None }
+        std.sync.fence(.Acquire)
+        if (seq & 1) == 0 && c.rows_seq.load(.Relaxed) == seq { return found }
+    }
+}
+
+/// Forgets every song. Writer only.
+fn Core.clear_rows(c: Core) {
+    c.open_rows()
+    c.row_count.store(0, .Relaxed)
+    c.pending.store(0, .Relaxed)
+    c.close_rows()
+}
+
+/// Forgets the rows that start at `from` or later. Writer only.
+fn Core.cut_rows(c: Core, from: u64) {
+    let rows = c.rows.view_of()
+    c.open_rows()
+    let n = c.row_count.load(.Relaxed)
+    let kept = n
+    while kept > 0 && n - kept < ROWS && rows[((kept - 1) % ROWS) * ROW_WORDS].load(.Relaxed) >= from { kept -= 1 }
+    c.row_count.store(kept, .Relaxed)
+    c.close_rows()
+}
+
+/// The song at ring position `at`.
+fn Core.row_at(c: Core, at: u64) -> Option<Row> {
+    let rows = c.rows.view_of()
+    loop {
+        let seq = c.rows_seq.load(.Acquire)
+        let found: Option<Row> = .None
+        let n = c.row_count.load(.Relaxed)
+        let i = n
+        while i > 0 && n - i < ROWS && found is .None {
+            i -= 1
+            let w = (i % ROWS) * ROW_WORDS
+            if rows[w].load(.Relaxed) <= at { found = .Some(c.load_row(w)) }
+        }
+        std.sync.fence(.Acquire)
+        if (seq & 1) == 0 && c.rows_seq.load(.Relaxed) == seq { return found }
+    }
+}
+
+/// What the output thread last said: `lag` of the frames taken were not heard yet at `at_ns`.
+@derive(Copy, Eq, Show)
+struct Mark {
+    taken: u64
+    lag: u64
+    at_ns: u64
+    /// 0 while the device stands still.
+    rate: u64
+}
+
+/// Output thread only.
+fn Core.mark(c: Core, m: Mark) {
+    let seq = c.clock_seq.load(.Relaxed)
+    c.clock_seq.store(seq + 1, .Relaxed)
+    std.sync.fence(.Release)
+    c.clock_taken.store(m.taken, .Relaxed)
+    c.clock_lag.store(m.lag, .Relaxed)
+    c.clock_at.store(m.at_ns, .Relaxed)
+    c.clock_rate.store(m.rate, .Relaxed)
+    c.clock_seq.store(seq + 2, .Release)
+}
+
+fn Core.last_mark(c: Core) -> Mark {
+    loop {
+        let seq = c.clock_seq.load(.Acquire)
+        let m = Mark {
+            taken: c.clock_taken.load(.Relaxed)
+            lag: c.clock_lag.load(.Relaxed)
+            at_ns: c.clock_at.load(.Relaxed)
+            rate: c.clock_rate.load(.Relaxed)
+        }
+        std.sync.fence(.Acquire)
+        if (seq & 1) == 0 && c.clock_seq.load(.Relaxed) == seq { return m }
+    }
+}
+
+/// The ring position coming out of the speaker at `now_ns`.
+fn Mark.heard(m: Mark, now_ns: u64) -> u64 {
+    let run = if now_ns > m.at_ns { (now_ns - m.at_ns) * m.rate / 1_000_000_000 } else { 0 }
+    m.taken - (m.lag - std.num.min(run, m.lag))
+}
+
+/// Takes back the frames from `to` on, which the reader has not reached. False when it is too late.
+/// Writer only.
+fn Core.take_back(c: Core, to: u64) -> bool {
+    c.limit.store(to, .SeqCst)
+    // A pull that began before it could see the limit must end first: a few microseconds.
+    let pull = c.pulls.load(.SeqCst)
+    while (pull & 1) == 1 && c.pulls.load(.SeqCst) == pull {}
+    let ok = c.tail.value.load(.SeqCst) <= to
+    if ok {
+        c.head.value.store(to, .SeqCst)
+        c.cut_rows(to)
+        // A change of rate that lay in the part taken back is off as well.
+        let turn = c.turn.load(.Relaxed)
+        if turn != 0 && (turn >> 20) >= to { let _ = c.turn.compare_exchange(turn, 0, .AcqRel, .Relaxed) }
+    }
+    c.limit.store(NEVER, .SeqCst)
+    ok
+}

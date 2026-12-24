@@ -1,0 +1,163 @@
+/// Linux output: ALSA through libasound, which PipeWire and PulseAudio serve as `default`.
+/// The device is opened non-blocking and waited on with a time limit, so a sound server that died
+/// is noticed instead of hanging the thread.
+namespace sound
+
+/// The part of libasound the engine calls. Every call is on the output thread, one device at a time.
+@target(os: "linux")
+pub shareable extern service AlsaSys {
+    priv fn open(mut pcm: Option<std.ffi.Ptr<()>>, name: std.ffi.CStr, stream: i32, mode: i32) -> i32 = "snd_pcm_open"
+    priv fn close(pcm: std.ffi.Ptr<()>) -> i32 = "snd_pcm_close"
+    priv fn set_params(pcm: std.ffi.Ptr<()>, format: i32, access: i32, channels: u32, rate: u32, resample: i32, latency_us: u32) -> i32 = "snd_pcm_set_params"
+    priv fn get_params(pcm: std.ffi.Ptr<()>, mut buffer: u64, mut period: u64) -> i32 = "snd_pcm_get_params"
+    priv fn avail_update(pcm: std.ffi.Ptr<()>) -> i64 = "snd_pcm_avail_update"
+    priv fn wait(pcm: std.ffi.Ptr<()>, ms: i32) -> i32 = "snd_pcm_wait"
+    priv fn writei(pcm: std.ffi.Ptr<()>, @ptr frames: [u8], count: u64) -> i64 = "snd_pcm_writei"
+    priv fn delay(pcm: std.ffi.Ptr<()>, mut frames: i64) -> i32 = "snd_pcm_delay"
+    priv fn state(pcm: std.ffi.Ptr<()>) -> i32 = "snd_pcm_state"
+    priv fn start(pcm: std.ffi.Ptr<()>) -> i32 = "snd_pcm_start"
+    priv fn prepare(pcm: std.ffi.Ptr<()>) -> i32 = "snd_pcm_prepare"
+    priv fn resume(pcm: std.ffi.Ptr<()>) -> i32 = "snd_pcm_resume"
+    priv fn on_error(handler: std.ffi.CFn<fn(Option<std.ffi.Ptr<u8>>, i32, Option<std.ffi.Ptr<u8>>, i32, Option<std.ffi.Ptr<u8>>) -> ()>) -> i32 = "snd_lib_error_set_handler"
+    @c_symbol("chillifries_sound_hush")
+    priv fn hush() -> std.ffi.CFn<fn(Option<std.ffi.Ptr<u8>>, i32, Option<std.ffi.Ptr<u8>>, i32, Option<std.ffi.Ptr<u8>>) -> ()>
+    priv fn drop_all(pcm: std.ffi.Ptr<()>) -> i32 = "snd_pcm_drop"
+}
+
+/// libasound explains every failed call on standard error unless told otherwise; a missing device
+/// is tried again twice a second. Its further arguments are the message's and stay unread.
+@target(os: "linux")
+@c_fn("chillifries_sound_hush")
+pub fn on_alsa_error(_file: Option<std.ffi.Ptr<u8>>, _line: i32, _function: Option<std.ffi.Ptr<u8>>, _code: i32, _format: Option<std.ffi.Ptr<u8>>) {}
+
+priv const EPIPE: i32 = -32
+priv const ESTRPIPE: i32 = -86
+priv const EAGAIN: i32 = -11
+priv const FORMAT_S32_LE: i32 = 10
+priv const ACCESS_RW_INTERLEAVED: i32 = 3
+priv const STATE_PREPARED: i32 = 2
+priv const STATE_RUNNING: i32 = 3
+/// How long one wait for room lasts, and how many in a row mean the device is dead.
+priv const WAIT_MS: i32 = 100
+priv const MOST_WAITS: u64 = 20
+
+/// Frames in the device buffer and in one period, as the device granted them.
+@derive(Copy)
+struct Grant { buffer: u64, period: u64 }
+
+/// An open ALSA stream.
+@derive(Copy)
+struct Alsa { pcm: std.ffi.Ptr<()> }
+
+fn alsa_open(name: str, rate: u32, buffer_ms: u64) -> Option<(Alsa, Grant)> needs { AlsaSys } {
+    if !(std.os.target() is .Linux) { return .None }
+    let _ = AlsaSys.on_error(AlsaSys.hush())
+    let slot: Option<std.ffi.Ptr<()>> = .None
+    let code = provide { std.mem.Arena } {
+        // An interior NUL cannot name a device.
+        try { AlsaSys.open(mut slot, std.ffi.CStr.from_str(name)?, 0, 1) } catch { std.Malformed => -1 }
+    }
+    if code < 0 { return .None }
+    let .Some(pcm) = slot else { return .None }
+    let buffer: u64 = 0
+    let period: u64 = 0
+    if AlsaSys.set_params(pcm, FORMAT_S32_LE, ACCESS_RW_INTERLEAVED, 2, rate, 1, (buffer_ms * 1000).to_u32()) < 0
+        || AlsaSys.get_params(pcm, mut buffer, mut period) < 0 || period == 0 || buffer < period {
+        let _ = AlsaSys.close(pcm)
+        return .None
+    }
+    .Some((Alsa { pcm }, Grant { buffer, period }))
+}
+
+fn Alsa.close(a: Alsa) needs { AlsaSys } {
+    if !(std.os.target() is .Linux) { return }
+    let _ = AlsaSys.drop_all(a.pcm)
+    let _ = AlsaSys.close(a.pcm)
+}
+
+/// Frames written but not heard. 0 once the device stands still.
+fn Alsa.delay(a: Alsa) -> u64 needs { AlsaSys } {
+    if !(std.os.target() is .Linux) { return 0 }
+    let frames: i64 = 0
+    if AlsaSys.delay(a.pcm, mut frames) < 0 || frames < 0 { return 0 }
+    frames.to_u64()
+}
+
+/// Whether frames are being played right now.
+fn Alsa.is_running(a: Alsa) -> bool needs { AlsaSys } {
+    if !(std.os.target() is .Linux) { return false }
+    AlsaSys.state(a.pcm) == STATE_RUNNING
+}
+
+/// Starts a stream that has been filled but not started yet.
+fn Alsa.start(a: Alsa) needs { AlsaSys } {
+    if !(std.os.target() is .Linux) { return }
+    if AlsaSys.state(a.pcm) == STATE_PREPARED { let _ = AlsaSys.start(a.pcm) }
+}
+
+/// Stops at once and forgets what is queued; the next write starts afresh.
+fn Alsa.rest(a: Alsa) needs { AlsaSys } {
+    if !(std.os.target() is .Linux) { return }
+    let _ = AlsaSys.drop_all(a.pcm)
+    let _ = AlsaSys.prepare(a.pcm)
+}
+
+/// Gets the stream going again after `code`. False when the device is gone.
+priv fn Alsa.recover(a: Alsa, c: Core, code: i32) -> bool needs { AlsaSys } {
+    if !(std.os.target() is .Linux) { return false }
+    if code == EAGAIN { return true }
+    if code == EPIPE {
+        let _ = c.xruns.fetch_add(1, .Relaxed)
+        return AlsaSys.prepare(a.pcm) >= 0
+    }
+    if code == ESTRPIPE {
+        // The machine slept. Some drivers take a moment to wake up; the others start afresh.
+        for _ in 0..20 {
+            let back = AlsaSys.resume(a.pcm)
+            if back >= 0 { return true }
+            if back != EAGAIN { break }
+            let _ = AlsaSys.wait(a.pcm, 50)
+        }
+        return AlsaSys.prepare(a.pcm) >= 0
+    }
+    false
+}
+
+/// Writes `frames` frames, waiting for room. False when the device is gone.
+fn Alsa.write(a: Alsa, c: Core, bytes: [u8], frames: u64, period: u64) -> bool needs { AlsaSys } {
+    if !(std.os.target() is .Linux) { return false }
+    let done: u64 = 0
+    let waits: u64 = 0
+    let faults: u64 = 0
+    while done < frames {
+        let left = frames - done
+        let room = AlsaSys.avail_update(a.pcm)
+        if room < 0 {
+            faults += 1
+            if faults > 8 || !a.recover(c, room.to_i32()) { return false }
+            continue
+        }
+        if room.to_u64() < std.num.min(left, period) {
+            a.start()
+            let ready = AlsaSys.wait(a.pcm, WAIT_MS)
+            if ready < 0 {
+                faults += 1
+                if faults > 8 || !a.recover(c, ready) { return false }
+            } else if ready == 0 {
+                waits += 1
+                if waits >= MOST_WAITS { return false }
+            }
+            continue
+        }
+        let n = std.num.min(left, room.to_u64())
+        let wrote = AlsaSys.writei(a.pcm, bytes[done * 8..], n)
+        if wrote < 0 {
+            faults += 1
+            if faults > 8 || !a.recover(c, wrote.to_i32()) { return false }
+        } else {
+            done += wrote.to_u64()
+            waits = 0
+        }
+    }
+    true
+}

@@ -1,0 +1,203 @@
+namespace sound
+
+test "every sample of a FLAC comes out as it went in" {
+    for (rate, bits, count) in [(44100u32, 16u8, 30001u64), (96000, 24, 20000), (192000, 24, 9), (48000, 16, 4096)] {
+        let s = Source.from_bytes(flac_of(0, count, rate, bits))
+        defer s.close()
+        let r = Reader.new()
+        let h = listen(mut r, s)
+        assert h.fault == .None && h.frames.len() == count && wrong(h, 0, rate, bits) == 0
+        assert r.shape() == Shape { rate, channels: 2, bits, frames: count }
+    }
+}
+
+test "bytes that trickle in give the same samples, with the length unknown until the end" {
+    let _ = provide { std.sys.Clock.Live } { std.sys.Clock.now() }
+    let file = flac_of(0, 25000)
+    let (f, s) = Source.open(SourceOptions {})
+    defer s.close()
+    defer f.close()
+    let .Some(order) = f.next() else { assert false; return }
+    assert order.from == 0
+    let r = Reader.new()
+    let got: u64 = 0
+    let bad: u64 = 0
+    let at: u64 = 0
+    let piece: u64 = 1
+    while at < file.len() {
+        let n = std.num.min(piece, file.len() - at)
+        assert f.push(order, file.view_of()[at..at + n]) == .Taken
+        at += n
+        piece = piece * 7 % 9973 + 1
+        let h = listen(mut r, s)
+        assert h.waited && h.fault == .None
+        bad += wrong(h, got)
+        got += h.frames.len()
+    }
+    // The last frame can only be told from an unfinished one once the file has ended.
+    assert got < 25000
+    f.done(order)
+    let h = listen(mut r, s)
+    assert !h.waited && h.fault == .None && bad == 0
+    assert got + h.frames.len() == 25000 && wrong(h, got) == 0
+    assert f.next() is .None && f.is_over()
+}
+
+test "an error page is not music" {
+    let page = "<?xml version=\"1.0\"?><subsonic-response status=\"failed\"><error code=\"70\"/></subsonic-response>"
+    for body in [page, "", "x", "{\"error\":1}", "fLaC", "fLaC and more", "RIFF\u{0}\u{0}\u{0}\u{0}AVI LIST"] {
+        let bytes: Vec<u8> = []
+        bytes.push_str(body)
+        let s = Source.from_bytes(bytes)
+        defer s.close()
+        let r = Reader.new()
+        let h = listen(mut r, s)
+        assert h.frames.len() == 0
+        let want = if body == "fLaC and more" { Fault.Damaged } else { Fault.NotAudio }
+        let .Some(fault) = h.fault else { assert false; return }
+        std.test.assert_eq("fault", fault, want)
+    }
+}
+
+test "a damaged spot becomes silence of the same length" {
+    let file = flac_of(0, 60000)
+    let at = file.len() / 2
+    for i in 0..40 { file[at + i] = file[at + i] ^ 0x5A }
+    let s = Source.from_bytes(file)
+    defer s.close()
+    let r = Reader.new()
+    let h = listen(mut r, s)
+    assert h.fault == .None && h.frames.len() == 60000 && r.damaged == 1
+    let bad = wrong(h, 0)
+    assert bad > 0 && bad <= 2 * 4608
+    let silent: u64 = 0
+    for f in h.frames { if f == (0, 0) { silent += 1 } }
+    assert silent >= 4000 && silent <= 2 * 4608
+}
+
+test "a file that breaks off plays as far as it goes" {
+    let file = flac_of(0, 60000)
+    file.truncate(file.len() * 2 / 3)
+    let s = Source.from_bytes(file)
+    defer s.close()
+    let r = Reader.new()
+    let h = listen(mut r, s)
+    assert h.frames.len() > 30000 && h.frames.len() < 45000 && wrong(h, 0) == 0
+}
+
+test "an ID3 tag before the FLAC is stepped over" {
+    let file: Vec<u8> = [0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 2, 44]
+    for _ in 0..300 { file.push(0x66) }
+    file.push_bytes(flac_of(0, 5000))
+    let s = Source.from_bytes(file)
+    defer s.close()
+    let r = Reader.new()
+    let h = listen(mut r, s)
+    assert h.frames.len() == 5000 && wrong(h, 0) == 0
+}
+
+test "WAV in every width" {
+    for (bits, extra) in [(16u8, false), (24, true), (32, false)] {
+        let s = Source.from_bytes(wav_of(wave_pcm(0, 7001, 48000, bits), 48000, bits, 1, extra))
+        defer s.close()
+        let r = Reader.new()
+        let h = listen(mut r, s)
+        assert h.fault == .None && h.frames.len() == 7001 && wrong(h, 0, 48000, bits) == 0
+        assert r.shape() == Shape { rate: 48000, channels: 2, bits, frames: 7001 }
+    }
+}
+
+test "WAV with float samples, clipped to full scale" {
+    let pcm: Vec<u8> = []
+    for x in [0.5f32, -0.5, 1.0, -1.0, 7.0, -7.0, 0.0, 0.25] { put_u32(mut pcm, std.f32.to_bits(x)) }
+    let s = Source.from_bytes(wav_of(pcm, 44100, 32, 3))
+    defer s.close()
+    let r = Reader.new()
+    let h = listen(mut r, s)
+    assert h.frames.len() == 4
+    assert h.frames[0] == (1073741824, -1073741824)
+    assert h.frames[1].0 >= 2147483392 && h.frames[1].1 == -2147483648
+    assert h.frames[2] == h.frames[1]
+    assert h.frames[3] == (0, 536870912)
+}
+
+test "a seek lands on the very sample" {
+    let count: u64 = 400000
+    let s = Source.from_bytes(flac_of(0, count))
+    defer s.close()
+    let r = Reader.new()
+    let _ = listen(mut r, s, 1)
+    for target in [200000u64, 0, 399999, 4096, 4095, 4097, 123457, 123456, 7, 350001] {
+        assert r.seek(s, target)
+        let h = listen(mut r, s, 5000)
+        assert h.first == target && h.fault == .None
+        assert h.frames.len() >= std.num.min(5000, count - target) && wrong(h, target) == 0
+    }
+    assert r.seek(s, count)
+    assert listen(mut r, s).frames.len() == 0
+}
+
+test "a seek in a WAV lands on the very sample" {
+    let s = Source.from_bytes(wav_of(wave_pcm(0, 90000, 44100, 16), 44100, 16))
+    defer s.close()
+    let r = Reader.new()
+    let _ = listen(mut r, s, 1)
+    for target in [70000u64, 0, 89999, 31] {
+        assert r.seek(s, target)
+        let h = listen(mut r, s, 2000)
+        assert h.first == target && wrong(h, target) == 0 && h.frames.len() > 0
+    }
+}
+
+/// Serves what the source asks for, `most` bytes per order, until the reader has samples. Answers
+/// how many bytes were sent.
+fn serve(f: Feed, file: Vec<u8>, s: Source, mut r: Reader, most: u64, mut heard: Heard) -> u64 {
+    let sent: u64 = 0
+    for _ in 0..200 {
+        heard = listen(mut r, s, 3000)
+        if heard.frames.len() > 0 || heard.fault is .Some(_) { return sent }
+        if f.next_within(0) is .Some(order) {
+            f.size(order, file.len())
+            let end = std.num.min(order.from + most, file.len())
+            let _ = f.push(order, file.view_of()[order.from..end])
+            sent += end - order.from
+            f.lost(order)
+        }
+    }
+    sent
+}
+
+test "a seek over the network asks for a small part of the file" {
+    let _ = provide { std.sys.Clock.Live } { std.sys.Clock.now() }
+    let count: u64 = 1500000
+    let file = flac_of(0, count)
+    let (f, s) = Source.open(SourceOptions { total: .Some(file.len()) })
+    defer s.close()
+    defer f.close()
+    let r = Reader.new()
+    let h = Heard { frames: [] }
+    let _ = serve(f, file, s, mut r, 32768, mut h)
+    assert h.first == 0 && wrong(h, 0) == 0
+    for target in [1200000u64, 300000, 1499000] {
+        assert r.seek(s, target)
+        let sent = serve(f, file, s, mut r, 32768, mut h)
+        assert h.first == target && h.frames.len() > 0 && wrong(h, target) == 0
+        assert sent < file.len() / 4
+    }
+}
+
+test "a head that lies about everything does no harm" {
+    let file = flac_of(0, 9000)
+    let rng = std.rand.seeded(7)
+    for _ in 0..400 {
+        let bad = file.clone()
+        for _ in 0..3 { bad[4 + rng.below(80)] = rng.below(256).to_u8() }
+        let s = Source.from_bytes(bad)
+        defer s.close()
+        let r = Reader.new()
+        let h = listen(mut r, s, 100000)
+        let _ = r.is_open() && r.seek(s, 5000)
+        let _ = listen(mut r, s, 100000)
+        assert h.frames.len() <= 2000000
+    }
+}

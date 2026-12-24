@@ -1,0 +1,168 @@
+/// The reading end of the ring: takes frames, fades and scales them. No locks, no allocation, no
+/// waiting, no system calls, so a real-time thread or a driver's callback can run it.
+namespace sound
+
+/// Seconds a pause, a skip or a resume fades over, and a volume change spreads over.
+priv const FADE_SECONDS: f64 = 0.012
+priv const GLIDE_SECONDS: f64 = 0.03
+
+@derive(Copy, Eq, Show)
+enum Next {
+    /// Nothing to play now.
+    Quiet
+    /// Frames are ready.
+    Flow
+    /// The next frames have another sample rate: the device must be opened anew.
+    Turn(u32)
+}
+
+/// The reader's own state.
+@derive(Copy)
+struct Player {
+    rate: u32 = 0
+    /// How open the tap is, 0 to 1.
+    fade: f64 = 0.0
+    volume: f64 = 1.0
+    /// Enough was buffered to start.
+    primed: bool = false
+    /// At a song's first sample, which starts at full level however long the pause before it was.
+    fresh: bool = false
+    /// Frames the device swallows before it makes a sound.
+    reserve: u64 = 0
+}
+
+/// Decides what comes next, doing a pending skip once the sound has faded out.
+fn Player.next(mut p: Player, c: Core) -> Next {
+    let tail = c.tail.value.load(.Relaxed)
+    let wants = c.play.load(.Acquire) != 0
+    let skip = c.skip.load(.Acquire)
+    if (skip >> 1) > tail {
+        // The slot before the target is no music.
+        if p.fade > 0.0 && tail + 1 < (skip >> 1) { return .Flow }
+        tail = skip >> 1
+        // Before the tail, which tells the writer that this is about the new place.
+        c.starved.store(0, .Relaxed)
+        c.tail.value.store(tail, .Release)
+        p.primed = false
+        p.fade = 0.0
+        p.fresh = (skip & 1) == 0
+        p.volume = std.f32.from_bits(c.volume.load(.Relaxed)).to_f64()
+    }
+    let turn = c.turn.load(.Acquire)
+    if turn != 0 && (turn >> 20) <= tail {
+        let rate = (turn & 0xF_FFFF).to_u32()
+        if rate != p.rate { return if wants { .Turn(rate) } else { .Quiet } }
+        let _ = c.turn.compare_exchange(turn, 0, .AcqRel, .Relaxed)
+    }
+    if !wants && p.fade <= 0.0 { return .Quiet }
+    if p.fresh && wants { p.fade = 1.0 }
+    let have = c.head.value.load(.Acquire).saturating_sub(tail)
+    if have == 0 { p.primed = false }
+    if p.primed { return .Flow }
+    let ended = c.last.load(.Acquire) == tail + have
+    let turning = (turn >> 20) > tail && (turn >> 20) <= tail + have
+    let need = p.reserve + (if c.starved.load(.Relaxed) != 0 { c.again_at.load(.Relaxed) } else { c.start_at.load(.Relaxed) })
+    need = std.num.min(need, c.mask / 2)
+    if have > 0 && wants && (ended || turning || have >= need) {
+        p.primed = true
+        c.starved.store(0, .Release)
+        return .Flow
+    }
+    .Quiet
+}
+
+/// Whether a pull of `frames` would neither run dry nor fade for fear of it.
+fn Player.has_plenty(p: Player, c: Core, frames: u64) -> bool {
+    let tail = c.tail.value.load(.Relaxed)
+    let head = c.head.value.load(.Acquire)
+    let edge = c.turn.load(.Acquire) >> 20
+    head - tail >= frames + (p.rate.to_f64() * FADE_SECONDS).to_u64() + 1
+        || c.last.load(.Acquire) <= head || (edge > tail && edge <= head)
+        || c.play.load(.Acquire) == 0 || (c.skip.load(.Acquire) >> 1) > tail
+}
+
+@inline
+priv fn scale(frame: u64, by: f64) -> u64 {
+    let left = (frame.to_u32().to_i32().to_f64() * by).to_i32()
+    let right = ((frame >> 32).to_u32().to_i32().to_f64() * by).to_i32()
+    left.to_u32().to_u64() | (right.to_u32().to_u64() << 32)
+}
+
+/// Fills `out` (8 bytes per frame) with up to `frames` frames; answers how many it wrote. Fewer
+/// means the music pauses, ran dry, ended, or changes its rate.
+fn Player.pull(mut p: Player, c: Core, mut out: [u8], frames: u64) -> u64 {
+    // SeqCst: `take_back` must see either this odd count or the tail it leaves behind.
+    let _ = c.pulls.fetch_add(1, .SeqCst)
+    let done: u64 = 0
+    while done < frames && p.next(c) == .Flow {
+        let n = p.stretch(c, mut out, done, frames - done)
+        if n == 0 { break }
+        done += n
+    }
+    let _ = c.pulls.fetch_add(1, .SeqCst)
+    done
+}
+
+/// One stretch of frames that share a goal.
+priv fn Player.stretch(mut p: Player, c: Core, mut out: [u8], at: u64, most: u64) -> u64 {
+    let tail = c.tail.value.load(.Relaxed)
+    let end = std.num.min(c.head.value.load(.Acquire), c.limit.load(.SeqCst))
+    let skip = c.skip.load(.Acquire) >> 1
+    let turn = c.turn.load(.Acquire)
+    // The music may stop at `end` without a fade when the song itself does.
+    let whole = c.last.load(.Acquire) <= end || end == c.limit.load(.Relaxed)
+    if turn != 0 && (turn >> 20) > tail && (turn >> 20) <= end {
+        end = turn >> 20
+        whole = true
+    }
+    let leaving = c.play.load(.Relaxed) == 0 || skip > tail
+    if skip > tail && skip - 1 < end { end = skip - 1 }
+    if end <= tail { return 0 }
+    let have = end - tail
+    let step = 1.0 / (p.rate.to_f64() * FADE_SECONDS)
+    let fade_frames = (p.fade / step).to_u64() + 1
+    let goal: f64 = if leaving { 0.0 } else { 1.0 }
+    if !whole && !leaving && have < most + fade_frames {
+        // Running dry: end softly on what is left.
+        goal = 0.0
+        step = std.num.max(step, p.fade / std.num.min(have, fade_frames).to_f64())
+    } else if leaving && have < fade_frames {
+        step = std.num.max(step, p.fade / have.to_f64())
+    }
+    let volume = std.f32.from_bits(c.volume.load(.Relaxed)).to_f64()
+    if p.fade <= 0.0 { p.volume = volume }
+    let glide = 1.0 / (p.rate.to_f64() * GLIDE_SECONDS)
+    let n = std.num.min(have, most)
+    let ring = c.ring.view_of()
+    let i: u64 = 0
+    if p.fade == goal && p.volume == volume {
+        if volume == 1.0 {
+            for k in 0..n {
+                std.bytes.store_u64_le_slice(mut out, (at + k) * 8, ring[(tail + k) & c.mask].load(.Relaxed))
+            }
+        } else {
+            for k in 0..n {
+                std.bytes.store_u64_le_slice(mut out, (at + k) * 8, scale(ring[(tail + k) & c.mask].load(.Relaxed), volume))
+            }
+        }
+        i = n
+    }
+    while i < n {
+        if p.fade < goal { p.fade = std.num.min(p.fade + step, goal) } else if p.fade > goal { p.fade = std.num.max(p.fade - step, goal) }
+        if p.volume < volume { p.volume = std.num.min(p.volume + glide, volume) } else if p.volume > volume { p.volume = std.num.max(p.volume - glide, volume) }
+        std.bytes.store_u64_le_slice(mut out, (at + i) * 8, scale(ring[(tail + i) & c.mask].load(.Relaxed), p.fade * p.volume))
+        i += 1
+        if p.fade <= 0.0 { break }
+    }
+    // Every frame was read before it is given back.
+    c.tail.value.store(tail + i, .Release)
+    p.fresh = false
+    if goal == 0.0 && (i == have || p.fade <= 0.0) {
+        p.fade = 0.0
+        if !leaving {
+            p.primed = false
+            c.starved.store(1, .Release)
+        }
+    }
+    i
+}

@@ -1,0 +1,144 @@
+/// Finding FLAC frames in a stream that is still arriving: a frame says how it starts but not how
+/// long it is, so the next frame's header is what ends it (RFC 9639, section 9.1).
+namespace sound
+
+/// What STREAMINFO promises about every frame.
+@derive(Copy)
+priv struct Info {
+    rate: u32 = 0
+    channels: u8 = 0
+    bits: u8 = 0
+    min_block: u64 = 0
+    max_block: u64 = 0
+    total: u64 = 0
+}
+
+@derive(Copy)
+priv struct FrameHead {
+    /// Samples per channel in this frame.
+    block: u64
+    /// Number of the first sample.
+    first: u64
+    /// The coded number: a frame index, or a sample index when `variable`.
+    number: u64
+    variable: bool
+    /// Header length in bytes, its CRC-8 included.
+    size: u64
+}
+
+@derive(Copy)
+priv enum Look { No, Short, Head(FrameHead) }
+
+priv fn crc8_table() -> [u8; 256] {
+    let table: [u8; 256] = [0; 256]
+    for i in 0..256 {
+        let crc = i.to_u8()
+        for _ in 0..8 {
+            let tap: u8 = if crc >= 128 { 7 } else { 0 }
+            crc = (crc << 1) ^ tap
+        }
+        table[i] = crc
+    }
+    table
+}
+
+priv fn crc16_table() -> [u16; 256] {
+    let table: [u16; 256] = [0; 256]
+    for i in 0..256 {
+        let crc = i.to_u16() << 8
+        for _ in 0..8 {
+            let tap: u16 = if crc >= 0x8000 { 0x8005 } else { 0 }
+            crc = (crc << 1) ^ tap
+        }
+        table[i] = crc
+    }
+    table
+}
+
+priv const CRC8: [u8; 256] = crc8_table()
+priv const CRC16: [u16; 256] = crc16_table()
+
+@inline
+priv fn crc16_step(crc: u16, byte: u8) -> u16 {
+    (crc << 8) ^ CRC16[((crc >> 8) ^ byte.to_u16()).to_u64()]
+}
+
+priv const RATE_CODES: [u32; 12] = [0, 88200, 176400, 192000, 8000, 16000, 22050, 24000, 32000, 44100, 48000, 96000]
+priv const BIT_CODES: [u8; 8] = [0, 8, 12, 0, 16, 20, 24, 32]
+
+/// Reads the frame header at `d[at..]`, checking it against the stream and its CRC-8.
+priv fn look(d: [u8], at: u64, info: Info) -> Look {
+    let have = d.len() - at
+    if have >= 1 && d[at] != 0xFF { return .No }
+    if have >= 2 && (d[at + 1] & 0xFE) != 0xF8 { return .No }
+    if have < 4 { return .Short }
+    let variable = (d[at + 1] & 1) != 0
+    let block_code = d[at + 2] >> 4
+    let rate_code = d[at + 2] & 15
+    let layout = d[at + 3] >> 4
+    let bits_code = ((d[at + 3] >> 1) & 7).to_u64()
+    if block_code == 0 || rate_code == 15 || layout > 10 || (d[at + 3] & 1) != 0 { return .No }
+    let channels = if layout >= 8 { 2 } else { layout + 1 }
+    if channels != info.channels || bits_code == 3 { return .No }
+    if bits_code != 0 && BIT_CODES[bits_code] != info.bits { return .No }
+    if rate_code != 0 && rate_code < 12 && RATE_CODES[rate_code.to_u64()] != info.rate { return .No }
+    if have < 5 { return .Short }
+
+    // The coded number, in UTF-8's scheme stretched to 36 bits.
+    let lead = d[at + 4]
+    let more = (~lead).leading_zeros().to_u64()
+    let number = 0u64
+    if more == 0 {
+        number = lead.to_u64()
+    } else if more == 1 || more == 8 {
+        return .No
+    } else {
+        number = (lead.to_u64() << (more + 1) & 0xFF) >> (more + 1)
+        if have < 4 + more { return .Short }
+        for i in 1..more {
+            let b = d[at + 4 + i]
+            if (b & 0xC0) != 0x80 { return .No }
+            number = (number << 6) | (b & 0x3F).to_u64()
+        }
+        more -= 1
+    }
+    let size = 5 + more
+    let tail: u64 = (if block_code == 6 { 1 } else if block_code == 7 { 2 } else { 0 })
+        + (if rate_code == 12 { 1 } else if rate_code >= 13 { 2 } else { 0 })
+    if have < size + tail + 1 { return .Short }
+    let block = 0u64
+    if block_code == 1 {
+        block = 192
+    } else if block_code <= 5 {
+        block = 576u64 << (block_code - 2).to_u64()
+    } else if block_code == 6 {
+        block = d[at + size].to_u64() + 1
+        size += 1
+    } else if block_code == 7 {
+        block = std.bytes.load_u16_be(d, at + size).to_u64() + 1
+        size += 2
+    } else {
+        block = 256u64 << (block_code - 8).to_u64()
+    }
+    if rate_code == 12 { size += 1 } else if rate_code >= 13 { size += 2 }
+    let crc = 0u8
+    for i in 0..size { crc = CRC8[(crc ^ d[at + i]).to_u64()] }
+    if crc != d[at + size] { return .No }
+    if block > info.max_block { return .No }
+    // Streams from before 2007 number samples without setting the bit (RFC 9639, appendix B.1).
+    let samples = variable || info.min_block != info.max_block
+    let first = if samples { number } else { number * info.max_block }
+    // A transcoder guesses the length, so a little past the end is still believable.
+    if info.total != 0 && first >= info.total + 30 * info.rate.to_u64() { return .No }
+    .Head(FrameHead { block, first, number, variable, size: size + 1 })
+}
+
+/// Whether `b` is what comes right after `a`.
+priv fn follows(a: FrameHead, b: FrameHead) -> bool {
+    a.variable == b.variable && b.first == a.first + a.block
+}
+
+/// The most bytes one frame can sensibly take: every subframe verbatim, plus headers.
+priv fn frame_bound(info: Info) -> u64 {
+    info.max_block * info.channels.to_u64() * (info.bits.to_u64() + 1) / 8 + 4096
+}

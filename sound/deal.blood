@@ -1,0 +1,107 @@
+/// From a decoded frame's bytes to the ring: any width, any channel count, ReplayGain applied.
+namespace sound
+
+@inline
+priv fn pair(left: i32, right: i32) -> u64 { left.to_u32().to_u64() | (right.to_u32().to_u64() << 32) }
+
+@inline
+priv fn gained(x: i32, gain: f64) -> i32 { (x.to_f64() * gain).to_i32() }
+
+/// Reads sample `at` (a byte offset) of `width` bytes, left-justified to 32 bits.
+@inline
+@overflow(wrap)
+priv fn sample(pcm: [u8], at: u64, width: u64, shift: u32) -> i32 {
+    if width == 2 { return (std.bytes.load_u16_le(pcm, at).to_u32() << shift).to_i32() }
+    if width == 3 { return (std.bytes.load_u24_le(pcm, at) << shift).to_i32() }
+    if width == 4 { return (std.bytes.load_u32_le(pcm, at) << shift).to_i32() }
+    (pcm[at].to_u32() << shift).to_i32()
+}
+
+/// Weight of channel `ch` in the left ear, for the channel orders of RFC 9639, section 9.1.3.
+priv fn left_weight(channels: u64, ch: u64) -> f64 {
+    if ch == 0 { return 1.0 }
+    let center: f64 = 0.7071067811865476
+    match channels {
+        3 => if ch == 2 { center } else { 0.0 }
+        4 => if ch == 2 { center } else { 0.0 }
+        5 => if ch == 2 || ch == 3 { center } else { 0.0 }
+        6 => if ch == 2 || ch == 4 { center } else { 0.0 }
+        7 => if ch == 2 || ch == 5 { center } else if ch == 4 { 0.5 } else { 0.0 }
+        8 => if ch == 2 || ch == 4 || ch == 6 { center } else { 0.0 }
+        _ => 0.0
+    }
+}
+
+priv fn right_weight(channels: u64, ch: u64) -> f64 {
+    if ch == 0 { return 0.0 }
+    if ch == 1 { return 1.0 }
+    let center: f64 = 0.7071067811865476
+    match channels {
+        3 => if ch == 2 { center } else { 0.0 }
+        4 => if ch == 3 { center } else { 0.0 }
+        5 => if ch == 2 || ch == 4 { center } else { 0.0 }
+        6 => if ch == 2 || ch == 5 { center } else { 0.0 }
+        7 => if ch == 2 || ch == 6 { center } else if ch == 4 { 0.5 } else { 0.0 }
+        8 => if ch == 2 || ch == 5 || ch == 7 { center } else { 0.0 }
+        _ => 0.0
+    }
+}
+
+/// Folds `channels` channels into two, scaled so that full scale everywhere still fits.
+priv fn fold(pcm: [u8], at: u64, channels: u64, width: u64, shift: u32) -> (i32, i32) {
+    let left: f64 = 0.0
+    let right: f64 = 0.0
+    let sum: f64 = 0.0
+    for ch in 0..channels {
+        let x = sample(pcm, at + ch * width, width, shift).to_f64()
+        let l = left_weight(channels, ch)
+        left += x * l
+        right += x * right_weight(channels, ch)
+        sum += l
+    }
+    ((left / sum).to_i32(), (right / sum).to_i32())
+}
+
+/// Writes `count` frames of the reader's last step, from its frame `from` on, to the ring's head.
+/// `at` is their place in the song, for the bars. The caller made sure there is room.
+fn deal(c: Core, r: Reader, mut k: Sketch, gain: f64, at: u64, from: u64, count: u64) {
+    let channels = r.info.channels.to_u64()
+    let width = r.width()
+    let stride = channels * width
+    let shift = r.shift
+    let head = c.head.value.load(.Relaxed)
+    let ring = c.ring.view_of()
+    let base = r.pcm_from + from * stride
+    let done: u64 = 0
+    let plain = gain == 1.0
+    while done < count {
+        // Bucket by bucket, so the loops below need not ask.
+        if k.total != 0 && at + done >= k.until { k.go(c, at + done) }
+        let n = if k.total != 0 { std.num.min(count - done, k.until - (at + done)) } else { count - done }
+        let pcm = r.pcm.view_of()[base + done * stride..base + (done + n) * stride]
+        for i in 0..n {
+            let p = i * stride
+            let left: i32 = 0
+            let right: i32 = 0
+            if channels == 2 {
+                left = sample(pcm, p, width, shift)
+                right = sample(pcm, p + width, width, shift)
+            } else if channels == 1 {
+                left = sample(pcm, p, width, shift)
+                right = left
+            } else {
+                let (l, r2) = fold(pcm, p, channels, width, shift)
+                left = l
+                right = r2
+            }
+            k.add(left, right)
+            if !plain {
+                left = gained(left, gain)
+                right = gained(right, gain)
+            }
+            ring[(head + done + i) & c.mask].store(pair(left, right), .Relaxed)
+        }
+        done += n
+    }
+    c.head.value.store(head + count, .Release)
+}

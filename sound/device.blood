@@ -1,0 +1,351 @@
+/// The output thread: takes frames from the ring and hands them to a device. Between opening and
+/// closing the device it only copies, so nothing here allocates while music plays.
+namespace sound
+
+/// Where the sound goes.
+pub enum Output {
+    /// The system's sound output. On Linux `device` is an ALSA name; `default` is what PipeWire or
+    /// PulseAudio plays on the current speakers. macOS always follows the system's choice.
+    System { device: str }
+    /// Runs in real time but sounds nowhere: for tests and measurements.
+    Null
+    /// Keeps the first `frames` frames in memory, as fast as they come, for `Deck.captured`.
+    Memory { frames: u64 }
+}
+
+@derive(Copy)
+priv enum Line {
+    Shut
+    Alsa(Alsa)
+    /// The one in `queues`.
+    Queue
+    /// `sent` frames handed over since `began_ns`; not running until the buffer is full.
+    Null { began_ns: u64, sent: u64, running: bool }
+    Memory
+}
+
+/// How long the device stays open while nothing plays.
+priv const LINGER_NS: u64 = 20_000_000_000
+/// Longest goodbye.
+priv const QUIT_NS: u64 = 1_000_000_000
+priv const RETRY_NS: u64 = 500_000_000
+/// The device buffer grows up to this when the machine is too busy for a smaller one.
+priv const MOST_BUFFER_MS: u64 = 500
+
+/// How long, in milliseconds, the Memory output waits for the decoder before it counts as starved.
+priv const MOST_PATIENCE: u64 = 250
+
+struct Device {
+    /// The open AudioQueue, on macOS.
+    queues: Vec<Queue>
+    line: Line = .Shut
+    rate: u32 = 0
+    buffer: u64 = 0
+    period: u64 = 0
+    buffer_ms: u64 = 120
+    /// Frames handed over since the device last stood still.
+    sent: u64 = 0
+    /// Which of them were the last silence put behind the music.
+    hush_from: u64 = 0
+    hush_to: u64 = 0
+    /// The device holds frames or runs.
+    busy: bool = false
+    /// Underruns when the device was opened.
+    xruns: u64 = 0
+    block: Vec<u8>
+}
+
+fn Device.new(buffer_ms: u64) -> Device {
+    Device { queues: [], buffer_ms, block: [] }
+}
+
+fn Device.is_open(d: Device) -> bool { !(d.line is .Shut) }
+
+priv fn Device.open(mut d: Device, c: Core, output: Output, rate: u32) -> bool needs { AlsaSys, QueueSys } {
+    let grant = Grant { buffer: rate.to_u64() * d.buffer_ms / 1000, period: rate.to_u64() * d.buffer_ms / 4000 }
+    match output {
+        .System { device } => {
+            if std.os.target() is .MacOs {
+                let .Some((queue, got)) = move queue_open(rate, d.buffer_ms) else { return false }
+                d.queues.push(move queue)
+                d.line = .Queue
+                grant = got
+            } else {
+                let .Some((alsa, got)) = alsa_open(device, rate, d.buffer_ms) else { return false }
+                d.line = .Alsa(alsa)
+                grant = got
+            }
+        }
+        .Null => {
+            if c.unplugged.load(.Acquire) != 0 { return false }
+            d.line = .Null { began_ns: 0, sent: 0, running: false }
+        }
+        .Memory { .. } => {
+            if c.unplugged.load(.Acquire) != 0 { return false }
+            d.line = .Memory
+        }
+    }
+    d.rate = rate
+    d.buffer = grant.buffer
+    d.period = grant.period
+    d.settle_down()
+    d.xruns = c.xruns.load(.Relaxed)
+    if d.block.len() != d.period * 8 { d.block = Vec.filled(d.period * 8, 0u8) }
+    let _ = c.opens.fetch_add(1, .Relaxed)
+    true
+}
+
+priv fn Device.close(mut d: Device) needs { AlsaSys, QueueSys } {
+    match d.line {
+        .Alsa(a) => a.close()
+        .Queue => {
+            d.queues[0].close()
+            d.queues.clear()
+        }
+        _ => {}
+    }
+    d.line = .Shut
+    d.settle_down()
+}
+
+/// Nothing is on its way any more.
+priv fn Device.settle_down(mut d: Device) {
+    d.busy = false
+    d.sent = 0
+    d.hush_from = 0
+    d.hush_to = 0
+}
+
+/// Frames the Null device has played.
+priv fn null_played(began_ns: u64, rate: u32) -> u64 {
+    std.perf.now_ns().saturating_sub(began_ns) * rate.to_u64() / 1_000_000_000
+}
+
+/// Hands over the first `frames` frames of `block`, waiting for room. False when the device is gone.
+priv fn Device.write(mut d: Device, c: Core, bell: std.sync.Channel<u8>, frames: u64) -> bool needs { AlsaSys, QueueSys } {
+    d.busy = true
+    d.sent += frames
+    match d.line {
+        .Shut => false
+        .Alsa(a) => a.write(c, d.block, frames, d.period)
+        .Queue => d.queues[0].write(c, d.block, frames)
+        .Null { began_ns: began0, sent: sent0, running: running0 } => {
+            let began_ns = began0
+            let sent = sent0
+            let running = running0
+            loop {
+                if c.unplugged.load(.Acquire) != 0 { return false }
+                let played = if running { null_played(began_ns, d.rate) } else { 0 }
+                if running && played > sent {
+                    let _ = c.xruns.fetch_add(1, .Relaxed)
+                    running = false
+                    sent = 0
+                    continue
+                }
+                let held = sent - played
+                if held + frames <= d.buffer { break }
+                let _ = bell.recv_timeout((held + frames - d.buffer) * 1_000_000_000 / d.rate.to_u64() + 100_000)
+            }
+            sent += frames
+            if !running && sent + d.period > d.buffer {
+                running = true
+                began_ns = std.perf.now_ns()
+            }
+            d.line = .Null { began_ns, sent, running }
+            true
+        }
+        .Memory => {
+            let at = c.tap_count.load(.Relaxed)
+            while at + frames > c.tap_allow.load(.Acquire) {
+                if c.quit.load(.Acquire) != 0 || c.unplugged.load(.Acquire) != 0 { return false }
+                let _ = bell.recv_timeout(1_000_000)
+            }
+            if c.unplugged.load(.Acquire) != 0 { return false }
+            let tap = c.tap.view_of()
+            for i in 0..frames {
+                if at + i < tap.len() { tap[at + i].store(std.bytes.load_u64_le(d.block, i * 8), .Relaxed) }
+            }
+            c.tap_count.store(at + frames, .Release)
+            true
+        }
+    }
+}
+
+/// Frames handed over but not heard, silence included.
+priv fn Device.delay(d: Device) -> u64 needs { AlsaSys, QueueSys } {
+    match d.line {
+        .Alsa(a) => a.delay()
+        .Queue => d.queues[0].delay()
+        .Null { began_ns, sent, running } => if running { sent.saturating_sub(null_played(began_ns, d.rate)) } else { sent }
+        _ => 0
+    }
+}
+
+priv fn Device.is_running(d: Device) -> bool needs { AlsaSys, QueueSys } {
+    match d.line {
+        .Alsa(a) => a.is_running()
+        .Queue => d.queues[0].started
+        .Null { running, .. } => running
+        _ => false
+    }
+}
+
+/// Lets a buffer that is not full play out: starts the device and puts a little silence behind the
+/// music, so the last period is whole.
+priv fn Device.finish(mut d: Device, c: Core, bell: std.sync.Channel<u8>) -> bool needs { AlsaSys, QueueSys } {
+    if d.hush_to != d.sent && !(d.line is .Memory) {
+        for b in mut d.block { b = 0 }
+        if !d.write(c, bell, d.period) { return false }
+        d.hush_from = d.sent - d.period
+        d.hush_to = d.sent
+    }
+    match d.line {
+        .Alsa(a) => a.start()
+        .Queue => { return d.queues[0].start() }
+        .Null { sent, running, .. } => {
+            if !running { d.line = .Null { began_ns: std.perf.now_ns(), sent, running: true } }
+        }
+        _ => {}
+    }
+    true
+}
+
+/// Stops the device and forgets the silence it holds. The next write starts it afresh.
+priv fn Device.rest(mut d: Device) needs { AlsaSys, QueueSys } {
+    match d.line {
+        .Alsa(a) => a.rest()
+        .Queue => d.queues[0].rest()
+        .Null { .. } => { d.line = .Null { began_ns: 0, sent: 0, running: false } }
+        _ => {}
+    }
+    d.settle_down()
+}
+
+/// Frames of music handed over but not heard. The second answer is false while silence is heard.
+priv fn Device.lag(d: Device) -> (u64, bool) needs { AlsaSys, QueueSys } {
+    let delay = std.num.min(d.delay(), d.sent)
+    let played = d.sent - delay
+    let hush = d.hush_to.saturating_sub(std.num.max(d.hush_from, played))
+    (delay - hush, played < d.hush_from || played >= d.hush_to)
+}
+
+/// Publishes how far the listener is.
+priv fn Device.note(d: Device, c: Core) needs { AlsaSys, QueueSys } {
+    let (lag, moving) = d.lag()
+    let rate = if moving && d.is_running() { d.rate.to_u64() } else { 0 }
+    c.mark(Mark { taken: c.tail.value.load(.Relaxed), lag, at_ns: std.perf.now_ns(), rate })
+    c.out_allocs.store(std.perf.heap_allocs(), .Relaxed)
+}
+
+/// Waits a moment while the rest of the music plays out. True once it has.
+priv fn Device.play_out(mut d: Device, c: Core, bell: std.sync.Channel<u8>) -> bool needs { AlsaSys, QueueSys } {
+    if !d.busy { return true }
+    if !d.finish(c, bell) {
+        d.close()
+        return true
+    }
+    d.note(c)
+    let (left, _) = d.lag()
+    if left == 0 {
+        d.rest()
+        d.note(c)
+        return true
+    }
+    let _ = bell.recv_timeout(std.num.min(left * 1_000_000_000 / d.rate.to_u64() + 500_000, 10_000_000))
+    false
+}
+
+priv fn Core.set_lost(c: Core, poke: std.sync.Sink<Command>, lost: bool) {
+    if (c.lost.load(.Relaxed) != 0) != lost {
+        c.lost.store(if lost { 1 } else { 0 }, .Release)
+        nudge(poke)
+    }
+}
+
+/// The output thread's life. `bell` wakes it, `poke` wakes the decoder thread.
+fn run_output(c: Core, output: Output, buffer_ms: u64, bell: std.sync.Channel<u8>, poke: std.sync.Sink<Command>) needs { AlsaSys, QueueSys } {
+    let p = Player {}
+    let d = Device.new(buffer_ms)
+    let idle_since: u64 = 0
+    let leaving: u64 = 0
+    let patience = MOST_PATIENCE
+    // What the decoder thread was last woken for.
+    let told: u32 = 0
+    loop {
+        let starved = c.starved.load(.Relaxed)
+        if starved != told {
+            told = starved
+            nudge(poke)
+        }
+        if c.quit.load(.Acquire) != 0 {
+            // Let the fade that `quit` began be heard, but not for long.
+            if leaving == 0 { leaving = std.perf.now_ns() }
+            if !d.busy || std.perf.now_ns() - leaving > QUIT_NS { break }
+        }
+        match p.next(c) {
+            .Turn(rate) => {
+                // The old rate's music plays to its end before the device opens anew.
+                if d.play_out(c, bell) {
+                    if d.rate != rate { d.close() }
+                    p.rate = rate
+                    p.reserve = rate.to_u64() * d.buffer_ms / 1000
+                }
+            }
+            .Flow => {
+                idle_since = 0
+                if !d.is_open() {
+                    d.note(c)
+                    if !d.open(c, output, p.rate) {
+                        c.set_lost(poke, true)
+                        p.fade = 0.0
+                        let _ = bell.recv_timeout(RETRY_NS)
+                        continue
+                    }
+                    c.set_lost(poke, false)
+                    p.reserve = d.buffer
+                }
+                if d.line is .Memory && patience > 0 && !p.has_plenty(c, d.period) {
+                    // No clock paces this output, so it must not outrun the decoder, which sleeps
+                    // for as long as a real device would take.
+                    if patience == MOST_PATIENCE { nudge(poke) }
+                    patience -= 1
+                    let _ = bell.recv_timeout(1_000_000)
+                    continue
+                }
+                patience = MOST_PATIENCE
+                let frames = p.pull(c, mut d.block, d.period)
+                if frames > 0 {
+                    if !d.write(c, bell, frames) {
+                        // Gone: open it again, or whatever is the system's output now.
+                        d.close()
+                        p.fade = 0.0
+                        continue
+                    }
+                }
+                d.note(c)
+                if c.xruns.load(.Relaxed) >= d.xruns + 2 && d.buffer_ms < MOST_BUFFER_MS {
+                    // The machine is busier than this buffer can take.
+                    d.buffer_ms = std.num.min(d.buffer_ms * 2, MOST_BUFFER_MS)
+                    d.close()
+                }
+            }
+            .Quiet => {
+                if !d.play_out(c, bell) { continue }
+                d.note(c)
+                if idle_since == 0 { idle_since = std.perf.now_ns() }
+                c.napping.store(1, .SeqCst)
+                std.sync.fence(.SeqCst)
+                if p.next(c) is .Quiet && c.quit.load(.Acquire) == 0 {
+                    if d.is_open() {
+                        let idle = std.perf.now_ns() - idle_since
+                        if idle >= LINGER_NS { d.close() } else { let _ = bell.recv_timeout(LINGER_NS - idle) }
+                    } else {
+                        let _ = try { bell.recv()? } catch { std.sync.ChannelClosed => 0 }
+                    }
+                }
+                c.napping.store(0, .Relaxed)
+            }
+        }
+    }
+    d.close()
+}

@@ -1,0 +1,181 @@
+namespace sound
+
+priv fn bytes_of(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(n)
+    for i in 0..n { out.push((i * 31 + i / 256).to_u8()) }
+    out
+}
+
+/// Reads `n` bytes from `at` in one go and says whether they are the right ones.
+priv fn reads(s: Source, at: u64, n: u64, want: Vec<u8>) -> bool {
+    let out: Vec<u8> = Vec.filled(n, 0u8)
+    let done: u64 = 0
+    while done < n {
+        match s.read(at + done, mut out, done, n - done) {
+            .Bytes(k) => { done += k }
+            _ => return false
+        }
+    }
+    for i in 0..n { if out[i] != want[at + i] { return false } }
+    true
+}
+
+test "a transfer that breaks off goes on at the byte after the last" {
+    let _ = provide { std.sys.Clock.Live } { std.sys.Clock.now() }
+    let file = bytes_of(300000)
+    let (f, s) = Source.open(SourceOptions { total: .Some(300000) })
+    defer s.close()
+    defer f.close()
+    let .Some(a) = f.next_within(0) else { assert false; return }
+    assert a.from == 0
+    // One order at a time.
+    assert f.next_within(0) is .None
+    assert f.push(a, file.view_of()[0..100001]) == .Taken
+    f.lost(a)
+    let .Some(b) = f.next_within(0) else { assert false; return }
+    assert b.from == 100001 && b.id != a.id
+    // The old transfer's late bytes are not mixed in.
+    assert f.push(a, file.view_of()[0..10]) == .Stale
+    // A server that ignores ranges sends all from the start.
+    f.begins_at(b, 0)
+    assert f.push(b, file) == .Taken
+    f.done(b)
+    assert f.is_over() && f.next() is .None
+    assert reads(s, 0, 300000, file)
+    assert s.read(300000, mut [], 0, 0) == .End
+}
+
+test "a transfer that ends early counts as broken off" {
+    let _ = provide { std.sys.Clock.Live } { std.sys.Clock.now() }
+    let (f, s) = Source.open(SourceOptions {})
+    defer s.close()
+    defer f.close()
+    let .Some(a) = f.next_within(0) else { assert false; return }
+    f.size(a, 5000)
+    assert f.push(a, bytes_of(1000)) == .Taken
+    f.done(a)
+    let .Some(b) = f.next_within(0) else { assert false; return }
+    assert b.from == 1000 && !f.is_over()
+}
+
+test "a seek out of the window orders anew and drops the old transfer" {
+    let _ = provide { std.sys.Clock.Live } { std.sys.Clock.now() }
+    let file = bytes_of(3000000)
+    let (f, s) = Source.open(SourceOptions { total: .Some(3000000) })
+    defer s.close()
+    defer f.close()
+    let .Some(a) = f.next_within(0) else { assert false; return }
+    let _ = f.push(a, file.view_of()[0..50000])
+    // A little ahead waits for the transfer in progress.
+    assert s.seek(200000) && f.push(a, file.view_of()[50000..60000]) == .Taken
+    assert s.seek(2000000)
+    assert f.push(a, file.view_of()[60000..70000]) == .Stale
+    let .Some(b) = f.next_within(0) else { assert false; return }
+    assert b.from == 2000000
+    assert f.push(b, file.view_of()[2000000..2100000]) == .Taken
+    assert reads(s, 2000000, 100000, file)
+}
+
+test "a source that cannot start in the middle says so and stays where it is" {
+    let _ = provide { std.sys.Clock.Live } { std.sys.Clock.now() }
+    let file = bytes_of(100000)
+    let (f, s) = Source.open(SourceOptions { seekable: false })
+    defer s.close()
+    defer f.close()
+    let .Some(a) = f.next_within(0) else { assert false; return }
+    let _ = f.push(a, file.view_of()[0..50000])
+    assert !s.seek(5000000)
+    assert s.seek(100) && reads(s, 100, 49900, file)
+    assert f.push(a, file.view_of()[50000..]) == .Taken
+}
+
+test "a refused song reports the app's code after the bytes that came" {
+    let _ = provide { std.sys.Clock.Live } { std.sys.Clock.now() }
+    let (f, s) = Source.open(SourceOptions {})
+    defer s.close()
+    defer f.close()
+    let .Some(a) = f.next_within(0) else { assert false; return }
+    let _ = f.push(a, bytes_of(100))
+    f.refuse(404)
+    assert f.next() is .None && f.push(a, bytes_of(1)) == .Closed
+    let out: Vec<u8> = Vec.filled(200, 0u8)
+    assert s.read(0, mut out, 0, 200) == .Bytes(100)
+    assert s.read(100, mut out, 0, 100) == .Refused(.Refused { code: 404 })
+}
+
+/// A feed crosses to its thread through a channel.
+fn hand_over(move f: Feed) -> std.sync.Channel<Feed> {
+    let hand: std.sync.Channel<Feed> = std.sync.Channel.new(1)
+    match move hand.try_send(move f) {
+        .Ok(_) => {}
+        .Err(.Full { item }) => item.close()
+        .Err(.Closed { item }) => item.close()
+    }
+    hand
+}
+
+/// Pushes the whole file as fast as the window lets it; the number of bytes pushed.
+priv fn feed_all(hand: std.sync.Channel<Feed>, file: Vec<u8>) -> u64 {
+    let sent: u64 = 0
+    let .Ok(f) = move hand.try_recv() else { return 0 }
+    defer f.close()
+    while f.next() is .Some(order) {
+        let at = order.from
+        while at < file.len() {
+            let n = std.num.min(30000, file.len() - at)
+            if f.push(order, file.view_of()[at..at + n]) != .Taken { break }
+            at += n
+            sent += n
+        }
+        f.done(order)
+    }
+    sent
+}
+
+test "a file larger than the window passes through it, the writer waiting for the reader" {
+    let file = bytes_of(6000000)
+    let (f, s) = Source.open(SourceOptions { total: .Some(6000000), window: 1048576 })
+    let hand = hand_over(move f)
+    defer hand.close_drain({ move f => f.close() })
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        scope {
+            let feeding = fork { feed_all(hand, file) }
+            // The writer fills the window and stands still there.
+            for _ in 0..2000 { if s.held().1 < 1048576 { nap(1) } }
+            nap(20)
+            assert s.held().1 == 1048576
+            let at: u64 = 0
+            let out: Vec<u8> = Vec.filled(50000, 0u8)
+            let bad: u64 = 0
+            while at < 6000000 {
+                match s.read(at, mut out, 0, 50000) {
+                    .Bytes(n) => {
+                        for i in 0..n { if out[i] != file[at + i] { bad += 1 } }
+                        at += n
+                    }
+                    .Wait => { nap(1) }
+                    _ => { break }
+                }
+            }
+            assert bad == 0 && at == 6000000
+            // The feeder stays for a seek back to what the window let go, until the song is gone.
+            s.close()
+            assert feeding.join_ok() == 6000000
+        }
+    }
+}
+
+test "a writer that waits for room hears that the song is gone" {
+    let file = bytes_of(3000000)
+    let (f, s) = Source.open(SourceOptions { total: .Some(3000000), window: 1048576 })
+    let hand = hand_over(move f)
+    defer hand.close_drain({ move f => f.close() })
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        scope {
+            let feeding = fork { feed_all(hand, file) }
+            nap(30)
+            s.close()
+            assert feeding.join_ok() < 3000000
+        }
+    }
+}

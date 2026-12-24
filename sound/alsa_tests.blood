@@ -1,0 +1,24 @@
+/// libasound itself, with devices that make no sound.
+namespace sound
+
+test "ALSA grants a buffer in whole periods, takes frames, and refuses a device that is not there" {
+    if !(std.os.target() is .Linux) { return }
+    provide { AlsaSys } {
+        let c = Core.new(1024)
+        let got = alsa_open("null", 48000, 120)
+        assert got is .Some(_)
+        if got is .Some((a, grant)) {
+            assert grant.period > 0 && grant.buffer >= 2 * grant.period
+            // 120 ms, give or take what the device rounds.
+            assert grant.buffer > 48 * 60 && grant.buffer < 48 * 480
+            let block: Vec<u8> = Vec.filled(grant.period * 8, 0u8)
+            for _ in 0..20 { assert a.write(c, block, grant.period, grant.period) }
+            a.rest()
+            assert a.write(c, block, 7, grant.period)
+            a.close()
+        }
+        assert alsa_open("no such device", 48000, 120) is .None
+        assert alsa_open("nul\u{0}", 48000, 120) is .None
+        assert c.xruns.load(.Relaxed) == 0
+    }
+}

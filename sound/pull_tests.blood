@@ -1,0 +1,208 @@
+namespace sound
+
+const TEST_RATE: u32 = 48000
+
+/// Puts frames whose left is `level` and whose right counts up into the ring.
+priv fn fill(c: Core, count: u64, level: i32 = 1000000000) {
+    let head = c.head.value.load(.Relaxed)
+    let ring = c.ring.view_of()
+    for i in 0..count {
+        ring[(head + i) & c.mask].store(level.to_u32().to_u64() | ((head + i) << 32), .Relaxed)
+    }
+    c.head.value.store(head + count, .Release)
+}
+
+priv struct Taken { left: Vec<i32>, right: Vec<u32> }
+
+/// Pulls `frames` frames in pieces of `piece`.
+priv fn take(c: Core, mut p: Player, frames: u64, piece: u64 = 512) -> Taken {
+    let out: Vec<u8> = Vec.filled(piece * 8, 0u8)
+    let t = Taken { left: [], right: [] }
+    while t.left.len() < frames {
+        if p.next(c) != .Flow { break }
+        let n = p.pull(c, mut out, std.num.min(piece, frames - t.left.len()))
+        if n == 0 { break }
+        for i in 0..n {
+            t.left.push(std.bytes.load_u32_le(out, i * 8).to_i32())
+            t.right.push(std.bytes.load_u32_le(out, i * 8 + 4))
+        }
+    }
+    t
+}
+
+priv fn playing(ring: u64 = 65536) -> (Core, Player) {
+    let c = Core.new(ring)
+    c.play.store(1, .Relaxed)
+    (c, Player { rate: TEST_RATE, fade: 1.0 })
+}
+
+/// The largest step between neighbours, which is what a click is.
+priv fn roughest(xs: Vec<i32>) -> i64 {
+    let most: i64 = 0
+    for i in 1..xs.len() {
+        let d = xs[i].to_i64() - xs[i - 1].to_i64()
+        most = std.num.max(most, if d < 0 { -d } else { d })
+    }
+    most
+}
+
+/// The most a 12 ms fade of a level of 1000000000 may step.
+const SMOOTH: i64 = 1800000
+
+test "at full volume every bit passes, around the ring's end too" {
+    let (c, p) = playing(1024)
+    let seen: u64 = 0
+    for round in 0..20 {
+        fill(c, 700, -2147483648)
+        // The last piece would fade: leave more than that behind.
+        c.last.store(c.head.value.load(.Relaxed), .Relaxed)
+        let t = take(c, mut p, 700, 96)
+        assert t.left.len() == 700
+        for i in 0..700 { assert t.left[i] == -2147483648 && t.right[i].to_u64() == seen + i }
+        seen += 700
+        assert round < 20
+    }
+    assert c.space() == 1024
+}
+
+test "pause fades out without a click and play fades in where it stopped" {
+    let (c, p) = playing()
+    fill(c, 60000)
+    let a = take(c, mut p, 10000)
+    c.play.store(0, .Release)
+    let b = take(c, mut p, 10000)
+    // 12 ms at 48 kHz.
+    assert b.left.len() >= 570 && b.left.len() <= 580
+    assert a.left[9999] == 1000000000 && b.left[b.left.len() - 1] == 0 && roughest(b.left) <= SMOOTH
+    assert p.next(c) == .Quiet
+    c.play.store(1, .Release)
+    let d = take(c, mut p, 10000)
+    // The right ear counts, but is faded like the left.
+    assert d.right[9999].to_u64() == 10000 + b.left.len() + 9999
+    assert d.left[0] < 2000000 && d.left[9999] == 1000000000 && roughest(d.left) <= SMOOTH
+}
+
+test "running dry ends softly, and goes on only when enough has come" {
+    let (c, p) = playing()
+    c.again_at.store(5000, .Relaxed)
+    fill(c, 3000)
+    let a = take(c, mut p, 10000)
+    let n = a.left.len()
+    assert n > 2000 && n <= 3000 && a.left[n - 1] == 0 && roughest(a.left) <= SMOOTH
+    assert c.starved.load(.Relaxed) == 1
+    fill(c, 4999 - (3000 - n))
+    assert p.next(c) == .Quiet
+    fill(c, 1)
+    assert p.next(c) == .Flow && c.starved.load(.Relaxed) == 0
+    let b = take(c, mut p, 2000)
+    assert b.right[1999].to_u64() == n + 1999 && b.left[0] < 2000000 && roughest(b.left) <= SMOOTH
+}
+
+test "a song starts only once enough is there, also when its rate was just set" {
+    let (c, p) = playing()
+    c.start_at.store(5000, .Relaxed)
+    c.turn.store((1 << 20) | TEST_RATE.to_u64(), .Release)
+    p.reserve = 1000
+    fill(c, 1, 0)
+    c.skip.store(1 << 1, .Release)
+    fill(c, 5999)
+    assert p.next(c) == .Quiet
+    fill(c, 1)
+    assert p.next(c) == .Flow && p.fade == 1.0
+}
+
+test "a song's own end is not faded" {
+    let (c, p) = playing()
+    fill(c, 3000)
+    c.last.store(3000, .Release)
+    let a = take(c, mut p, 10000)
+    assert a.left.len() == 3000 && a.left[2999] == 1000000000
+    assert c.starved.load(.Relaxed) == 0 && p.next(c) == .Quiet
+}
+
+test "volume glides" {
+    let (c, p) = playing()
+    fill(c, 60000)
+    let _ = take(c, mut p, 1000)
+    c.volume.store(std.f32.to_bits(0.25), .Relaxed)
+    let a = take(c, mut p, 5000)
+    assert a.left[4999] == 250000000 && roughest(a.left) <= 700000
+    c.volume.store(std.f32.to_bits(1.0), .Relaxed)
+    let b = take(c, mut p, 5000)
+    assert b.left[4999] == 1000000000 && roughest(b.left) <= 700000
+}
+
+test "a skip fades the old music out and starts the new song at its first sample" {
+    let (c, p) = playing()
+    fill(c, 30000)
+    let _ = take(c, mut p, 1000)
+    // What `Worker.cut` does.
+    fill(c, 1, 0)
+    c.skip.store(30001 << 1, .Release)
+    fill(c, 9000, -1000000000)
+    let a = take(c, mut p, 5000)
+    let turn: u64 = 0
+    while a.left[turn] >= 0 { turn += 1 }
+    assert turn <= 580 && a.left[turn] == -1000000000 && a.right[turn] == 30001
+    a.left.truncate(turn)
+    assert roughest(a.left) <= SMOOTH
+}
+
+test "a change of rate stops the reader exactly there" {
+    let (c, p) = playing()
+    fill(c, 5000)
+    c.turn.store((3000 << 20) | 96000, .Release)
+    let a = take(c, mut p, 9000)
+    assert a.left.len() == 3000 && a.left[2999] == 1000000000
+    assert p.next(c) == .Turn(96000)
+    p.rate = 96000
+    assert p.next(c) == .Flow && c.turn.load(.Relaxed) == 0
+}
+
+test "frames are taken back only while nobody has them" {
+    let (c, p) = playing()
+    fill(c, 10000)
+    c.put_row(Row { start: 0, key: 1, rate: TEST_RATE })
+    c.put_row(Row { start: 6000, key: 2, rate: TEST_RATE })
+    let _ = take(c, mut p, 4000)
+    assert c.take_back(6000)
+    assert c.head.value.load(.Relaxed) == 6000 && c.row_at(7000) is .Some(r) && r.key == 1
+    fill(c, 1000)
+    let _ = take(c, mut p, 2500)
+    assert !c.take_back(6000)
+    assert c.head.value.load(.Relaxed) == 7000
+}
+
+test "taking back while another thread reads never tears" {
+    let c = Core.new(4096)
+    c.play.store(1, .Relaxed)
+    // No fades here: they would change the counting.
+    c.last.store(0, .Relaxed)
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        scope {
+            let reading = fork {
+                let p = Player { rate: TEST_RATE, fade: 1.0, primed: true }
+                let out: Vec<u8> = Vec.filled(512, 0u8)
+                let next: u64 = 0
+                let bad: u64 = 0
+                while c.quit.load(.Acquire) == 0 {
+                    let n = p.pull(c, mut out, 64)
+                    for i in 0..n {
+                        if std.bytes.load_u32_le(out, i * 8 + 4).to_u64() != next { bad += 1 }
+                        next += 1
+                    }
+                }
+                bad
+            }
+            for round in 0..200000 {
+                if c.space() > 300 { fill(c, 200) }
+                if round % 3 == 0 {
+                    let head = c.head.value.load(.Relaxed)
+                    if head > 150 { let _ = c.take_back(head - 150) }
+                }
+            }
+            c.quit.store(1, .Release)
+            assert reading.join_ok() == 0
+        }
+    }
+}

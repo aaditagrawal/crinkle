@@ -1,0 +1,664 @@
+/// One song, read from its `Source` as PCM, in order, while the bytes are still arriving.
+/// It never blocks: when bytes are missing it answers `Wait` and goes on from there next time.
+namespace sound
+
+/// A song's shape. `frames` is its length in samples per channel, 0 while unknown.
+@derive(Copy, Eq, Show, Default)
+pub struct Shape {
+    pub rate: u32
+    pub channels: u8
+    pub bits: u8
+    pub frames: u64
+}
+
+/// Longest hole in a damaged stream that is filled with silence to keep the timeline.
+priv const MOST_GAP_SECONDS: u64 = 20
+/// How far a seek reads on rather than asking for another range.
+priv const WALK: u64 = 1048576
+/// A stretch to skip (cover art, mostly) longer than this is jumped over with a new range.
+priv const SKIP_FAR: u64 = 1048576
+/// How much of a damaged file is searched for the next good frame.
+priv const MOST_LOST: u64 = 8388608
+
+@derive(Copy, Eq, Show)
+priv enum Stage { Sniff, Blocks, Chunks, Frames, Samples, Over }
+
+@derive(Copy, Eq, Show)
+priv enum Step {
+    /// `count` samples per channel starting at sample `first` are in `pcm`.
+    Pcm { first: u64, count: u64 }
+    Wait
+    End
+    Fail(Fault)
+}
+
+@derive(Copy)
+priv struct SeekPoint { first: u64, offset: u64 }
+
+/// A seek in progress: the sample wanted and what is known about where it lies.
+@derive(Copy)
+priv struct Hunt {
+    target: u64
+    low: SeekPoint
+    high: SeekPoint
+    tries: u64 = 0
+    /// Reading on, frame by frame, without decoding.
+    walking: bool = false
+}
+
+/// Where the frame at `lo` ends.
+@derive(Copy)
+priv enum Edge { At(u64), Last, Lost, Stop(Fill) }
+
+@derive(Copy)
+priv struct WavInfo { stride: u64 = 0, width: u64 = 0, float: bool = false }
+
+struct Reader {
+    stage: Stage = .Sniff
+    /// `buf[lo..hi]` is the unread part; `buf[0]` is byte `base` of the file.
+    buf: Vec<u8>
+    lo: u64 = 0
+    hi: u64 = 0
+    base: u64 = 0
+    /// The file ends at `buf[hi]`.
+    eof: bool = false
+    info: Info = Info {}
+    wav: WavInfo = WavInfo {}
+    /// Holds one decoder once STREAMINFO is read.
+    decoder: Vec<flac.Decoder>
+    points: Vec<SeekPoint>
+    /// Where the audio starts, and where a WAV's ends.
+    audio: u64 = 0
+    finish: u64 = 0
+    /// Bytes to step over before going on.
+    skip: u64 = 0
+    /// The next sample due.
+    next: u64 = 0
+    /// How far past `lo` the search for the next frame got.
+    scanned: u64 = 0
+    /// First sample wanted after a seek; earlier ones are dropped.
+    want: u64 = 0
+    hunt: Option<Hunt> = .None
+    /// Interleaved little-endian PCM of the last step, 1 to 4 bytes per sample.
+    pcm: Vec<u8>
+    /// Where the wanted samples start in `pcm`.
+    pcm_from: u64 = 0
+    /// Bits to shift a sample left by to fill 32 bits.
+    shift: u32 = 0
+    /// The header at `lo` was found by searching, so a frame that fails proves nothing.
+    unsure: bool = false
+    /// Where the search after damage began.
+    lost_from: u64 = 0
+    /// Frames replaced by silence because they were damaged.
+    damaged: u64 = 0
+    /// Frames decoded so far, to tell a bad file from a bad spot.
+    good: u64 = 0
+}
+
+fn Reader.new() -> Reader {
+    Reader { buf: Vec.filled(262144, 0u8), decoder: [], points: [], pcm: [] }
+}
+
+fn Reader.shape(r: Reader) -> Shape {
+    Shape { rate: r.info.rate, channels: r.info.channels, bits: r.info.bits, frames: r.info.total }
+}
+
+/// Whether the shape is known and samples can be asked for.
+fn Reader.is_open(r: Reader) -> bool { r.stage is .Frames | .Samples | .Over }
+
+/// Bytes one sample takes in `pcm`.
+fn Reader.width(r: Reader) -> u64 {
+    if r.wav.width != 0 { r.wav.width } else { (r.info.bits.to_u64() + 7) / 8 }
+}
+
+@derive(Copy, Eq, Show)
+priv enum Fill { Ready, Wait, End, Refused(Fault) }
+
+/// Makes `buf[lo..hi]` at least `need` bytes long.
+priv fn Reader.fill(mut r: Reader, s: Source, need: u64) -> Fill {
+    while r.hi - r.lo < need {
+        if r.eof { return .End }
+        if r.buf.len() - r.hi < 32768 || r.lo + need > r.buf.len() {
+            let left = r.hi - r.lo
+            r.buf.copy_within(0, r.lo, left)
+            r.base += r.lo
+            r.lo = 0
+            r.hi = left
+            if need + 65536 > r.buf.len() { r.buf.resize_u8(need + 262144, 0) }
+        }
+        let room = r.buf.len() - r.hi
+        match s.read(r.base + r.hi, mut r.buf, r.hi, room) {
+            .Bytes(n) => { r.hi += n }
+            .Wait => { return .Wait }
+            .End => { r.eof = true }
+            .Refused(why) => { return .Refused(why) }
+        }
+    }
+    .Ready
+}
+
+/// Goes to byte `at` of the file; false when the source cannot.
+priv fn Reader.jump(mut r: Reader, s: Source, at: u64) -> bool {
+    r.scanned = 0
+    if at >= r.base + r.lo && at <= r.base + r.hi {
+        r.lo = at - r.base
+        return true
+    }
+    if !s.seek(at) { return false }
+    r.base = at
+    r.lo = 0
+    r.hi = 0
+    r.eof = false
+    true
+}
+
+/// What an unfinished `fill` means while the song's head is still being read.
+priv fn stuck(f: Fill) -> Option<Step> {
+    match f {
+        .Refused(why) => .Some(.Fail(why))
+        .End => .Some(.Fail(.Damaged))
+        _ => .Some(.Wait)
+    }
+}
+
+/// Reads on until samples are ready, bytes are missing or the song is over.
+fn Reader.step(mut r: Reader, s: Source) -> Step {
+    loop {
+        let out: Option<Step> = if r.skip > 0 {
+            r.skip_on(s)
+        } else {
+            match r.stage {
+                .Sniff => r.sniff(s)
+                .Blocks => r.metadata(s)
+                .Chunks => r.chunk(s)
+                .Frames => if r.hunt is .Some(h) { r.seek_on(s, h) } else { r.frame(s) }
+                .Samples => r.samples(s)
+                .Over => Option<Step>.Some(.End)
+            }
+        }
+        if out is .Some(step) { return step }
+    }
+}
+
+/// Steps over `skip` bytes, which may not have arrived yet.
+priv fn Reader.skip_on(mut r: Reader, s: Source) -> Option<Step> {
+    let here = std.num.min(r.skip, r.hi - r.lo)
+    r.lo += here
+    r.skip -= here
+    if r.skip == 0 { return .None }
+    let to = r.base + r.lo + r.skip
+    let (_, end, total) = s.held()
+    if total != 0 && to > total { return .Some(.Fail(.Damaged)) }
+    if to > end + SKIP_FAR && s.can_seek() && r.jump(s, to) {
+        r.skip = 0
+        return .None
+    }
+    let got = r.fill(s, 1)
+    if got == .Ready { .None } else { stuck(got) }
+}
+
+priv fn Reader.sniff(mut r: Reader, s: Source) -> Option<Step> {
+    let got = r.fill(s, 12)
+    if got == .End { return .Some(.Fail(.NotAudio)) }
+    if got != .Ready { return stuck(got) }
+    let word = std.bytes.load_u32_be(r.buf, r.lo)
+    // fLaC
+    if word == 0x664C6143 {
+        r.lo += 4
+        r.stage = .Blocks
+        return .None
+    }
+    // RIFF .... WAVE
+    if word == 0x52494646 && std.bytes.load_u32_be(r.buf, r.lo + 8) == 0x57415645 {
+        r.lo += 12
+        r.stage = .Chunks
+        return .None
+    }
+    // An ID3v2 tag that some tagger put in front.
+    if (word >> 8) == 0x494433 && r.base + r.lo == 0 {
+        let size = 0u64
+        for i in 6..10 { size = (size << 7) | (r.buf[r.lo + i] & 0x7F).to_u64() }
+        r.skip = 10 + size
+        return .None
+    }
+    .Some(.Fail(.NotAudio))
+}
+
+/// One FLAC metadata block.
+priv fn Reader.metadata(mut r: Reader, s: Source) -> Option<Step> {
+    let got = r.fill(s, 4)
+    if got != .Ready { return stuck(got) }
+    let word = std.bytes.load_u32_be(r.buf, r.lo)
+    let kind = (word >> 24) & 0x7F
+    let size = (word & 0xFF_FFFF).to_u64()
+    if kind == 127 { return .Some(.Fail(.Damaged)) }
+    if kind == 0 || (kind == 3 && size <= 1048576) {
+        let whole = r.fill(s, 4 + size)
+        if whole != .Ready { return stuck(whole) }
+        if kind == 0 {
+            if size != 34 { return .Some(.Fail(.Damaged)) }
+            if !r.stream_info(r.lo + 4) { return .Some(.Fail(.Unsupported)) }
+        } else {
+            r.seek_table(r.lo + 4, size / 18)
+        }
+    }
+    r.skip = 4 + size
+    if (word >> 31) != 0 {
+        if r.decoder.len() == 0 { return .Some(.Fail(.Damaged)) }
+        r.stage = .Frames
+        r.audio = r.base + r.lo + r.skip
+    }
+    .None
+}
+
+priv fn Reader.stream_info(mut r: Reader, at: u64) -> bool {
+    let word = std.bytes.load_u64_be(r.buf, at + 10)
+    r.info = Info {
+        rate: (word >> 44).to_u32()
+        channels: ((word >> 41) & 7).to_u8() + 1
+        bits: ((word >> 36) & 31).to_u8() + 1
+        min_block: std.bytes.load_u16_be(r.buf, at).to_u64()
+        max_block: std.bytes.load_u16_be(r.buf, at + 2).to_u64()
+        total: word & 0xF_FFFF_FFFF
+    }
+    // Encoders get the frame sizes and the length wrong now and then, and none of it matters to
+    // one frame, so the frame decoder is told they are unknown.
+    for i in 4..10 { r.buf[at + i] = 0 }
+    std.bytes.store_u64_be_slice(mut r.buf.slice_mut(at + 10, at + 18), 0, word & ~0xF_FFFF_FFFF)
+    r.decoder.clear()
+    r.shift = 32 - std.num.min(r.info.bits.to_u32(), 32)
+    try {
+        r.decoder.push(move flac.Decoder.from_streaminfo(r.buf.view_of()[at..at + 34])?)
+        r.info.rate != 0 && r.info.max_block != 0
+    } catch { e => { let _: flac.Error = e; false } }
+}
+
+priv fn Reader.seek_table(mut r: Reader, at: u64, count: u64) {
+    r.points.clear()
+    for i in 0..count {
+        let first = std.bytes.load_u64_be(r.buf, at + i * 18)
+        let offset = std.bytes.load_u64_be(r.buf, at + i * 18 + 8)
+        // A placeholder has every bit set; the rest must climb.
+        if first == std.u64.MAX { break }
+        if first >= (1u64 << 36) || offset >= (1u64 << 40) { break }
+        if r.points.len() > 0 && first <= r.points[r.points.len() - 1].first { break }
+        r.points.push(SeekPoint { first, offset })
+    }
+}
+
+/// Finds where the frame `h` at `lo` ends: at the next frame's header.
+priv fn Reader.edge(mut r: Reader, s: Source, h: FrameHead) -> Edge {
+    let bound = frame_bound(r.info)
+    let from = std.num.max(r.scanned, h.size + 2)
+    loop {
+        if from > bound { return .Lost }
+        if r.lo + from >= r.hi {
+            r.scanned = from
+            let got = r.fill(s, from + 1)
+            if got == .End { return .Last }
+            if got != .Ready { return .Stop(got) }
+        }
+        let at = std.bytes.find_byte(r.buf, r.lo + from, r.hi, 0xFF)
+        from = at - r.lo
+        if at == r.hi { continue }
+        match look(r.buf.view_of()[..r.hi], at, r.info) {
+            .Head(n) => {
+                if follows(h, n) || r.crc_fits(from) { return .At(from) }
+                from += 1
+            }
+            .No => { from += 1 }
+            .Short => {
+                r.scanned = from
+                let got = r.fill(s, from + 16)
+                if got == .End { from += 1 } else if got != .Ready { return .Stop(got) }
+            }
+        }
+    }
+}
+
+/// Whether the `size` bytes at `lo` end in their own CRC-16.
+priv fn Reader.crc_fits(r: Reader, size: u64) -> bool {
+    let crc = 0u16
+    for b in r.buf.view_of()[r.lo..r.lo + size] { crc = crc16_step(crc, b) }
+    crc == 0
+}
+
+/// Decodes the `size` bytes at `lo` as one frame into `pcm`.
+priv fn Reader.decode(mut r: Reader, size: u64) -> bool {
+    try {
+        let _ = r.decoder[0].decode_frame_into(r.buf.view_of()[r.lo..r.lo + size], mut r.pcm)?
+        true
+    } catch { e => { let _: flac.Error = e; false } }
+}
+
+/// The last frame has no header after it, only the file's end or a tag. Finds its length by its
+/// CRC-16 and decodes it; 0 when there is no whole frame.
+priv fn Reader.decode_last(mut r: Reader, h: FrameHead) -> u64 {
+    let have = std.num.min(r.hi - r.lo, frame_bound(r.info))
+    if r.decode(have) { return have }
+    let crc = 0u16
+    for i in 0..have {
+        crc = crc16_step(crc, r.buf[r.lo + i])
+        if crc == 0 && i >= h.size + 2 && r.decode(i + 1) { return i + 1 }
+    }
+    0
+}
+
+/// `count` samples of silence, for a stretch the file lost.
+priv fn Reader.silence(mut r: Reader, count: u64) -> Step {
+    r.pcm.clear()
+    r.pcm.resize_u8(count * r.info.channels.to_u64() * r.width(), 0)
+    r.pcm_from = 0
+    let first = r.next
+    r.next += count
+    .Pcm { first, count }
+}
+
+/// The next FLAC frame.
+priv fn Reader.frame(mut r: Reader, s: Source) -> Option<Step> {
+    let got = r.fill(s, 16)
+    if got == .End && (r.hi - r.lo < 8 || (r.info.total != 0 && r.next >= r.info.total)) { return r.over() }
+    if got is .Wait | .Refused(_) { return stuck(got) }
+    let h = match look(r.buf.view_of()[..r.hi], r.lo, r.info) {
+        .Head(h) => h
+        .Short => { return r.over() }
+        .No => { return r.resync(s) }
+    }
+    if r.good > 0 && !r.unsure && h.first < r.next {
+        // Seen already: a repeated frame in a damaged file.
+        r.lo += 1
+        return .None
+    }
+    let size = match r.edge(s, h) {
+        .At(n) => n
+        .Stop(why) => { return stuck(why) }
+        .Last | .Lost => 0
+    }
+    // Fill a hole before decoding what lies behind it.
+    if r.good > 0 && h.first > r.next {
+        let hole = std.num.min(h.first - r.next, MOST_GAP_SECONDS * r.info.rate.to_u64())
+        if hole < h.first - r.next { r.next = h.first - hole }
+        return .Some(r.silence(std.num.min(hole, 32768)))
+    }
+    let used = if size == 0 { r.decode_last(h) } else if r.decode(size) { size } else { 0 }
+    r.scanned = 0
+    if used == 0 {
+        if r.unsure || size == 0 {
+            r.lo += 1
+            return r.resync(s)
+        }
+        r.damaged += 1
+        if r.good == 0 && r.damaged > 16 { return .Some(.Fail(.Damaged)) }
+        r.lo += size
+        r.next = h.first
+        return .Some(r.silence(h.block))
+    }
+    r.lo += used
+    r.unsure = false
+    r.good += 1
+    r.next = h.first + h.block
+    let drop = if r.want > h.first { std.num.min(r.want - h.first, h.block) } else { 0 }
+    if drop == h.block { return .None }
+    r.want = 0
+    r.pcm_from = drop * r.info.channels.to_u64() * r.width()
+    .Some(.Pcm { first: h.first + drop, count: h.block - drop })
+}
+
+priv fn Reader.over(mut r: Reader) -> Option<Step> {
+    if r.good == 0 && r.want == 0 && r.hunt is .None { return .Some(.Fail(.Damaged)) }
+    r.stage = .Over
+    .Some(.End)
+}
+
+/// Looks for the next believable frame header from `lo` on.
+priv fn Reader.find_head(mut r: Reader, s: Source) -> Option<Fill> {
+    loop {
+        let at = std.bytes.find_byte(r.buf, r.lo, r.hi, 0xFF)
+        r.lo = at
+        if at < r.hi {
+            match look(r.buf.view_of()[..r.hi], at, r.info) {
+                .Head(_) => { return .None }
+                .No => {
+                    r.lo += 1
+                    continue
+                }
+                .Short => {}
+            }
+        }
+        let got = r.fill(s, 16)
+        if got != .Ready {
+            if got == .End && r.lo < r.hi {
+                r.lo += 1
+                continue
+            }
+            return .Some(got)
+        }
+    }
+}
+
+/// After damage: on to the next good frame. The hole becomes silence.
+priv fn Reader.resync(mut r: Reader, s: Source) -> Option<Step> {
+    if !r.unsure {
+        r.unsure = true
+        r.damaged += 1
+        r.lost_from = r.base + r.lo
+    }
+    if r.base + r.lo > r.lost_from + MOST_LOST { return r.over() }
+    if r.find_head(s) is .Some(why) {
+        if why == .End { return r.over() }
+        return stuck(why)
+    }
+    .None
+}
+
+/// Goes to sample `target`. False when the source cannot get there; nothing changed then.
+fn Reader.seek(mut r: Reader, s: Source, target: u64) -> bool {
+    if r.wav.stride != 0 {
+        let at = std.num.min(r.audio + target * r.wav.stride, r.finish)
+        if !r.jump(s, at) { return false }
+        r.stage = .Samples
+        r.want = target
+        return true
+    }
+    let here = SeekPoint { first: r.next, offset: r.base + r.lo }
+    let steady = r.stage == .Frames && r.hunt is .None && !r.unsure && r.good > 0
+    let low = SeekPoint { first: 0, offset: r.audio }
+    let (_, _, size) = s.held()
+    let high = SeekPoint { first: r.info.total, offset: size }
+    if r.info.total == 0 || size == 0 { high = SeekPoint { first: 0, offset: 0 } }
+    for p in r.points {
+        let at = SeekPoint { first: p.first, offset: r.audio + p.offset }
+        if size != 0 && at.offset >= size { break }
+        if p.first <= target { low = at } else {
+            high = at
+            break
+        }
+    }
+    if steady {
+        if here.first <= target && here.first >= low.first { low = here }
+        if here.first > target && (high.first == 0 || here.first < high.first) { high = here }
+    }
+    let h = Hunt { target, low, high }
+    if !s.can_seek() {
+        // Only what is held can be reached.
+        let (start, end, _) = s.held()
+        let at = h.aim(r.info)
+        if at < start || (at > end && high.first != 0) || (high.first == 0 && low.first != here.first) { return false }
+        if high.first == 0 && target > r.next + 30 * r.info.rate.to_u64() { return false }
+    }
+    r.stage = .Frames
+    r.want = target
+    r.good = 0
+    r.go(s, h)
+    true
+}
+
+/// The byte to try next: a little before where the target should be.
+priv fn Hunt.aim(h: Hunt, info: Info) -> u64 {
+    if h.high.first <= h.low.first || h.high.offset <= h.low.offset { return h.low.offset }
+    let bytes = h.high.offset - h.low.offset
+    let span = h.high.first - h.low.first
+    // Floats: a damaged head may claim a length whose product with the size does not fit.
+    let per_sample = bytes.to_f64() / span.to_f64()
+    let frame = (info.max_block.to_f64() * per_sample).to_u64()
+    let ahead = ((h.target - h.low.first).to_f64() * per_sample).to_u64()
+    let early = bytes / 256 + 2 * frame
+    if ahead <= early || bytes < 131072 { h.low.offset } else { h.low.offset + ahead - early }
+}
+
+priv fn Reader.go(mut r: Reader, s: Source, h: Hunt) {
+    let at = h.aim(r.info)
+    let walking = at == h.low.offset || h.tries >= 12
+    let moved = r.jump(s, if walking { h.low.offset } else { at })
+    r.hunt = .Some(Hunt { tries: h.tries + 1, walking: walking && moved, ..h })
+}
+
+/// One move of a seek.
+priv fn Reader.seek_on(mut r: Reader, s: Source, h: Hunt) -> Option<Step> {
+    if r.find_head(s) is .Some(why) {
+        if why != .End { return stuck(why) }
+        if h.walking || h.tries >= 12 {
+            // The target lies past the last frame.
+            r.hunt = .None
+            r.stage = .Over
+            return .Some(.End)
+        }
+        r.go(s, Hunt { high: SeekPoint { first: std.num.max(h.target, h.low.first) + 1, offset: h.aim(r.info) }, ..h })
+        return .None
+    }
+    let f = match look(r.buf.view_of()[..r.hi], r.lo, r.info) {
+        .Head(f) => f
+        _ => {
+            r.lo += 1
+            return .None
+        }
+    }
+    let size = match r.edge(s, f) {
+        .At(n) => n
+        .Stop(why) => { return stuck(why) }
+        .Last => 0
+        .Lost => {
+            r.lo += 1
+            r.scanned = 0
+            return .None
+        }
+    }
+    r.scanned = 0
+    // A header found by searching must prove itself.
+    if !h.walking && size != 0 && !r.crc_fits(size) {
+        r.lo += 1
+        return .None
+    }
+    let at = SeekPoint { first: f.first, offset: r.base + r.lo }
+    if (f.first <= h.target && h.target < f.first + f.block) || (size == 0 && f.first <= h.target)
+        || (f.first > h.target && at.offset <= h.low.offset) {
+        r.hunt = .None
+        r.next = f.first
+        r.unsure = false
+        return .None
+    }
+    if h.walking && f.first < h.target {
+        r.lo += size
+        return .None
+    }
+    if f.first > h.target {
+        r.go(s, Hunt { high: at, ..h })
+        return .None
+    }
+    let rate = if h.high.first > f.first && h.high.offset > at.offset {
+        (h.high.offset - at.offset) * (h.target - f.first) / (h.high.first - f.first)
+    } else { 0 }
+    if rate <= WALK || h.tries >= 12 {
+        r.hunt = .Some(Hunt { low: at, walking: true, ..h })
+    } else {
+        r.go(s, Hunt { low: at, ..h })
+    }
+    .None
+}
+
+/// One RIFF chunk header.
+priv fn Reader.chunk(mut r: Reader, s: Source) -> Option<Step> {
+    let got = r.fill(s, 8)
+    if got != .Ready { return stuck(got) }
+    let id = std.bytes.load_u32_be(r.buf, r.lo)
+    let size = std.bytes.load_u32_le(r.buf, r.lo + 4).to_u64()
+    // "fmt "
+    if id == 0x666D7420 {
+        let want = 8 + std.num.min(size, 40)
+        let whole = r.fill(s, want)
+        if whole != .Ready { return stuck(whole) }
+        if size < 16 || !r.wav_format(r.lo + 8, std.num.min(size, 40)) { return .Some(.Fail(.Unsupported)) }
+    }
+    // "data"
+    if id == 0x64617461 {
+        if r.wav.stride == 0 { return .Some(.Fail(.Damaged)) }
+        r.lo += 8
+        r.audio = r.base + r.lo
+        let (_, _, total) = s.held()
+        r.finish = r.audio + size
+        // A writer that streamed did not know the size.
+        if size == 0 || size >= 0xFFFF_FF00 { r.finish = if total != 0 { total } else { std.u64.MAX } }
+        if total != 0 { r.finish = std.num.min(r.finish, total) }
+        if r.finish != std.u64.MAX { r.info.total = (r.finish - r.audio) / r.wav.stride }
+        r.stage = .Samples
+        return .None
+    }
+    r.skip = 8 + size + (size & 1)
+    .None
+}
+
+priv fn Reader.wav_format(mut r: Reader, at: u64, size: u64) -> bool {
+    let tag = std.bytes.load_u16_le(r.buf, at)
+    let channels = std.bytes.load_u16_le(r.buf, at + 2).to_u64()
+    let rate = std.bytes.load_u32_le(r.buf, at + 4)
+    let stride = std.bytes.load_u16_le(r.buf, at + 12).to_u64()
+    let bits = std.bytes.load_u16_le(r.buf, at + 14)
+    if tag == 0xFFFE && size >= 40 { tag = std.bytes.load_u16_le(r.buf, at + 24) }
+    if channels == 0 || channels > 8 || rate == 0 || rate > 1048575 || stride % channels != 0 { return false }
+    let width = stride / channels
+    let float = tag == 3
+    if width == 0 || width > 4 || (tag != 1 && !float) || (float && width != 4) { return false }
+    r.wav = WavInfo { stride, width, float }
+    r.shift = (32 - width * 8).to_u32()
+    r.info = Info { rate, channels: channels.to_u8(), bits: if bits == 0 || bits.to_u64() > width * 8 { (width * 8).to_u8() } else { bits.to_u8() } }
+    true
+}
+
+/// The next piece of a WAV.
+priv fn Reader.samples(mut r: Reader, s: Source) -> Option<Step> {
+    let stride = r.wav.stride
+    let at = r.base + r.lo
+    let left = (r.finish - at) / stride
+    if left == 0 {
+        r.stage = .Over
+        return .None
+    }
+    let got = r.fill(s, std.num.min(left, 4096) * stride)
+    let count = std.num.min((r.hi - r.lo) / stride, std.num.min(left, 4096))
+    if count == 0 {
+        if got == .End {
+            r.stage = .Over
+            return .None
+        }
+        return stuck(got)
+    }
+    let size = count * stride
+    r.pcm.resize_u8(size, 0)
+    r.pcm.copy_from_slice(0, r.buf, r.lo, size)
+    if r.wav.float {
+        let out = r.pcm.slice_mut(0, size)
+        for i in 0..size / 4 {
+            let x = std.f32.from_bits(std.bytes.load_u32_le(r.buf, r.lo + i * 4))
+            let v = (x.to_f64() * 2147483648.0).to_i32()
+            std.bytes.store_u32_le_slice(mut out, i * 4, v.to_u32())
+        }
+    } else if r.wav.width == 1 {
+        for i in 0..size { r.pcm[i] ^= 0x80 }
+    }
+    r.lo += size
+    r.good += 1
+    r.pcm_from = 0
+    let first = (at - r.audio) / stride
+    r.next = first + count
+    .Some(.Pcm { first, count })
+}

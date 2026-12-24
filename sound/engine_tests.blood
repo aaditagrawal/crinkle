@@ -1,0 +1,516 @@
+/// The whole engine, both threads, playing made-up songs into the Memory and Null outputs.
+namespace sound
+
+priv const FULL: u64 = 65536
+
+/// Runs `body` with an engine around it. True when the engine ran and ended when told to.
+@inline
+priv fn with_engine(move options: EngineOptions, body: (Deck) -> ()) -> bool needs { std.tasks.Tasks, AlsaSys, QueueSys } {
+    let (engine, deck) = Engine.new(move options)
+    let hand: std.sync.Channel<Engine> = std.sync.Channel.new(1)
+    match move hand.try_send(move engine) {
+        .Ok(_) => {}
+        .Err(.Full { item }) => item.discard()
+        .Err(.Closed { item }) => item.discard()
+    }
+    let ran = false
+    scope {
+        let running = fork {
+            match move hand.try_recv() {
+                .Ok(e) => {
+                    e.run()
+                    true
+                }
+                .Err(_) => false
+            }
+        }
+        body(deck)
+        deck.quit()
+        ran = running.join_ok()
+    }
+    deck.close()
+    hand.close_drain({ move e => e.discard() })
+    ran
+}
+
+priv fn memory(frames: u64) -> EngineOptions { EngineOptions { output: .Memory { frames }, ring_frames: FULL } }
+
+priv fn tone(key: u64, from: u64, count: u64, rate: u32 = 44100, bits: u8 = 16) -> Track {
+    Track.new(key, move Source.from_bytes(flac_of(from, count, rate, bits)))
+}
+
+/// Waits for an event that `want` accepts; what came before it is dropped.
+priv fn await(d: Deck, want: (Event) -> bool, ms: u64 = 10000) -> bool {
+    let until = std.perf.now_ns() + ms * 1_000_000
+    while std.perf.now_ns() < until {
+        if d.next_event(20) is .Some(e) && want(e) { return true }
+    }
+    false
+}
+
+/// Waits until `ok` holds for the status.
+priv fn settle(d: Deck, ok: (Status) -> bool, ms: u64 = 10000) -> bool {
+    let until = std.perf.now_ns() + ms * 1_000_000
+    while std.perf.now_ns() < until {
+        if ok(d.status()) { return true }
+        let _ = d.next_event(2)
+    }
+    false
+}
+
+/// Frames of `got` from frame `at` on that differ from the wave from `from` on, over `count`.
+priv fn off(got: Vec<i32>, at: u64, from: u64, count: u64, rate: u32 = 44100, bits: u8 = 16) -> u64 {
+    if got.len() < (at + count) * 2 { return count }
+    let bad: u64 = 0
+    for i in 0..count {
+        if (got[(at + i) * 2], got[(at + i) * 2 + 1]) != wave_frame(from + i, rate, bits) { bad += 1 }
+    }
+    bad
+}
+
+test "a tone cut into two files joins without a missing or an added sample" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(memory(100000), { d =>
+            // Cut where no frame ends.
+            let a = d.load(tone(1, 0, 33333))
+            let b = d.enqueue(tone(2, 33333, 44444))
+            d.play()
+            assert await(d, { e => e == .Started { key: 1, generation: a } })
+            assert await(d, { e => e == .Ended { key: 1, generation: a } })
+            assert await(d, { e => e == .Started { key: 2, generation: b } })
+            assert await(d, { e => e == .Ended { key: 2, generation: b } })
+            let got = d.captured()
+            assert got.len() == 77777 * 2 && off(got, 0, 0, 77777) == 0
+            let s = d.status()
+            assert s.phase == .Ended && s.key == 2 && s.position == 44444 && s.xruns == 0
+        })
+    }
+}
+
+test "songs of different rates follow each other whole, the device opening anew" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(memory(100000), { d =>
+            let _ = d.load(tone(1, 0, 20000, 44100, 16))
+            let _ = d.enqueue(tone(2, 500, 30000, 96000, 24))
+            d.play()
+            assert await(d, { e => e is .Ended { key, .. } && key == 1 })
+            let _ = d.enqueue(tone(3, 0, 10000, 96000, 16))
+            assert await(d, { e => e is .Ended { key, .. } && key == 3 })
+            let got = d.captured()
+            assert got.len() == 60000 * 2
+            assert off(got, 0, 0, 20000) == 0 && off(got, 20000, 500, 30000, 96000, 24) == 0
+            assert off(got, 50000, 0, 10000, 96000, 16) == 0
+            assert d.core.with({ c => c.opens.load(.Relaxed) }) == 2
+        })
+    }
+}
+
+test "pause holds the place and play goes on from it" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(memory(200000), { d =>
+            d.allow(30000)
+            let _ = d.load(tone(1, 0, 150000))
+            d.play()
+            assert settle(d, { s => s.position > 28000 })
+            d.pause()
+            d.allow(NEVER)
+            assert settle(d, { s => s.phase == .Paused })
+            assert settle(d, { _ => d.core.with({ c => c.napping.load(.Acquire) == 1 }) })
+            let held = d.status().position
+            let n = d.captured().len() / 2
+            // No more than what was on its way and the fade.
+            assert held == n && n < 34000
+            d.play()
+            assert await(d, { e => e is .Ended { .. } })
+            let got = d.captured()
+            assert got.len() == 300000 && off(got, n + 1000, n + 1000, 100000) == 0
+        })
+    }
+}
+
+test "a new song replaces the old one at once" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(memory(200000), { d =>
+            d.allow(20000)
+            let _ = d.load(tone(1, 0, 150000))
+            let _ = d.enqueue(tone(2, 0, 1000))
+            d.play()
+            assert settle(d, { s => s.position > 18000 })
+            let g = d.load(tone(3, 70000, 9000))
+            assert settle(d, { s => s.key == 3 && s.generation == g })
+            d.allow(NEVER)
+            assert await(d, { e => e == .Ended { key: 3, generation: g } })
+            let got = d.captured()
+            let n = got.len() / 2
+            // The old song's fade, then the new song from its first sample to its last.
+            assert n < 20000 + 2000 + 9000 && off(got, n - 9000, 70000, 9000) == 0
+        })
+    }
+}
+
+test "what follows can change after it was decoded already" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(memory(200000), { d =>
+            d.allow(4000)
+            let _ = d.load(tone(1, 0, 20000))
+            let _ = d.enqueue(tone(2, 0, 15000, 96000))
+            d.play()
+            // Both songs lie in the ring.
+            assert settle(d, { _ => d.core.with({ c => c.last.load(.Acquire) == c.head.value.load(.Acquire) && c.head.value.load(.Acquire) > 30000 }) })
+            let _ = d.enqueue(tone(3, 20000, 5000))
+            let _ = d.enqueue(tone(4, 20000, 7000))
+            assert settle(d, { _ => d.core.with({ c => c.last.load(.Acquire) == 27001 }) })
+            d.allow(NEVER)
+            assert await(d, { e => e is .Ended { key, .. } && key == 4 })
+            let got = d.captured()
+            assert got.len() == 27000 * 2 && off(got, 0, 0, 27000) == 0
+            assert d.core.with({ c => c.opens.load(.Relaxed) }) == 1
+        })
+    }
+}
+
+test "nothing follows after unqueue" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(memory(200000), { d =>
+            d.allow(4000)
+            let _ = d.load(tone(1, 0, 20000))
+            let _ = d.enqueue(tone(2, 0, 15000))
+            d.play()
+            // Both songs lie in the ring.
+            assert settle(d, { _ => d.core.with({ c => c.last.load(.Acquire) == 35001 }) })
+            d.unqueue()
+            // The decoder thread takes the word in its own time, and this output outruns any clock.
+            assert settle(d, { _ => d.core.with({ c => c.head.value.load(.Acquire) == 20001 }) })
+            d.allow(NEVER)
+            assert await(d, { e => e is .Ended { key, .. } && key == 1 })
+            assert !await(d, { e => e is .Started { .. } }, 100)
+            assert d.captured().len() == 20000 * 2
+            assert d.status().phase == .Ended
+        })
+    }
+}
+
+test "a seek is shown at once and heard from the very sample" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(memory(300000), { d =>
+            d.allow(10000)
+            let g = d.load(tone(1, 0, 441000))
+            let _ = d.enqueue(tone(2, 0, 4000))
+            d.play()
+            assert settle(d, { s => s.position > 8000 })
+            d.seek(9000)
+            assert settle(d, { s => s.position_ms >= 9000 && s.position_ms < 9100 })
+            d.allow(NEVER)
+            assert await(d, { e => e == .Ended { key: 1, generation: g } })
+            assert await(d, { e => e is .Ended { key, .. } && key == 2 })
+            let got = d.captured()
+            let n = got.len() / 2
+            // The last second of the song but for the fade in, then the next song whole.
+            assert off(got, n - 4000 - 43000, 441000 - 43000, 43000) == 0 && off(got, n - 4000, 0, 4000) == 0
+            assert n < 10000 + 2000 + 44100 + 4000 && n >= 10000 + 44100 + 4000
+        })
+    }
+}
+
+test "songs can start in the middle, the first one and the one that follows" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(memory(300000), { d =>
+            d.play()
+            d.allow(20000)
+            let _ = d.load(Track.new(1, move Source.from_bytes(flac_of(0, 132300)), TrackOptions { from_ms: 2000 }))
+            let g = d.enqueue(Track.new(2, move Source.from_bytes(flac_of(0, 88200)), TrackOptions { from_ms: 1000 }))
+            assert await(d, { e => e is .Started { key, .. } && key == 1 })
+            assert d.status().position_ms >= 2000
+            d.allow(NEVER)
+            assert await(d, { e => e == .Ended { key: 2, generation: g } })
+            let got = d.captured()
+            assert got.len() == 2 * 88200
+            assert off(got, 1000, 89200, 43100) == 0 && off(got, 44100, 44100, 44100) == 0
+        })
+    }
+}
+
+test "a seek that an unseekable source refuses changes nothing" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        let file = flac_of(0, 200000)
+        assert with_engine(memory(300000), { d =>
+            let (f, source) = Source.open(SourceOptions { total: .Some(file.len()), seekable: false })
+            let g = d.load(Track.new(1, move source))
+            d.seek(4000)
+            d.play()
+            if f.next() is .Some(order) {
+                let third = file.len() / 3
+                assert f.push(order, file.view_of()[0..third]) == .Taken
+                assert await(d, { e => e == .SeekRefused { key: 1, generation: g, ms: 4000 } })
+                assert f.push(order, file.view_of()[third..]) == .Taken
+                f.done(order)
+            }
+            f.close()
+            assert await(d, { e => e is .Ended { .. } })
+            let got = d.captured()
+            assert got.len() == 400000 && off(got, 0, 0, 200000) == 0
+        })
+    }
+}
+
+test "a seek back into the song that is over plays it again" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(memory(300000), { d =>
+            let g = d.load(tone(1, 0, 88200))
+            d.play()
+            assert await(d, { e => e == .Ended { key: 1, generation: g } })
+            d.seek(1000)
+            assert await(d, { e => e == .Ended { key: 1, generation: g } })
+            let got = d.captured()
+            assert got.len() == (88200 + 44100) * 2 && off(got, 88200 + 1000, 45100, 43100) == 0
+        })
+    }
+}
+
+/// Serves `file` piece by piece; the first transfer dies at `dies`, and the network with it until
+/// `back` is set. Answers the orders it got.
+priv fn shaky_server(hand: std.sync.Channel<Feed>, file: Vec<u8>, dies: u64, back: std.sync.Atomic<u32>) -> Vec<u64> {
+    let orders: Vec<u64> = []
+    let .Ok(f) = move hand.try_recv() else { return orders }
+    defer f.close()
+    while f.next() is .Some(order) {
+        orders.push(order.from)
+        f.size(order, file.len())
+        let first = orders.len() == 1
+        let at = order.from
+        let end = if first { dies } else { file.len() }
+        while at < end {
+            let n = std.num.min(5000, end - at)
+            if f.push(order, file.view_of()[at..at + n]) != .Taken { break }
+            at += n
+        }
+        if at < file.len() {
+            f.lost(order)
+            while back.load(.Acquire) == 0 { nap(5) }
+        } else {
+            f.done(order)
+        }
+    }
+    orders
+}
+
+test "the network dies mid-song: the music stops, comes back by itself and misses nothing" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        let count: u64 = 300000
+        let file = flac_of(0, count)
+        let dies = file.len() * 2 / 5
+        let (f, source) = Source.open(SourceOptions {})
+        let hand = hand_over(move f)
+        let back = std.sync.Atomic.new(0u32)
+        let track: std.sync.Channel<Source> = std.sync.Channel.new(1)
+        match move track.try_send(move source) {
+            .Ok(_) => {}
+            .Err(.Full { item }) => item.close()
+            .Err(.Closed { item }) => item.close()
+        }
+        scope {
+            let serving = fork { shaky_server(hand, file, dies, back) }
+            assert with_engine(memory(count + 10000), { d =>
+                match move track.try_recv() {
+                    .Ok(source) => { let _ = d.load(Track.new(9, move source)) }
+                    .Err(_) => {}
+                }
+                d.play()
+                assert await(d, { e => e is .Starved { key, .. } && key == 9 })
+                let s = d.status()
+                assert s.phase == .Starved && s.position > 80000 && s.position < 130000
+                let stopped = d.captured().len() / 2
+                back.store(1, .Release)
+                assert await(d, { e => e is .Recovered { .. } })
+                assert await(d, { e => e is .Ended { .. } })
+                let got = d.captured()
+                // Nothing lost, nothing twice; only the fades around the hole differ.
+                assert got.len() == count * 2 && off(got, 0, 0, stopped - 2500) == 0
+                assert off(got, stopped + 2500, stopped + 2500, count - stopped - 2500) == 0
+            })
+            let orders = serving.join_ok()
+            assert orders.len() == 2 && orders[1] == dies
+        }
+        hand.close_drain({ move f => f.close() })
+        track.close_drain({ move s => s.close() })
+    }
+}
+
+test "a song loaded over a full ring is told of when it is heard, and never as starved" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(EngineOptions { output: .Null }, { d =>
+            let next = tone(2, 0, 441000)
+            let _ = d.load(tone(1, 0, 441000))
+            d.play()
+            assert settle(d, { s => s.position_ms > 300 && d.core.with({ c => c.last.load(.Acquire) != NEVER }) })
+            let asked = std.perf.now_ns()
+            let g = d.load(move next)
+            let starved = false
+            let told: u64 = 0
+            while told == 0 && std.perf.now_ns() - asked < 8_000_000_000 {
+                match d.next_event(20) {
+                    .Some(.Started { generation, .. }) => { if generation == g { told = std.perf.now_ns() - asked } }
+                    .Some(.Starved { .. }) => { starved = true }
+                    _ => {}
+                }
+            }
+            // The old song's nine seconds in the ring are thrown away, not waited for.
+            assert !starved && told > 0 && told < 2_000_000_000
+        })
+    }
+}
+
+test "a missing song fails early and the one after it plays" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(memory(100000), { d =>
+            d.allow(5000)
+            let page: Vec<u8> = []
+            page.push_str("<?xml version='1.0'?><subsonic-response status='failed'/>")
+            let _ = d.load(tone(1, 0, 20000))
+            let bad = d.enqueue(Track.new(2, move Source.from_bytes(page)))
+            d.play()
+            assert await(d, { e => e == .Failed { key: 2, generation: bad, fault: .NotAudio } })
+            // The first song still has most of its time to go: the app can put another behind it.
+            assert d.status().key == 1 && d.status().position < 6000
+            let _ = d.enqueue(tone(3, 20000, 8000))
+            d.allow(NEVER)
+            assert await(d, { e => e is .Ended { key, .. } && key == 3 })
+            let got = d.captured()
+            assert got.len() == 28000 * 2 && off(got, 0, 0, 28000) == 0
+        })
+    }
+}
+
+test "a missing song that was loaded leaves the engine idle" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(memory(1000), { d =>
+            d.play()
+            let g = d.load(Track.new(5, move Source.from_bytes([1, 2, 3])))
+            assert await(d, { e => e == .Failed { key: 5, generation: g, fault: .NotAudio } })
+            assert settle(d, { s => s.phase == .Idle && s.key == 0 })
+        })
+    }
+}
+
+test "ReplayGain scales, but never past full scale" {
+    assert gain_of(.None, .None) == 1.0
+    let half = gain_of(.Some(-6.0206), .None)
+    assert half > 0.4999 && half < 0.5001
+    // Louder only when the peak is known, and only up to it.
+    assert gain_of(.Some(6.0), .None) == 1.0
+    assert gain_of(.Some(12.0), .Some(0.5)) == 2.0
+    assert gain_of(.Some(3.0), .Some(1.0)) == 1.0
+    assert gain_of(.Some(-3.0), .Some(1.2)) < 0.71
+    assert gain_of(.Some(0.0 / 0.0), .None) == 1.0
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(memory(30000), { d =>
+            let _ = d.load(Track.new(1, move Source.from_bytes(flac_of(0, 20000)), TrackOptions { gain_db: .Some(-6.0206), peak: .Some(0.5) }))
+            d.play()
+            assert await(d, { e => e is .Ended { .. } })
+            let got = d.captured()
+            let bad: u64 = 0
+            for i in 0..20000 {
+                let want = wave_frame(i, 44100, 16).0.to_i64()
+                let d2 = got[i * 2].to_i64() * 2 - want
+                if d2 > 20000 || d2 < -20000 { bad += 1 }
+            }
+            assert got.len() == 40000 && bad == 0
+        })
+    }
+}
+
+test "a source with an offset counts from there, and refuses to go before it" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(memory(100000), { d =>
+            d.allow(2000)
+            let g = d.load(Track.new(1, move Source.from_bytes(flac_of(0, 90000)), TrackOptions { begin_ms: 60000 }))
+            d.play()
+            assert settle(d, { s => s.position_ms >= 60000 && s.position_ms < 60100 && s.phase == .Playing })
+            assert d.status().length_ms == 60000 + 90000 * 1000 / 44100
+            d.seek(59000)
+            assert await(d, { e => e == .SeekRefused { key: 1, generation: g, ms: 59000 } })
+            d.seek(61500)
+            assert settle(d, { s => s.position_ms >= 61500 })
+        })
+    }
+}
+
+test "the device goes away and comes back" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(EngineOptions { output: .Null }, { d =>
+            let _ = d.load(tone(1, 0, 441000))
+            d.play()
+            assert settle(d, { s => s.position_ms > 100 })
+            d.unplug(true)
+            assert await(d, { e => e == .DeviceLost })
+            let held = d.status()
+            assert held.phase == .NoDevice
+            let _ = d.next_event(100)
+            assert d.status().position == held.position
+            d.unplug(false)
+            assert await(d, { e => e == .DeviceBack })
+            assert settle(d, { s => s.phase == .Playing && s.position_ms > held.position_ms + 50 })
+        })
+    }
+}
+
+test "the position follows the clock and leaves out the device's delay" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(EngineOptions { output: .Null }, { d =>
+            let _ = d.load(tone(1, 0, 441000))
+            d.play()
+            assert await(d, { e => e is .Started { .. } })
+            let t0 = std.perf.now_ns()
+            let p0 = d.status().position_ms
+            let t1 = std.perf.now_ns()
+            assert p0 < 200
+            let last: u64 = 0
+            while std.perf.now_ns() - t0 < 1_000_000_000 {
+                let p = d.status().position
+                assert p + 45 >= last
+                last = p
+                let _ = d.next_event(3)
+            }
+            // The machine may take this thread away between any two readings.
+            let t2 = std.perf.now_ns()
+            let s = d.status()
+            assert s.xruns == 0
+            let ran = s.position_ms - p0
+            let t3 = std.perf.now_ns()
+            assert ran + 5 >= (t2 - t1) / 1_000_000 && ran <= (t3 - t0) / 1_000_000 + 5
+            assert d.status().xruns == 0
+        })
+    }
+}
+
+test "the waveform is drawn while the song decodes and matches the one of the whole file" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(memory(200000), { d =>
+            let file = flac_of(0, 60000)
+            let drawn: Result<Vec<Bar>, Fault> = try { .Ok(waveform(file.clone())?) } catch { e => .Err(e) }
+            let .Ok(whole) = move drawn else { assert false; return }
+            assert whole.len() == BARS
+            let _ = d.load(Track.new(7, move Source.from_bytes(file)))
+            let got: Vec<Bar> = Vec.with_capacity(BARS)
+            assert settle(d, { _ => d.core.with({ c => c.last.load(.Acquire) == 60001 }) })
+            assert d.bars(7, mut got) && got.len() == BARS
+            for i in 0..BARS { assert got[i] == whole[i] && got[i].peak > 0.3 && got[i].body > 0.2 && got[i].body < got[i].peak }
+            assert !d.bars(8, mut got)
+        })
+    }
+}
+
+test "after the first second neither thread allocates and the device never runs dry" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(EngineOptions { output: .Null, ring_frames: 32768 }, { d =>
+            let _ = d.load(tone(1, 0, 96000 * 5, 96000, 24))
+            d.play()
+            assert settle(d, { s => s.position_ms > 1000 })
+            let (work, out) = d.core.with({ c => (c.work_allocs.load(.Relaxed), c.out_allocs.load(.Relaxed)) })
+            assert settle(d, { s => s.position_ms > 4000 })
+            let (work2, out2) = d.core.with({ c => (c.work_allocs.load(.Relaxed), c.out_allocs.load(.Relaxed)) })
+            assert out2 == out && work2 == work
+            assert d.status().xruns == 0
+        })
+    }
+}

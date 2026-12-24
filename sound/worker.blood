@@ -1,0 +1,523 @@
+/// The decoder thread's mind: which songs there are, which one is being written into the ring, and
+/// what the listener has reached. Everything here runs on one thread and never blocks.
+namespace sound
+
+/// A song for the engine to play. Make it with `Track.new`.
+pub linear struct Track {
+    priv key: u64
+    priv source: Source
+    priv options: TrackOptions
+}
+
+/// What else the engine should know about a song.
+@derive(Copy)
+pub struct TrackOptions {
+    /// ReplayGain in dB, none to leave the song as it is.
+    pub gain_db: Option<f32> = .None
+    /// The song's loudest sample, 1.0 being full scale. The gain never pushes it above that;
+    /// without it a positive gain is not applied at all.
+    pub peak: Option<f32> = .None
+    /// Where in the song the source starts, when the server cut it with an offset.
+    pub begin_ms: u64 = 0
+    /// Where in the song to start playing. Unlike `load` and then `seek`, not even the first
+    /// milliseconds of the song's beginning can be heard.
+    pub from_ms: u64 = 0
+}
+
+/// `key` is the app's own name for the song, not 0: it comes back in events, status and waveforms.
+pub fn Track.new(key: u64, move source: Source, options: TrackOptions = TrackOptions {}) -> Track {
+    Track { key, source, options }
+}
+
+/// What the engine tells the app. `generation` is what `load` or `enqueue` answered for the song.
+@derive(Copy, Eq, Show)
+pub enum Event {
+    /// The song's first sample left the speaker.
+    Started { key: u64, generation: u64 }
+    /// Its last one did.
+    Ended { key: u64, generation: u64 }
+    /// The music stopped because bytes are missing.
+    Starved { key: u64, generation: u64 }
+    Recovered { key: u64, generation: u64 }
+    /// The song cannot play, or not to its end. For an enqueued song this comes early.
+    Failed { key: u64, generation: u64, fault: Fault }
+    /// The source cannot go to `ms`: load the song anew with a source that begins there.
+    SeekRefused { key: u64, generation: u64, ms: u64 }
+    /// No sound output can be opened. The engine keeps trying, twice a second.
+    DeviceLost
+    DeviceBack
+}
+
+/// What the decoder thread is told.
+linear enum Command {
+    Load(Track, u64)
+    Enqueue(Track, u64)
+    Unqueue
+    Seek(u64)
+    Stop
+    /// Something changed: look again.
+    Poke
+}
+
+fn Command.let_go(move cmd: Command) {
+    match move cmd {
+        .Load(track, _) => track.close()
+        .Enqueue(track, _) => track.close()
+        .Unqueue => {}
+        .Seek(_) => {}
+        .Stop => {}
+        .Poke => {}
+    }
+}
+
+/// Makes the decoder thread look again, without ever waiting: a full inbox wakes it as well.
+fn nudge(poke: std.sync.Sink<Command>) {
+    match move poke.try_send(.Poke) {
+        .Ok(_) => {}
+        .Err(.Full { item }) => item.let_go()
+        .Err(.Closed { item }) => item.let_go()
+    }
+}
+
+/// Lets go of a track that never reached the engine.
+pub fn Track.close(move t: Track) {
+    let Track { source, .. } = move t
+    source.close()
+}
+
+priv linear struct Song {
+    key: u64
+    generation: u64
+    source: Source
+    reader: Reader
+    gain: f64
+    begin_ms: u64
+    sketch: Sketch = Sketch {}
+    /// Decoded samples that wait for room: `left` of them, from `at` in the last step, which are
+    /// the song's from `first` on.
+    left: u64 = 0
+    at: u64 = 0
+    first: u64 = 0
+    /// Its sound begins at `start` in the ring and ends at `end`.
+    placed: bool = false
+    start: u64 = 0
+    end: u64 = NEVER
+    /// A seek that waits for the file's head; none of the song is in the ring then.
+    sought: Option<u64> = .None
+    /// The app heard `Started`, and that it is over.
+    begun: bool = false
+    over: bool = false
+    fault: Option<Fault> = .None
+}
+
+/// The factor for a ReplayGain value that keeps the loudest sample within full scale.
+fn gain_of(db: Option<f32>, peak: Option<f32>) -> f64 {
+    let .Some(d) = db else { return 1.0 }
+    let factor = std.f64.pow(10.0, d.to_f64() / 20.0)
+    if !(factor > 0.0) || factor > 1000.0 { return 1.0 }
+    let most = if peak is .Some(p) && p > 0.0 { 1.0 / p.to_f64() } else { 1.0 }
+    if factor > 1.0 && factor > most { return std.num.max(1.0, most) }
+    std.num.min(factor, std.num.max(most, 0.0))
+}
+
+priv fn Song.new(move t: Track, generation: u64) -> Song {
+    let Track { key, source, options } = move t
+    Song {
+        key, generation, source, reader: Reader.new(), gain: gain_of(options.gain_db, options.peak)
+        begin_ms: options.begin_ms, sought: if options.from_ms > options.begin_ms { .Some(options.from_ms) } else { .None }
+    }
+}
+
+priv fn Song.close(move s: Song) {
+    let Song { source, .. } = move s
+    source.close()
+}
+
+/// Frames of the song before its source begins.
+priv fn Song.begin(s: Song) -> u64 { s.begin_ms * s.reader.shape().rate.to_u64() / 1000 }
+
+priv fn Song.row(s: Song, start: u64, base: u64) -> Row {
+    let shape = s.reader.shape()
+    let total = if shape.frames == 0 { 0 } else { s.begin() + shape.frames }
+    Row { start, key: s.key, generation: s.generation, base, total, rate: shape.rate, channels: shape.channels, bits: shape.bits }
+}
+
+/// The source's frame at `ms` of the song, its end for anything later.
+priv fn Song.frame_at(s: Song, ms: u64) -> u64 {
+    let shape = s.reader.shape()
+    let target = ms.saturating_sub(s.begin_ms) * shape.rate.to_u64() / 1000
+    if shape.frames != 0 { std.num.min(target, shape.frames) } else { target }
+}
+
+/// The row to show while the song has no sound yet, at `ms`.
+priv fn Song.row_at_ms(s: Song, start: u64, ms: u64) -> Row {
+    let rate = s.reader.shape().rate.to_u64()
+    if rate != 0 { return s.row(start, ms * rate / 1000) }
+    // Until the rate is known a frame is a millisecond.
+    Row { start, key: s.key, generation: s.generation, base: ms, rate: 1000 }
+}
+
+/// Frames of the song that have arrived, counted from its start.
+priv fn Song.reach(s: Song) -> u64 {
+    let shape = s.reader.shape()
+    let (_, end, size) = s.source.held()
+    if shape.frames == 0 || size == 0 { return s.begin() + s.first + s.at }
+    if end >= size { return s.begin() + shape.frames }
+    s.begin() + (end.to_f64() / size.to_f64() * shape.frames.to_f64()).to_u64()
+}
+
+priv fn Song.is_whole(s: Song) -> bool {
+    let (start, end, size) = s.source.held()
+    size != 0 && end >= size && start <= size
+}
+
+priv fn Song.step(mut s: Song) -> Step { s.reader.step(s.source) }
+
+priv fn Song.go_to(mut s: Song, target: u64) -> bool {
+    if !s.reader.seek(s.source, target) { return false }
+    s.left = 0
+    s.sought = .None
+    s.fault = .None
+    true
+}
+
+/// How writing went.
+@derive(Copy, Eq, Show)
+priv enum Wrote {
+    Some
+    /// The ring is full.
+    Full
+    /// Bytes are missing.
+    Dry
+    /// An earlier change of rate is still to come.
+    Held
+}
+
+linear struct Worker {
+    /// The one that is heard, then those that follow it.
+    songs: Vec<Song>
+    /// Which of them is being written.
+    writing: u64 = 0
+    /// Rate of the last frames in the ring, 0 when the next song must state its own.
+    rate: u32 = 0
+    starved: bool = false
+    lost: bool = false
+    /// Tries in a row that found no bytes.
+    dry: u64 = 0
+    events: std.sync.Sink<Event>
+    bell: std.sync.Sink<u8>
+}
+
+fn Worker.new(move events: std.sync.Sink<Event>, move bell: std.sync.Sink<u8>) -> Worker {
+    Worker { songs: Vec.new_linear<Song>(), events, bell }
+}
+
+fn Worker.close(move w: Worker) {
+    let Worker { songs, events, bell, .. } = move w
+    songs.drain_with({ move s => s.close() })
+    std.sync.Sink.release(move events)
+    std.sync.Sink.release(move bell)
+}
+
+priv fn Worker.say(w: Worker, e: Event) { let _ = w.events.try_send(e) }
+
+/// Wakes the output thread if it sleeps.
+priv fn Worker.wake(w: Worker, c: Core) {
+    std.sync.fence(.SeqCst)
+    if c.napping.load(.Relaxed) != 0 { let _ = w.bell.try_send(1) }
+}
+
+priv fn Worker.drop_from(mut w: Worker, i: u64) {
+    while w.songs.len_linear() > i {
+        if w.songs.try_pop() is .Some(s) { s.close() }
+    }
+    w.writing = std.num.min(w.writing, i)
+}
+
+/// Ends all music in the ring here: the listener fades out and goes on behind it.
+priv fn Worker.cut(mut w: Worker, c: Core, soft: bool) {
+    let head = c.head.value.load(.Relaxed)
+    // One silent slot, so that even an empty ring has something to skip.
+    let ring = c.ring.view_of()
+    if c.space() > 0 { ring[head & c.mask].store(0, .Relaxed) }
+    c.last.store(NEVER, .Release)
+    c.turn.store(0, .Release)
+    c.head.value.store(head + 1, .Release)
+    c.skip.store(((head + 1) << 1) | (if soft { 1 } else { 0 }), .Release)
+    w.rate = 0
+    w.starved = false
+    w.wake(c)
+}
+
+/// Carries out one command.
+fn Worker.obey(mut w: Worker, c: Core, move cmd: Command) {
+    w.follow(c)
+    match move cmd {
+        .Load(track, generation) => {
+            w.drop_from(0)
+            w.begin(c, move track, generation)
+        }
+        .Enqueue(track, generation) => {
+            w.unqueue(c)
+            if w.songs.len_linear() == 0 {
+                w.begin(c, move track, generation)
+            } else {
+                w.songs.push_linear(Song.new(move track, generation))
+            }
+        }
+        .Unqueue => w.unqueue(c)
+        .Seek(ms) => w.seek(c, ms)
+        .Stop => {
+            w.drop_from(0)
+            w.cut(c, true)
+            c.clear_rows()
+        }
+        .Poke => {}
+    }
+}
+
+priv fn Worker.begin(mut w: Worker, c: Core, move track: Track, generation: u64) {
+    let song = Song.new(move track, generation)
+    w.cut(c, false)
+    c.put_pending(song.row_at_ms(c.head.value.load(.Relaxed), song.sought ?? song.begin_ms))
+    c.reach.store(0, .Relaxed)
+    w.songs.push_linear(move song)
+}
+
+/// Forgets the songs after the one that is heard, also where they are in the ring already.
+priv fn Worker.unqueue(mut w: Worker, c: Core) {
+    let n = w.songs.len_linear()
+    if n < 2 { return }
+    let was = c.last.load(.Relaxed)
+    for i in 1..n {
+        if w.songs[i].placed {
+            // The song before it ends here, whatever happens next.
+            c.last.store(w.songs[i].start, .Release)
+            if !c.take_back(w.songs[i].start) {
+                // Too late: it is as good as heard.
+                c.last.store(was, .Release)
+                continue
+            }
+            w.rate = w.songs[i - 1].reader.shape().rate
+        }
+        w.drop_from(i)
+        return
+    }
+}
+
+priv fn Worker.seek(mut w: Worker, c: Core, ms: u64) {
+    if w.songs.len_linear() == 0 { return }
+    let begin_ms = w.songs[0].begin_ms
+    let ok = ms >= begin_ms
+    if ok && w.songs[0].reader.is_open() {
+        ok = w.songs[0].go_to(w.songs[0].frame_at(ms))
+    } else if ok {
+        w.songs[0].sought = .Some(ms)
+    }
+    if !ok {
+        w.say(.SeekRefused { key: w.songs[0].key, generation: w.songs[0].generation, ms })
+        return
+    }
+    // What follows was written behind the old place and must be written again.
+    let i: u64 = 1
+    while i < w.songs.len_linear() {
+        let read = w.songs[i].placed || w.songs[i].left > 0
+        w.songs[i].placed = false
+        w.songs[i].end = NEVER
+        if read && !w.songs[i].go_to(0) {
+            w.say(.Failed { key: w.songs[i].key, generation: w.songs[i].generation, fault: .Damaged })
+            w.drop_from(i)
+        }
+        i += 1
+    }
+    w.cut(c, true)
+    w.songs[0].placed = false
+    w.songs[0].end = NEVER
+    w.songs[0].over = false
+    w.writing = 0
+    c.put_pending(w.songs[0].row_at_ms(c.head.value.load(.Relaxed), ms))
+}
+
+/// Gives song `i` its place at the ring's head. False while an earlier change of rate is pending.
+priv fn Worker.place(mut w: Worker, c: Core, i: u64, first: u64) -> bool {
+    let shape = w.songs[i].reader.shape()
+    let head = c.head.value.load(.Relaxed)
+    if shape.rate != w.rate {
+        if c.turn.load(.Acquire) != 0 { return false }
+        c.turn.store((head << 20) | shape.rate.to_u64(), .Release)
+        w.rate = shape.rate
+    }
+    let rate = shape.rate.to_u64()
+    c.start_at.store(rate * 3 / 20, .Relaxed)
+    c.again_at.store(rate, .Relaxed)
+    c.put_row(w.songs[i].row(head, w.songs[i].begin() + first))
+    let total = if shape.frames == 0 { 0 } else { w.songs[i].begin() + shape.frames }
+    w.songs[i].sketch = Sketch.start(c, w.songs[i].key, total)
+    w.songs[i].placed = true
+    w.songs[i].start = head
+    w.songs[i].end = NEVER
+    true
+}
+
+/// The song being written is over, or cannot go on.
+priv fn Worker.finish(mut w: Worker, c: Core, fault: Option<Fault>) -> Wrote {
+    let i = w.writing
+    if fault is .Some(why) && !w.songs[i].placed {
+        w.say(.Failed { key: w.songs[i].key, generation: w.songs[i].generation, fault: why })
+        if w.songs.try_remove(i) is .Some(song) { song.close() }
+        if i == 0 { w.show_first(c) }
+        return .Some
+    }
+    if !w.songs[i].placed && !w.place(c, i, w.songs[i].reader.shape().frames) { return .Held }
+    let sketch = w.songs[i].sketch
+    sketch.finish(c)
+    w.songs[i].fault = fault
+    let head = c.head.value.load(.Relaxed)
+    w.songs[i].end = head
+    c.last.store(head, .Release)
+    w.writing += 1
+    w.wake(c)
+    .Some
+}
+
+/// Shows the first song as the one that is about to be heard.
+priv fn Worker.show_first(w: Worker, c: Core) {
+    if w.songs.len_linear() == 0 {
+        c.clear_rows()
+        return
+    }
+    if !w.songs[0].placed {
+        c.put_pending(w.songs[0].row_at_ms(c.head.value.load(.Relaxed), w.songs[0].sought ?? w.songs[0].begin_ms))
+    }
+}
+
+/// Writes one stretch of the song in hand.
+priv fn Worker.write(mut w: Worker, c: Core) -> Wrote {
+    let i = w.writing
+    if w.songs[i].sought is .Some(ms) && w.songs[i].reader.is_open() {
+        w.songs[i].sought = .None
+        if !w.songs[i].go_to(w.songs[i].frame_at(ms)) {
+            w.say(.SeekRefused { key: w.songs[i].key, generation: w.songs[i].generation, ms })
+            if i == 0 { w.show_first(c) }
+        }
+        return .Some
+    }
+    if w.songs[i].left == 0 {
+        match w.songs[i].step() {
+            .Pcm { first, count } => {
+                w.songs[i].at = 0
+                w.songs[i].first = first
+                w.songs[i].left = count
+                return .Some
+            }
+            .Wait => return .Dry
+            .End => return w.finish(c, .None)
+            .Fail(why) => return w.finish(c, .Some(why))
+        }
+    }
+    let at = w.songs[i].at
+    let first = w.songs[i].first + at
+    if !w.songs[i].placed && !w.place(c, i, first) { return .Held }
+    let n = std.num.min(w.songs[i].left, c.space())
+    if n == 0 { return .Full }
+    w.songs[i].deal(c, first, at, n)
+    if c.last.load(.Relaxed) != NEVER { c.last.store(NEVER, .Release) }
+    w.wake(c)
+    .Some
+}
+
+priv fn Song.deal(mut s: Song, c: Core, first: u64, at: u64, n: u64) {
+    let sketch = s.sketch
+    deal(c, s.reader, mut sketch, s.gain, s.begin() + first, at, n)
+    s.sketch = sketch
+    s.at = at + n
+    s.left -= n
+}
+
+/// Looks at what is heard by now and tells the app what changed.
+priv fn Worker.follow(mut w: Worker, c: Core) {
+    let heard = c.last_mark().heard(std.perf.now_ns())
+    while w.songs.len_linear() > 0 {
+        let key = w.songs[0].key
+        let generation = w.songs[0].generation
+        if w.songs[0].placed && !w.songs[0].begun && heard > w.songs[0].start {
+            w.songs[0].begun = true
+            w.say(.Started { key, generation })
+        }
+        if heard < w.songs[0].end { break }
+        if !w.songs[0].over {
+            w.songs[0].over = true
+            match w.songs[0].fault {
+                .Some(fault) => w.say(.Failed { key, generation, fault })
+                .None => w.say(.Ended { key, generation })
+            }
+        }
+        if w.songs.len_linear() < 2 { break }
+        if w.songs.try_remove(0) is .Some(song) { song.close() }
+        w.writing -= 1
+        w.show_first(c)
+    }
+    if w.songs.len_linear() > 0 { c.reach.store(w.songs[0].reach(), .Relaxed) }
+    // Until the listener took the last skip, what they lack is the old song's.
+    let there = c.tail.value.load(.Acquire) >= c.skip.load(.Relaxed) >> 1
+    let starved = if there { c.starved.load(.Acquire) != 0 } else { w.starved }
+    if starved != w.starved && w.songs.len_linear() > 0 {
+        w.starved = starved
+        let key = w.songs[0].key
+        let generation = w.songs[0].generation
+        w.say(if starved { .Starved { key, generation } } else { .Recovered { key, generation } })
+    }
+    let lost = c.lost.load(.Acquire) != 0
+    if lost != w.lost {
+        w.lost = lost
+        w.say(if lost { .DeviceLost } else { .DeviceBack })
+    }
+}
+
+/// Does a little work; answers how many nanoseconds it can sleep before the next, 0 for none.
+fn Worker.step(mut w: Worker, c: Core) -> u64 {
+    w.follow(c)
+    let nap: u64 = NEVER
+    if w.writing < w.songs.len_linear() {
+        let wrote = w.write(c)
+        w.dry = if wrote == .Dry { w.dry + 1 } else { 0 }
+        if wrote == .Some { return 0 }
+        nap = w.wait_after(c, wrote)
+    }
+    c.work_allocs.store(std.perf.heap_allocs(), .Relaxed)
+    if w.songs.len_linear() == 0 { return nap }
+    // The app wants to see bytes arrive.
+    if !w.songs[0].is_whole() { nap = std.num.min(nap, 250_000_000) }
+    std.num.min(nap, w.wait_for_edge(c))
+}
+
+/// How long until writing can go on.
+priv fn Worker.wait_after(w: Worker, c: Core, wrote: Wrote) -> u64 {
+    let rate = std.num.max(w.rate.to_u64(), 8000)
+    let level = c.head.value.load(.Relaxed) - c.tail.value.load(.Relaxed)
+    match wrote {
+        .Some => 0
+        .Full => {
+            if c.play.load(.Acquire) == 0 { return NEVER }
+            // Sleep until half the ring is free.
+            std.num.max(level.saturating_sub((c.mask + 1) / 2) * 1_000_000_000 / rate, 2_000_000)
+        }
+        .Dry => if level < rate && w.dry < 200 { 5_000_000 } else { 25_000_000 }
+        .Held => 20_000_000
+    }
+}
+
+/// How long until the first song is heard to begin or to end.
+priv fn Worker.wait_for_edge(w: Worker, c: Core) -> u64 {
+    if !w.songs[0].placed || w.songs[0].over || w.lost { return NEVER }
+    let mark = c.last_mark()
+    if c.play.load(.Acquire) == 0 && mark.rate == 0 { return NEVER }
+    // What a skip throws away is not music to wait for.
+    let heard = std.num.max(mark.heard(std.perf.now_ns()), c.skip.load(.Relaxed) >> 1)
+    let edge = if w.songs[0].begun { w.songs[0].end } else { w.songs[0].start + 1 }
+    if edge == NEVER { return NEVER }
+    if edge <= heard { return 1_000_000 }
+    let rate = w.songs[0].reader.shape().rate.to_u64()
+    let least: u64 = if heard >= mark.taken { 5_000_000 } else { 1_000_000 }
+    std.num.max((edge - heard) * 1_000_000_000 / rate, least)
+}

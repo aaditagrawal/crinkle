@@ -1,0 +1,138 @@
+/// The waveform behind the seek bar: 512 buckets over a whole song.
+namespace sound
+
+/// Buckets in every waveform.
+pub const BARS: u64 = 512
+/// Songs whose waveforms the engine keeps while they are drawn: the current one and its neighbours.
+priv const BAR_SLOTS: u64 = 4
+
+/// One bucket, both 0 to 1. `peak` is the loudest sample, `body` the root mean square: modern
+/// masters have peaks near 1 everywhere, and the body is what looks like the song.
+@derive(Copy, Eq, Show)
+pub struct Bar {
+    pub peak: f32 = 0.0
+    pub body: f32 = 0.0
+}
+
+priv fn Bar.unpack(word: u32) -> Bar {
+    Bar { peak: (word >> 16).to_f32() / 32768.0, body: (word & 0xFFFF).to_f32() / 32768.0 }
+}
+
+/// Draws one song's bars as its samples pass by in order.
+@derive(Copy)
+struct Sketch {
+    /// Slot in the core's table.
+    slot: u64 = 0
+    /// Length of the whole song in frames; 0 draws nothing.
+    total: u64 = 0
+    bucket: u64 = 0
+    /// First frame that belongs to the next bucket.
+    until: u64 = 0
+    count: u64 = 0
+    top: u32 = 0
+    sum: u64 = 0
+}
+
+/// Starts the bars of `key` in the next slot, or goes on with those the engine still holds.
+/// Decoder thread only.
+fn Sketch.start(c: Core, key: u64, total: u64) -> Sketch {
+    let bars = c.bars.view_of()
+    let bars_key = c.bars_key.view_of()
+    for slot in 0..BAR_SLOTS {
+        if key != 0 && bars_key[slot].load(.Relaxed) == key { return Sketch { slot, total } }
+    }
+    let round = c.bars_done.fetch_add(1, .Relaxed)
+    let slot = round % BAR_SLOTS
+    bars_key[slot].store(0, .Release)
+    for i in 0..BARS { bars[slot * BARS + i].store(0, .Relaxed) }
+    bars_key[slot].store(key, .Release)
+    Sketch { slot, total }
+}
+
+/// Goes on at frame `at` of the song.
+fn Sketch.go(mut k: Sketch, c: Core, at: u64) {
+    k.finish(c)
+    if k.total == 0 { return }
+    k.bucket = std.num.min(at * BARS / k.total, BARS - 1)
+    k.until = if k.bucket == BARS - 1 { NEVER } else { (k.bucket + 1) * k.total / BARS + 1 }
+}
+
+@inline
+@overflow(wrap)
+fn Sketch.add(mut k: Sketch, left: i32, right: i32) {
+    let l = (left >> 16).to_i64()
+    let r = (right >> 16).to_i64()
+    let a = std.num.max(if l < 0 { -l } else { l }, if r < 0 { -r } else { r }).to_u32()
+    if a > k.top { k.top = a }
+    k.sum += (l * l + r * r).to_u64()
+    k.count += 1
+}
+
+/// Publishes the bucket in hand.
+fn Sketch.finish(mut k: Sketch, c: Core) {
+    let bars = c.bars.view_of()
+    if k.count > 0 {
+        let mean = k.sum.to_f64() / (k.count * 2).to_f64()
+        let body = std.num.min(mean.sqrt().to_u32(), 32768)
+        let cell = k.slot * BARS + k.bucket
+        let old = bars[cell].load(.Relaxed)
+        bars[cell].store((std.num.max(k.top, old >> 16) << 16) | std.num.max(body, old & 0xFFFF), .Release)
+        c.bars_done.fetch_add(BAR_SLOTS, .Release)
+    }
+    k.count = 0
+    k.top = 0
+    k.sum = 0
+}
+
+/// The waveform of a whole FLAC or WAV file. Decodes all of it (a few hundred times faster than it
+/// plays), so call it from a worker.
+pub fn waveform(move file: Vec<u8>) -> Vec<Bar> fails { Fault } {
+    let s = Source.from_bytes(move file)
+    defer s.close()
+    let r = Reader.new()
+    let c = Core.new(1024)
+    let total: u64 = 0
+    let k = Sketch {}
+    loop {
+        match r.step(s) {
+            .Pcm { first, count } => {
+                if k.total == 0 {
+                    total = r.shape().frames
+                    if total == 0 { fail Fault.Unsupported }
+                    k = Sketch.start(c, 1, total)
+                    k.go(c, first)
+                }
+                c.head.value.store(0, .Relaxed)
+                let done: u64 = 0
+                while done < count {
+                    let n = std.num.min(count - done, 1024)
+                    c.head.value.store(0, .Relaxed)
+                    deal(c, r, mut k, 1.0, first + done, done, n)
+                    done += n
+                }
+            }
+            .End => { break }
+            .Wait => { fail Fault.Damaged }
+            .Fail(why) => { fail why }
+        }
+    }
+    k.finish(c)
+    let bars = c.bars.view_of()
+    let out: Vec<Bar> = Vec.with_capacity(BARS)
+    for i in 0..BARS { out.push(Bar.unpack(bars[k.slot * BARS + i].load(.Relaxed))) }
+    out
+}
+
+/// Copies what is drawn so far of `key` into `out`; false when the engine does not hold it.
+fn Core.copy_bars(c: Core, key: u64, mut out: Vec<Bar>) -> bool {
+    let bars = c.bars.view_of()
+    let bars_key = c.bars_key.view_of()
+    for slot in 0..BAR_SLOTS {
+        if bars_key[slot].load(.Acquire) == key && key != 0 {
+            out.clear()
+            for i in 0..BARS { out.push(Bar.unpack(bars[slot * BARS + i].load(.Relaxed))) }
+            return bars_key[slot].load(.Acquire) == key
+        }
+    }
+    false
+}

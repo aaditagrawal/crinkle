@@ -1,3 +1,23 @@
+/// The playback engine: FLAC and WAV streaming, a lock-free ring, gapless joins, and the system's
+/// sound output (ALSA on Linux, AudioToolbox on macOS) called straight from Blood.
 Package {
     name: "sound"
+    caps: [.Clock, .Scheduler]
+    test_caps: [.Fs, .Env]
+    deps: [Dep { name: "flac", source: .Blood }]
+    ffi: Ffi {
+        symbols: [
+            "snd_pcm_*",
+            "snd_lib_error_set_handler",
+            "AudioQueue*",
+            "AudioObjectGetPropertyData",
+            "dispatch_semaphore_*",
+            "dispatch_release",
+            "dispatch_time",
+            "memmove",
+            "chillifries_sound_*",
+        ]
+        linux: Link { libs: ["asound"] }
+        macos: Link { frameworks: ["AudioToolbox", "CoreAudio", "CoreFoundation"] }
+    }
 }

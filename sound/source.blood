@@ -1,0 +1,343 @@
+/// Where a song's bytes come from: the app fills a `Feed` (from the network, the disk cache, or
+/// both) and the engine reads the matching `Source`. The two halves share one window of the file.
+namespace sound
+
+/// Bytes held per storage page.
+priv const PAGE: u64 = 65536
+/// A seek at most this far past the held bytes waits for them instead of asking for a new range.
+priv const NEAR: u64 = 262144
+
+/// Why a song cannot play.
+@derive(Copy, Eq, Show)
+pub enum Fault {
+    /// The bytes are not FLAC or WAV (a server's error page, or another codec).
+    NotAudio
+    /// FLAC or WAV, but a shape this engine cannot play.
+    Unsupported
+    /// Audio that broke off or stopped making sense before anything could be played.
+    Damaged
+    /// The app gave up on it with `Feed.refuse`.
+    Refused { code: u32 }
+}
+
+/// How one source behaves.
+@derive(Copy)
+pub struct SourceOptions {
+    /// The file's length in bytes when known up front (the app may tell it later with `size`).
+    pub total: Option<u64> = .None
+    /// False when the server cannot start in the middle (a transcode): the engine then answers a
+    /// seek outside the held bytes with `Event.SeekRefused` instead of a new `Order`.
+    pub seekable: bool = true
+    /// Most bytes held at once. A file that fits is kept whole, so every later seek is instant.
+    pub window: u64 = 33554432
+}
+
+/// "Please give me bytes from `from`." Pass it back with every call about those bytes.
+@derive(Copy, Eq, Show)
+pub struct Order {
+    pub from: u64
+    pub id: u64
+}
+
+/// What became of pushed bytes.
+@derive(Copy, Eq, Show)
+pub enum Pushed {
+    Taken
+    /// The engine wants other bytes now: drop this transfer and call `Feed.next`.
+    Stale
+    /// The song is gone: drop everything.
+    Closed
+}
+
+priv struct Reel {
+    pages: Vec<Vec<u8>>
+    whole: Vec<u8>
+    window: u64
+    start: u64 = 0
+    end: u64 = 0
+    /// Where the engine reads next.
+    cursor: u64 = 0
+    /// Where the next pushed byte belongs in the file.
+    at: u64 = 0
+    total: u64 = 0
+    total_known: bool = false
+    seekable: bool = true
+    /// The transfer in progress, or 0.
+    order: u64 = 0
+    serial: u64 = 0
+    fault: Option<Fault> = .None
+    closed: bool = false
+    /// The feeding thread sleeps on the bell.
+    asleep: bool = false
+}
+
+/// The app's half: filled by one thread at a time.
+pub linear struct Feed {
+    priv reel: Shared<Mutex<Reel>>
+    priv bell: std.sync.Channel<u8>
+}
+
+/// The engine's half. Hand it over inside a `Track`.
+pub linear struct Source {
+    priv reel: Shared<Mutex<Reel>>
+    priv bell: std.sync.Sink<u8>
+}
+
+priv fn page_count(bytes: u64) -> u64 { (bytes + PAGE - 1) / PAGE }
+
+/// A song that arrives in pieces.
+pub fn Source.open(options: SourceOptions = SourceOptions {}) -> (Feed, Source) {
+    let window = std.num.max(options.window, PAGE * 16)
+    let total = options.total ?? 0
+    let hold = if total != 0 && total < window { total } else { window }
+    let pages: Vec<Vec<u8>> = Vec.with_capacity(page_count(hold))
+    for _ in 0..page_count(hold) { pages.push([]) }
+    let reel: Shared<Mutex<Reel>> = Shared.new_mutex(Reel {
+        pages, whole: [], window: page_count(hold) * PAGE
+        total, total_known: total != 0, seekable: options.seekable
+    })
+    let bell: std.sync.Channel<u8> = std.sync.Channel.new(1)
+    let source = Source { reel: reel.share(), bell: bell.sink() }
+    (Feed { reel, bell }, source)
+}
+
+/// A song that is already in memory, whole. Needs no feeding.
+pub fn Source.from_bytes(move bytes: Vec<u8>) -> Source {
+    let total = bytes.len()
+    let reel: Shared<Mutex<Reel>> = Shared.new_mutex(Reel {
+        pages: [], whole: bytes, window: total, end: total, at: total, total, total_known: true
+    })
+    let bell: std.sync.Channel<u8> = std.sync.Channel.new(1)
+    let sink = bell.sink()
+    std.sync.Channel.release(move bell)
+    Source { reel, bell: sink }
+}
+
+priv fn Reel.has_all(r: Reel) -> bool { r.total_known && r.start == 0 && r.end >= r.total }
+
+/// Free room for new bytes, letting go of what lies far behind the reader.
+priv fn Reel.room(mut r: Reel) -> u64 {
+    if r.end - r.start == r.window {
+        let keep = r.cursor.saturating_sub(r.window / 4)
+        if keep > r.start { r.start = std.num.min(keep, r.end) }
+    }
+    r.window - (r.end - r.start)
+}
+
+/// The next thing to fetch, or none while nothing is needed.
+priv fn Reel.want(mut r: Reel) -> bool {
+    if r.order != 0 || (r.total_known && r.end >= r.total) { return false }
+    let left = if r.total_known { r.total - r.end } else { r.window }
+    r.room() >= std.num.min(left, r.window / 8)
+}
+
+@derive(Copy)
+priv enum Ask { Go(Order), Sleep, Stop }
+
+priv fn Reel.ask(mut r: Reel) -> Ask {
+    if r.closed || r.fault is .Some(_) || r.has_all() { return .Stop }
+    if r.want() {
+        r.serial += 1
+        r.order = r.serial
+        r.at = r.end
+        return .Go(Order { from: r.end, id: r.serial })
+    }
+    r.asleep = true
+    .Sleep
+}
+
+/// Waits for the next order. `None` means the feed is finished: the song is complete, refused or
+/// closed. After `lost` it answers again at once, so back off between tries.
+pub fn Feed.next(f: Feed) -> Option<Order> {
+    loop {
+        match f.reel.with_mutex({ mut r => r.ask() }) {
+            .Go(order) => return .Some(order)
+            .Stop => return .None
+            .Sleep => { if f.bell.recv_timeout(1_000_000_000) is .Err(.Closed) { return .None } }
+        }
+    }
+}
+
+/// `Feed.next` that gives up after `ms` milliseconds. `None` can also mean finished: see `is_over`.
+pub fn Feed.next_within(f: Feed, ms: u64) -> Option<Order> {
+    match f.reel.with_mutex({ mut r => r.ask() }) {
+        .Go(order) => return .Some(order)
+        .Stop => return .None
+        .Sleep => {}
+    }
+    let _ = f.bell.recv_timeout(ms * 1_000_000)
+    match f.reel.with_mutex({ mut r => r.ask() }) {
+        .Go(order) => .Some(order)
+        _ => .None
+    }
+}
+
+/// Whether nothing more will ever be asked of this feed.
+pub fn Feed.is_over(f: Feed) -> bool {
+    f.reel.with_mutex({ mut r => r.closed || r.fault is .Some(_) || r.has_all() })
+}
+
+/// The file's full length, once the response says it.
+pub fn Feed.size(f: Feed, order: Order, total: u64) {
+    f.reel.with_mutex({ mut r =>
+        if order.id == r.order && total != 0 {
+            r.total = total
+            r.total_known = true
+        }
+    })
+}
+
+/// The transfer starts at byte `at`, not at `order.from`: a server that ignored the range sends
+/// the file from 0. Bytes the engine does not need are skipped.
+pub fn Feed.begins_at(f: Feed, order: Order, at: u64) {
+    f.reel.with_mutex({ mut r => if order.id == r.order { r.at = std.num.min(at, r.end) } })
+}
+
+/// Copies what fits; answers how much was used, or that the transfer is over.
+priv fn Reel.put(mut r: Reel, order: u64, bytes: [u8], from: u64) -> (Pushed, u64) {
+    if r.closed || r.fault is .Some(_) { return (.Closed, 0) }
+    if order != r.order { return (.Stale, 0) }
+    let used = from
+    if r.at < r.end {
+        let skip = std.num.min(r.end - r.at, bytes.len() - used)
+        used += skip
+        r.at += skip
+    }
+    let room = r.room()
+    while used < bytes.len() && room > 0 {
+        let page = (r.end / PAGE) % r.pages.len()
+        let off = r.end % PAGE
+        let n = std.num.min(std.num.min(bytes.len() - used, PAGE - off), room)
+        if r.pages[page].len() == 0 { r.pages[page] = Vec.filled(PAGE, 0u8) }
+        r.pages[page].copy_from_slice(off, bytes, used, n)
+        used += n
+        room -= n
+        r.end += n
+        r.at += n
+    }
+    if used < bytes.len() { r.asleep = true }
+    (.Taken, used)
+}
+
+/// Hands over the bytes that follow the last ones. Waits while the window is full, which slows
+/// the download to the speed of the music; a seek, a stop or a skip ends the wait.
+pub fn Feed.push(f: Feed, order: Order, bytes: [u8]) -> Pushed {
+    let used: u64 = 0
+    loop {
+        let (verdict, now) = f.reel.with_mutex({ mut r => r.put(order.id, bytes, used) })
+        if verdict != .Taken || now >= bytes.len() { return verdict }
+        used = now
+        let _ = f.bell.recv_timeout(250_000_000)
+    }
+}
+
+/// The transfer reached its end. With a known length and bytes still missing this counts as `lost`.
+pub fn Feed.done(f: Feed, order: Order) {
+    f.reel.with_mutex({ mut r =>
+        if order.id == r.order {
+            r.order = 0
+            if !r.total_known {
+                r.total = r.end
+                r.total_known = true
+            }
+        }
+    })
+}
+
+/// The transfer broke off. The music goes on from what is held, and `next` asks for the rest.
+pub fn Feed.lost(f: Feed, order: Order) {
+    f.reel.with_mutex({ mut r => if order.id == r.order { r.order = 0 } })
+}
+
+/// This song will never arrive (missing on the server, not allowed): the engine reports
+/// `Event.Failed` with `Fault.Refused { code }` once the held bytes ran out.
+pub fn Feed.refuse(f: Feed, code: u32) {
+    f.reel.with_mutex({ mut r => if !r.has_all() { r.fault = .Some(Fault.Refused { code }) } })
+}
+
+/// Lets go of the app's half. Without `done` an unfinished song starves, so call `refuse` first
+/// when no other thread will go on feeding it.
+pub fn Feed.close(move f: Feed) {
+    let Feed { reel, bell } = move f
+    Shared.release_mutex(move reel)
+    std.sync.Channel.release(move bell)
+}
+
+/// Lets go of the engine's half: the feeding thread hears `Closed`.
+pub fn Source.close(move s: Source) {
+    let Source { reel, bell } = move s
+    reel.with_mutex({ mut r => r.closed = true })
+    let _ = bell.try_send(1)
+    std.sync.Sink.release(move bell)
+    Shared.release_mutex(move reel)
+}
+
+@derive(Copy, Eq, Show)
+priv enum Got { Bytes(u64), Wait, End, Refused(Fault) }
+
+priv fn Reel.lift(r: Reel, at: u64, mut out: Vec<u8>, to: u64, want: u64) -> u64 {
+    let n = std.num.min(want, r.end - at)
+    if r.whole.len() > 0 {
+        out.copy_from_slice(to, r.whole, at, n)
+        return n
+    }
+    let copied: u64 = 0
+    while copied < n {
+        let from = at + copied
+        let off = from % PAGE
+        let part = std.num.min(n - copied, PAGE - off)
+        out.copy_from_slice(to + copied, r.pages[(from / PAGE) % r.pages.len()], off, part)
+        copied += part
+    }
+    n
+}
+
+/// Copies up to `want` bytes of the file from `at` into `out[to..]`.
+fn Source.read(s: Source, at: u64, mut out: Vec<u8>, to: u64, want: u64) -> Got {
+    let (got, ring) = s.reel.with_mutex({ mut r =>
+        if at >= r.start && at < r.end {
+            let n = r.lift(at, mut out, to, want)
+            r.cursor = at + n
+            let ring = r.asleep
+            r.asleep = false
+            (Got.Bytes(n), ring)
+        } else if r.total_known && at >= r.total {
+            (Got.End, false)
+        } else if r.fault is .Some(why) {
+            (Got.Refused(why), false)
+        } else {
+            (Got.Wait, false)
+        }
+    })
+    if ring { let _ = s.bell.try_send(1) }
+    got
+}
+
+/// Moves the reader. False when the bytes are not held and the source cannot start elsewhere.
+fn Source.seek(s: Source, at: u64) -> bool {
+    let (ok, ring) = s.reel.with_mutex({ mut r =>
+        let near = r.end + (if r.order != 0 { NEAR } else { 0 })
+        if at >= r.start && at <= near {
+            r.cursor = at
+            (true, r.asleep)
+        } else if r.seekable && r.fault is .None {
+            r.start = at
+            r.end = at
+            r.at = at
+            r.cursor = at
+            r.order = 0
+            (true, true)
+        } else {
+            (false, false)
+        }
+    })
+    if ring { let _ = s.bell.try_send(1) }
+    ok
+}
+
+/// Held range and length: `(start, end, total)`, total 0 while unknown.
+fn Source.held(s: Source) -> (u64, u64, u64) {
+    s.reel.with_mutex({ mut r => (r.start, r.end, if r.total_known { r.total } else { 0 }) })
+}
+
+fn Source.can_seek(s: Source) -> bool { s.reel.with_mutex({ mut r => r.seekable }) }

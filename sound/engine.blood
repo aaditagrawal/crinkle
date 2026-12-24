@@ -1,0 +1,321 @@
+/// The playback engine as the app sees it: `Engine.new` makes an engine and a `Deck` to control it;
+/// one task of the app's gives itself to `Engine.run` until `Deck.quit`.
+///
+/// Two threads work inside `run`. The decoder thread reads the songs' sources and fills a ring; the
+/// output thread copies from the ring to the device. Commands go to the decoder thread through a
+/// channel; play, pause, volume and everything in `Status` are plain atomics.
+namespace sound
+
+/// The system services `Engine.run` needs: the program's `main` provides them.
+pub bundle Native = { AlsaSys, QueueSys }
+
+pub struct EngineOptions {
+    pub output: Output = .System { device: "default" }
+    /// Decoded frames held ahead, rounded up to a power of two: 8 bytes each. The default is 12 s
+    /// at 44.1 kHz and 2.7 s at 192 kHz, in 4 MB.
+    pub ring_frames: u64 = 524288
+    /// First size of the device's buffer; it doubles up to 500 when the machine cannot keep up.
+    pub buffer_ms: u64 = 120
+}
+
+/// An engine that waits for `run`.
+pub linear struct Engine {
+    priv core: Shared<Core>
+    priv worker: Worker
+    /// Kept open for the decks' receivers.
+    priv events: std.sync.Channel<Event>
+    priv inbox: std.sync.Channel<Command>
+    priv bell: std.sync.Channel<u8>
+    priv poke: std.sync.Sink<Command>
+    priv output: Output
+    priv buffer_ms: u64
+}
+
+/// Controls of an engine. Any number of threads may each hold one: `share` it, `close` it.
+pub linear struct Deck {
+    core: Shared<Core>
+    priv commands: std.sync.Sink<Command>
+    priv bell: std.sync.Sink<u8>
+    priv events: std.sync.Receiver<Event>
+}
+
+@derive(Copy, Eq, Show)
+pub enum Phase {
+    /// Nothing is loaded.
+    Idle
+    /// The song's first sound, or the place it was sought to, has not arrived yet.
+    Loading
+    Playing
+    Paused
+    /// The bytes ran out; it goes on by itself.
+    Starved
+    /// The last song is over.
+    Ended
+    /// No sound output can be opened; it goes on by itself.
+    NoDevice
+}
+
+/// What is going on right now. Reading it takes no lock and can be done every frame.
+@derive(Copy, Eq, Show)
+pub struct Status {
+    pub phase: Phase
+    /// The song that is heard, 0 for none.
+    pub key: u64
+    pub generation: u64
+    /// Where the listener is: the device's delay is taken off. In frames and in milliseconds.
+    pub position: u64
+    pub position_ms: u64
+    /// How far the song has arrived, from its start, on the same scale.
+    pub buffered_ms: u64
+    /// Length as the file states it, 0 when unknown.
+    pub length_ms: u64
+    pub rate: u32
+    pub channels: u8
+    pub bits: u8
+    /// Times the device ran dry because the machine was busy.
+    pub xruns: u32
+    /// Changes whenever a waveform grew.
+    pub bars_version: u32
+}
+
+fn run_worker(c: Core, mut w: Worker, inbox: std.sync.Channel<Command>) {
+    let nap: u64 = NEVER
+    loop {
+        let got: Result<Command, std.sync.RecvTimeoutError> = if nap == NEVER {
+            try { .Ok(inbox.recv()?) } catch { std.sync.ChannelClosed => .Err(.Closed) }
+        } else {
+            inbox.recv_timeout(nap)
+        }
+        match move got {
+            .Ok(cmd) => w.obey(c, move cmd)
+            .Err(.Closed) => { break }
+            .Err(_) => {}
+        }
+        if c.quit.load(.Acquire) != 0 { break }
+        nap = w.step(c)
+        while nap == 0 && inbox.len() == 0 && c.quit.load(.Relaxed) == 0 { nap = w.step(c) }
+    }
+}
+
+/// An engine and its controls: silent, paused, with nothing loaded.
+pub fn Engine.new(move options: EngineOptions = EngineOptions {}) -> (Engine, Deck) {
+    let EngineOptions { output, ring_frames, buffer_ms } = move options
+    let tap: u64 = if output is .Memory { frames } { frames } else { 0 }
+    let core = Shared.new(Core.new(ring_frames, tap))
+    let inbox: std.sync.Channel<Command> = std.sync.Channel.new(64)
+    let bell: std.sync.Channel<u8> = std.sync.Channel.new(1)
+    let events: std.sync.Channel<Event> = std.sync.Channel.new(256)
+    let deck = Deck {
+        core: core.share(), commands: inbox.sink(), bell: bell.sink()
+        events: events.with_receiver({ r => r.share() })
+    }
+    let worker = Worker.new(events.sink(), bell.sink())
+    let poke = inbox.sink()
+    (Engine { core, worker, events, inbox, bell, poke, output, buffer_ms }, deck)
+}
+
+/// Plays until `Deck.quit`, then closes the device and every source. Blocks its caller, so `fork`
+/// it: the caller becomes the decoder thread and one more task the output thread. The device opens
+/// with the first sound.
+pub fn Engine.run(move e: Engine) needs { std.tasks.Tasks, AlsaSys, QueueSys } {
+    let Engine { core, worker, events, inbox, bell, poke, output, buffer_ms } = move e
+    core.with({ c =>
+        scope {
+            let sounding = fork { run_output(c, output, buffer_ms, bell, poke) }
+            run_worker(c, mut worker, inbox)
+            let _ = bell.try_send(1)
+            sounding.join_ok()
+        }
+    })
+    worker.close()
+    std.sync.Channel.release(move events)
+    inbox.close_drain({ move cmd => cmd.let_go() })
+    std.sync.Channel.release(move bell)
+    std.sync.Sink.release(move poke)
+    Shared.release(move core)
+}
+
+/// Throws away an engine that was never run.
+pub fn Engine.discard(move e: Engine) {
+    let Engine { core, worker, events, inbox, bell, poke, .. } = move e
+    worker.close()
+    std.sync.Channel.release(move events)
+    inbox.close_drain({ move cmd => cmd.let_go() })
+    std.sync.Channel.release(move bell)
+    std.sync.Sink.release(move poke)
+    Shared.release(move core)
+}
+
+/// Fades out and ends `Engine.run`, which takes at most about a fifth of a second. Decks go on
+/// answering afterwards, but nothing happens any more.
+pub fn Deck.quit(d: Deck) {
+    d.set_play(0)
+    d.core.with({ c => c.quit.store(1, .Release) })
+    d.ring()
+    d.poke()
+}
+
+pub fn Deck.share(d: Deck) -> Deck {
+    Deck { core: d.core.share(), commands: d.commands.share(), bell: d.bell.share(), events: d.events.share() }
+}
+
+pub fn Deck.close(move d: Deck) {
+    let Deck { core, commands, bell, events } = move d
+    std.sync.Sink.release(move commands)
+    std.sync.Sink.release(move bell)
+    std.sync.Receiver.release(move events)
+    Shared.release(move core)
+}
+
+priv fn Deck.send(d: Deck, move cmd: Command) {
+    match move d.commands.send(move cmd) {
+        .Ok(_) => {}
+        .Err(.Full { item }) => item.let_go()
+        .Err(.Closed { item }) => item.let_go()
+    }
+}
+
+/// Wakes the decoder thread.
+priv fn Deck.poke(d: Deck) { d.send(.Poke) }
+
+/// Wakes the output thread.
+priv fn Deck.ring(d: Deck) { let _ = d.bell.try_send(1) }
+
+/// Drops everything that is loaded and queued and takes this song instead, from its start. The old
+/// one fades out within 12 ms. Plays at once unless paused. Answers the song's generation.
+pub fn Deck.load(d: Deck, move track: Track) -> u64 {
+    let generation = d.core.with({ c => c.generations.fetch_add(1, .Relaxed) + 1 })
+    d.send(.Load(move track, generation))
+    generation
+}
+
+/// Says what follows the current song, without a gap; replaces what was said before. The app
+/// may call this at any moment, even while the last samples play. With nothing loaded it loads.
+pub fn Deck.enqueue(d: Deck, move track: Track) -> u64 {
+    let generation = d.core.with({ c => c.generations.fetch_add(1, .Relaxed) + 1 })
+    d.send(.Enqueue(move track, generation))
+    generation
+}
+
+/// Nothing follows the current song after all.
+pub fn Deck.unqueue(d: Deck) { d.send(.Unqueue) }
+
+/// Goes to a place in the current song. The status shows the new place at once.
+pub fn Deck.seek(d: Deck, ms: u64) { d.send(.Seek(ms)) }
+
+/// Unloads everything and pauses.
+pub fn Deck.stop(d: Deck) {
+    d.set_play(0)
+    d.send(.Stop)
+}
+
+pub fn Deck.play(d: Deck) {
+    d.set_play(1)
+    d.poke()
+}
+
+/// Fades out over 12 ms and holds the place.
+pub fn Deck.pause(d: Deck) {
+    d.set_play(0)
+    d.poke()
+}
+
+priv fn Deck.set_play(d: Deck, on: u32) {
+    d.core.with({ c => c.play.store(on, .Release) })
+    d.ring()
+}
+
+/// Whether `play` was called last, whatever the phase.
+pub fn Deck.is_playing(d: Deck) -> bool { d.core.with({ c => c.play.load(.Acquire) != 0 }) }
+
+/// Loudness from 0 to 1 on a scale that sounds even (its cube is the amplitude). 1 leaves every
+/// sample bit for bit as it is. A change glides over 30 ms.
+pub fn Deck.set_volume(d: Deck, level: f32) {
+    let v = if level > 0.0 { std.num.min(level, 1.0) } else { 0.0 }
+    d.core.with({ c => c.volume.store(std.f32.to_bits(v * v * v), .Relaxed) })
+}
+
+/// The next event, waiting up to `ms` for one. Every event goes to one taker only, so one thread
+/// should do this. Answers `None` at once when the engine is closed.
+pub fn Deck.next_event(d: Deck, ms: u64) -> Option<Event> {
+    match d.events.recv_timeout(ms * 1_000_000) {
+        .Ok(e) => .Some(e)
+        .Err(_) => .None
+    }
+}
+
+/// Copies the waveform of song `key` into `out`, as far as it was decoded (`BARS` buckets, zero
+/// where nothing was yet). False when the engine does not hold it: it keeps the last four songs'.
+/// Allocates only when `out` has less room than `BARS`.
+pub fn Deck.bars(d: Deck, key: u64, mut out: Vec<Bar>) -> bool {
+    d.core.with({ c => c.copy_bars(key, mut out) })
+}
+
+pub fn Deck.status(d: Deck) -> Status { d.core.with({ c => c.status(std.perf.now_ns()) }) }
+
+fn Core.status(c: Core, now_ns: u64) -> Status {
+    let playing = c.play.load(.Acquire) != 0
+    let mark = c.last_mark()
+    // A skip counts as done at once, though the old place is heard for a moment longer.
+    let heard = std.num.max(mark.heard(now_ns), c.skip.load(.Acquire) >> 1)
+    let waiting = c.pending_row()
+    let row = match waiting {
+        .Some(r) => r
+        .None => c.row_at(heard) ?? Row {}
+    }
+    let last = c.last.load(.Acquire)
+    let phase: Phase = if row.key == 0 && row.generation == 0 {
+        .Idle
+    } else if c.lost.load(.Acquire) != 0 && playing {
+        .NoDevice
+    } else if waiting is .Some(_) {
+        .Loading
+    } else if heard >= last {
+        .Ended
+    } else if !playing {
+        .Paused
+    } else if c.starved.load(.Acquire) != 0 {
+        .Starved
+    } else {
+        .Playing
+    }
+    let position = row.base + (if waiting is .Some(_) { 0 } else { heard - row.start })
+    if row.total != 0 { position = std.num.min(position, row.total) }
+    let rate = std.num.max(row.rate.to_u64(), 1)
+    Status {
+        phase, key: row.key, generation: row.generation
+        position, position_ms: position * 1000 / rate
+        buffered_ms: c.reach.load(.Relaxed) * 1000 / rate
+        length_ms: row.total * 1000 / rate
+        // A row without a sample width was made up before the file's head was read.
+        rate: if row.bits == 0 { 0 } else { row.rate }
+        channels: row.channels, bits: row.bits
+        xruns: c.xruns.load(.Relaxed).to_u32()
+        bars_version: c.bars_done.load(.Relaxed).to_u32()
+    }
+}
+
+/// What the Memory output took from frame `from` on: left, right, left..., signed and filling
+/// 32 bits.
+pub fn Deck.captured(d: Deck, from: u64 = 0) -> Vec<i32> {
+    d.core.with({ c =>
+        let tap = c.tap.view_of()
+        let end = std.num.min(c.tap_count.load(.Acquire), tap.len())
+        let out: Vec<i32> = []
+        for i in from..end {
+            let frame = tap[i].load(.Relaxed)
+            out.push(frame.to_u32().to_i32())
+            out.push((frame >> 32).to_u32().to_i32())
+        }
+        out
+    })
+}
+
+/// Makes the Memory output wait once it holds `frames` frames, so a test can act at a known sample.
+pub fn Deck.allow(d: Deck, frames: u64) { d.core.with({ c => c.tap_allow.store(frames, .Release) }) }
+
+/// Makes the Null or Memory output act as if its device was unplugged, or came back.
+pub fn Deck.unplug(d: Deck, gone: bool) {
+    d.core.with({ c => c.unplugged.store(if gone { 1 } else { 0 }, .Release) })
+    d.ring()
+}
