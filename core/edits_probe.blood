@@ -13,6 +13,19 @@ priv struct Seen {
     queue: Vec<core.Entry> = []
     wrong: u64 = 0
     over: bool = false
+    /// A song without a star.
+    plain: u32 = 0
+}
+
+@derive(Copy, Eq)
+priv enum Part {
+    Edits
+    /// What was set is still so.
+    Back
+    /// Edits while the server goes away, and the end before it is back.
+    Away
+    /// It is back.
+    Kept
 }
 
 priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
@@ -28,13 +41,15 @@ pub fn main() -> u8 {
             return 2
         }
         let places = store.Places { config: "$dir/config", state: "$dir/state", cache: "$dir/cache" }
-        let wrong = run(places, url, false) + run(places, url, true)
+        let wrong: u64 = 0
+        let star: str = ""
+        for part in [Part.Edits, Part.Back, Part.Away, Part.Kept] { wrong += run(places, url, part, mut star) }
         say("RESULT $wrong wrong")
         if wrong == 0 { 0 } else { 1 }
     }
 }
 
-priv fn run(places: store.Places, url: str, again: bool) -> u64 needs {
+priv fn run(places: store.Places, url: str, part: Part, mut star: str) -> u64 needs {
     std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Random, std.tasks.Tasks, http.Client, sound.AlsaSys, sound.QueueSys,
 } {
     let c = core.open(core.Options { places: places.clone(), output: .Null }) catch { _ => return 1 }
@@ -42,7 +57,15 @@ priv fn run(places: store.Places, url: str, again: bool) -> u64 needs {
     scope {
         let job = fork { c.serve() }
         let s = Seen {}
-        if again { come_back(c, mut s) } else { edit_all(c, mut s, url, places) }
+        match part {
+            .Edits => edit_all(c, mut s, url, places)
+            .Back => come_back(c, mut s)
+            .Away => {
+                go_away(c, mut s, url)
+                star = if s.ids.is_empty() { "" } else { s.ids[s.plain.to_u64()].clone() }
+            }
+            .Kept => be_kept(c, mut s, url, star)
+        }
         c.send(.Quit)
         if !wait(c, mut s, 3000, { s => s.over }) { blame(mut s, "it did not end") }
         wrong = s.wrong
@@ -73,6 +96,7 @@ priv fn take_in(mut s: Seen, e: core.Event) {
         .Library(l) => {
             s.ids.clear()
             for x in l.songs { s.ids.push(x.id.clone()) }
+            for i in 0..l.songs.len() { if !l.songs[i].starred { s.plain = i.to_u32() } }
             s.lists = l.playlists.clone()
         }
         .Playlists(all) => s.lists = all.clone()
@@ -198,4 +222,37 @@ priv fn come_back(c: core.Core, mut s: Seen) needs { std.sys.Stdio, std.sys.Cloc
     let ok = wait(c, mut s, 5000, { s => s.p.song != core.NO_SONG && s.lists.len() > 0 })
     check(mut s, ok && s.p.repeat && !s.p.playing, "repeating is still on after a restart")
     check(mut s, s.lists[0].name == "Aaa probe" && s.lists[0].songs.len() == 3 && !s.lists[0].fixed, "the new playlist is on the disk")
+}
+
+priv fn go_away(c: core.Core, mut s: Seen, url: str) needs { std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks, http.Client } {
+    if !wait(c, mut s, 5000, { s => s.lists.len() > 0 }) {
+        blame(mut s, "no library on the disk")
+        return
+    }
+    let _ = wait(c, mut s, 1500, { _s => false })
+    // This one arrives, but nobody hears so before the end.
+    fault(url, "fault?kind=cut&path=updatePlaylist&at=5&times=1")
+    c.send(.AddToPlaylist { list: s.lists[0].id.clone(), songs: [13] })
+    let _ = wait(c, mut s, 150, { _s => false })
+    fault(url, "fault?kind=refuse&path=/")
+    c.send(.Star { song: s.plain, on: true })
+    c.send(.NewPlaylist { name: "Aac away", songs: [14] })
+    let _ = wait(c, mut s, 2000, { _s => false })
+}
+
+priv fn be_kept(c: core.Core, mut s: Seen, url: str, star: str) needs { std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks, http.Client } {
+    let up = wait(c, mut s, 3000, { s => s.lists.len() > 3 && s.lists[0].songs.len() == 4 && s.lists[2].name == "Aac away" })
+    check(mut s, up, "edits the server never took show after a restart")
+    fault(url, "clear")
+    let _ = wait(c, mut s, 9000, { _s => false })
+    let me = nav.sign_in(url, "demo", "demo") catch { _ => {
+        blame(mut s, "no second session")
+        return
+    } }
+    check(mut s, there(s, me, s.lists[0].id) == [7, 9, 11, 13], "and one that had arrived is not done twice")
+    let n: u64 = 0
+    for p in nav.load_playlists(mut me) ?? [] { if p.name == "Aac away" { n += 1 } }
+    check(mut s, n == 1 && songs_of(s, s.lists[2].id) == [14], "a playlist made while the server was away is made once")
+    let starred = (nav.load_starred(me) catch { _ => return }).songs.contains(star)
+    check(mut s, starred, "a star set while the server was away reaches it")
 }

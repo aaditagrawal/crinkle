@@ -29,6 +29,9 @@ pub struct Strata {
     count: u64
     seams: Vec<Seam>
     struck: u64
+    /// Ages of the last strikes: one that is younger than the last one was is a new one.
+    low: f32
+    mid: f32
     clock: f32
     /// Rows to an e-fold of age.
     press: f32
@@ -39,7 +42,7 @@ pub struct Strata {
 
 pub fn Strata.open(rows: u64, seed: u64, length: f32) -> Strata {
     Strata {
-        slabs: Vec.filled(SLABS, Slab {}), count: 0, seams: Vec.filled(SEAMS, Seam {}), struck: 0, clock: 0.0
+        slabs: Vec.filled(SLABS, Slab {}), count: 0, seams: Vec.filled(SEAMS, Seam {}), struck: 0, low: 1000.0, mid: 1000.0, clock: 0.0
         press: rows.to_f32() / std.f32.ln(1.0 + std.f32.max(length, 60.0) / LOOSE), chroma: [0.0; 12], rank: ranks(seed)
     }
 }
@@ -52,8 +55,12 @@ priv fn Strata.depth(s: Strata, age: f32) -> f32 { s.press * std.f32.ln(1.0 + st
 
 pub fn Strata.step(mut s: Strata, now: Frame, dt: f32, mut f: Field) {
     s.clock += dt
-    if now.low.fresh || now.mid.fresh {
-        s.seams[s.struck % SEAMS] = Seam { at: s.clock, force: if now.low.fresh { now.low.force } else { 0.7 * now.mid.force } }
+    let low = now.low.age < s.low + 0.5 * dt
+    let mid = now.mid.age < s.mid + 0.5 * dt
+    s.low = now.low.age
+    s.mid = now.mid.age
+    if low || mid {
+        s.seams[s.struck % SEAMS] = Seam { at: s.clock, force: if low { now.low.force } else { 0.7 * now.mid.force } }
         s.struck += 1
     }
     if s.count == 0 || s.is_other(now) { s.begin() }
@@ -182,7 +189,7 @@ priv fn Strata.draw(s: Strata, now: Frame, mut f: Field) {
                 f.set(i, 0.16, 0.16)
                 continue
             }
-            let g = p.grain * 0.5 * (s.rank[(y & 31) * RANKS + (x & 31)] - 0.5)
+            let g = p.grain * 0.30 * (s.rank[(y & 31) * RANKS + (x & 31)] - 0.5)
             let v = p.tone + g + (if c - l < 1.0 || r - c < 1.0 { 0.16 } else { 0.0 })
             v = mix(v, 1.0, seam)
             f.set(i, 0.36 + 0.60 * v, 0.14 + 0.84 * v)

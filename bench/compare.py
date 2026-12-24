@@ -366,8 +366,9 @@ def seek(app, o):
         if ear.first_sound(app.play_row(s["row"])) is None:
             raise RuntimeError("the song never started")
         time.sleep(1.5)
-        x0, x1, y = app.seek_bar
-        got, off, holes = {}, [], []
+        x0, x1, y = app.seek_bar()
+        time.sleep(3)
+        got, off, holes, silent = {}, [], [], []
         for name in ("first_time_there_ms", "again_ms"):
             for to in (0.5, 0.2, 0.8, 0.35, 0.65):
                 t = app.click(x0 + (x1 - x0) * to, y)
@@ -376,8 +377,12 @@ def seek(app, o):
                 holes.append(found and found[2])
                 got.setdefault(name, []).append(found and ms(found[0]))
                 off.append(found and round(found[1] - to * len(song) / RATE, 2))
+                silent.append(audible(ear.since(time.monotonic() - 2)[0]) == 0)
+                if silent[-1]:  # the next seek must start from a playing song again, or it measures something else
+                    ear.first_sound(app.play_row(s["row"]))
+                    time.sleep(1.5)
         app.toggle()
-        return got, {"landed_off_by_s": off, "holes_in_the_sound_ms": holes, "full_volume": full}
+        return got, {"landed_off_by_s": off, "holes_in_the_sound_ms": holes, "fell_silent": silent, "bar": [round(x0), round(x1)], "full_volume": full}
     finally:
         ear.close()
 
@@ -407,7 +412,10 @@ def busy():
 def one(name, scenario, o):
     """Runs one scenario for one app on a stage of its own and prints what came out, failures included."""
     o.runs = o.want_runs or RUNS.get(scenario, 1)
+    b = busy()
+    time.sleep(2)  # nothing of ours runs in this time, so what is busy here is somebody else
     b0, t0, out = busy(), time.monotonic(), {"app": name, "scenario": scenario}
+    others = round(100 * (b0[0] - b[0]) / (b0[1] - b[1]), 1)
     try:
         with Stage() as stage:
             app = APPS[name](stage, True) if name == "feishin" and o.input == "real" else APPS[name](stage)
@@ -418,7 +426,7 @@ def one(name, scenario, o):
         out["failed"] = f"{type(e).__name__}: {e}"[:300]
     b1 = busy()
     out |= {"input": "debugging port" if name == "feishin" and o.input == "cdp" else "real events", "took_s": round(time.monotonic() - t0, 1),
-            "machine_busy_percent": round(100 * (b1[0] - b0[0]) / (b1[1] - b0[1]), 1), "load_at_start": round(o.load, 1), "rehearsal_under_load": o.load > 1.5}
+            "machine_busy_percent": round(100 * (b1[0] - b0[0]) / (b1[1] - b0[1]), 1), "others_busy_percent": others, "load_at_start": round(o.load, 1), "rehearsal_under_load": o.load > 1.5 or others > 15}
     print(json.dumps(out), flush=True)
     return out
 
@@ -438,12 +446,15 @@ def report(path):
             print(f"{path.name}, {r['machine']['cpu']}, {r['machine']['date']}")
         if "failed" in r:
             print(f"FAILED {r['app']} {r['scenario']}: {r['failed']}")
-        if r.get("rehearsal_under_load") and "warned" not in rows:
+        if r.get("rehearsal_under_load") and r["load_at_start"] > 1.5 and "warned" not in rows:
             rows["warned"] = print("REHEARSAL UNDER LOAD: these numbers prove the scripts, not the apps.")
         if "samples" in r:
             for k, v in r["samples"].items():
                 rows.setdefault((r["scenario"], k), {}).setdefault(r["app"], []).extend(v)
     rows.pop("warned", None)
+    for r in map(json.loads, path.read_text().splitlines()):
+        if r.get("rehearsal_under_load") and r["load_at_start"] <= 1.5:
+            print(f"DISTURBED {r['app']} {r['scenario']}: other programs used {r['others_busy_percent']} % of the machine; run it again")
     print("\n| Scenario | Number | Feishin | Chillifries | Times better |\n| --- | --- | ---: | ---: | ---: |")
     for (scenario, k), v in rows.items():
         s = {a: spread(x) for a, x in v.items()}
@@ -491,8 +502,13 @@ def main():
         for n in names:
             one(n, o.what, o)
         return
-    if o.load > 1.5 and not o.anyway:
-        raise SystemExit(f"load is {o.load:.1f}; wait until the machine is idle, or say --anyway")
+    end = time.monotonic() + 1200  # a build that ran just before takes minutes to leave the average
+    while o.load > 1.5 and not o.anyway:
+        if time.monotonic() > end:
+            raise SystemExit(f"load is still {o.load:.1f}; make the machine idle, or say --anyway")
+        print(f"load is {o.load:.1f}, waiting for 1.5", file=sys.stderr, flush=True)
+        time.sleep(30)
+        o.load = os.getloadavg()[0]
     (HERE / "results").mkdir(exist_ok=True)
     path = HERE / "results" / time.strftime(("rehearsal-" if o.load > 1.5 else "") + "%Y-%m-%d-%H%M.jsonl")
     with open(path, "w") as f:

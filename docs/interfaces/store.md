@@ -58,6 +58,11 @@ A play is named by song and start time. The last 256 finished ones are remembere
 **Trap:** a play with `tried == true` may have reached the server although the answer got lost, and the store can't know.
 Ask for the song's last play time first; if it is `played_ms` or later, call `done` without sending.
 
+## Stars and playlist edits not sent yet
+
+`load_promises(a: Account) -> Promises` (none when missing or damaged) and `save_promises(a, p)  fails`: `stars: [(song, on)]` and `edits: [Edit]`, oldest
+first, in one small file written whole. `Edit.sent` with `before` says that it may have arrived, and what the playlist held before it.
+
 ## Library
 
 ```blood

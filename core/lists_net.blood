@@ -27,7 +27,7 @@ fn Core.list_edit(c: Core, e: Edit, lists: [Playlist]) -> ListEdit {
     }
 }
 
-priv fn Core.ids_of(c: Core, songs: [u32]) -> Vec<str> {
+fn Core.ids_of(c: Core, songs: [u32]) -> Vec<str> {
     let out: Vec<str> = []
     for s in songs { out.push(c.id_of(s)) }
     out
@@ -65,7 +65,10 @@ fn was_added(before: [str], now: [str], ids: [str]) -> bool {
     true
 }
 
-fn Core.send_edit(c: Core, mut tried: Tried, ticket: u64, list: str, edit: ListEdit) needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs } {
+/// `before` is there when an earlier run may have sent it already: what the list held then.
+fn Core.send_edit(c: Core, mut tried: Tried, ticket: u64, list: str, edit: ListEdit, before: Option<Vec<str>>)
+    needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs } {
+    if before is .Some(ids) && tried.ticket != ticket { tried = Tried { ticket, before: ids.clone() } }
     let again = tried.ticket == ticket
     let got: Result<Playlist, nav.Error> = match edit {
         .New { name, ids, known } => c.make_list(again, name, ids, known)
@@ -129,4 +132,40 @@ priv fn Core.change_list(c: Core, mut tried: Tried, again: bool, list: str, edit
         if c.ask({ s => playlist_ids(s, list) }) is .Ok(seen) { after = seen.clone() }
     }
     .Ok(Playlist { id: list.clone(), songs: c.rows_of(after) })
+}
+
+/// Promises in the server's words: rows mean nothing to the next run.
+fn Core.written(c: Core, stars: [(u32, bool)], edits: [Promise]) -> store.Promises {
+    let out = store.Promises {}
+    for (song, on) in stars { out.stars.push((c.id_of(song), on)) }
+    for p in edits {
+        let e = store.Edit { list: p.list.clone(), sent: p.sent, before: c.ids_of(p.before) }
+        match p.edit {
+            .New { name, songs } => {
+                e.name = name.clone()
+                e.songs = c.ids_of(songs)
+            }
+            .Add(songs) => e.songs = c.ids_of(songs)
+            .Remove { song, nth } => {
+                e.songs = [c.id_of(song)]
+                e.takes_out = true
+                e.nth = nth
+            }
+        }
+        out.edits.push(move e)
+    }
+    out
+}
+
+/// And back. What is about songs that are gone falls out.
+fn Core.read_promises(c: Core, p: store.Promises) -> News {
+    let stars: Vec<(u32, bool)> = []
+    for (id, on) in p.stars { for row in c.rows_of([id.clone()]) { stars.push((row, on)) } }
+    let edits: Vec<Promise> = []
+    for e in p.edits {
+        let songs = c.rows_of(e.songs)
+        let edit: Edit = if !e.name.is_empty() { .New { name: e.name.clone(), songs } } else if songs.is_empty() { continue } else if e.takes_out { .Remove { song: songs[0], nth: e.nth } } else { .Add(songs) }
+        edits.push(Promise { list: e.list.clone(), edit, sent: e.sent, before: c.rows_of(e.before) })
+    }
+    .Promised { stars, edits }
 }

@@ -19,9 +19,10 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Window(info) => {
             s.w = info.w
             s.h = info.h
-            s.scale = info.scale
+            s.scale = info.scale * s.zoom().to_f32() / 1000.0
             settle_scroll(mut s)
         }
+        .Rescale(by) => rescale(mut s, by)
         .Beat(now) => s.now_ns = std.num.max<u64>(now, s.now_ns)
         .Settle => {
             if !s.wish.is_none() { cmds.focus(s.wish) }

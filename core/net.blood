@@ -51,7 +51,7 @@ fn answer_of<T>(r: Result<T, nav.Error>) -> Answer {
 /// Asks the server as the one who is signed in. Fails `.Stopped` when nobody is, when they sign out meanwhile and at
 /// the end. Tells the mind of an outage and of its end, and when the session is not good any more.
 fn Core.ask<T: ?Discard + std.Portable>(c: Core, work: (nav.Session) -> Result<T, nav.Error>) -> Result<T, nav.Error>
-    needs { std.tasks.Tasks, std.sys.Fs } {
+    needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs } {
     let (session, stop, serial) = c.key.with_mutex { mut k => (k.session.clone(), k.stop.share(), k.serial) }
     defer stop.drop()
     let .Some(s) = session else { return .Err(.Stopped) }
@@ -60,12 +60,26 @@ fn Core.ask<T: ?Discard + std.Portable>(c: Core, work: (nav.Session) -> Result<T
         if e is .SignedOut {
             let same = c.key.with_mutex { mut k => k.serial == serial }
             if same { c.hear(.SignedOut) }
-        } else if e.is_outage() || e is .Untrusted | .Downgrade {
-            c.troubled.with({ a => a.store(1, .Release) })
-            c.hear(.Lost(trouble_of(e)))
+        } else if e.is_outage() || e is .Untrusted | .Downgrade { c.lose(e) }
+        else if e is .Garbled | .Status(_) {
+            // Something answers that may not be the server at all, like the page of a hotel's network.
+            if c.server_fault(s) is .Some(why) { if !(why is .Stopped) { c.lose(why) } } else { c.reached() }
         } else if !(e is .Stopped) { c.reached() }
     } else { c.reached() }
     got
+}
+
+/// One small question tells whether the server is ill or only that one answer was odd: None when it is well.
+fn Core.server_fault(c: Core, s: nav.Session) -> Option<nav.Error> needs { http.Client, std.tasks.Tasks, std.sys.Random } {
+    match try nav.library_mark(s) {
+        .Ok(_) => .None
+        .Err(e) => .Some(e)
+    }
+}
+
+fn Core.lose(c: Core, e: nav.Error) needs { std.sys.Fs } {
+    c.troubled.with({ a => a.store(1, .Release) })
+    c.hear(.Lost(trouble_of(e)))
 }
 
 fn Core.reached(c: Core) { if c.troubled.with({ a => a.swap(0, .AcqRel) }) != 0 { c.hear(.Reached) } }

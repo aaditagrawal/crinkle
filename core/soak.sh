@@ -2,7 +2,8 @@
 # Runs core/soak.blood against mock, many side by side, each with a mock, folders and a seed of its own.
 #   core/soak.sh OUT NAME:FAULTS:SEED...      one run each; FAULTS as SOAK_FAULTS, `+` between kinds, or @TRIAL
 # Settings: SOAK_SECONDS (45), SOAK_LIVES (0: how often a run is killed with -9 and started again first), SOAK_HANDS,
-# SOAK (the built core.soak.main), MOCK (the built mock.main), MOCK_FLAGS. Exit code 1 when anything was wrong.
+# SOAK (the built core.soak.main), MOCK (the built mock.main), MOCK_FLAGS, SOAK_USER, SOAK_PASSWORD, SOAK_TYPED (`PORT` in it
+# is the mock's). Exit code 1 when anything was wrong.
 set -u
 out=$1; shift
 soak=${SOAK:-/tmp/soak} mock=${MOCK:-/tmp/mock} port=${PORT:-4700}
@@ -10,13 +11,14 @@ mkdir -p "$out"
 one() {
   local name=$1 faults=${2//+/,} seed=$3 port=$4 dir last= rc life
   dir=$(mktemp -d "$out/$name.XXXX")
-  $mock --port "$port" --logins 0 ${MOCK_LIBRARY:---short --songs 800} --now "$(date +%s%3N)" ${MOCK_FLAGS:-} 2>"$dir/mock.log" & local m=$!
+  $mock --port "$port" --logins 0 ${MOCK_LIBRARY:---short --songs 800} --now "$(date +%s%3N)" --user "${SOAK_USER:-demo}" --password "${SOAK_PASSWORD:-demo}" ${MOCK_FLAGS:-} 2>"$dir/mock.log" & local m=$!
   for _ in $(seq 100); do curl -s "127.0.0.1:$port/_mock/info" >/dev/null && break; sleep 0.05; done
   export SOAK_URL="http://127.0.0.1:$port" SOAK_DIR="$dir/home" SOAK_FAULTS="$faults"
+  [ -n "${SOAK_TYPED:-}" ] && export SOAK_TYPED=${SOAK_TYPED/PORT/$port}
   : >"$dir/all"
   [ "${faults:0:1}" = @ ] && export SOAK_TRIAL=${faults:1}
   for life in $(seq "${SOAK_LIVES:-0}"); do
-    SOAK_SEED=$((seed * 100 + life)) SOAK_SECONDS=600 SOAK_LAST=$last timeout -s KILL "$((2 + (seed * 31 + life * 7) % 9)).$((seed * 7 % 10))" "$soak" >"$dir/life$life" 2>&1
+    SOAK_SEED=$((seed * 100 + life)) SOAK_SECONDS=600 SOAK_LAST=$last timeout --foreground -s KILL "$((2 + (seed * 31 + life * 7) % 9)).$((seed * 7 % 10))" "$soak" >"$dir/life$life" 2>&1
     cat "$dir/life$life" >>"$dir/all"
     # What was heard in any life counts, so the next one looks at all of them.
     last=$dir/all

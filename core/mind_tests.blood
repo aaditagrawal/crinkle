@@ -150,6 +150,28 @@ test "undo brings the old queue back where it was" {
     assert s.m.position() == at
 }
 
+test "songs go in at a place of the queue, never before the one that plays, and one undo takes them out" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    say(mut s, mut t, .Play { songs: row(0, 5), at: 1, source: "" })
+    pass(mut s, mut t, 1000)
+    let had = songs_of(s.m.queue)
+    for (to, place) in [(3u64, 3u64), (0, 2), (999, had.len())] {
+        say(mut s, mut t, .Insert { songs: [40, 41], to })
+        let got = songs_of(s.m.queue)
+        assert got.len() == had.len() + 2 && got[place] == 40 && got[place + 1] == 41 && s.m.player().song == 1
+        say(mut s, mut t, .Undo)
+        assert songs_of(s.m.queue) == had
+    }
+    assert s.loads == 1
+}
+
+priv fn songs_of(q: Queue) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for e in q.list { out.push(e.song) }
+    out
+}
+
 test "undo of an edit does not disturb the music" {
     let t = std.tape.zeros()
     let s = ready_sim(60, calm(), mut t)
@@ -342,6 +364,41 @@ test "edits of playlists wait for the server and go out before the end" {
     assert s.m.over && s.lists[0].songs == [2, 3]
 }
 
+test "what the server could not be told outlives the app" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    s.m.hear(.Lost(.Offline), s.now)
+    s.weather.lose_request = 100
+    say(mut s, mut t, .Star { song: 3, on: true })
+    say(mut s, mut t, .NewPlaylist { name: "Fog", songs: [1, 2] })
+    let made = s.m.lists.shown[0].id.clone()
+    say(mut s, mut t, .AddToPlaylist { list: made, songs: [3] })
+    pass(mut s, mut t, 1100)
+    // On the disk before the end, for a crash.
+    assert s.promised_stars.len() == 1 && s.promised.len() == 2
+    say(mut s, mut t, .Quit)
+    pass(mut s, mut t, 2000)
+    assert s.m.over && s.lists.is_empty() && !s.starred[3]
+
+    let next = ready_sim(60, calm(), mut t)
+    next.promised_stars = s.promised_stars.clone()
+    next.promised = s.promised.clone()
+    next.m.hear(.Promised { stars: s.promised_stars.clone(), edits: s.promised.clone() }, next.now)
+    assert next.m.stars[3] && next.m.lists.shown[0].songs == [1, 2, 3]
+    pass(mut next, mut t, 5000)
+    assert next.starred[3] && next.lists.len() == 1 && next.lists[0].songs == [1, 2, 3]
+    assert next.promised_stars.is_empty() && next.promised.is_empty()
+}
+
+test "a star the server takes at once never touches the disk" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    s.promised_stars = [(9, true)]
+    say(mut s, mut t, .Star { song: 3, on: true })
+    pass(mut s, mut t, 5000)
+    assert s.starred[3] && s.promised_stars.len() == 1
+}
+
 // ---- any commands, any weather ----
 
 priv fn any_songs(mut t: std.Tape, songs: u32) -> Vec<u32> {
@@ -362,7 +419,7 @@ priv fn any_list(mut t: std.Tape, m: Mind) -> str {
 }
 
 priv fn any_command(mut t: std.Tape, s: Sim) -> Command {
-    match t.pick(27) {
+    match t.pick(28) {
         0 => .Play { songs: any_songs(mut t, s.songs), at: t.pick(14).to_u32(), source: "p" }
         1 => .Shuffle { songs: any_songs(mut t, s.songs), source: "s" }
         2 => .SetShuffle(t.bool())
@@ -394,14 +451,14 @@ priv fn any_command(mut t: std.Tape, s: Sim) -> Command {
             for p in s.m.lists.shown { if p.id == list && at < p.songs.len() { song = p.songs[at] } }
             .RemoveFromPlaylist { list, at, song }
         }
+        26 => .Insert { songs: any_songs(mut t, s.songs), to: t.pick(20) }
         _ => .Wake
     }
 }
 
 /// How often each song stands in the queue, for comparing before and after.
 priv fn count_songs(q: Queue) -> Vec<u32> {
-    let v: Vec<u32> = []
-    for e in q.list { v.push(e.song) }
+    let v = songs_of(q)
     v.sort()
     v
 }
@@ -413,6 +470,10 @@ priv fn obeyed(mut s: Sim, mut t: std.Tape, move c: Command) -> bool {
     let kind: u32 = 0
     match c {
         .PlayNext(v) | .Append(v) => {
+            for x in v { expect.push(x) }
+            kind = 1
+        }
+        .Insert { songs: v, .. } => {
             for x in v { expect.push(x) }
             kind = 1
         }
@@ -511,4 +572,15 @@ test "any commands in bad weather" (seed: u64) {
 test "any commands in a storm" (seed: u64) {
     let t = std.tape.fresh(seed + 2000)
     assert live(mut t, Weather { fail_song: 60, lose_request: 80, slow_ms: 20_000, refuse_seek: 100 })
+}
+
+test "a seek is on the disk half a second later, whatever else is due" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    say(mut s, mut t, .Play { songs: row(0, 10), at: 0, source: "" })
+    pass(mut s, mut t, 1500)
+    let was = s.saved
+    say(mut s, mut t, .SeekTo(90_000))
+    pass(mut s, mut t, 700)
+    assert s.saved == was + 1
 }

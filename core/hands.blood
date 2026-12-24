@@ -7,6 +7,7 @@ enum DiskJob {
     Place { index: u32, ms: u64 }
     Settings { volume: f32, muted: bool, look: Option<Look> }
     Keep { ticket: u64, song: str, at: i64 }
+    Promises(store.Promises)
     /// The peaks that were kept for a song, or making them.
     Peaks { song: u32 }
 }
@@ -16,7 +17,7 @@ enum TalkJob {
     Report { song: str, stand: Stand, ms: u64 }
     Play { ticket: u64, song: str, at: i64 }
     Star { song: u32, id: str, on: bool }
-    List { ticket: u64, list: str, edit: ListEdit }
+    List { ticket: u64, list: str, edit: ListEdit, before: Option<Vec<str>> }
     Push { songs: Vec<str>, at: u64, ms: u64 }
 }
 
@@ -55,6 +56,7 @@ fn Core.write_down(c: Core) needs { std.sys.Fs } {
                     set.height = l.height
                     set.maximized = l.maximized
                     set.page = l.page.clone()
+                    set.scale = l.scale
                 }
                 let ok = (try c.home.save_settings(set)).is_ok()
                 c.note(.Wrote(.SettingsSaved(ok)))
@@ -62,6 +64,10 @@ fn Core.write_down(c: Core) needs { std.sys.Fs } {
             .Keep { ticket, song, at } => {
                 let _ = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { (try v[0].outbox.add(song, at)).is_ok() } else { false } })
                 c.note(.Wrote(.PlayKept(ticket)))
+            }
+            .Promises(p) => {
+                let ok = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { (try store.save_promises(v[0].account, p)).is_ok() } else { false } })
+                c.note(.Wrote(.PromisesSaved(ok)))
             }
             .Peaks { song } => {
                 let key = c.peaks_key(song)
@@ -93,11 +99,10 @@ fn Core.draw_waves(c: Core) needs { std.sys.Fs, std.sys.Clock } {
         let file = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { if v[0].peaks.has(key) { Option.None } else { v[0].songs.open_song(p.id, p.tag, now) } } else { Option.None } })
         let .Some(f) = move file else { continue }
         let size = f.len() ?? 0
-        let bytes = std.bytes.Bytes.with_capacity(size)
-        let _ = try f.read_at(0, size, mut bytes)
+        let bars = if size == 0 { [] } else {
+            (move try sound.waveform(size, { from, len, mut b => let _ = try f.read_at(from, len, mut b) })).ok() ?? []
+        }
         f.close()
-        if bytes.len() != size || size == 0 || size > 268_435_456 { continue }
-        let bars = (move try sound.waveform(bytes.view_of().to_vec())).ok() ?? []
         if bars.is_empty() { continue }
         let peaks = peaks_of(bars)
         let _ = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { (try v[0].peaks.put(key, peaks)).is_ok() } else { false } })
@@ -130,7 +135,7 @@ fn Core.talk(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Random, std.
                 let got = c.ask({ s => try nav.set_star(s, [id.clone()], on) })
                 c.hear(.Starred { song, on, answer: answer_of(got) })
             }
-            .List { ticket, list, edit } => c.send_edit(mut tried, ticket, list, edit)
+            .List { ticket, list, edit, before } => c.send_edit(mut tried, ticket, list, edit, before)
             .Push { songs, at, ms } => {
                 if !c.is_troubled() && !songs.is_empty() { let _ = c.ask({ s => try nav.save_queue(s, songs, at, ms) }) }
                 c.note(.Wrote(.QueuePushed))

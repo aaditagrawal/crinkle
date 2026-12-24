@@ -13,7 +13,8 @@ blood build app.demo.main             ./demo                               the i
 ```
 
 `shots` pages: home albums artists songs album artist playlist ring search nothing playing sign-in paused keys trouble
-bare scrolled. Widths: 1280 (x800), 1600 (x1000), 960 (x600).
+bare scrolled, `board-0` to `board-5` vast slot, and with a pointer in them: over-row over-next to-next to-list to-new
+sorting-next naming sorted leaving repeat. Widths: 1280 (x800), 1600 (x1000), 960 (x600).
 
 ## What the host fills
 
@@ -49,9 +50,11 @@ pub fn Secret.clear(mut s: Secret)                              // forget the ty
 Take `s.asks` (`std.mem.take`) and carry them out:
 
 `Start` (play `queue[at]` from 0), `Pause`, `Resume`, `Seek { ms }`, `Volume { level }`, `Star { song, on }`,
-`Shuffle { songs }`, `Radio { song }`, `Search` (`s.query`), `SignIn` (`s.server`, `s.user`, `s.password.value`), `Quit`.
+`Shuffle { songs }`, `Radio { song }`, `Search` (`s.query`), `SignIn` (`s.server`, `s.user`, `s.password.value`), `Quit`,
+`Insert { songs, to }`, `Remove { place }`, `Move { from, to }`, `Undo` (the queue, by place), `Repeat { on }`,
+`NewList { name, songs }`, `AddTo { list, songs }`, `TakeOut { list, at, song }` (`at` in the list's own order), `SignOut`.
 
-The window has already shown the result of `Start`, `Pause`, `Resume`, `Seek`, `Volume` and `Star`. If the engine
+The window has already shown the result of all but `Shuffle`, `Radio`, `Search`, `Undo` and `NewList`. If the engine
 disagrees, write the truth back. After `Shuffle` and `Radio` the host sets `queue`, `at` and `player`. During a held
 volume drag there is one `Volume` ask per move: keep only the last. `Quit` is asked once; finish writes, then end the loop.
 
@@ -68,6 +71,17 @@ pub fn State.next_beat(s: State) -> Option<u64>                 // when the pict
 
 Set `s.now_ns` before each turn. `next_beat` is a second, a tick or a lyric line, whichever is first, and `None` when
 nothing plays: then there is no timer and no frame. Without the font files the system sans stands in.
+
+## Songs under the hand (`carry.blood`, `order.blood`)
+
+`takes(v, load, tap)` after a control makes it something to take along. The press is kept in `s.press` and becomes a drag
+4 points on; let go before that it is the click `tap`, afterwards never. `State.goal(grid)` says what would take it, from
+the pointer and the grid alone: `Next { place }`, `List { ix }` (not `fixed`), `NewList`, or `None`. The picture and the
+drop both ask it. While something is carried, rows show no tint and only Escape and quitting are bound. A list with
+something at its edge scrolls by itself (`EdgeTick`) and stops at its end.
+
+Keys act on the row under the pointer or under the keyboard, whichever moved last, and are bound with that song in them.
+`s.rows` is always the list's own order. A sorted table shows `s.shown`, and `place_of(from, i)` leads back.
 
 ## Covers
 
@@ -107,7 +121,9 @@ One cover from a 640 px JPEG on one worker: 2 ms for a row, 5 ms for the album g
 
 Ctrl/Cmd+Q is declared first and works on every page and while a field has the focus. Ctrl/Cmd: F search, Left and Right
 previous and next, Up and Down volume. Plain: Space, arrows, Page Up and Down, Home, End, Enter, Escape, Backspace, 1 to 4
-for the tabs, `/` search, `l` lyrics, `s` shuffle the page, `r` radio, `f` star, `m` mute. Plain letters go to the field
+for the tabs, `/` search, `l` lyrics, `s` shuffle the page, `r` radio, `f` star, `m` mute, `o` repeat. On a song: `n` next,
+Shift `n` last, `a` its album, Delete out of the playlist or Up next, Alt Up and Down in Up next. Ctrl/Cmd+Z takes the last
+edit of the queue back. Plain letters go to the field
 while one has the focus. Now playing: Left and Right move 5 seconds, Up and Down the volume.
 
 ## Traps

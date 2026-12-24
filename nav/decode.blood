@@ -15,13 +15,19 @@ priv fn num(mut p: std.json.Pull) -> f64 fails { std.json.Bad } {
     }
 }
 
-priv fn num_u64(mut p: std.json.Pull) -> u64 fails { std.json.Bad } { num(mut p)?.to_u64() }
-priv fn num_u32(mut p: std.json.Pull) -> u32 fails { std.json.Bad } { num(mut p)?.to_u32() }
+/// No size, count or time is larger. Numbers past it are nonsense, and kept here they can be added up without overflow.
+priv const MOST: f64 = 1.0e15
+
+/// Within `-MOST` and `MOST`.
+priv fn whole(x: f64) -> i64 { if x > MOST { MOST.to_i64() } else if x < -MOST { -MOST.to_i64() } else { x.to_i64() } }
+
+priv fn num_u64(mut p: std.json.Pull) -> u64 fails { std.json.Bad } { std.num.max(whole(num(mut p)?), 0).to_u64() }
+priv fn num_u32(mut p: std.json.Pull) -> u32 fails { std.json.Bad } { std.num.min(num(mut p)?.to_u32(), 2147483647) }
 priv fn num_u16(mut p: std.json.Pull) -> u16 fails { std.json.Bad } { num(mut p)?.to_u16() }
 priv fn num_u8(mut p: std.json.Pull) -> u8 fails { std.json.Bad } { num(mut p)?.to_u8() }
 
 /// Seconds, whole or not, as milliseconds.
-priv fn seconds(mut p: std.json.Pull) -> u64 fails { std.json.Bad } { (num(mut p)? * 1000.0 + 0.5).to_u64() }
+priv fn seconds(mut p: std.json.Pull) -> u64 fails { std.json.Bad } { std.num.max(whole(num(mut p)? * 1000.0 + 0.5), 0).to_u64() }
 
 priv fn gain(mut p: std.json.Pull) -> Option<f32> fails { std.json.Bad } {
     match p.peek_kind()? {
@@ -44,7 +50,7 @@ priv fn text(mut p: std.json.Pull) -> str fails { std.json.Bad } {
 priv fn date(mut p: std.json.Pull) -> i64 fails { std.json.Bad } {
     match p.peek_kind()? {
         .Str => millis(p.read_str_raw()?),
-        .Number => p.read_f64()?.to_i64(),
+        .Number => std.num.max(whole(p.read_f64()?), 0),
         _ => { p.skip_value()?; 0 },
     }
 }
@@ -522,7 +528,7 @@ priv fn read_sheet(mut p: std.json.Pull) -> Lyrics fails { std.json.Bad } {
     while p.next_field_key()? is .Some(k) {
         if is_key(k, "synced") { l.timed = flag(mut p)? }
         else if is_key(k, "lang") { l.language = text(mut p)? }
-        else if is_key(k, "offset") { offset = num(mut p)?.to_i64() }
+        else if is_key(k, "offset") { offset = whole(num(mut p)?) }
         else if is_key(k, "line") && p.peek_kind()? is .Array {
             p.enter_array()?
             while p.next_elem_kind()? is .Some(kind) {
@@ -530,7 +536,7 @@ priv fn read_sheet(mut p: std.json.Pull) -> Lyrics fails { std.json.Bad } {
                 let line = Line {}
                 p.enter_object()?
                 while p.next_field_key()? is .Some(f) {
-                    if is_key(f, "start") { line.at = num(mut p)?.to_i64() }
+                    if is_key(f, "start") { line.at = whole(num(mut p)?) }
                     else if is_key(f, "value") { line.text = text(mut p)? }
                     else { p.skip_value()? }
                 }

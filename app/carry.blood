@@ -189,13 +189,13 @@ fn hand_keys(mut v: ui.View<Msg>, s: State, g: Grid) {
     // With no row in question A opens the album of what plays.
     let named = if song == NONE { s.player.song } else { song }
     if named < s.lib.songs.len() && s.lib.songs[named.to_u64()].album_ix != NONE {
-        v.key(char_key("a"), plain, .Open(.Album { ix: s.lib.songs[named.to_u64()].album_ix }))
+        same_place(mut v, 'a', plain) { .Open(.Album { ix: s.lib.songs[named.to_u64()].album_ix }) }
     }
     if song == NONE { return }
-    v.key(char_key("n"), plain, .PlayNext { song })
+    same_place(mut v, 'n', plain) { .PlayNext { song } }
     // A keyboard tells the capital, or the letter and Shift.
     v.key(char_key("N"), shift, .PlayLast { song })
-    v.key(char_key("n"), shift, .PlayLast { song })
+    same_place(mut v, 'n', shift) { .PlayLast { song } }
 }
 
 // ---- what the hand does ----
@@ -215,6 +215,8 @@ fn carry(mut s: State, x: f32, y: f32, mut cmds: ui.Cmds<Msg>) {
     let (dx, dy) = (x - p.from_x, y - p.from_y)
     let lifted = p.lifted || dx * dx + dy * dy >= LIFT * LIFT
     s.press = .Some(Press { x, y, lifted, ..p })
+    // Escape is a key too, and must not draw a frame around the row that was let go.
+    if lifted && !p.lifted { cmds.focus(ui.Id.none()) }
     if lifted && !s.edging && edge_pull(s) != 0.0 {
         s.edging = true
         cmds.after(std.time.millis(16), .EdgeTick)
@@ -285,6 +287,16 @@ fn scroll_next(mut s: State, dy: f32) {
     s.next_at = s.at
     s.next_scroll = y
     s.next_scroll = s.next_y(s.grid())
+}
+
+/// What the pointer pressed does not keep the keyboard: otherwise the next key, whatever it does, would draw a frame
+/// around the last thing clicked. Fields keep it, and what the keyboard reached by itself.
+pub fn rest_focus(mut w: ui.Scene<Msg>, mut s: State) {
+    if w.focused().is_none() || w.focus_visible() || !w.pressed().is_none() || s.in_field() || !s.wish.is_none() { return }
+    w.input_with(mut s, .Focus { id: ui.Id.none() }, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+        on(mut s, move msg, mut cmds)
+        cmds
+    })
 }
 
 // ---- edits: shown at once, then asked for ----

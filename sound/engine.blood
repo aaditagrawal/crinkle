@@ -239,7 +239,7 @@ pub fn Deck.set_volume(d: Deck, level: f32) {
 /// The next event, waiting up to `ms` for one. Every event goes to one taker only, so one thread
 /// should do this. Answers `None` at once when the engine is closed.
 pub fn Deck.next_event(d: Deck, ms: u64) -> Option<Event> {
-    match d.events.recv_timeout(ms * 1_000_000) {
+    match d.events.recv_timeout(std.num.min(ms, MOST_MS) * 1_000_000) {
         .Ok(e) => .Some(e)
         .Err(_) => .None
     }

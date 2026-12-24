@@ -35,7 +35,14 @@ fn browse(mut v: ui.View<Msg>, s: State, g: Grid) {
 fn keys(mut v: ui.View<Msg>, s: State, g: Grid) {
     let plain = ui.Mods {}
     let cmd = ui.Mods { cmd: true }
-    v.key(char_key("q"), cmd, .Quit)
+    same_place(mut v, 'q', cmd) { .Quit }
+    // The larger sign is on the key of the equals sign, or has one of its own.
+    for sign in ["=", "+"] {
+        v.key(char_key(sign), cmd, .Rescale(1))
+        v.key(char_key(sign), ui.Mods { cmd: true, shift: true }, .Rescale(1))
+    }
+    v.key(char_key("-"), cmd, .Rescale(-1))
+    v.key(char_key("0"), cmd, .Rescale(0))
     if s.page is .SignIn {
         v.key(.Enter, plain, .SignIn)
         return
@@ -74,14 +81,14 @@ fn keys(mut v: ui.View<Msg>, s: State, g: Grid) {
         for i in 0u64..4 { v.key(.Char { ch: 49 + i.to_u32() }, plain, .Open(TABS[i])) }
     }
     v.key(char_key("/"), plain, .Find)
-    v.key(char_key("l"), plain, .FoldLyrics)
-    v.key(char_key("s"), plain, .ShufflePage)
-    v.key(char_key("r"), plain, .Radio)
+    same_place(mut v, 'l', plain) { .FoldLyrics }
+    same_place(mut v, 's', plain) { .ShufflePage }
+    same_place(mut v, 'r', plain) { .Radio }
     // Over a visualiser F is for the whole window; the star has its button.
-    v.key(char_key("f"), plain, if s.page is .Playing && s.board.up { .VastBoard } else { .Star })
-    if s.page is .Playing || s.slot_height(s.grid()) > 0.0 { v.key(char_key("v"), plain, .NextBoard) }
-    v.key(char_key("m"), plain, .Mute)
-    v.key(char_key("o"), plain, .Repeat)
+    same_place(mut v, 'f', plain) { if s.page is .Playing && s.board.up { .VastBoard } else { .Star } }
+    if s.page is .Playing || s.slot_height(s.grid()) > 0.0 { same_place(mut v, 'v', plain) { .NextBoard } }
+    same_place(mut v, 'm', plain) { .Mute }
+    same_place(mut v, 'o', plain) { .Repeat }
     hand_keys(mut v, s, g)
 }
 
@@ -150,10 +157,10 @@ fn tabs(mut v: ui.View<Msg>, s: State) {
 fn find(mut v: ui.View<Msg>, s: State, g: Grid) {
     v.stack("find", wide(g.side)) { mut v =>
         v.row("in", ui.Box.fill()) { mut v =>
-            sign(mut v, .Search, 18.0, if s.typing { PAPER } else { SOFT }, 48.0, TOP_H - 1.0)
+            sign(mut v, .Search, 18.0, if s.typing && s.naming is .None { PAPER } else { SOFT }, 48.0, TOP_H - 1.0)
             let clear = ui.Color.clear()
             let st = v.style(ui.Style {
-                font: ui.Font.sized(14.0, REGULAR), color: .Some(if s.query.is_empty() { MUTE } else { PAPER }), caret_ink: .Some(PAPER)
+                font: ui.Font.sized(14.0, field_face(s.query, REGULAR)), color: .Some(if s.query.is_empty() { MUTE } else { PAPER }), caret_ink: .Some(PAPER)
                 bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets.xy(0.0, 18.0)
             })
             v.field("query", "Search", s.query, ui.FieldSpec { h: .Fixed { pt: TOP_H - 1.0 }, style: st }) { move text => .Query(move text) }

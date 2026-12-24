@@ -219,7 +219,7 @@ priv fn halve(mut h: Halver, l: f32, r: f32) -> bool {
 }
 
 /// Sound this ear can't take.
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub struct Deaf { pub rate: u32, pub channels: u64 }
 
 /// An ear for `rate` frames a second of one or two channels.

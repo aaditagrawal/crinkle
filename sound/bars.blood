@@ -84,11 +84,13 @@ fn Sketch.finish(mut k: Sketch, c: Core) {
     k.sum = 0
 }
 
-/// The waveform of a whole FLAC or WAV file. Decodes all of it (a few hundred times faster than it
-/// plays), so call it from a worker.
-pub fn waveform(move file: Vec<u8>) -> Vec<Bar> fails { Fault } {
-    let s = Source.from_bytes(move file)
+/// The waveform of a whole FLAC or WAV file of `size` bytes, a megabyte of it in memory at a time: `read(from, len, buf)`
+/// appends that piece to `buf`. Decodes all of it (a few hundred times faster than it plays), so call it from a worker.
+pub fn waveform(size: u64, read: (u64, u64, mut std.bytes.Bytes) -> ()) -> Vec<Bar> fails { Fault } {
+    let (f, s) = Source.open(SourceOptions { total: .Some(size), window: 1_048_576 })
     defer s.close()
+    defer f.close()
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(131_072)
     let r = Reader.new()
     let c = Core.new(1024)
     let total: u64 = 0
@@ -112,7 +114,7 @@ pub fn waveform(move file: Vec<u8>) -> Vec<Bar> fails { Fault } {
                 }
             }
             .End => { break }
-            .Wait => { fail Fault.Damaged }
+            .Wait => { if !f.sip(size, mut buf, read) { fail Fault.Damaged } }
             .Fail(why) => { fail why }
         }
     }

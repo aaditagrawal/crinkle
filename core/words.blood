@@ -56,6 +56,8 @@ pub enum Command {
     /// 0 to 1, as the slider stands.
     Volume(f32)
     Mute(bool)
+    /// Puts songs before the entry at place `to` of the queue, never before the current song. One edit, one step to undo.
+    Insert { songs: Vec<u32>, to: u64 }
     /// Plays the current song again and again, without a gap. It ends by itself when another song is started.
     Repeat(bool)
     Star { song: u32, on: bool }
@@ -236,7 +238,10 @@ pub enum Work {
     SendPlay { ticket: u64 }
     Star { song: u32, on: bool }
     /// `list` is the server's id, or a made-up one for `Edit.New`. The answer is `News.Listed` with this ticket.
-    EditList { ticket: u64, list: str, edit: Edit }
+    /// `before`: an earlier run may have sent it already, when the list held these.
+    EditList { ticket: u64, list: str, edit: Edit, before: Option<Vec<u32>> }
+    /// Keep `Mind.promises` over a restart.
+    SavePromises
 
     SaveQueue
     SavePlace { index: u32, ms: u64 }
@@ -288,6 +293,9 @@ pub enum News {
     Starred { song: u32, on: bool, answer: Answer }
     /// The edit of a playlist, and the list as the server has it now.
     Listed { ticket: u64, answer: Answer, list: Option<Playlist> }
+    /// What the last run could not tell the server any more: stars, and edits of playlists. Comes after the library.
+    Promised { stars: Vec<(u32, bool)>, edits: Vec<Promise> }
+    PromisesSaved(bool)
     /// Written down, or refused by the disk.
     QueueSaved(bool)
     SettingsSaved(bool)

@@ -1,0 +1,213 @@
+/// How large the interface is. On X11 one point is one pixel, so a dense screen needs a scale: the desktop's own for
+/// text (`Xft.dpi`), or what the monitor's size says. Ctrl or Cmd with `+`, `-` and `0` change it, and the choice is kept.
+/// Scales are in thousandths. Wayland and macOS scale by themselves and start at 1000.
+namespace app
+
+/// What the window toolkit takes.
+pub const SCALE_LEAST: u32 = 750
+pub const SCALE_MOST: u32 = 1600
+priv const SCALES: [u32; 9] = [750, 850, 920, 1000, 1100, 1250, 1400, 1500, 1600]
+
+/// The scale in force: the listener's, or else the desktop's.
+pub fn State.zoom(s: State) -> u32 { if s.chosen_scale == 0 { s.desk_scale } else { s.chosen_scale } }
+
+/// One step larger or smaller, or with 0 back to the desktop's. The window keeps its place on the screen, so a step that
+/// would leave less than the least window can show is not taken.
+priv fn rescale(mut s: State, by: i64) {
+    let was = s.zoom()
+    let to = was
+    if by == 0 { to = s.desk_scale } else if by > 0 {
+        for one in SCALES { if one > was && to == was { to = one } }
+    } else {
+        for one in SCALES { if one < was { to = one } }
+    }
+    let share = was.to_f32() / to.to_f32()
+    if by > 0 && (s.w * share < MIN_W || s.h * share < MIN_H) { return }
+    s.chosen_scale = if by == 0 { 0 } else { to }
+}
+
+/// The desktop's scale as far as a screen of `w` by `h` pixels can show the least window in it.
+pub fn fitting_scale(scale: u32, w: f32, h: f32) -> u32 {
+    let most = std.num.min(w / MIN_W, h / MIN_H) * 1000.0
+    let least = std.num.min<u32>(scale, 1000)
+    if most <= least.to_f32() { least } else { std.num.min<u32>(scale, most.to_u32()) }
+}
+
+// ---- asking the X server ----
+
+/// The scale the X11 desktop wants, or `None` when there is none to ask. A window that opens on Wayland has no use for it.
+pub fn x11_scale() -> Option<u32> needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll } {
+    if !(std.os.target() is .Linux) || !(std.sys.Env.var("WAYLAND_DISPLAY") ?? "").is_empty() { return .None }
+    let .Some(number) = display_number(std.sys.Env.var("DISPLAY") ?? "") else { return .None }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let file = std.sys.Fs.read(std.sys.Env.var("XAUTHORITY") ?? "$home/.Xauthority") ?? []
+    let fd = std.sys.Unix.connect("/tmp/.X11-unix/X$number") catch { std.sys.IoError { .. } => return .None }
+    let wants: Option<u32> = try { .Some(ask_server(fd, cookie_of(file, number))?) } catch {
+        std.sys.IoError { .. } => .None
+        Silent { .. } => .None
+    }
+    std.sys.Net.close_quiet(move fd)
+    wants
+}
+
+/// The server said something else than X11, or nothing for too long.
+priv struct Silent {}
+
+/// `:1`, `:1.0` and `unix:1` are on this machine. Anything else is somewhere else.
+priv fn display_number(display: str) -> Option<str> {
+    let colon = display.find(":") catch { NotFound { .. } => return .None }
+    let host: view str = display[..colon]
+    if host != "" && host != "unix" { return .None }
+    let to = colon + 1
+    while to < display.len() && display.byte(to) >= '0' && display.byte(to) <= '9' { to += 1 }
+    if to == colon + 1 { .None } else { .Some(display[colon + 1..to].clone()) }
+}
+
+/// The secret for display `number` in an Xauthority file, or nothing.
+priv fn cookie_of(file: [u8], number: str) -> Vec<u8> {
+    let at: u64 = 0
+    while at + 2 <= file.len() {
+        at += 2
+        let parts: [(u64, u64); 4] = [(0, 0); 4]
+        for i in 0u64..4 {
+            if at + 2 > file.len() { return [] }
+            let n = file[at].to_u64() * 256 + file[at + 1].to_u64()
+            if at + 2 + n > file.len() { return [] }
+            parts[i] = (at + 2, at + 2 + n)
+            at += 2 + n
+        }
+        let (num, name, data) = (parts[1], parts[2], parts[3])
+        let mine = num.0 == num.1 || file[num.0..num.1] == std.bytes.of_str(number).view_of()
+        if mine && file[name.0..name.1] == std.bytes.of_str(COOKIE).view_of() { return file[data.0..data.1].to_vec() }
+    }
+    []
+}
+
+priv const COOKIE: str = "MIT-MAGIC-COOKIE-1"
+/// How long the server may think about one question.
+priv const ANSWER_MOST_NS: u64 = 300_000_000
+
+/// Reads on until `b` holds `n` bytes.
+priv fn fill(fd: std.os.Fd, mut p: std.sys.Poller, mut b: std.bytes.Bytes, n: u64) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError, Silent } {
+    let ready: Vec<std.sys.PollEvent> = []
+    while b.len() < n {
+        ready.clear()
+        let _ = std.sys.Poll.wait(mut p, mut ready, .Some(ANSWER_MOST_NS))?
+        if ready.is_empty() || std.sys.Net.recv_upto(fd, mut b, n - b.len())? == 0 { fail Silent {} }
+    }
+}
+
+priv fn pad(mut b: std.bytes.Bytes) { while b.len() % 4 != 0 { b.push_byte(0) } }
+
+priv fn u16_at(b: [u8], i: u64) -> u32 { if i + 2 > b.len() { 0 } else { b[i].to_u32() | b[i + 1].to_u32() << 8 } }
+
+priv fn u32_at(b: [u8], i: u64) -> u32 { u16_at(b, i) | u16_at(b, i + 2) << 16 }
+
+priv fn ask_server(fd: std.os.Fd, cookie: [u8]) -> u32 needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError, Silent } {
+    let p = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut p) ?? ()
+    std.sys.Poll.register_fd(mut p, fd.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+    let out = std.bytes.Bytes.new()
+    // Little-endian, protocol 11.0, and who we are.
+    out.push_u16_le(0x6c)
+    out.push_u16_le(11)
+    out.push_u16_le(0)
+    out.push_u16_le(if cookie.is_empty() { 0 } else { COOKIE.len().to_u16() })
+    out.push_u16_le(cookie.len().to_u16())
+    out.push_u16_le(0)
+    if !cookie.is_empty() {
+        out.push_str(COOKIE)
+        pad(mut out)
+        out.push_bytes(cookie)
+        pad(mut out)
+    }
+    std.sys.Net.send(fd, out)?
+    let b = std.bytes.Bytes.new()
+    fill(fd, mut p, mut b, 8)?
+    if b.view_of()[0] != 1 { fail Silent {} }
+    let more = 8 + u16_at(b, 6).to_u64() * 4
+    fill(fd, mut p, mut b, more)?
+    let root = u32_at(b, first_screen(b))
+    // The text resources: property RESOURCE_MANAGER of type STRING on the root window.
+    out.clear()
+    out.push_u16_le(20)
+    out.push_u16_le(6)
+    out.push_u32_le(root)
+    out.push_u32_le(23)
+    out.push_u32_le(31)
+    out.push_u32_le(0)
+    out.push_u32_le(65_536)
+    std.sys.Net.send(fd, out)?
+    answer(fd, mut p, mut b)?
+    let n = std.num.min<u64>(u32_at(b, 16).to_u64(), b.len() - 32)
+    if dpi_in(b.view_of()[32..32 + n]) is .Some(dpi) { return std.num.clamp<u32>(dpi * 1000 / 96, SCALE_LEAST, SCALE_MOST) }
+    // Nobody said, so the monitor's size decides: RandR's question for monitors, after its greeting.
+    out.clear()
+    out.push_u16_le(98)
+    out.push_u16_le(4)
+    out.push_u16_le(5)
+    out.push_u16_le(0)
+    out.push_str("RANDR")
+    pad(mut out)
+    std.sys.Net.send(fd, out)?
+    answer(fd, mut p, mut b)?
+    if b.view_of()[8] == 0 { return 1000 }
+    let randr = b.view_of()[9].to_u16()
+    out.clear()
+    out.push_u16_le(randr)
+    out.push_u16_le(3)
+    out.push_u32_le(1)
+    out.push_u32_le(5)
+    out.push_u16_le(randr | 42u16 << 8)
+    out.push_u16_le(3)
+    out.push_u32_le(root)
+    out.push_u32_le(1)
+    std.sys.Net.send(fd, out)?
+    answer(fd, mut p, mut b)?
+    answer(fd, mut p, mut b)?
+    monitor_scale(b)
+}
+
+/// One reply, whole. An error is 32 bytes and says no.
+priv fn answer(fd: std.os.Fd, mut p: std.sys.Poller, mut b: std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError, Silent } {
+    b.clear()
+    fill(fd, mut p, mut b, 32)?
+    if b.view_of()[0] != 1 { fail Silent {} }
+    let more = u32_at(b, 4).to_u64()
+    if more > 1 << 20 { fail Silent {} }
+    fill(fd, mut p, mut b, 32 + more * 4)?
+}
+
+/// Where the first screen stands in the server's greeting.
+priv fn first_screen(b: [u8]) -> u64 {
+    let maker = (u16_at(b, 24).to_u64() + 3) / 4 * 4
+    40 + maker + (if b.len() > 29 { b[29].to_u64() } else { 0 }) * 8
+}
+
+/// The number after `Xft.dpi:` in the text resources.
+priv fn dpi_in(text: [u8]) -> Option<u32> {
+    let s = std.text.from_utf8_slice(text) catch { Malformed { .. } => return .None }
+    for l in s.lines() {
+        if !l.starts_with("Xft.dpi:") { continue }
+        let dpi = std.num.parse_f64(l[8..].trim()) catch { _ => return .None }
+        return if dpi >= 48.0 && dpi <= 960.0 { .Some(dpi.to_u32()) } else { .None }
+    }
+    .None
+}
+
+/// The scale for the first or the main monitor in RandR's list, in quarters. A size nobody can believe says nothing.
+priv fn monitor_scale(b: [u8]) -> u32 {
+    let at: u64 = 32
+    let best: u32 = 1000
+    for i in 0..u32_at(b, 12).to_u64() {
+        if at + 24 > b.len() { break }
+        let (w, mm) = (u16_at(b, at + 12).to_f32(), u32_at(b, at + 16).to_f32())
+        if (i == 0 || b[at + 4] != 0) && mm >= 150.0 {
+            // A screen is read from farther away than a page, so it is large enough up to about 130 dots an inch.
+            let quarters = std.f32.round(w * 25.4 / mm / 128.0 * 4.0) * 250.0
+            best = std.num.clamp<f32>(quarters, 1000.0, SCALE_MOST.to_f32()).to_u32()
+        }
+        at += 24 + u16_at(b, at + 6).to_u64() * 4
+    }
+    best
+}

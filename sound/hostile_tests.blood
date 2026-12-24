@@ -1,0 +1,242 @@
+/// Files and moments nobody plans for.
+namespace sound
+
+/// `file` with one more metadata block of `size` zero bytes before its audio, the last of its head.
+priv fn padded(file: Vec<u8>, size: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 4
+    // Up to the last block, whose flag moves to the new one.
+    while file[at] < 128 { at += 4 + (std.bytes.load_u32_be(file, at) & 0xFF_FFFF).to_u64() }
+    let audio = at + 4 + (std.bytes.load_u32_be(file, at) & 0xFF_FFFF).to_u64()
+    out.push_bytes(file.view_of()[..audio])
+    out[at] = out[at] & 0x7F
+    out.push(0x81)
+    out.push((size >> 16).to_u8())
+    out.push((size >> 8).to_u8())
+    out.push(size.to_u8())
+    for _ in 0..size { out.push(0) }
+    out.push_bytes(file.view_of()[audio..])
+    out
+}
+
+test "a seek while the picture in the head is still arriving lands on the very sample" {
+    let _ = provide { std.sys.Clock.Live } { std.sys.Clock.now() }
+    for told in [true, false] {
+        for target in [0u64, 100, 9000, 70000] {
+            let file = padded(flac_of(0, 88200), 60000)
+            let (f, s) = Source.open(SourceOptions { total: if told { .Some(file.len()) } else { .None }, seekable: told })
+            let r = Reader.new()
+            let got: Step = .Wait
+            if f.next_within(0) is .Some(o) {
+                let _ = f.push(o, file.view_of()[..20000])
+                got = r.step(s)
+                if got == .Wait && r.is_open() && r.seek(s, target) {
+                    let _ = f.push(o, file.view_of()[20000..])
+                    f.done(o)
+                    got = r.step(s)
+                }
+            }
+            s.close()
+            f.close()
+            assert got is .Pcm { first, .. } && first == target
+        }
+    }
+}
+
+test "a rate no device has fails the song and not the device" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        for rate in [1u32, 20, 1500] {
+            assert with_engine(EngineOptions { output: .Null, ring_frames: FULL }, { d =>
+                d.play()
+                let odd = flac_of(0, 9000)
+                // The 20 bits of the rate in STREAMINFO.
+                let word = std.bytes.load_u64_be(odd, 18)
+                word = (word & 0xFFF_FFFF_FFFF) | (rate.to_u64() << 44)
+                for b in 0u64..8 { odd[18 + b] = (word >> (56 - 8 * b)).to_u8() }
+                let g = d.load(Track.new(1, move Source.from_bytes(move odd)))
+                let h = d.enqueue(tone(2, 0, 9000))
+                assert await(d, { e => e == .Failed { key: 1, generation: g, fault: .Unsupported } }, 1500)
+                assert await(d, { e => e == .Ended { key: 2, generation: h } }, 3000)
+            })
+        }
+    }
+}
+
+test "a skip in the first moment of a song leaves no thread spinning" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        let spun: u64 = 0
+        assert with_engine(EngineOptions { output: .Null, buffer_ms: 500, ring_frames: 1048576 }, { d =>
+            // The highest rate, so that filling the device takes a while.
+            let file = wav_of(Vec.filled(380000 * 4, 0u8), 768000, 16)
+            for i in 0u64..8 {
+                d.play()
+                let from = d.core.with({ c => c.tail.value.load(.Acquire) })
+                let first = Track.new(i * 2 + 1, move Source.from_bytes(file.clone()))
+                let (f, s) = Source.open()
+                let _ = d.load(move first)
+                // Its first period has just been taken.
+                while d.core.with({ c => c.tail.value.load(.Acquire) }) <= from + 1 {}
+                let _ = d.load(Track.new(i * 2 + 2, move s))
+                d.pause()
+                nap(700)
+                let before = d.core.with({ c => c.clock_seq.load(.Acquire) })
+                nap(40)
+                if d.core.with({ c => c.clock_seq.load(.Acquire) }) > before + 10 { spun += 1 }
+                f.close()
+            }
+        })
+        assert spun == 0
+    }
+}
+
+test "a transfer lost while the window is nearly full is asked for again" {
+    let _ = provide { std.sys.Clock.Live } { std.sys.Clock.now() }
+    let file: Vec<u8> = Vec.filled(4000000, 7u8)
+    let (f, s) = Source.open(SourceOptions { total: .Some(4000000), window: 1048576 })
+    defer s.close()
+    defer f.close()
+    let .Some(a) = f.next_within(0) else { assert false; return }
+    assert f.push(a, file.view_of()[0..1000000]) == .Taken
+    f.lost(a)
+    let out: Vec<u8> = Vec.filled(1000000, 0u8)
+    assert s.read(0, mut out, 0, 1000000) == .Bytes(1000000)
+    assert s.read(1000000, mut out, 0, 1000) == .Wait
+    assert f.next_within(5) is .Some(b) && b.from == 1000000
+}
+
+test "a WAV longer than the app was told, and even its head longer, is no trap" {
+    let _ = provide { std.sys.Clock.Live } { std.sys.Clock.now() }
+    let file = wav_of(wave_pcm(0, 1000, 44100, 16), 44100, 16)
+    for told in [20u64, 43, 45] {
+        let (f, s) = Source.open(SourceOptions { total: .Some(told) })
+        let r = Reader.new()
+        let sent = false
+        if f.next_within(0) is .Some(a) {
+            sent = f.push(a, file) == .Taken
+            f.done(a)
+        }
+        let st = r.step(s)
+        s.close()
+        f.close()
+        assert sent && !(st is .Wait)
+    }
+}
+
+test "a seek to a frame whose head is damaged goes to the next one" {
+    let file = flac_of(0, 60000)
+    let s = Source.from_bytes(file.clone())
+    let r = Reader.new()
+    let seen: u64 = 0
+    while seen < 3 { if r.step(s) is .Pcm { .. } { seen += 1 } }
+    let at = r.base + r.lo
+    let target = r.next + 5
+    s.close()
+    for i in 0u64..20 { file[at + i] = 0 }
+    let hurt = Source.from_bytes(move file)
+    defer hurt.close()
+    let r2 = Reader.new()
+    let _ = r2.step(hurt)
+    assert r2.seek(hurt, target)
+    assert r2.step(hurt) is .Pcm { first, .. } && first > target && first <= target + 8192
+}
+
+test "a seek past any end is the end" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(memory(100000), { d =>
+            d.allow(2000)
+            let g = d.load(tone(1, 0, 88200))
+            d.play()
+            assert settle(d, { s => s.position > 1000 })
+            d.seek(std.u64.MAX)
+            d.allow(NEVER)
+            assert await(d, { e => e == .Ended { key: 1, generation: g } }, 2000)
+        })
+    }
+}
+
+test "a seek in the current song leaves the next one's beginning" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(memory(300000), { d =>
+            d.play()
+            d.allow(4000)
+            let _ = d.load(tone(1, 0, 44100))
+            let g = d.enqueue(Track.new(2, move Source.from_bytes(flac_of(0, 88200)), TrackOptions { from_ms: 1000 }))
+            // Both are in the ring already.
+            assert settle(d, { _ => d.core.with({ c => c.last.load(.Acquire) == c.head.value.load(.Acquire) }) })
+            d.seek(500)
+            assert settle(d, { s => s.position_ms >= 500 })
+            d.allow(NEVER)
+            assert await(d, { e => e == .Ended { key: 2, generation: g } })
+            let got = d.captured()
+            let n = got.len() / 2
+            assert off(got, n - 44100, 44100, 44100) == 0 && n < 4000 + 24000 + 44100
+        })
+    }
+}
+
+test "a deck whose engine is gone takes every call, waits for nothing and lets go of the songs" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        for ran in [false, true] {
+            let (engine, deck) = Engine.new(memory(1000))
+            if ran {
+                deck.quit()
+                engine.run()
+            } else { engine.discard() }
+            let began = std.perf.now_ns()
+            let closed: u64 = 0
+            // More than the inbox holds.
+            for i in 0u64..100 {
+                let (f, s) = Source.open()
+                let _ = if i % 2 == 0 { deck.load(Track.new(i + 1, move s)) } else { deck.enqueue(Track.new(i + 1, move s)) }
+                if f.is_over() { closed += 1 }
+                f.close()
+                deck.seek(i)
+                deck.play()
+                deck.pause()
+                deck.unqueue()
+                deck.stop()
+                deck.set_volume(0.5)
+            }
+            let quiet = deck.next_event(std.u64.MAX) is .None
+            let st = deck.status()
+            let bars: Vec<Bar> = []
+            let drawn = deck.bars(1, mut bars)
+            deck.quit()
+            deck.close()
+            assert closed == 100 && quiet && st.phase == .Idle && !drawn
+            assert std.perf.now_ns() - began < 1_000_000_000
+        }
+    }
+}
+
+/// Fills the window, breaks off, and waits for the next order as long as it takes. True when the wait ended with the song.
+priv fn feed_and_wait(hand: std.sync.Channel<Feed>, bytes: Vec<u8>) -> bool {
+    match move hand.try_recv() {
+        .Ok(f) => {
+            let full = false
+            if f.next_within(std.u64.MAX) is .Some(o) {
+                full = f.push(o, bytes) == .Taken
+                f.lost(o)
+            }
+            let woken = f.next_within(std.u64.MAX) is .None && f.is_over()
+            f.close()
+            full && woken
+        }
+        .Err(_) => false
+    }
+}
+
+test "a feeder that waits as long as it can is woken by the end of the song" {
+    let bytes: Vec<u8> = Vec.filled(1048576, 1u8)
+    let (f, s) = Source.open(SourceOptions { total: .Some(4000000), window: 1048576 })
+    let hand = hand_over(move f)
+    defer hand.close_drain({ move f => f.close() })
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        scope {
+            let feeding = fork { feed_and_wait(hand, bytes) }
+            nap(30)
+            s.close()
+            assert feeding.join_ok()
+        }
+    }
+}

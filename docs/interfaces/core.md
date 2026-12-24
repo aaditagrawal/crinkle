@@ -36,10 +36,12 @@ clock_ms() -> u64  needs { Clock }                                        // the
 ## Commands (`core/words.blood`)
 
 Songs are rows of `Library.songs`, queue entries are `Entry.key`.
-`SignIn SignOut Play Shuffle SetShuffle Radio PlayNext Append Jump Remove Move Undo Toggle Resume Pause Next Previous SeekTo SeekBy Volume Mute Repeat Star
+`SignIn SignOut Play Shuffle SetShuffle Radio PlayNext Append Insert Jump Remove Move Undo Toggle Resume Pause Next Previous SeekTo SeekBy Volume Mute Repeat Star
 NewPlaylist AddToPlaylist RemoveFromPlaylist Covers Search Remember Refresh Sleep Wake Quit`
 
 - `Play { songs, at, source }`: `source` is any text of yours; it comes back in `Queue` events and after a restart.
+- `Insert { songs, to }`: before the entry at place `to`, never before the current song. One step to undo, like every edit.
+- Stars and playlist edits the server has not taken within a second go to the disk and are sent by the next run; each happens once.
 - `Repeat(bool)`: the current song again and again, without a gap; `Player.repeat` says so. It ends by itself when another song is started by
   hand (Next, a click, Radio) and survives a restart.
 - `NewPlaylist { name, songs }`, `AddToPlaylist { list, songs }`, `RemoveFromPlaylist { list, at, song }`: `list` is `Playlist.id`, `at` and `song` as the
@@ -50,14 +52,14 @@ NewPlaylist AddToPlaylist RemoveFromPlaylist Covers Search Remember Refresh Slee
   list and has not begun is forgotten. Four at a time. Each asked-for cover ends as one `Event.Cover`.
 - `Search(text)`: of several waiting only the last is answered. An answer names its query.
 - `Remember(Look { width, height, maximized, page })`: saved with the settings, also at quit.
-- Media keys and sleep: `command_of(e: desk.Event) -> Option<Command>` (`core/desk.blood`); `.None` for `Raise`, `Quit` and `SetRepeat`, which are the window's.
+- Media keys and sleep: `command_of(e: desk.Event) -> Option<Command>` (`core/desk.blood`); `.None` for `Raise` and `Quit`, which are the window's.
   `now_playing(l: Library, p: Player, now_ms, shuffled, art = "") -> desk.NowPlaying` fills what `Desk.publish` takes.
 
 ## Events (`core/events.blood`)
 
 | Event | When |
 |---|---|
-| `Library(Library)` | From the disk at once, after a sync that changed something, and twice on a first start: songs, then playlists. |
+| `Library(Library)` | From the disk at once, and after a sync that changed something. A first start asks for songs and playlists together; if the playlists are late the songs come first, without them. |
 | `Music { obeyed, now: Player }` | Something in the player bar would look different. Not for a clock that agrees with `Player.position(clock_ms())`. |
 | `Queue { obeyed, list, at, source, shuffled }` | The list, the place or the source changed. |
 | `Star { song, on }`, `Marked { song, fault }`, `Plays { song, plays }` | One song changed. `Star` also takes back a star the server refused. |
@@ -89,9 +91,9 @@ server only that long.
 Without a network the library, covers, search and every song that is wholly on the disk go on as before; a song that is not waits, with
 `Trouble(.Offline)`. After a seek or a change of song the place may be corrected once by less than 0.1 s when the sound itself begins.
 
-Times on the test machine (release build, 3251 songs, server 0.3 to 0.5 s away): library from the disk 3 to 18 ms after the start, cold 2.2 s after it
-with the sign in; click to sound 1 to 27 ms from the disk, 0.2 to 0.8 s from the server; seek on the disk 25 to 31 ms. A song at another sample rate
-than the one before takes 0.15 s, which is the engine turning the output.
+Times on the test machine (release build, 3251 songs, server 0.3 to 0.5 s away): library from the disk 3 to 18 ms after the start; on a first
+start the songs 0.5 to 0.75 s after `SignIn`, with the playlists in the same moment or 0.1 s later; click to sound 1 to 27 ms from the disk, 0.2 to 0.8 s from the server; seek on the disk 25 to 31 ms. Next, with the bytes here, 1 to 35 ms,
+also at another sample rate: the engine opens the output at the new rate beside the one that still fades.
 
 ## How it is built
 

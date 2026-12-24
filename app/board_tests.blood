@@ -175,7 +175,7 @@ priv fn put32(mut out: Vec<u8>, x: u32) { for i in 0u32..4 { out.push(((x >> (8 
 
 /// Plays `file` in the null output and runs `body` beside a painter that hears it.
 @inline
-priv fn with_painter(move file: Vec<u8>, body: (Easel, sound.Deck) -> ()) needs { std.tasks.Tasks, std.sys.Unix, std.sys.Net, sound.AlsaSys, sound.QueueSys } fails { std.sys.IoError } {
+priv fn with_painter(move file: Vec<u8>, purse_ns: u64, beats: u64, body: (Easel, sound.Deck) -> ()) needs { std.tasks.Tasks, std.sys.Unix, std.sys.Net, sound.AlsaSys, sound.QueueSys } fails { std.sys.IoError } {
     let e = Easel.new()?
     let (engine, deck) = sound.Engine.new(sound.EngineOptions { output: .Null })
     let hand: std.sync.Channel<sound.Engine> = std.sync.Channel.new(1)
@@ -192,7 +192,7 @@ priv fn with_painter(move file: Vec<u8>, body: (Easel, sound.Deck) -> ()) needs 
     }
     scope {
         let running = fork { if move hand.try_recv() is .Ok(it) { it.run() } }
-        let painting = fork { if move ears.try_recv() is .Ok(t) { e.paint(move t) } }
+        let painting = fork { if move ears.try_recv() is .Ok(t) { e.paint_as(move t, Painter { purse_ns, beats }) } }
         let _ = deck.load(sound.Track.new(1, sound.Source.from_bytes(move file)))
         deck.play()
         body(e, deck)
@@ -252,7 +252,7 @@ test "a click is seen within 20 ms of the moment it is heard" {
                 if e.look() is .Some(light) {
                     // Where the music is as the window gets the picture, and 19 ms later the screen shows it.
                     let at = ear.read().now + SEEN_AFTER_S - 0.003
-                    let _ = e.words.try_send(.Taken { waited_ns: 0 })
+                    let _ = e.words.try_send(.Taken { waited_ns: 0, spent_ns: 1000 })
                     if light > was * 1.005 {
                         // A picture that came late on a busy machine says nothing about where it was drawn for.
                         if fading > 8 && at - was_at < 0.025 {

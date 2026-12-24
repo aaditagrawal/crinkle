@@ -209,6 +209,17 @@ test "trouble shows once and goes away" {
     assert s.trouble is .None
 }
 
+test "what the disk refuses is said beside it until it is kept" {
+    let h = Host {}
+    let s = a_state()
+    assert h.learns(mut s, .Unsaved(core.Unsaved { queue: true }))
+    assert s.unsaved_queue && !s.unsaved_settings
+    assert h.learns(mut s, .Unsaved(core.Unsaved { settings: true }))
+    assert !s.unsaved_queue && s.unsaved_settings
+    let _ = h.learns(mut s, .Unsaved(core.Unsaved {}))
+    assert !s.unsaved_queue && !s.unsaved_settings
+}
+
 test "quit is asked once and ends when all is written" {
     let h = Host {}
     let s = a_state()
@@ -367,8 +378,7 @@ priv fn queued(mut h: Host, auto: u64 = 0) -> State {
 priv fn play_out(mut m: core.Mind, cmds: [core.Command]) {
     for one in cmds {
         match one {
-            .PlayNext(songs) => m.queue.insert_next(songs, 0)
-            .Append(songs) => m.queue.append(songs, 0)
+            .Insert { songs, to } => m.queue.insert(songs, to, 0)
             .Remove(key) => { let _ = m.queue.remove(key, 0) }
             .Move { key, to } => m.queue.shift(key, to, 0)
             .Undo => { let _ = m.queue.undo() }
@@ -440,7 +450,7 @@ test "an entry the player has not named yet is left to the player's own queue" {
     remove_entry(mut s, 1)
     let out: Vec<core.Command> = []
     h.obey(mut s, mut out)
-    assert out.len() == 1 && out[0] is .PlayNext(_)
+    assert out.len() == 1 && out[0] is .Insert { to, .. } && to == 1
     assert h.learns(mut s, .Queue { obeyed: 1, list: entries([0, 5, 1, 2, 3], 11), at: 0, source: "", shuffled: false })
     assert s.queue == [0, 5, 1, 2, 3]
 }

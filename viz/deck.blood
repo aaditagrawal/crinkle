@@ -39,12 +39,6 @@ pub fn Kind.name(k: Kind) -> str {
     }
 }
 
-/// The next one, round and round.
-pub fn Kind.next(k: Kind) -> Kind {
-    for i in 0..KINDS.len() { if KINDS[i] == k { return KINDS[(i + 1) % KINDS.len()] } }
-    .Relief
-}
-
 priv fn Kind.shape(k: Kind) -> Shape {
     match k {
         .Relief | .Recall | .Overstrike => .Disc
@@ -65,8 +59,10 @@ priv fn Kind.pitch(k: Kind, small: bool) -> u64 {
     }
 }
 
-/// Pixels that a picture has at most: more is slower to draw and to upload than it is worth, the screen enlarges it.
+/// Pixels that a picture has at most: a full window of 1920 by 1080 is drawn dot for dot. More is slower to draw and to
+/// upload than it is worth, so the screen enlarges a smaller one.
 const MOST_PIXELS: u64 = 2_100_000
+const ENLARGED: u64 = 1_500_000
 
 pub struct Deck {
     pub kind: Kind
@@ -78,6 +74,8 @@ pub struct Deck {
     cover: Cover
     /// It has moved since the song began.
     begun: bool = false
+    /// Seconds that a very large board still has to move on.
+    owed: f32 = 0.0
     // Only the one of `kind` holds something.
     relief: Vec<Relief> = []
     sheets: Vec<Sheets> = []
@@ -105,7 +103,7 @@ pub fn Deck.of(kind: Kind, cols: u64, rows: u64, cell: u64, seed: u64, length: f
     let c = std.num.clamp(cols, 8, MOST_COLS)
     let r = std.num.clamp(rows, 8, MOST_ROWS)
     let px = std.num.clamp(cell, 4, 64)
-    while px > 4 && c * r * px * px > MOST_PIXELS { px -= 1 }
+    if c * r * px * px > MOST_PIXELS { while px > 4 && c * r * px * px > ENLARGED { px -= 1 } }
     let d = Deck {
         kind, field: Field.new(c, r, kind.shape()), screen: Screen.new(c, r, px, kind.shape()), wide: (c * cell).to_f32(), tall: (r * cell).to_f32()
         cover: Cover.none()
@@ -117,6 +115,7 @@ pub fn Deck.of(kind: Kind, cols: u64, rows: u64, cell: u64, seed: u64, length: f
 /// A new song: whatever was remembered of the last one goes.
 pub fn Deck.start(mut d: Deck, seed: u64, length: f32) {
     d.begun = false
+    d.owed = 0.0
     let cols = d.field.cols
     let rows = d.field.rows
     let span = whole(length)
@@ -148,6 +147,7 @@ priv fn Deck.redress(mut d: Deck) {
         .Strata => d.strata[0].dress(d.cover, mut d.field)
     }
 }
+
 /// One still picture for those who want no motion: a few made-up bars, played at once. Afterwards only `start` leads
 /// back to the song.
 pub fn Deck.pose(mut d: Deck, seed: u64) {
@@ -189,6 +189,8 @@ pub fn Deck.pose(mut d: Deck, seed: u64) {
     }
 }
 
+/// A board with more dots than this moves 30 times a second and not 60.
+const MANY: u64 = 30000
 /// Seconds the board takes to go down after a pause, and to come back.
 const DOWN: f32 = 0.5
 const BACK_UP: f32 = 0.25
@@ -207,9 +209,16 @@ pub fn Deck.step(mut d: Deck, now: Frame, dt: f32) {
         d.field.dim = std.f32.max(RESTING, d.field.dim - (1.0 - RESTING) * t / DOWN)
         return
     }
-    // A picture that was late moves on as if it had been a little late.
     d.field.dim = std.f32.min(1.0, d.field.dim + (1.0 - RESTING) * t / BACK_UP)
-    d.move_on(now, std.f32.min(t, 0.05))
+    // The screen shows half of a very large board per frame, so that one moves every second frame.
+    if d.begun && d.owed == 0.0 && t < 0.02 && d.field.dots() > MANY {
+        d.owed = t
+        return
+    }
+    // A picture that was late moves on as if it had been a little late.
+    let by = std.f32.min(t + d.owed, 0.05)
+    d.owed = 0.0
+    d.move_on(now, by)
 }
 
 priv fn Deck.move_on(mut d: Deck, now: Frame, dt: f32) {

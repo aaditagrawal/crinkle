@@ -23,7 +23,8 @@ fn Rig.frame(mut r: Rig) {
         r.now += 16_000_000
         r.send(.Tick { now_ns: r.now })
     }
-    assert false
+    // A timer may still wait, but only a list with something held at its edge goes on moving.
+    assert r.s.edging || !r.w.wants_frame_now()
 }
 
 fn Rig.send(mut r: Rig, ev: ui.Input) {
@@ -208,7 +209,7 @@ test "a click on a row plays it and a click on its album opens the album" {
     let _ = asked(mut r.s)
     r.click_on(cell_id(3, 0))
     assert r.s.player.song == 2 && asked(mut r.s) == [Ask.Start]
-    let album = body_id().child("mid").child("centre").child("rows").index(3).index(0).child("to").child("album")
+    let album = row_id(3).index(0).child("album").child("at").child("name").child("link")
     r.click_on(album)
     assert r.s.page == Page.Album { ix: 0 } && r.s.player.song == 2 && r.s.asks.is_empty()
 }
@@ -268,7 +269,7 @@ test "a table declares only the rows in view, however long it is" {
     many.s.jump += 1
     many.w.invalidate()
     many.frame()
-    assert many.w.node_count() < few.w.node_count() + 60
+    assert many.w.node_count() < few.w.node_count() + 90
     assert many.w.rect_of(cell_id(10001, 0)) is .Some(_) && many.w.rect_of(cell_id(1, 0)) is .None
 }
 

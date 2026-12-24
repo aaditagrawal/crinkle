@@ -8,6 +8,17 @@ pub shareable extern service EnvSys {
     fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, overwrite: i32) -> i32 = "setenv"
     fn unsetenv(name: std.ffi.CStr) -> i32 = "unsetenv"
     fn dlopen(file: std.ffi.CStr, how: i32) -> u64 = "dlopen"
+    fn mallopt(what: i32, value: i32) -> i32 = "mallopt"
+}
+
+/// Tells glibc's allocator to give large blocks back when they are freed: a song's window, a cover, an answer of the
+/// server. Left alone it raises that limit up to 32 MB as it goes and keeps the memory in each thread's own heap.
+pub fn keep_memory_small() needs { EnvSys } {
+    if !(std.os.target() is .Linux) { return }
+    // `M_MMAP_THRESHOLD`, `M_TRIM_THRESHOLD` and `M_ARENA_MAX` of <malloc.h>.
+    let _ = EnvSys.mallopt(-3, 131_072)
+    let _ = EnvSys.mallopt(-1, 262_144)
+    let _ = EnvSys.mallopt(-8, 3)
 }
 
 /// Where drivers describe themselves: distributions, the administrator, NixOS.

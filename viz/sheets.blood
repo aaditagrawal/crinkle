@@ -53,10 +53,15 @@ priv fn Sheets.height(s: Sheets, lane: u64) -> f32 { ((s.lanes - 1 - lane).to_f3
 
 pub fn Sheets.dress(s: Sheets, c: Cover, mut f: Field) {
     // The paper keeps one ink and the light another, so that a column is one thing.
-    f.dip(c.inks)
+    let light = c.inks[0]
+    if light.green() { light = if c.inks[1].green() { Ink {} } else { c.inks[1] } }
+    f.dip([light, c.inks[1], c.inks[2]])
     for i in 0..f.dots() { f.hue[i] = 1 }
     for y in 0..s.top { for x in 0..f.cols { f.hue[y * f.cols + x] = 2 } }
 }
+
+/// Green strokes that hang from above are a well-known picture that is not ours, so the light is never green.
+priv fn Ink.green(k: Ink) -> bool { k.g > 0.0 && k.g > k.r && k.g > 0.6 * k.b }
 
 pub fn Sheets.step(mut s: Sheets, now: Frame, dt: f32, mut f: Field) {
     let cols = f.cols
@@ -83,7 +88,7 @@ pub fn Sheets.step(mut s: Sheets, now: Frame, dt: f32, mut f: Field) {
         s.usual[2 * k + 1] = s.usual[2 * k + 1] + (now.ear(x, 1.0) - s.usual[2 * k + 1]) * ease
         // The low lanes carry the beat: they shine brightest and longest. The high ones only glint.
         let low = 1.0 - ramp(0.35, 0.75, x)
-        let bright = (0.44 + 0.56 * now.crest()) * (0.56 + 0.44 * low)
+        let bright = (0.50 + 0.50 * now.crest()) * (0.56 + 0.44 * low)
         s.shine(k, bright, std.f32.exp(-dt / (0.14 + 0.22 * low)), mut f)
     }
     // The small holes that carry the paper: above for one sheet, below for the other.

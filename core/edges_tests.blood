@@ -54,11 +54,15 @@ test "after a seek the clock from before never wins, and the same place is told 
     // A song that begins in its middle does not show its start first.
     t.aim(6, 20_000, 3000)
     for n in t.look(heard(6, 0, .Loading), 3001) { assert !(n is .Clock { .. }) }
-    let on = t.look(heard(6, 20_000), 3010)
-    assert on.len() == 1 && on[0] is .Clock { token: 6, ms: 20_000, moving: true }
+    // The engine says that it plays from the moment it was sent there, also while the bytes are still missing.
+    let early = t.look(heard(6, 20_000), 3010)
+    for n in early { assert !(n is .Clock { moving: true, .. }) }
+    for i in 1u64..9 { for n in t.look(heard(6, 20_000), 3010 + i * 500) { assert !(n is .Clock { moving: true, .. }) } }
+    let on = t.look(heard(6, 20_004), 7510)
+    assert on.len() == 1 && on[0] is .Clock { token: 6, ms: 20_004, moving: true }
     // An engine that never gets there is believed in the end.
-    t.aim(6, 50_000, 4000)
-    assert t.look(heard(6, 22_000), 7100).len() == 1
+    t.aim(6, 50_000, 8000)
+    assert t.look(heard(6, 22_000), 11_100).len() == 1
 }
 
 test "it looks often only while something is about to begin" {
@@ -87,4 +91,13 @@ test "the desktop shows the song that plays, and nothing without one" {
     let none = now_playing(l, Player {}, 0, false)
     assert none.title == "" && !none.can_play && none.length_ms == 0
     assert now_playing(l, Player { muted: true, ..p }, 0, false).volume == 0.0
+}
+
+test "a song is given up only for what is its own fault" {
+    assert verdict(.NotFound, 1, false) is .Some(GONE) && verdict(.Refused { code: 0 }, 1, true) is .Some(GONE)
+    // An empty file: the stream tried again and again already.
+    assert verdict(.Cut, 1, false) is .Some(BROKEN)
+    assert verdict(.Cut, 2, true) is .None && verdict(.Cut, 3, true) is .Some(BROKEN)
+    assert verdict(.Garbled, 2, false) is .None && verdict(.Garbled, 3, false) is .Some(BROKEN)
+    assert verdict(.Busy { after_ms: 0 }, 99, false) is .None && verdict(.Stopped, 99, false) is .None
 }

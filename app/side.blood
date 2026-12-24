@@ -13,7 +13,7 @@ pub fn side(mut v: ui.View<Msg>, s: State, g: Grid) {
         v.col("in", ui.Box.fill()) { mut v =>
             let left = g.body
             if ahead > 0 || reaching {
-                heading(mut v, "next head", "Up next")
+                heading(mut v, "next head", "Up next", if s.unsaved_queue { UNSAVED } else { "" }, g.side)
                 let room = s.next_room(g)
                 next_list(mut v, s, g, room)
                 left -= HEAD_H + room
@@ -42,10 +42,15 @@ pub fn side(mut v: ui.View<Msg>, s: State, g: Grid) {
     }
 }
 
-fn heading(mut v: ui.View<Msg>, key: str, text: str) {
+/// `fault` stands at the other end of the row.
+fn heading(mut v: ui.View<Msg>, key: str, text: str, fault: str, w: f32) {
     v.row(key, tall(HEAD_H)) { mut v =>
         gap(mut v, "in", 16.0)
-        line(mut v, "text", text, 12.0, REGULAR, MUTE, HEAD_H)
+        if fault.is_empty() { line(mut v, "text", text, 12.0, REGULAR, MUTE, HEAD_H) } else {
+            let most = std.f32.floor((w - 32.0) * 0.4)
+            line_in(mut v, "text", text, 12.0, REGULAR, MUTE, most, HEAD_H, .Left)
+            line_in(mut v, "fault", fault, 12.0, REGULAR, TEXT, w - 32.0 - most, HEAD_H, .Right)
+        }
     }
 }
 
@@ -68,6 +73,8 @@ fn next_list(mut v: ui.View<Msg>, s: State, g: Grid, room: f32) {
                 if held is .Some(place) { next_row(mut v, s, g, place) }
             }
         }
+        // Rows cut by the heading end on a line, as they do under the table's.
+        if y > 0.5 { hairline(mut v, "cut", .Top) }
         if s.goal(g) is .Next { place } { landing(mut v, (place - base).to_f32() * NEXT_ROW_H - y, room) }
     }
     v.on_input() { move e =>
@@ -127,6 +134,8 @@ fn next_row(mut v: ui.View<Msg>, s: State, g: Grid, place: u64) {
             match e.kind {
                 .Focus => .Send(.NextFocus(place))
                 .Blur => .Send(.NextBlur(place))
+                // The toolkit asks only the nearest listener about the wheel.
+                .Wheel { dy, .. } => .Send(.ScrollNext(dy))
                 _ => .Pass
             }
         }

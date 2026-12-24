@@ -115,3 +115,18 @@ test "an earlier try is found in what the list holds now" {
     // Somebody else added in between.
     assert was_added(["a"], ["a", "x", "b"], ["b"])
 }
+
+test "an edit whose answer was lost comes back with what the list held before it" {
+    let facts = some_facts()
+    let l = some_lists()
+    assert l.add(1, "a", [5], facts) && l.take_out(2, "a", 0, 1, facts)
+    assert l.send() is .Some(.EditList { before, .. }) && before is .None
+    let kept = l.promises()
+    assert kept.len() == 2 && kept[0].sent && kept[0].before == [1, 2, 3, 2] && !kept[1].sent
+    // The next run may hear of the list from the server first, with the edit in it.
+    let next = some_lists()
+    next.take_up(kept, [7, 8], facts)
+    next.renew([Playlist { id: "a", name: "Ash", songs: [1, 2, 3, 2, 5] }], 0, facts)
+    assert next.send() is .Some(.EditList { ticket, before, .. }) && ticket == 7 && before is .Some(held) && held == [1, 2, 3, 2]
+    assert next.promises()[0] == kept[0]
+}

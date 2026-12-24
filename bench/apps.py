@@ -103,7 +103,7 @@ class Feishin(App):
     centre = (400, 140, 1270, 710)
     rows = (720, 200, 900, 640)
     results = (344, 107, 936, 755)
-    seek_bar = (532, 748, 777)
+    bar = (532, 748, 777)
     routes = {"home": "#/", "albums": "#/library/albums", "artists": "#/library/album-artists", "songs": "#/library/songs"}
 
     def __init__(self, stage, real_input=False):
@@ -221,6 +221,9 @@ class Feishin(App):
     def toggle(self):
         return self.click(640, 742)
 
+    def seek_bar(self):
+        return self.bar
+
     def full_volume(self):
         self.click(1263, 759)
         time.sleep(0.4)
@@ -299,19 +302,21 @@ class Chillifries(App):
     """Places follow docs/DESIGN.md at 1280 x 800: rail 232, side 344, top 56, player 88."""
     name = "chillifries"
     restores_queue = True
-    cmd = [os.environ.get("BENCH_CHILLIFRIES", str(pathlib.Path(__file__).resolve().parent.parent / "dist/chillifries"))]
+    cmd = [os.environ.get("BENCH_CHILLIFRIES", str(pathlib.Path(__file__).resolve().parent.parent / "build/chillifries-linux/bin/chillifries"))]
     centre = (232, 56, 936, 712)
     rows = (340, 100, 600, 700)
     results = centre
-    seek_bar = (584, 920, 756)
     tabs = {"home": 272, "albums": 358, "artists": 448, "songs": 534}
 
     def files(self):
-        """Its folder, or what BENCH_CHILLIFRIES_FILES lists, and every library it brings that no distribution has."""
+        """Its tree or folder, or what BENCH_CHILLIFRIES_FILES lists, and every library it brings that no distribution has."""
         if not os.access(self.cmd[0], os.X_OK):
             raise RuntimeError(f"no Chillifries at {self.cmd[0]}; name it with BENCH_CHILLIFRIES")
         given = os.environ.get("BENCH_CHILLIFRIES_FILES")
-        tops = [pathlib.Path(p).resolve() for p in given.split(":")] if given else [pathlib.Path(self.cmd[0]).resolve().parent]
+        here = pathlib.Path(self.cmd[0]).resolve().parent
+        if here.name == "bin" and (here.parent / "share").is_dir():
+            here = here.parent  # an installed tree: bin and share
+        tops = [pathlib.Path(p).resolve() for p in given.split(":")] if given else [here]
         ldd = subprocess.run(["ldd", self.cmd[0]], capture_output=True, text=True).stdout
         libs = {pathlib.Path(w).resolve() for w in ldd.split() if w.startswith("/") and not w.startswith(("/lib", "/usr/"))}
         return tops + sorted(f for f in libs if not any(f.is_relative_to(t) for t in tops))
@@ -338,18 +343,34 @@ class Chillifries(App):
         return self.click(500, 320 + 48 * row + 24)
 
     def toggle(self):
-        return self.click(444, 756)
+        self.player("call", "PlayPause")
+
+    def seek_bar(self):
+        """Where the bar begins and ends, from where two clicks bring the playing song: its place has moved before."""
+        length = float(self.player("get-property", "Metadata").split('"mpris:length" x ')[1].split()[0])
+        at = []
+        for x in (740, 880):
+            self.click(x, 756)
+            time.sleep(1)
+            at.append((float(self.player("get-property", "Position").split()[1]) - 1e6) / length)
+        if not 0 < at[0] < at[1] < 1:
+            raise RuntimeError(f"no seek bar where one is expected: clicks led to {at}")
+        width = 140 / (at[1] - at[0])
+        return 740 - at[0] * width, 740 + (1 - at[0]) * width, 756
+
+    def player(self, verb, what, *args):
+        """Asks the app through MPRIS, the standard way for media keys. For things that aren't timed."""
+        name = next((x.split()[0] for x in self.mpris("list", "--no-legend").splitlines() if x.startswith("org.mpris.MediaPlayer2.")), None)
+        if not name:
+            raise RuntimeError("the app isn't on the message bus")
+        return self.mpris(verb, name, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", what, *args)
 
     def mpris(self, *args):
         return subprocess.run(["busctl", f"--address={self.stage.env['DBUS_SESSION_BUS_ADDRESS']}", *args], capture_output=True, text=True).stdout.strip()
 
     def full_volume(self):
-        name = next((x.split()[0] for x in self.mpris("list", "--no-legend").splitlines() if x.startswith("org.mpris.MediaPlayer2.")), None)
-        if not name:
-            return False
-        at = (name, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Volume")
-        self.mpris("set-property", *at, "d", "1.0")
-        return self.mpris("get-property", *at) == "d 1"
+        self.player("set-property", "Volume", "d", "1.0")
+        return self.player("get-property", "Volume") == "d 1"
 
     def open_search(self):
         self.key("f", "Control_L")  # unlike the slash key, this one also works while a field has the keyboard

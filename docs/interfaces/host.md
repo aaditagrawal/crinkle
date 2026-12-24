@@ -17,7 +17,10 @@ thread never decodes, reads a file or waits for a lock held during I/O.
   carried out (`obeyed`); the host counts what it sent and drops what is behind. `.Covers` does not count.
 - **A new library** is made ready on a helper. Events after it wait until it is on show, since they may speak of its rows.
   Open album, artist and playlist pages are found again by id.
+  The one it replaces goes back to a helper, which frees it.
 - **Start.** `Host.settle_in` waits at most 300 ms for the saved session and library, so the first frame shows them.
+- **Raise.** A second launch or a media panel brings the window forward. The toolkit has no call for that, and on Linux mapping a mapped
+  window does nothing, so a window that is not in front is unmapped and mapped again: X11 and GNOME on Wayland both activate it.
 - **Quit.** `.Quit` goes to core; the loop ends with `.Over`. After 1.9 s the program ends anyway.
 
 ## Environment
@@ -35,8 +38,7 @@ Cutting lines into pieces is `letters.blood`'s.
 The window shows an edit at once and asks for it by place; core knows entries by key. `Host.list` is the player's last queue with every
 edit since applied to it, so places of one turn mean what the window meant.
 
-- `Insert` right after the current song is `PlayNext`, behind all that was asked for `Append`. Anywhere between, core has no command:
-  the host sends `PlayNext` and moves the entries that belong before them back in front, then takes that many steps for the next `Undo`.
+- `Insert` is core's `Insert`, by place.
 - An entry put in a moment ago has no key until the player's queue comes back. An edit of it in that moment is dropped, and that queue
   puts the window right.
 - Playlists go by id. When `Playlists` comes, the open page, the way back, the search results and the source follow their playlist to
@@ -46,12 +48,3 @@ edit since applied to it, so places of one turn mean what the window meant.
 ## Media panels
 
 The current song's cover is laid out as a file in `<cache>/panel`, one at a time, under a new name for each song.
-
-## Changes asked for
-
-1. **core**: `Insert { songs: Vec<u32>, to: u64 }`, one edit and one step to undo. More than 31 entries before the place exceed
-   what `Queue` remembers, and `Undo` then can't take the whole drop back. In `queue.blood`, `insert_next` with `to` clamped to
-   `q.at + 1..=q.list.len()`; in `host.blood`, `Host.insert` becomes one line.
-2. **app**: `core.Event.Unsaved { queue, settings }` has no place in `State`. `pub unsaved_queue: bool` and `pub unsaved_settings: bool`
-   beside `trouble`, drawn as `Can't save changes`; the host fills them in `Host.learn`.
-3. **nav**: an address without a scheme that answers nothing to a TLS greeting takes 24 s to say `Server unreachable`.

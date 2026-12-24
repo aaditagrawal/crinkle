@@ -2,8 +2,8 @@
 /// both) and the engine reads the matching `Source`. The two halves share one window of the file.
 namespace sound
 
-/// Bytes held per storage page.
-priv const PAGE: u64 = 65536
+/// Bytes held per storage page. Large enough that the system allocator hands each back when the song is over.
+priv const PAGE: u64 = 262144
 /// A seek at most this far past the held bytes waits for them instead of asking for a new range.
 priv const NEAR: u64 = 262144
 
@@ -87,7 +87,7 @@ priv fn page_count(bytes: u64) -> u64 { (bytes + PAGE - 1) / PAGE }
 
 /// A song that arrives in pieces.
 pub fn Source.open(options: SourceOptions = SourceOptions {}) -> (Feed, Source) {
-    let window = std.num.max(options.window, PAGE * 16)
+    let window = std.num.max(options.window, PAGE * 4)
     let total = options.total ?? 0
     let hold = if total != 0 && total < window { total } else { window }
     let pages: Vec<Vec<u8>> = Vec.with_capacity(page_count(hold))
@@ -122,6 +122,13 @@ priv fn Reel.room(mut r: Reel) -> u64 {
         if keep > r.start { r.start = std.num.min(keep, r.end) }
     }
     r.window - (r.end - r.start)
+}
+
+/// Whether the reader went far enough to wake the feeding thread for: once in a while, not for every sip.
+priv fn Reel.is_roomy(r: Reel) -> bool {
+    let start = std.num.max(r.start, std.num.min(r.cursor.saturating_sub(r.window / 4), r.end))
+    let left = if r.total_known { r.total.saturating_sub(r.end) } else { r.window }
+    r.window - (r.end - start) >= std.num.min(left, r.window / 8)
 }
 
 /// The next thing to fetch, or none while nothing is needed.
@@ -168,7 +175,7 @@ pub fn Feed.next_within(f: Feed, ms: u64) -> Option<Order> {
         .Stop => return .None
         .Sleep => {}
     }
-    let _ = f.bell.recv_timeout(ms * 1_000_000)
+    let _ = f.bell.recv_timeout(std.num.min(ms, MOST_MS) * 1_000_000)
     match f.reel.with_mutex({ mut r => r.ask() }) {
         .Go(order) => .Some(order)
         _ => .None
@@ -230,8 +237,20 @@ pub fn Feed.push(f: Feed, order: Order, bytes: [u8]) -> Pushed {
         let (verdict, now) = f.reel.with_mutex({ mut r => r.put(order.id, bytes, used) })
         if verdict != .Taken || now >= bytes.len() { return verdict }
         used = now
-        let _ = f.bell.recv_timeout(250_000_000)
+        let _ = f.bell.recv_timeout(5_000_000_000)
     }
+}
+
+/// Asks `read` for the next piece of the file, `total` bytes long: `read(from, len, buf)` appends to `buf`. False when
+/// nothing more is wanted or came. For a reader that feeds itself, on one thread.
+fn Feed.sip(f: Feed, total: u64, mut buf: std.bytes.Bytes, read: (u64, u64, mut std.bytes.Bytes) -> ()) -> bool {
+    let .Go(order) = f.reel.with_mutex({ mut r => r.ask() }) else { return false }
+    let len = f.reel.with_mutex({ mut r => std.num.min(total.saturating_sub(order.from), r.window / 8) })
+    buf.clear()
+    if len > 0 { read(order.from, len, mut buf) }
+    let (verdict, _) = f.reel.with_mutex({ mut r => r.put(order.id, buf, 0) })
+    f.lost(order)
+    verdict == .Taken && buf.len() > 0
 }
 
 /// The transfer reached its end. With a known length and bytes still missing this counts as `lost`.
@@ -301,8 +320,8 @@ fn Source.read(s: Source, at: u64, mut out: Vec<u8>, to: u64, want: u64) -> Got 
         if at >= r.start && at < r.end {
             let n = r.lift(at, mut out, to, want)
             r.cursor = at + n
-            let ring = r.asleep
-            r.asleep = false
+            let ring = r.asleep && r.is_roomy()
+            if ring { r.asleep = false }
             (Got.Bytes(n), ring)
         } else if r.total_known && at >= r.total {
             (Got.End, false)

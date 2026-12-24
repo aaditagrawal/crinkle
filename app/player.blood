@@ -193,7 +193,8 @@ fn readout(mut v: ui.View<Msg>, s: State, g: Grid, d: Deck) {
                     line(mut v, "length", clock(p.length_ms / 1000), 15.0, MONO, MUTE, 24.0)
                 }
             } else { drop(mut v, "times", 24.0) }
-            if p.no_output { line(mut v, "format", "Audio output unavailable", 12.0, REGULAR, TEXT, 20.0) } else if p.song != NONE {
+            let fault: str = if p.no_output { "Audio output unavailable" } else if s.unsaved_settings { UNSAVED } else { "" }
+            if !fault.is_empty() { line(mut v, "format", fault, 12.0, REGULAR, TEXT, 20.0) } else if p.song != NONE {
                 line(mut v, "format", format_line(p.codec, p.bits, p.rate), 12.0, MONO, SOFT, 20.0)
             }
         }

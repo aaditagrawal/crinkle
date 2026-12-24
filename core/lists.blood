@@ -16,6 +16,18 @@ priv struct Pending {
     list: str
     edit: Edit
     tries: u32 = 0
+    /// The run before this one sent it, when the list held `before`, and never heard whether it arrived.
+    sent: bool = false
+    before: Vec<u32> = []
+}
+
+/// An edit the server has not answered, as it is kept over a restart.
+@derive(Eq, Show)
+pub struct Promise {
+    pub list: str
+    pub edit: Edit
+    pub sent: bool = false
+    pub before: Vec<u32> = []
 }
 
 /// A list as the server had it after an edit, and when that was, on the scale of turns.
@@ -162,7 +174,38 @@ pub fn Lists.take_out(mut l: Lists, ticket: u64, list: str, at: u64, song: u32, 
 pub fn Lists.send(mut l: Lists) -> Option<Work> {
     if l.busy || l.edits.is_empty() { return .None }
     l.busy = true
-    .Some(.EditList { ticket: l.edits[0].ticket, list: l.edits[0].list.clone(), edit: l.edits[0].edit.clone() })
+    let e = l.edits[0]
+    .Some(.EditList { ticket: e.ticket, list: e.list.clone(), edit: e.edit.clone(), before: if e.sent { .Some(e.before.clone()) } else { .None } })
+}
+
+/// The edits the server has not answered, oldest first.
+pub fn Lists.promises(l: Lists) -> Vec<Promise> {
+    let out: Vec<Promise> = []
+    for i in 0..l.edits.len() {
+        let e = l.edits[i]
+        let one = Promise { list: e.list.clone(), edit: e.edit.clone(), sent: e.sent, before: e.before.clone() }
+        if !e.sent && i == 0 && (l.busy || e.tries > 0) {
+            one.sent = true
+            if place_of(l.server, e.list) is .Some(k) { one.before = l.server[k].songs.clone() }
+        }
+        out.push(move one)
+    }
+    out
+}
+
+/// Takes up the promises of the run before. `tickets` are fresh ones, as many as promises.
+pub fn Lists.take_up(mut l: Lists, promises: [Promise], tickets: [u64], facts: [Fact]) {
+    let named: Vec<Alias> = []
+    for i in 0..promises.len() {
+        let p = promises[i]
+        let one = Pending { ticket: tickets[i], list: p.list.clone(), edit: p.edit.clone(), sent: p.sent, before: p.before.clone() }
+        if p.edit is .New { .. } {
+            one.list = "+${tickets[i]}"
+            named.push(Alias { was: p.list.clone(), id: one.list.clone() })
+        } else { for n in named { if n.was == p.list { one.list = n.id.clone() } } }
+        l.edits.push(move one)
+    }
+    if !promises.is_empty() { lay_over(mut l, facts) }
 }
 
 /// The server answered. `got` is the list as it has it now. Answers how often this edit failed when it is worth another try.

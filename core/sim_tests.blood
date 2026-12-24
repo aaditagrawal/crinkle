@@ -49,6 +49,9 @@ priv struct Sim {
     lists: Vec<Playlist> = []
     made: u64 = 0
     edited: u64 = 0
+    /// The stars and edits on the disk.
+    promised: Vec<Promise> = []
+    promised_stars: Vec<(u32, bool)> = []
 }
 
 priv fn new_sim(songs: u32, w: Weather) -> Sim {
@@ -207,7 +210,15 @@ priv fn work_all(mut s: Sim, mut t: std.Tape) {
                     post(mut s, lag(mut t, s), .Starred { song, on, answer: .Done })
                 }
             }
-            .EditList { ticket, list, edit } => sim_edit(mut s, mut t, ticket, list, edit)
+            .SavePromises => {
+                if !s.full_disk {
+                    let (stars, edits) = s.m.promises()
+                    s.promised_stars = stars
+                    s.promised = edits
+                }
+                if !s.dead_disk { post(mut s, 2, .PromisesSaved(!s.full_disk)) }
+            }
+            .EditList { ticket, list, edit, .. } => sim_edit(mut s, mut t, ticket, list, edit)
             .SaveQueue | .SavePlace { .. } => {
                 s.saved += 1
                 if !s.dead_disk { post(mut s, 2, .QueueSaved(!s.full_disk)) }

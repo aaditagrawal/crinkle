@@ -94,6 +94,16 @@ const WORLD: [(str, str, str); 18] = [
     ("قارب من ورق يبحر في ميناء الزجاج تحت ضوء القمر البطيء حتى يصل الصباح أخيرا", "الضوء البطيء وأصدقاء الميناء القديم", "رحلة طويلة جدا إلى المدينة البعيدة"),
 ]
 
+/// Gives every song names in other scripts, each title a new one.
+pub fn fixture_babel(mut s: State) {
+    for i in 0..s.lib.songs.len() {
+        let (title, artist, album) = WORLD[i % WORLD.len()]
+        s.lib.songs[i].title = "$title $i"
+        s.lib.songs[i].artist = artist.clone()
+        s.lib.songs[i].album = album.clone()
+    }
+}
+
 /// Gives the first songs, albums, artists and playlists of the library names in other scripts.
 pub fn fixture_world(mut s: State) {
     for i in 0..WORLD.len() {

@@ -2,9 +2,9 @@
 /// `shots FOLDER [PAGE,PAGE] [WIDTH]`. It is how the look is checked, and it opens no window.
 namespace app.shots
 
-const PAGES: [str; 41] = [
+const PAGES: [str; 42] = [
     "home", "albums", "artists", "songs", "album", "artist", "playlist", "ring", "search", "nothing", "playing", "sign-in",
-    "paused", "keys", "trouble", "bare", "scrolled",
+    "paused", "keys", "trouble", "unsaved", "bare", "scrolled",
     "board-0", "board-1", "board-2", "board-3", "board-4", "board-5", "vast", "vast-quiet", "slot",
     "over-row", "over-next", "sorted", "to-next", "to-list", "to-new", "sorting-next", "naming", "leaving", "repeat",
     "world", "world-albums", "world-album", "world-artists", "world-playing",
@@ -48,6 +48,10 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         "paused" => app.on(mut s, .Toggle, mut cmds)
         "keys" => for _ in 0u64..4 { app.on(mut s, .Step { rows: 1, cells: 0 }, mut cmds) }
         "trouble" => s.trouble = .Unreachable
+        "unsaved" => {
+            s.unsaved_queue = true
+            s.unsaved_settings = true
+        }
         "bare" => {
             s.lyrics = app.Lyrics {}
             s.player.no_output = true

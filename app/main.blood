@@ -8,9 +8,12 @@ priv const QUIT_MOST_NS: u64 = 1_900_000_000
 
 pub fn main() -> u8 {
     // Before anything that starts a thread: it changes the environment.
-    let driver = provide { std.sys.Host, EnvSys } { choose_driver() }
+    let driver = provide { std.sys.Host, EnvSys } {
+        keep_memory_small()
+        choose_driver()
+    }
     provide {
-        ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, desk.Host, sound.Native, EnvSys,
+        ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, desk.Host, sound.Native, EnvSys, KeySys,
         http.DnsLookup, http.Client.Reactor(nav.network()), http.Client.DecompressWith(nav.unpacking()),
     } {
         try { play(driver)? } catch {
@@ -49,7 +52,7 @@ priv fn font_places() -> Vec<str> needs { std.sys.Fs, desk.Sys } {
 }
 
 priv fn play(driver: Option<str>) -> u8
-    needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, std.sys.Random, std.sys.Process, http.Client, sound.AlsaSys, sound.QueueSys, desk.Panel, desk.Sys, desk.FontSys, EnvSys }
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, std.sys.Random, std.sys.Process, http.Client, sound.AlsaSys, sound.QueueSys, desk.Panel, desk.Sys, desk.FontSys, EnvSys, KeySys }
     fails { std.sys.IoError, store.NoHome, core.OpenError } {
     let line = Timeline.open()
     line.mark("main")
@@ -105,7 +108,7 @@ priv fn leave_in_time(leaving: std.sync.Channel<u8>) needs { std.tasks.Tasks, st
 
 /// The window, from the first frame to the last write. False when there is no screen to open it on.
 priv fn attend(c: core.Core, d: desk.Desk, shop: Shop, bell: Bell, leaving: std.sync.Channel<u8>, chosen: bool, line: Timeline) -> bool
-    needs { ui.WindowHost, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks, std.sys.Random, desk.Panel, desk.Sys, EnvSys } {
+    needs { ui.WindowHost, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks, std.sys.Random, desk.Panel, desk.Sys, EnvSys, KeySys, std.sys.Env, std.sys.Unix, std.sys.Poll } {
     let s = State {}
     let h = Host {}
     s.now_ns = std.perf.now_ns()
@@ -113,11 +116,15 @@ priv fn attend(c: core.Core, d: desk.Desk, shop: Shop, bell: Bell, leaving: std.
     s.player.volume = kept.volume
     s.player.muted = kept.muted
     s.board.recall(kept.page)
+    s.chosen_scale = if kept.scale == 0 { 0 } else { std.num.clamp<u32>(kept.scale, SCALE_LEAST, SCALE_MOST) }
+    s.desk_scale = x11_scale() ?? 1000
     let (server, user) = c.account()
     s.server = server
     s.user = user
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
+    // Whatever is news rings a descriptor, so nothing has to be looked for. `ui` itself still wakes every two seconds.
+    r.set_idle_wait_ms(60_000)
     line.mark("runner")
     install_fonts(mut r, fonts_dir(font_places()))
     // The window opens while the player reads the disk; then the first frame shows both.
@@ -139,6 +146,7 @@ priv fn attend(c: core.Core, d: desk.Desk, shop: Shop, bell: Bell, leaving: std.
         c.send(.Quit)
         return false
     }
+    h.first_scale(mut s, mut r)
     line.mark("window")
     h.settle_in(mut s, c, shop, SETTLE_MS)
     line.mark("settled")

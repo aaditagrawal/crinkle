@@ -90,6 +90,8 @@ priv fn Core.show_saved(c: Core, mut sh: Shelves) needs { std.sys.Fs, std.sys.Cl
         sh.lists = lists
         c.shelve(sh, move songs, 0)
     }
+    let owed = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { store.load_promises(v[0].account) } else { store.Promises {} } })
+    if !owed.is_empty() && c.songs.with_mutex({ mut s => s is .Some(_) }) { c.hear(c.read_promises(owed)) }
     let kept = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].queue.load() } else { Option.None } })
     if kept is .Some(q) { c.show_queue(q.songs, q.index.to_u64(), q.position_ms, q.source, q.shuffled, q.repeat) }
 }
@@ -147,8 +149,8 @@ priv fn Core.shelve(c: Core, sh: Shelves, move songs: Catalog, turn: u64) needs 
 
 /// Makes the library here like the server's. One small question first tells whether songs came or went.
 priv fn Core.sync(c: Core, mut sh: Shelves, turn: u64) -> bool needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Clock } {
+    if c.songs.with_mutex({ mut s => s is .None }) { return c.load_all(mut sh, turn) }
     let base: Option<Shared<Catalog>> = c.songs.with_mutex { mut s => if s is .Some(songs) { Option.Some(songs.share()) } else { .None } }
-    let first = base is .None
     let old_mark = sh.mark
     let got = c.ask({ session => try fetch_songs(session, base, old_mark) })
     if move base is .Some(b) { Shared.release(move b) }
@@ -156,15 +158,10 @@ priv fn Core.sync(c: Core, mut sh: Shelves, turn: u64) -> bool needs { http.Clie
     let Fetched { songs, mark, session } = move f
     sh.mark = mark
     let news = songs is .Some(_)
-    // On a first start the songs are shown before the playlists are here.
-    if first && news {
-        if songs is .Some(all) { c.shelve(sh, all.clone(), turn) }
-        c.renewed(session)
-    }
     let old_lists = sh.lists.clone()
     let lists = c.ask({ _s =>
         let mine = session.clone()
-        try fetch_lists(mut mine, old_lists)
+        try fetch_lists(mut mine, old_lists, 4)
     })
     let done = lists is .Ok(_)
     let changed = false
@@ -172,18 +169,70 @@ priv fn Core.sync(c: Core, mut sh: Shelves, turn: u64) -> bool needs { http.Clie
         changed = l != sh.lists
         sh.lists = l
     }
-    if !first { c.renewed(session) }
+    c.renewed(session)
     if !changed && !news { return done }
     let all = match move songs {
         .Some(s) => Option.Some(move s)
         .None => c.songs.with_mutex({ mut held => if held is .Some(all) { Option.Some(all.with({ s => s.clone() })) } else { Option<Catalog>.None } })
     }
     if move all is .Some(s) {
-        let path = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].library.clone() } else { "" } })
-        if !path.is_empty() { let _ = try save_library(path, s, Shelf { mark: sh.mark, lists: sh.lists.clone() }) }
-        if changed || !first { c.shelve(sh, move s, turn) }
+        c.save_shelves(sh, s)
+        c.shelve(sh, move s, turn)
     }
     done
+}
+
+priv fn Core.save_shelves(c: Core, sh: Shelves, songs: Catalog) needs { std.sys.Fs } {
+    let path = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].library.clone() } else { "" } })
+    if !path.is_empty() { let _ = try save_library(path, songs, Shelf { mark: sh.mark, lists: sh.lists.clone() }) }
+}
+
+/// What comes beside the songs on a first start.
+priv struct Beside {
+    mark: Option<nav.Mark> = .None
+    lists: Option<Vec<PlaylistFile>> = .None
+}
+
+/// A first start: songs and playlists are asked for at the same time, at most six requests at once, and the songs are shown
+/// without waiting for the playlists.
+priv fn Core.load_all(c: Core, mut sh: Shelves, turn: u64) -> bool needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Clock } {
+    let sent: std.sync.Channel<Beside> = std.sync.Channel.new(1)
+    defer std.sync.Channel.release(move sent)
+    scope {
+        let beside = fork {
+            // The mark is taken before the songs are read: a scan that ends in between is noticed at the next look.
+            let b = Beside { mark: c.ask({ s => try nav.library_mark(s) }).ok() ?? .None }
+            b.lists = c.ask({ s =>
+                let mine = s.clone()
+                try fetch_lists(mut mine, [], 2)
+            }).ok()
+            let _ = sent.try_send(b)
+        }
+        let got = c.ask({ session =>
+            let s = session.clone()
+            try {
+                let all = Catalog {}.renew(nav.load_songs(mut s)?)
+                (all, s)
+            }
+        })
+        let ok = false
+        if move got is .Ok(have) {
+            let (songs, session) = move have
+            let early: Option<Beside> = sent.try_recv().ok()
+            if early is .None { c.shelve(sh, songs.clone(), turn) }
+            c.renewed(session)
+            let b = if move early is .Some(b) { move b } else { (try sent.recv()).ok() ?? Beside {} }
+            if b.mark is .Some(m) { sh.mark = m }
+            if b.lists is .Some(l) {
+                sh.lists = l.clone()
+                ok = true
+            }
+            c.shelve(sh, songs.clone(), turn)
+            c.save_shelves(sh, songs)
+        }
+        beside.join_ok()
+        ok
+    }
 }
 
 /// The server's own API gave a fresh pass on the way: the next run lives on it.
@@ -223,7 +272,7 @@ priv fn fetch_songs(from: nav.Session, base: Option<Shared<Catalog>>, old: nav.M
 }
 
 /// The playlists; only those that changed have their songs asked for.
-priv fn fetch_lists(mut s: nav.Session, old: [PlaylistFile]) -> Vec<PlaylistFile> needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { nav.Error } {
+priv fn fetch_lists(mut s: nav.Session, old: [PlaylistFile], width: u64) -> Vec<PlaylistFile> needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { nav.Error } {
     let out: Vec<PlaylistFile> = []
     let ask: Vec<u64> = []
     for p in nav.load_playlists(mut s)? {
@@ -240,7 +289,7 @@ priv fn fetch_lists(mut s: nav.Session, old: [PlaylistFile]) -> Vec<PlaylistFile
     }
     let me: view nav.Session = s
     let names: view Vec<PlaylistFile> = out
-    let got = std.tasks.for_n_bounded(ask.len(), 4, { i => playlist_ids(me, names[ask[i]].id) })
+    let got = std.tasks.for_n_bounded(ask.len(), width, { i => playlist_ids(me, names[ask[i]].id) })
     for i in 0..ask.len() {
         match got[i] {
             .Ok(ids) => out[ask[i]].songs = ids.clone()

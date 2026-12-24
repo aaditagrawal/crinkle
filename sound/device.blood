@@ -362,7 +362,7 @@ fn run_output(c: Core, output: Output, buffer_ms: u64, bell: std.sync.Channel<u8
                 }
             }
             .Quiet => {
-                if p.fresh && d.busy && d.lag().0 > d.buffer / 3 {
+                if p.fresh && d.is_running() && d.lag().0 > d.buffer / 3 {
                     // A skip: the next song is moments away, and silence behind the old one would only be in its way.
                     d.note(c)
                     let _ = bell.recv_timeout(1_000_000)

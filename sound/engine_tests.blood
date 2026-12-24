@@ -505,7 +505,9 @@ test "the waveform is drawn while the song decodes and matches the one of the wh
     provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
         assert with_engine(EngineOptions { output: .Memory { frames: 200000 }, ring_frames: FULL * 2 }, { d =>
             let file = flac_of(0, 60000)
-            let drawn: Result<Vec<Bar>, Fault> = try { .Ok(waveform(file.clone())?) } catch { e => .Err(e) }
+            let drawn: Result<Vec<Bar>, Fault> = try {
+                .Ok(waveform(file.len(), { from, len, mut b => b.push_bytes(file.view_of()[from..from + len]) })?)
+            } catch { e => .Err(e) }
             let .Ok(whole) = move drawn else { assert false; return }
             assert whole.len() == BARS
             let _ = d.load(Track.new(7, move Source.from_bytes(file)))

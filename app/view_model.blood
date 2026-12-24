@@ -5,6 +5,9 @@ namespace app
 /// "No such row": an index that names nothing.
 pub const NONE: u32 = 4294967295
 
+/// Beside what the disk refuses to keep.
+pub const UNSAVED: str = "Can't save changes"
+
 /// Why a song cannot play. The row says it in one line.
 @derive(Copy, Eq, Show)
 pub enum Fault { Fine, Unavailable, Unplayable }

@@ -11,6 +11,22 @@ namespace app
 pub const SEEN_AFTER_S: f64 = 0.022
 /// The least time between two pictures.
 priv const FRAME_NS: u64 = 16_666_667
+/// A picture that stays for two refreshes is drawn for its middle, or it would show everything late.
+priv const STAYS_S: f64 = 0.013
+/// What the pictures of one second may cost all threads together: a twentieth of one core for the small board, a tenth
+/// for a large one. What costs more is painted for every second refresh.
+priv const SMALL_PURSE_NS: u64 = 50_000_000
+priv const PURSE_NS: u64 = 100_000_000
+/// Up to so many square points a board is small.
+priv const SMALL_AREA: f32 = 250_000.0
+/// Seconds that must have been cheap before every refresh gets a picture again.
+priv const CHEAP_SECS: u64 = 8
+/// Of a picture with more pixels the screen draws only half when it hurries.
+priv const HALVED: u64 = 1_000_000
+/// A picture that takes longer to hand over had to wait for the screen, and the next one has to come later.
+priv const WORK_NS: u64 = 5_000_000
+/// What handing over costs when it can't be told from the waiting.
+priv const USUAL_NS: u64 = 1_000_000
 /// Music that should sound and does not yet is asked for again this often.
 priv const LISTEN_NS: u64 = 20_000_000
 /// How long the player bar stays when nothing moves.
@@ -39,8 +55,9 @@ pub struct Wish {
 /// What the painter gets to hear.
 priv enum Cue {
     Want(Wish)
-    /// The last picture is on its way to the screen, which kept the window waiting for so long.
-    Taken { waited_ns: u64 }
+    /// The last picture is on its way to the screen, which kept the window waiting for so long. `spent_ns` is what the
+    /// window worked for it.
+    Taken { waited_ns: u64, spent_ns: u64 }
     /// The colours of a cover.
     Dress { cover: u32, cloth: viz.Cover }
 }
@@ -108,6 +125,34 @@ pub struct Painter {
     priv posed: bool = false
     /// The music stands and the dots have come to rest.
     priv settled: bool = false
+    /// Refreshes from picture to picture, 1 or 2.
+    beats: u64 = 1
+    /// What a second may cost, 0 for the usual.
+    purse_ns: u64 = 0
+    /// What this second cost so far, when it began, and how many cheap ones went before it.
+    priv spent_ns: u64 = 0
+    priv since_ns: u64 = 0
+    priv cheap: u64 = 0
+}
+
+/// Notes what a picture cost, and once a second decides how many refreshes the next ones stay.
+fn Painter.pay(mut p: Painter, ns: u64, now_ns: u64) {
+    p.spent_ns += ns
+    if now_ns < p.since_ns + 1_000_000_000 { return }
+    let purse = if p.purse_ns > 0 { p.purse_ns } else if p.wish.w * p.wish.h <= SMALL_AREA { SMALL_PURSE_NS } else { PURSE_NS }
+    // After a rest the second was longer than one, and tells nothing.
+    if now_ns < p.since_ns + 1_500_000_000 {
+        if p.beats == 1 {
+            if p.spent_ns > purse { p.beats = 2 }
+            p.cheap = 0
+        } else {
+            // Twice the pictures must leave some room.
+            p.cheap = if p.spent_ns * 5 < purse * 2 { p.cheap + 1 } else { 0 }
+            if p.cheap >= CHEAP_SECS { p.beats = 1 }
+        }
+    }
+    p.spent_ns = 0
+    p.since_ns = now_ns
 }
 
 pub fn Painter.new() -> Painter { Painter {} }
@@ -182,13 +227,16 @@ pub fn Painter.paint(mut p: Painter, mut d: viz.Deck, moving: bool, t: f64, now_
     if moving { p.ear[0].look(t) } else { p.ear[0].rest(dt) }
     d.step(p.ear[0].now, dt)
     p.settled = !moving && d.still()
-    d.paint()
+    // At half the pace half a picture would be too little.
+    if p.beats == 2 && d.screen.width * d.screen.height > HALVED { d.screen.paint(d.field, true) } else { d.paint() }
 }
 
 /// Paints until [[Easel.stop]]. Give it a thread, and it takes one only while there is something to paint.
-pub fn Easel.paint(e: Easel, move ears: sound.Tap) needs { std.sys.Net } {
+pub fn Easel.paint(e: Easel, move ears: sound.Tap) needs { std.sys.Net } { e.paint_as(move ears, Painter.new()) }
+
+fn Easel.paint_as(e: Easel, move ears: sound.Tap, move by: Painter) needs { std.sys.Net } {
     let tap = move ears
-    let p = Painter.new()
+    let p = move by
     // Whether the window owes us a word about the last picture, and when the next one is due.
     let owed = false
     let due: u64 = 0
@@ -216,8 +264,9 @@ pub fn Easel.paint(e: Easel, move ears: sound.Tap) needs { std.sys.Net } {
                 if new { owed = false }
                 continue
             }
-            .Some(.Taken { waited_ns }) => {
+            .Some(.Taken { waited_ns, spent_ns }) => {
                 owed = false
+                p.pay(spent_ns, now)
                 // The screen was not ready yet: the next picture comes so much later, just after its refresh.
                 due += std.num.min(waited_ns, 2 * FRAME_NS)
                 continue
@@ -243,13 +292,15 @@ pub fn Easel.paint(e: Easel, move ears: sound.Tap) needs { std.sys.Net } {
         }
         let new = e.slate.with_mutex { mut s =>
             if s.deck.is_empty() { false } else {
-                let drawn = p.paint(mut s.deck[0], moving, at.now + SEEN_AFTER_S, start)
+                let drawn = p.paint(mut s.deck[0], moving, at.now + SEEN_AFTER_S + (if p.beats == 2 { STAYS_S } else { 0.0 }), start)
                 if drawn { s.fresh = true }
                 drawn
             }
         }
         // In step with the clock, unless that is hopelessly behind.
-        due = if due + 2 * FRAME_NS > start { due + FRAME_NS } else { start + FRAME_NS }
+        let step = p.beats * FRAME_NS
+        due = if due + 2 * step > start { due + step } else { start + step }
+        p.pay(std.perf.now_ns() - start, start)
         if new {
             owed = true
             e.count.with({ n => { let _ = n.fetch_add(1, .Relaxed) } })
@@ -291,6 +342,8 @@ pub struct Board {
     priv dressed: u32 = 0
     /// The window told the painter nothing about its last picture, since no screen took it.
     priv unseen: bool = false
+    /// What it took to give the last picture to the graphics card.
+    priv hung_ns: u64 = 0
     /// The window that listens for the painter's bell, and by which number it does.
     priv host: u64 = 0
     priv watch: u64 = 0
@@ -429,13 +482,15 @@ pub fn Easel.show(e: Easel, mut s: State, mut slot: ui.app.WindowSlot<Win, Msg>)
     // The last picture was not seen, and a frame since then was: the window is back.
     if s.board.unseen && slot.sh.last_gpu_us > 0 {
         s.board.unseen = false
-        let _ = e.words.try_send(.Taken { waited_ns: 0 })
+        let _ = e.words.try_send(.Taken { waited_ns: 0, spent_ns: s.board.hung_ns })
     }
     let took = e.slate.try_with_mutex { mut l =>
         if !l.fresh || l.deck.is_empty() || !l.of.board_of(s.board.asked) { false } else {
             l.fresh = false
             let d = l.deck[0]
+            let began = std.perf.now_ns()
             let image = slot.sh.replace_image(s.board.plate.image, d.screen.pixels, d.screen.width, d.screen.height)
+            s.board.hung_ns = std.perf.now_ns() - began
             let w = d.wide
             let h = d.tall
             let old = s.board.plate
@@ -452,7 +507,9 @@ pub fn Easel.show(e: Easel, mut s: State, mut slot: ui.app.WindowSlot<Win, Msg>)
     let seen = slot.sh.flush(slot.session.scene.slab.v.decl.bytes, .Paint, false)
     if seen > 0 {
         s.board.unseen = false
-        let _ = e.words.try_send(.Taken { waited_ns: (std.perf.now_ns() - began).saturating_sub(1_500_000) })
+        let took_ns = std.perf.now_ns() - began
+        let waited = took_ns > WORK_NS
+        let _ = e.words.try_send(.Taken { waited_ns: if waited { took_ns } else { 0 }, spent_ns: s.board.hung_ns + (if waited { USUAL_NS } else { took_ns }) })
     }
     false
 }

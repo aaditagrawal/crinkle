@@ -8,10 +8,21 @@ pub fn field_face(text: str, face: u8) -> u8 {
     if is_plain(text) { return face }
     let at: u64 = 0
     while desk.next_run(text, at) is .Some(run) {
-        if !(run.script is .Own) { return foreign_face(run.script, 0) }
+        if !(run.script is .Own) { return foreign_face(run.script, weight_of(face)) }
         at = run.to
     }
-    face
+    if std.os.target() is .MacOs { return face }
+    // The pictures' face has no letters; the engine finds those by itself, but never a picture.
+    if has_picture(text) { EMOJI } else { PLAIN + weight_of(face) }
+}
+
+/// The scripts of what is being typed, which may be in none of the library's names.
+pub fn State.typed_scripts(s: State) -> Scripts {
+    let out = Scripts {}
+    out.see(s.query)
+    out.see(s.user)
+    if s.naming is .Some(n) { out.see(n.name) }
+    out
 }
 
 /// The scripts seen so far, a bit for each.

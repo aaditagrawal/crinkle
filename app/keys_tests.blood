@@ -1,0 +1,32 @@
+namespace app
+
+/// What a shortcut hears for the key at evdev's number `code`, whose layout says `says`.
+priv fn heard(code: u32, says: u32, latin: bool, command: bool, shift: bool = false) -> u32 needs { KeySys } {
+    KeySys.place(code + 8, says, if latin { 1 } else { 0 }, if command { 1 } else { 0 }, if shift { 1 } else { 0 })
+}
+
+test "a shortcut is found by the key's place on a layout without Latin letters" {
+    if !(std.os.target() is .Linux) { return }
+    provide { KeySys } {
+        // Q in Russian, Greek and Hebrew, whose own signs are shortcuts elsewhere.
+        assert heard(16, 'й', false, true) == 'q' && heard(16, ';', false, true) == 'q' && heard(16, '/', false, true) == 'q'
+        assert heard(31, 'ы', false, false) == 's' && heard(49, 'Т', false, false, true) == 'N'
+        assert heard(53, '.', false, false) == '/' && heard(13, '=', false, true) == '='
+        // Digits of the script itself.
+        assert heard(2, 0x661, false, false) == '1'
+    }
+}
+
+test "a Latin letter is that letter wherever it is" {
+    if !(std.os.target() is .Linux) { return }
+    provide { KeySys } {
+        // French: the key at Q's place says A, and 0 means what the layout says.
+        assert heard(16, 'a', true, true) == 0 && heard(30, 'q', true, true) == 0
+        assert heard(2, '&', true, false) == '1' && heard(11, 0xe0, true, true) == '0'
+        // Its minus is on the 6 and is meant; so is the plus of a Czech keyboard.
+        assert heard(7, '-', true, true) == 0 && heard(2, '+', true, true) == 0
+        assert heard(8, '/', true, false, true) == 0 && heard(2, '1', true, false) == 0
+        // Keys that are not characters are nobody's.
+        assert heard(28, 0, false, true) == 0 && heard(1, 0, false, true) == 0 && heard(200, 0, false, true) == 0
+    }
+}

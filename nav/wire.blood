@@ -44,7 +44,11 @@ priv fn send(req: http.ClientRequest, again: Again) -> http.ClientResponse needs
             let r = http.Client.execute(req)?
             if r.status < 500 && r.status != 429 { return r }
             if r.status == 429 || r.status == 503 { Error.Busy(wait_asked(r.headers)) } else { Error.Status(r.status) }
-        } catch { e => fault(e) }
+        } catch { e => {
+            // Whoever was silent for so long will not answer the next one, and somebody waits.
+            if e is .Request { kind: .Timeout(_), .. } { tried = TRIES }
+            fault(e)
+        } }
         tried += 1
         if tried >= TRIES || !may_repeat(why, again) { fail why }
         rest_before(tried, why)?
@@ -58,7 +62,7 @@ priv fn may_repeat(why: Error, again: Again) -> bool {
         // A minute of silence is not worth three.
         .Timeout => false,
         .Cut => again is .Always,
-        .Status(_) => again is .Always,
+        .Status(code) => code >= 500 && again is .Always,
         _ => false,
     }
 }

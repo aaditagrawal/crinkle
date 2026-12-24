@@ -64,6 +64,17 @@ priv fn is_picture(c: u32) -> bool {
         || (c >= 0x2b05 && c < 0x2b08) || c == 0x2b1b || c == 0x2b1c || c == 0x2b50 || c == 0x2b55 || c == 0x3297 || c == 0x3299
 }
 
+/// Whether there is a picture in `text`.
+pub fn has_picture(text: str) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        if is_picture(d.c) { return true }
+        i += d.len
+    }
+    false
+}
+
 /// Whether Geist writes all of `text`. Looks at whole letters only past U+017F and Cyrillic, so it is one pass over bytes.
 pub fn is_plain(text: str) -> bool {
     let i: u64 = 0

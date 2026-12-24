@@ -58,6 +58,7 @@ fn rail_row(mut v: ui.View<Msg>, s: State, g: Grid, i: u64, taking: bool) {
             match e.kind {
                 .Focus => .Send(.Peek(ix))
                 .Blur => .Send(.Peek(NONE))
+                .Wheel { dy, .. } => .Send(.ScrollRail(dy))
                 _ => .Pass
             }
         } }
@@ -98,14 +99,15 @@ fn naming_cover(mut v: ui.View<Msg>, s: State) {
 
 fn name_field(mut v: ui.View<Msg>, s: State, w: f32) {
     let clear = ui.Color.clear()
-    let st = v.style(ui.Style {
-        font: ui.Font.sized(14.0, MEDIUM), color: .Some(PAPER), caret_ink: .Some(PAPER)
-        bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets.xy(0.0, 8.0)
-    })
     let text: view str = match s.naming {
         .Some(n) => n.name
         .None => ""
     }
+    // An empty field writes its own name in the colour of its text. That name is only to be spoken.
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(14.0, field_face(text, MEDIUM)), color: .Some(if text.is_empty() { clear } else { PAPER }), caret_ink: .Some(PAPER)
+        bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets.xy(0.0, 8.0)
+    })
     v.field("name", "Playlist name", text, ui.FieldSpec { w: .Fixed { pt: w }, h: .Fixed { pt: 36.0 }, style: st }) { move text => .NameList(move text) }
     v.on_input() { move e =>
         match e.kind {

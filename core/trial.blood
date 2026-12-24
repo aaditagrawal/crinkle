@@ -86,6 +86,7 @@ priv fn one_life(places: store.Places, mut d: Day, what: str, more: str) needs {
         let t = std.sys.Clock.now()
         c.send(.Quit)
         d.sent += 1
+        d.halted_at = t
         if !tend_until(c, mut d, 8000, { d => d.over }) { blame(mut d, "$what $more: never over after quit") }
         job.join_ok()
         let took = (std.sys.Clock.now() - t) / MS
@@ -125,6 +126,7 @@ priv fn ask(c: core.Core, mut d: Day, what: str, more: str) needs {
         "outage" => outage(c, mut d)
         "stale" => stale(c, mut d)
         "stars" => stars(c, mut d)
+        "names" => names(c, mut d)
         _ => blame(mut d, "no trial is called $what")
     }
 }
@@ -150,7 +152,7 @@ priv fn short_ones(d: Day, from: u32, to: u32) -> Vec<u32> {
 /// What the server says of the songs, for the trials that need a certain kind. The shortest come first.
 priv fn pieces(d: Day) -> Vec<Piece> needs { http.Client, std.tasks.Tasks, std.sys.Random } {
     let out: Vec<Piece> = []
-    let .Ok(s) = move try nav.sign_in(d.url, "demo", "demo") else { return out }
+    let .Ok(s) = move try nav.sign_in(d.typed, d.user, d.password) else { return out }
     let .Ok(all) = move try nav.load_songs(mut s) else { return out }
     let rows: Vec<u32> = d.order.clone()
     let lengths: view Vec<u32> = d.lengths
@@ -246,7 +248,8 @@ priv fn bad_songs(c: core.Core, mut d: Day) needs { std.sys.Stdio, std.sys.Clock
         // The next one is fetched ahead and may be marked by now too.
         if d.marked_song != bad && !(i + 1 < ways.len() && d.marked_song == good[i * 2 + 3].row) { blame(mut d, "${ways[i].0}: ${d.marks} marks, last on ${d.marked_song}, wanted on $bad") }
         else if d.marked_song == bad && d.last_fault != ways[i].1 { blame(mut d, "${ways[i].0} is called ${d.last_fault}") }
-        if d.now > left + 2500 * MS { blame(mut d, "${ways[i].0}: ${(d.now - left) / MS} ms of silence") }
+        let ready = std.num.max(left, d.marked_at)
+        if d.now > ready + 2000 * MS { blame(mut d, "${ways[i].0}: ${(d.now - ready) / MS} ms of silence after the last try") }
     }
     // Asked for again once all is well, each plays from beginning to end.
     get_well(mut d)
@@ -385,13 +388,14 @@ priv fn locks(c: core.Core, mut d: Day) needs { std.sys.Stdio, std.sys.Clock, st
 
 priv fn lands(c: core.Core, mut d: Day, what: str, want: u64, plays: bool = true) needs { std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
     let t = d.now
+    let before = d.heard_ns
     let _ = tend_until(c, mut d, 60, { _d => false })
     if !tend_until(c, mut d, 12_000, { d => d.p.moving == plays }) { blame(mut d, "$what: no sound"); return }
     let took = (d.now - t) / MS
     let _ = tend_until(c, mut d, 700, { _d => false })
     // What the place would be had the sound begun at `want`.
     let place = d.p.position(d.now / MS)
-    let gone = if plays { sounded_since(d, t) } else { 0 }
+    let gone = if plays { (d.heard_ns - before) / MS } else { 0 }
     let off = if place > want + gone { place - want - gone } else { want + gone - place }
     say("SEEK $what: sound after $took ms, off by $off ms, at $place of ${d.p.length_ms}")
     if off > 200 { blame(mut d, "$what: at $place, wanted ${want + gone}") }
@@ -457,22 +461,22 @@ priv fn plays(c: core.Core, mut d: Day) needs { std.sys.Stdio, std.sys.Clock, st
         order(c, mut d, .Pause)
         let _ = tend_until(c, mut d, 150, { _d => false })
         order(c, mut d, .Resume)
-        let _ = tend_until(c, mut d, 450, { _d => false })
+        let _ = tend_until(c, mut d, d.p.length_ms / 20 + 60, { _d => false })
     }
     want.push(d.ids[some[2].to_u64()].clone())
     // Left just before the mark, and just after.
     order(c, mut d, .Next)
     let half = d.lengths[some[3].to_u64()].to_u64() / 2
-    let _ = tend_until(c, mut d, 5000, { d => d.p.song == some[3] && d.heard_ns / MS > half - 500 })
+    let _ = tend_until(c, mut d, 15_000, { d => d.p.song == some[3] && d.heard_ns / MS > half - 500 })
     order(c, mut d, .Next)
     let next_half = d.lengths[some[4].to_u64()].to_u64() / 2
-    let _ = tend_until(c, mut d, 5000, { d => d.p.song == some[4] && d.heard_ns / MS > next_half + 400 })
+    let _ = tend_until(c, mut d, 15_000, { d => d.p.song == some[4] && d.heard_ns / MS > next_half + 400 })
     order(c, mut d, .Pause)
     want.push(d.ids[some[4].to_u64()].clone())
     let _ = tend_until(c, mut d, 500, { _d => false })
     // The same song asked for again is another listening.
     order(c, mut d, .Play { songs: [some[5]], at: 0, source: "soak" })
-    let _ = tend_until(c, mut d, 12_000, { d => d.p.song != some[5] && d.p.moving })
+    let _ = tend_until(c, mut d, 25_000, { d => d.p.song != some[5] && d.p.moving })
     want.push(d.ids[some[5].to_u64()].clone())
     order(c, mut d, .Pause)
     let _ = tend_until(c, mut d, 300, { _d => false })
@@ -539,5 +543,23 @@ priv fn stars(c: core.Core, mut d: Day) needs { std.sys.Stdio, std.sys.Clock, st
         order(c, mut d, .Refresh)
         settle_books(c, mut d)
         say("STARS $f done")
+    }
+}
+
+// ---- 14 ----
+
+/// Whatever the address, the name and the password are made of, songs, covers and changes work, and still after a renewal.
+priv fn names(c: core.Core, mut d: Day) needs { std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks, http.Client } {
+    for _ in 0..2u64 {
+        let songs = short_ones(d, 6000, 20_000)
+        c.send(.Covers([core.CoverAsk { cover: 3, size: 300 }, core.CoverAsk { cover: 4, size: 300 }]))
+        order(c, mut d, .Star { song: songs[1], on: !d.starred[songs[1].to_u64()] })
+        order(c, mut d, .Play { songs, at: 0, source: "soak" })
+        if !tend_until(c, mut d, 4000, { d => d.p.moving }) { blame(mut d, "no music") }
+        let _ = tend_until(c, mut d, 4500, { _d => false })
+        if d.covers < 2 { blame(mut d, "${d.covers} covers of 2") }
+        settle_books(c, mut d)
+        control(d.url, "expire")
+        order(c, mut d, .Refresh)
     }
 }

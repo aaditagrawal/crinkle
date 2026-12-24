@@ -4,7 +4,7 @@
 ///
 /// `SOAK_URL` is the mock, `SOAK_DIR` the player's folders, `SOAK_FAULTS` the kinds that may strike (`calm` for none),
 /// `SOAK_SEED`, `SOAK_SECONDS`, `SOAK_HANDS=0` for a listener who only listens, `SOAK_LAST` the output of the run before in
-/// the same folders, when that one was killed. Every line is written at once, so a killed run leaves its books behind.
+/// the same folders, when that one was killed. `SOAK_USER`, `SOAK_PASSWORD` and `SOAK_TYPED` are what the listener types. Every line is written at once, so a killed run leaves its books behind.
 namespace core.soak
 
 priv const MS: u64 = 1_000_000
@@ -24,15 +24,16 @@ priv fn Dice.next(mut d: Dice) -> u64 {
 priv fn Dice.below(mut d: Dice, n: u64) -> u64 { if n == 0 { 0 } else { (d.next() >> 16) % n } }
 priv fn Dice.chance(mut d: Dice, percent: u64) -> bool { d.below(100) < percent }
 
-/// How long the music sounded since `t`.
-priv fn sounded_since(d: Day, t: u64) -> u64 { d.now.saturating_sub(std.num.max(t, d.moves_since)) / MS }
-
 priv struct Heard { song: str, wall: i64 }
 
 /// The listener's own books.
 priv struct Day {
     dice: Dice
+    /// The mock, and what is typed to sign in.
     url: str
+    typed: str
+    user: str
+    password: str
     begun: u64
     now: u64
     ids: Vec<str> = []
@@ -60,7 +61,6 @@ priv struct Day {
 
     /// What sounds since when, and whether the books are sure of it.
     heard_ns: u64 = 0
-    moves_since: u64 = 0
     counted: bool = false
     unsure: bool = false
     /// A radio from the song that sounds: the next entry takes over what was heard of this one.
@@ -105,16 +105,19 @@ pub fn main() -> u8 {
             let last = std.sys.Env.var("SOAK_LAST") ?? ""
             let places = store.Places { config: "$dir/config", state: "$dir/state", cache: "$dir/cache" }
             let trial = std.sys.Env.var("SOAK_TRIAL") ?? ""
+            let user = std.sys.Env.var("SOAK_USER") ?? "demo"
+            let password = std.sys.Env.var("SOAK_PASSWORD") ?? "demo"
+            let typed = std.sys.Env.var("SOAK_TYPED") ?? url.clone()
             if !trial.is_empty() {
                 let now = std.sys.Clock.now()
-                let d = Day { dice: Dice { s: seed }, url, begun: now, now, well_since: now, still_since: now }
+                let d = Day { dice: Dice { s: seed }, url, typed, user, password, begun: now, now, well_since: now, still_since: now }
                 try_out(places, mut d, trial)
                 say("RESULT ${if d.wrong == 0 { "ok" } else { "BAD" }} trial $trial wrong=${d.wrong}")
                 return if d.wrong == 0 { 0 } else { 1 }
             }
             let c = core.open(core.Options { places, output: .Null })?
             let now = std.sys.Clock.now()
-            let d = Day { dice: Dice { s: seed * 7919 + 88172645463325252 }, url, begun: now, now, well_since: now, still_since: now }
+            let d = Day { dice: Dice { s: seed * 7919 + 88172645463325252 }, url, typed, user, password, begun: now, now, well_since: now, still_since: now }
             scope {
                 let job = fork { c.serve() }
                 live(c, mut d, kinds, seconds, hands, last)
@@ -137,7 +140,7 @@ priv fn wall() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_
 /// Something the player promised did not hold.
 priv fn blame(mut d: Day, what: str) needs { std.sys.Stdio } {
     d.wrong += 1
-    let age = if d.fault.is_empty() { "well for ${(d.now - d.well_since) / MS} ms" } else { "during ${d.fault}" }
+    let age = if d.fault.is_empty() { "well for ${d.now.saturating_sub(d.well_since) / MS} ms" } else { "during ${d.fault}" }
     say("WRONG at ${(d.now - d.begun) / MS} ms ($age, ${d.trouble}, entry ${d.p.entry}, song ${d.p.song}, at ${d.p.position(d.now / MS)} of ${d.p.length_ms}): $what")
 }
 
@@ -215,7 +218,7 @@ priv fn control(url: str, what: str) needs { http.Client } {
 }
 
 priv fn sign_in(c: core.Core, mut d: Day) {
-    c.send(.SignIn { server: d.url.clone(), user: "demo", password: "demo" })
+    c.send(.SignIn { server: d.typed.clone(), user: d.user.clone(), password: d.password.clone() })
     d.sent += 1
     d.signed_in = true
 }
@@ -332,7 +335,6 @@ priv fn take_in(mut d: Day, e: core.Event) needs { std.sys.Stdio, std.sys.Clock 
             if d.p.playing && !p.playing && d.now > d.halted_at + 2500 * MS && !d.locks && d.row < 9 {
                 blame(mut d, "the music stopped by itself")
             }
-            if p.moving && !d.p.moving { d.moves_since = d.now }
             d.p = p
         }
         .Queue { list, at, .. } => {
@@ -341,6 +343,7 @@ priv fn take_in(mut d: Day, e: core.Event) needs { std.sys.Stdio, std.sys.Clock 
             for x in list { if !seen.insert(x.key) { blame(mut d, "entry ${x.key} stands twice"); break } }
             d.list = list.clone()
             d.at = at
+            note_queue(d)
         }
         .Star { song, on } => if song.to_u64() < d.starred.len() { d.starred[song.to_u64()] = on }
         .Marked { song, fault } => if fault != .Fine {
@@ -371,6 +374,9 @@ priv fn take_in(mut d: Day, e: core.Event) needs { std.sys.Stdio, std.sys.Clock 
             d.trouble = t
             say("TROUBLE ${(d.now - d.begun) / MS} $t")
         }
+        // Late answers must not show another song's words or shape.
+        .Lyrics { song, .. } => if song != d.p.song { blame(mut d, "words of song $song") }
+        .Peaks { song, .. } => if song != d.p.song { blame(mut d, "the shape of song $song") }
         .Over => d.over = true
         _ => {}
     }
@@ -567,15 +573,19 @@ priv fn look_back(c: core.Core, mut d: Day, last: str) needs { std.sys.Stdio, st
     // An edit is on the disk 300 ms later at most, and the last one may be younger than that.
     let known = false
     let place: u64 = 0
+    let places: Vec<u64> = []
     for q in queues {
         if q[2] == sum && end - (q[1].parse_i64() ?? 0) < 1600 { known = true }
         if q[2] == sum { place = q[5].parse_u64() ?? 0 }
+        // A seek is on the disk half a second later, so the place before one that came last is as good.
+        if q[2] == sum && q[4] == "${d.at}" && end - (q[1].parse_i64() ?? 0) < 1600 { places.push(place) }
     }
     if !known { blame(mut d, "after the kill the queue has ${d.list.len()} songs, sum $sum; the last run said ${want[3]} songs, sum ${want[2]}") }
     say("BACK queue ${d.list.len()} at ${d.at} was ${want[4]}, ms ${d.p.at_ms} was $place of ${d.p.length_ms}")
     if known && "${d.at}" == want[4] {
-        let off = if place > d.p.at_ms { place - d.p.at_ms } else { d.p.at_ms - place }
-        if off > 6000 { blame(mut d, "back at ${d.p.at_ms} ms, was at $place") }
+        let good = false
+        for x in places { if x < d.p.at_ms + 6000 && d.p.at_ms < x + 6000 { good = true } }
+        if !good { blame(mut d, "back at ${d.p.at_ms} ms, was at $place") }
     }
 }
 
@@ -593,7 +603,7 @@ priv fn settle_books(c: core.Core, mut d: Day) needs {
     let t = d.now
     if !tend_until(c, mut d, 70_000, { d => d.trouble is .None }) { blame(mut d, "still ${d.trouble}") }
     say("WELL again after ${(d.now - t) / MS} ms")
-    let .Ok(s) = move try nav.sign_in(d.url, "demo", "demo") else {
+    let .Ok(s) = move try nav.sign_in(d.typed, d.user, d.password) else {
         blame(mut d, "the mock does not let us in")
         return
     }

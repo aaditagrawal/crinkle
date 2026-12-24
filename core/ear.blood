@@ -13,6 +13,9 @@ struct Told {
     moving: bool = false
     rate: u32 = 0
     buffered: u64 = 0
+    /// How much was here at the last look, and since when it is no more than that.
+    here: u64 = 0
+    here_since: u64 = 0
     whole: bool = false
     bars: u32 = 0
     bars_at: u64 = 0
@@ -24,9 +27,9 @@ struct Told {
     aim_at: u64 = 0
 }
 
-/// Passes on the engine's events until the player ends.
+/// Passes on the engine's events until the player ends. The wait is over at once when the engine goes.
 fn Core.listen(c: Core, d: sound.Deck) {
-    while !c.is_closing() { if d.next_event(500) is .Some(e) { c.pass_on(e) } }
+    while !c.is_closing() { if d.next_event(60_000) is .Some(e) { c.pass_on(e) } }
 }
 
 /// How loud each slice is, as a byte. The body looks like the song where the peak looks like a wall.
@@ -69,7 +72,8 @@ priv fn Told.is_behind(t: Told, s: sound.Status, now: u64) -> bool {
 
 /// When the engine's clock is worth another look: soon while something is about to begin, rarely while it runs as told.
 fn Told.nap_ms(t: Told, wanted: bool, now: u64) -> u64 {
-    if !wanted { return if t.key != 0 && !t.whole { 500 } else { 60_000 } }
+    // In a pause only the bytes still coming in are news. When they stop there is nothing to look at.
+    if !wanted { return if t.key != 0 && !t.whole && now < t.here_since + 5000 { 500 } else { 60_000 } }
     if t.moving { return 250 }
     if now < t.still_since + 3000 { 5 } else { 100 }
 }
@@ -77,12 +81,18 @@ fn Told.nap_ms(t: Told, wanted: bool, now: u64) -> u64 {
 /// Compares the engine's clock with what time alone would say, and answers the news.
 fn Told.look(mut told: Told, s: sound.Status, now: u64) -> Vec<News> {
     let out: Vec<News> = []
+    if s.key != told.key || s.buffered_ms != told.here {
+        told.here = s.buffered_ms
+        told.here_since = now
+    }
     if s.key == 0 {
         told.key = 0
         told.moving = false
         return out
     }
-    let moving = s.phase is .Playing
+    // Sent somewhere it says at once that it plays, but nothing sounds before its clock leaves that place.
+    let waits = s.key == told.aim_key && s.position_ms <= told.aim_ms && s.position_ms + STRAY_MS >= told.aim_ms
+    let moving = s.phase is .Playing && !waits
     let due = if told.moving { told.ms + (now - told.at) } else { told.ms }
     let stray = if due > s.position_ms { due - s.position_ms } else { s.position_ms - due }
     if s.key != told.key {
@@ -106,7 +116,7 @@ fn Told.look(mut told: Told, s: sound.Status, now: u64) -> Vec<News> {
         told.moving = false
         return out
     }
-    if s.key == told.aim_key { told.aim_key = 0 }
+    if s.key == told.aim_key && !waits { told.aim_key = 0 }
     if s.key != told.key || moving != told.moving || stray > STRAY_MS {
         told.key = s.key
         told.ms = s.position_ms

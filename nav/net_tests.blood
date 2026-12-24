@@ -140,6 +140,8 @@ test "only what is safe is sent again" {
     assert broken.0 is .Some(.Status(502)) && broken.1 == 1
     let silent = outcome([.Err(.Timeout(.Header))], .Always)
     assert silent.0 is .Some(.Timeout) && silent.1 == 1
+    let nobody = outcome([.Err(.Timeout(.Connect)), text_reply(200, OK)], .Always)
+    assert nobody.0 is .Some(.Offline) && nobody.1 == 1
 }
 
 test "it gives up after three tries, and at once on what will not change" {

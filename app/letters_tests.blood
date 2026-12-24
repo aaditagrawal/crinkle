@@ -115,3 +115,19 @@ priv fn walk(text: str) -> u64 {
 }
 
 test "cutting allocates nothing" { assert walk("Tide 東京の夜 🌊 (Live) سلام") >= 2 }
+
+test "a field takes the one face that says most of what is typed" {
+    if std.os.target() is .MacOs { return }
+    assert field_face("tide", REGULAR) == REGULAR && field_face("прилив", MEDIUM) == MEDIUM
+    assert field_face("Live 한강", REGULAR) == foreign_face(.Hangul, 0) && field_face("夜の港", MEDIUM) == foreign_face(.Japanese, 1)
+    assert field_face("🌊 wave", REGULAR) == EMOJI && field_face("ωδή", REGULAR) == 0
+}
+
+test "what is typed asks for its scripts" {
+    let s = State { query: "한강", user: "נמל" }
+    let all = s.typed_scripts()
+    assert all.has(.Hangul) && all.has(.Hebrew) && !all.has(.Thai)
+    s.query = "tide"
+    s.user = ""
+    assert s.typed_scripts().is_empty()
+}

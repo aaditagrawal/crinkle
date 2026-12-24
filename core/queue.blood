@@ -92,11 +92,14 @@ pub fn Queue.replace(mut q: Queue, songs: [u32], at: u64, source: str, shuffled:
 }
 
 /// Puts songs right after the current one.
-pub fn Queue.insert_next(mut q: Queue, songs: [u32], ms: u64) {
+pub fn Queue.insert_next(mut q: Queue, songs: [u32], ms: u64) { q.insert(songs, 0, ms) }
+
+/// Puts songs before the entry at place `to`, but never before the current one.
+pub fn Queue.insert(mut q: Queue, songs: [u32], to: u64, ms: u64) {
     if songs.len() == 0 { return }
     remember(mut q, ms)
-    let to = if q.list.is_empty() { 0 } else { q.at + 1 }
-    let nth = if q.list.is_empty() { 0 } else { q.list[q.at].nth }
+    let to = if q.list.is_empty() { 0 } else { std.num.clamp(to, q.at + 1, q.list.len()) }
+    let nth = if to == 0 { 0 } else { q.list[to - 1].nth }
     let add: Vec<Entry> = []
     for s in songs { add.push(fresh(mut q, s, nth, false)) }
     let tail = q.list.slice(to, q.list.len())

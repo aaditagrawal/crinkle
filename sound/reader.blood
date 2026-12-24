@@ -17,6 +17,9 @@ priv const MOST_GAP_SECONDS: u64 = 20
 priv const WALK: u64 = 1048576
 /// A stretch to skip (cover art, mostly) longer than this is jumped over with a new range.
 priv const SKIP_FAR: u64 = 1048576
+/// Rates a device opens at. Any other is a damaged head, and waiting for a device that takes it would hold up the queue.
+priv const LEAST_RATE: u32 = 2000
+priv const MOST_RATE: u32 = 768000
 /// How much of a damaged file is searched for the next good frame.
 priv const MOST_LOST: u64 = 8388608
 
@@ -142,9 +145,12 @@ priv fn Reader.jump(mut r: Reader, s: Source, at: u64) -> bool {
     r.scanned = 0
     if at >= r.base + r.lo && at <= r.base + r.hi {
         r.lo = at - r.base
+        r.skip = 0
         return true
     }
     if !s.seek(at) { return false }
+    // What was still to be stepped over in the head lies elsewhere now.
+    r.skip = 0
     r.base = at
     r.lo = 0
     r.hi = 0
@@ -189,10 +195,7 @@ priv fn Reader.skip_on(mut r: Reader, s: Source) -> Option<Step> {
     let to = r.base + r.lo + r.skip
     let (_, end, total) = s.held()
     if total != 0 && to > total { return .Some(.Fail(.Damaged)) }
-    if to > end + SKIP_FAR && s.can_seek() && r.jump(s, to) {
-        r.skip = 0
-        return .None
-    }
+    if to > end + SKIP_FAR && s.can_seek() && r.jump(s, to) { return .None }
     let got = r.fill(s, 1)
     if got == .Ready { .None } else { stuck(got) }
 }
@@ -269,7 +272,7 @@ priv fn Reader.stream_info(mut r: Reader, at: u64) -> bool {
     r.shift = 32 - std.num.min(r.info.bits.to_u32(), 32)
     try {
         r.decoder.push(move flac.Decoder.from_streaminfo(r.buf.view_of()[at..at + 34])?)
-        r.info.rate != 0 && r.info.max_block != 0
+        r.info.rate >= LEAST_RATE && r.info.rate <= MOST_RATE && r.info.max_block != 0
     } catch { e => { let _: flac.Error = e; false } }
 }
 
@@ -615,7 +618,7 @@ priv fn Reader.wav_format(mut r: Reader, at: u64, size: u64) -> bool {
     let stride = std.bytes.load_u16_le(r.buf, at + 12).to_u64()
     let bits = std.bytes.load_u16_le(r.buf, at + 14)
     if tag == 0xFFFE && size >= 40 { tag = std.bytes.load_u16_le(r.buf, at + 24) }
-    if channels == 0 || channels > 8 || rate == 0 || rate > 1048575 || stride % channels != 0 { return false }
+    if channels == 0 || channels > 8 || rate < LEAST_RATE || rate > MOST_RATE || stride % channels != 0 { return false }
     let width = stride / channels
     let float = tag == 3
     if width == 0 || width > 4 || (tag != 1 && !float) || (float && width != 4) { return false }

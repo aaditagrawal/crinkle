@@ -213,6 +213,9 @@ linear struct Worker {
     /// Tries in a row that found no bytes.
     dry: u64 = 0
     events: std.sync.Sink<Event>
+    /// How far the first song had arrived at the last look, and since when it is there.
+    reach: u64 = 0
+    reached_at: u64 = 0
     bell: std.sync.Sink<u8>
 }
 
@@ -494,8 +497,14 @@ fn Worker.step(mut w: Worker, c: Core) -> u64 {
     }
     c.work_allocs.store(std.perf.heap_allocs(), .Relaxed)
     if w.songs.len_linear() == 0 { return nap }
-    // The app wants to see bytes arrive.
-    if !w.songs[0].is_whole() { nap = std.num.min(nap, 250_000_000) }
+    // The app wants to see bytes arrive. When none came for a while there is nothing to look at.
+    let reach = c.reach.load(.Relaxed)
+    let now = std.perf.now_ns()
+    if reach != w.reach {
+        w.reach = reach
+        w.reached_at = now
+    }
+    if now < w.reached_at + 2_000_000_000 && !w.songs[0].is_whole() { nap = std.num.min(nap, 250_000_000) }
     std.num.min(nap, w.wait_for_edge(c))
 }
 

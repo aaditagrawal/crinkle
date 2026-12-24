@@ -13,6 +13,8 @@ struct Plan {
     original: bool
     /// Where a converted song begins.
     from_ms: u64 = 0
+    /// What the disk has of it is no good.
+    fresh: bool = false
 }
 
 linear struct FeedJob {
@@ -42,6 +44,10 @@ priv struct Pipe {
     stands: u64 = 0
     /// Failures since the last new byte.
     misses: u32 = 0
+    /// A byte came at all.
+    got: bool = false
+    /// How long the file is. The library's word until the server says it: the file may have changed since.
+    size: u64 = 0
 }
 
 /// How an order ended.
@@ -63,38 +69,47 @@ priv const FLAC_BYTES_PER_MS: u64 = 125
 struct Head {
     song: u32
     tag: str
+    /// How long the file is, 0 while nobody said.
+    size: u64
     bytes: Vec<u8> = []
 }
 
-priv const HEAD: u64 = 2_097_152
+priv const HEAD: u64 = 786_432
 priv const HEADS: u64 = 3
 
 /// Keeps `data` when it goes on where the song's head ends.
-priv fn Core.keep_head(c: Core, p: Plan, at: u64, data: [u8]) {
+priv fn Core.keep_head(c: Core, p: Plan, size: u64, at: u64, data: [u8]) {
     if at >= HEAD || p.from_ms != 0 { return }
     c.heads.with_mutex { mut all =>
         if at == 0 {
             all.retain { h => h.song != p.song }
             if all.len() >= HEADS { let _ = all.try_remove(0) }
-            all.push(Head { song: p.song, tag: p.tag.clone() })
+            all.push(Head { song: p.song, tag: p.tag.clone(), size })
         }
         for h in mut all { if h.song == p.song && h.tag == p.tag && h.bytes.len() == at { h.bytes.append_move(data.to_vec()) } }
     }
 }
 
-/// Answers the engine's first order from the head, if there is one.
-priv fn Core.give_head(c: Core, p: Plan, f: sound.Feed) {
+/// Answers the engine's first order from the head, if there is one. The answer is how long the file is, 0 for not known.
+priv fn Core.give_head(c: Core, p: Plan, f: sound.Feed) -> u64 {
+    let size = if p.original { p.size } else { 0 }
     let bytes: Vec<u8> = c.heads.with_mutex { mut all =>
         let out: Vec<u8> = []
-        for h in all { if h.song == p.song && h.tag == p.tag { out = h.bytes.clone() } }
+        for h in all {
+            if h.song == p.song && h.tag == p.tag {
+                out = h.bytes.clone()
+                size = h.size
+            }
+        }
         out
     }
-    if bytes.is_empty() { return }
+    if bytes.is_empty() { return size }
     if f.next_within(100) is .Some(order) {
-        if p.original { f.size(order, p.size) }
+        if size != 0 { f.size(order, size) }
         if order.from < bytes.len() { let _ = f.push(order, bytes[order.from..]) }
         f.lost(order)
     }
+    size
 }
 
 /// Carries out feed jobs until the player ends.
@@ -143,22 +158,25 @@ priv fn Core.on_disk(c: Core, p: Plan) -> Option<store.SongFile> needs { std.sys
 
 /// Serves the engine's orders until the song is complete, given up or not wanted any more.
 priv fn Core.fill(c: Core, s: nav.Session, p: Plan, f: sound.Feed, stop: nav.Stop) needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Clock } {
+    if p.fresh { c.throw_away(p, c.claim(p, stop)) }
     if c.on_disk(p) is .Some(file) {
         c.note(.Whole(p.song))
         let fine = play_file(file, f, stop)
         file.close()
         if fine { return }
     }
-    c.give_head(p, f)
-    let pipe = Pipe { keep: if p.from_ms == 0 { c.claim(p, stop) } else { .None } }
+    let size = c.give_head(p, f)
+    let pipe = Pipe { size }
+    // A file of another length than the library's is not kept.
+    if p.from_ms == 0 && (!p.original || size == p.size) { if move c.claim(p, stop) is .Some(d) { hold_keep(mut pipe, move d) } }
     while !stop.is_set() && !f.is_over() {
-        let .Some(order) = f.next_within(500) else { continue }
+        let .Some(order) = f.next_within(60_000) else { continue }
         match c.carry(s, p, f, order, mut pipe) {
             .Ok(.Over) => {}
             .Ok(.Kept) => {
                 f.lost(order)
                 c.end_pipe(p, move pipe)
-                pipe = Pipe {}
+                pipe = Pipe { size }
                 if move c.on_disk(p) is .Some(file) {
                     let fine = play_file(file, f, stop)
                     file.close()
@@ -170,30 +188,49 @@ priv fn Core.fill(c: Core, s: nav.Session, p: Plan, f: sound.Feed, stop: nav.Sto
                 pipe.drop_stream()
                 pipe.misses += 1
                 if e is .Stopped { break }
-                if c.give_up(e, pipe.misses) is .Some(code) {
+                if c.give_up(s, e, pipe) is .Some(code) {
                     f.refuse(code)
                     break
                 }
-                let _ = try std.tasks.sleep(std.time.millis(std.num.min<i64>(500 << std.num.min<u32>(pipe.misses, 5).to_i64(), 10_000)))
+                c.rest(pipe.misses, stop)
             }
         }
     }
     c.end_pipe(p, move pipe)
 }
 
-/// What a failure means for this song: go on trying, or the code to refuse it with.
-priv fn Core.give_up(c: Core, e: nav.Error, misses: u32) -> Option<u32> needs { std.sys.Fs } {
-    if e is .SignedOut {
-        c.hear(.SignedOut)
+/// Waits before the next try, longer each time. The end of an outage ends it.
+priv fn Core.rest(c: Core, misses: u32, stop: nav.Stop) needs { std.tasks.Tasks } {
+    let troubled = c.is_troubled()
+    for _ in 0..std.num.min<u32>(5 << std.num.min<u32>(misses, 3), 30) {
+        if stop.is_set() || (troubled && !c.is_troubled()) { return }
+        let _ = try std.tasks.sleep(std.time.millis(100))
+    }
+}
+
+/// What a failure means for this song: go on trying, or the code to refuse it with. A server that is ill as a whole is
+/// waited for; only one that is well otherwise costs the song.
+priv fn Core.give_up(c: Core, s: nav.Session, e: nav.Error, pipe: Pipe) -> Option<u32>
+    needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs } {
+    // Nobody was reached at all, so there is nobody to ask either.
+    let why: Option<nav.Error> = if e is .Offline | .Untrusted | .Downgrade { .Some(e) } else { c.server_fault(s) }
+    if why is .Some(w) {
+        if w is .SignedOut { c.hear(.SignedOut) } else if !(w is .Stopped) { c.lose(w) }
         return .None
     }
-    // `Refused` is how this server says that the file is gone from its disk.
-    if e is .NotFound | .Forbidden | .Refused(_) { return .Some(GONE) }
-    // The server answers, only not with this song.
-    if e is .Status(_) | .Garbled | .TooLarge { return if misses >= 3 { .Some(BROKEN) } else { .None } }
-    c.troubled.with({ a => a.store(1, .Release) })
-    c.hear(.Lost(trouble_of(e)))
-    .None
+    verdict(e, pipe.misses, pipe.got)
+}
+
+/// What a song deserves that a well server fails on.
+fn verdict(e: nav.Error, misses: u32, got: bool) -> Option<u32> {
+    match e {
+        // `Refused` is how this server says that the file is gone from its disk.
+        .NotFound | .Forbidden | .Refused(_) => .Some(GONE)
+        .Busy(_) | .Stopped => .None
+        // The stream tried seven times itself, and there was not one byte.
+        .Cut if !got => .Some(BROKEN)
+        _ => if misses >= 3 { .Some(BROKEN) } else { .None }
+    }
 }
 
 /// Orders answered from a whole file. False when the disk fails.
@@ -202,7 +239,7 @@ priv fn play_file(file: store.SongFile, f: sound.Feed, stop: nav.Stop) -> bool n
     if size == 0 { return false }
     let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(CHUNK)
     while !stop.is_set() && !f.is_over() {
-        let .Some(order) = f.next_within(500) else { continue }
+        let .Some(order) = f.next_within(60_000) else { continue }
         f.size(order, size)
         let at = order.from
         loop {
@@ -227,10 +264,14 @@ priv fn play_file(file: store.SongFile, f: sound.Feed, stop: nav.Stop) -> bool n
 priv fn Core.carry(c: Core, s: nav.Session, p: Plan, f: sound.Feed, order: sound.Order, mut pipe: Pipe) -> Result<Carried, nav.Error>
     needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Clock } {
     let at = order.from
-    let size = if p.original { p.size } else { 0 }
-    if size != 0 { f.size(order, size) }
+    let told: u64 = 0
     let lead: u64 = 0
     loop {
+        let size = pipe.size
+        if size != told {
+            f.size(order, size)
+            told = size
+        }
         if size != 0 && at >= size {
             f.done(order)
             return .Ok(.Over)
@@ -248,7 +289,8 @@ priv fn Core.carry(c: Core, s: nav.Session, p: Plan, f: sound.Feed, order: sound
         }
         let kept = pipe.read_kept(at)
         if kept.len() > 0 {
-            c.keep_head(p, at, kept)
+            pipe.got = true
+            c.keep_head(p, size, at, kept)
             if f.push(order, kept) != .Taken { return .Ok(.Over) }
             at += kept.len()
             lead += kept.len()
@@ -258,7 +300,15 @@ priv fn Core.carry(c: Core, s: nav.Session, p: Plan, f: sound.Feed, order: sound
             .Ok(d) => move d
             .Err(e) => return .Err(e)
         }
+        if pipe.size != size {
+            // Another version than the library knows: it plays, but is kept only once the library knows it too.
+            c.unkeep(p, mut pipe)
+            f.size(order, pipe.size)
+            told = pipe.size
+        }
         if data.len() == 0 {
+            // Nothing at all, or less than the server itself said.
+            if at == 0 || at < pipe.size { return .Err(.Garbled) }
             pipe.whole(at)
             f.done(order)
             return .Ok(.Over)
@@ -266,7 +316,7 @@ priv fn Core.carry(c: Core, s: nav.Session, p: Plan, f: sound.Feed, order: sound
         pipe.misses = 0
         c.reached()
         pipe.keep_bytes(at, data)
-        c.keep_head(p, at, data)
+        c.keep_head(p, pipe.size, at, data)
         if f.push(order, data) != .Taken { return .Ok(.Over) }
         at += data.len()
         lead += data.len()
@@ -279,12 +329,18 @@ priv fn Core.run_ahead(c: Core, s: nav.Session, p: Plan, f: sound.Feed, from: u6
     let at = from
     while std.sys.Clock.now() < until && !f.is_over() {
         at += pipe.ready(at)
-        if p.original && at >= p.size {
+        if p.original && at >= pipe.size {
             // A seek may have left a hole before the place it went to.
             at = pipe.ready(0)
-            if at >= p.size { return true }
+            if at >= pipe.size { return true }
         }
+        let size = pipe.size
         let data = pipe.read_on(s, p, at)?
+        // `carry` asks for these bytes again.
+        if pipe.size != size {
+            c.unkeep(p, mut pipe)
+            return false
+        }
         if data.len() == 0 {
             if !p.original { pipe.whole(at) }
             return !p.original
@@ -299,7 +355,7 @@ priv fn Core.run_ahead(c: Core, s: nav.Session, p: Plan, f: sound.Feed, from: u6
 /// The song onto the disk, for later.
 priv fn Core.fetch(c: Core, s: nav.Session, p: Plan) needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Clock } {
     let now = wall_ms()
-    let pipe = Pipe {}
+    let pipe = Pipe { size: p.size }
     match move c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].claim(p, now) } else { Claim.No } }) {
         .Mine(d) => hold_keep(mut pipe, move d)
         .Busy => {}
@@ -311,8 +367,12 @@ priv fn Core.fetch(c: Core, s: nav.Session, p: Plan) needs { http.Client, std.ta
         if p.original && at >= p.size { break }
         match move try pipe.read_on(s, p, at) {
             .Ok(d) => {
+                if p.original && pipe.size != p.size {
+                    c.unkeep(p, mut pipe)
+                    break
+                }
                 if d.len() == 0 {
-                    pipe.whole(at)
+                    if at > 0 && !p.original { pipe.whole(at) }
                     break
                 }
                 pipe.keep_bytes(at, d)
@@ -323,6 +383,21 @@ priv fn Core.fetch(c: Core, s: nav.Session, p: Plan) needs { http.Client, std.ta
         }
     }
     c.end_pipe(p, move pipe)
+}
+
+/// What was kept of a song is not the file the server has now.
+priv fn Core.unkeep(c: Core, p: Plan, mut pipe: Pipe) needs { std.sys.Fs, std.sys.Clock } {
+    c.throw_away(p, std.mem.replace(mut pipe.keep, .None))
+}
+
+/// What is here of a song, `held` or not, is no good.
+priv fn Core.throw_away(c: Core, p: Plan, move held: Option<store.Download>) needs { std.sys.Fs, std.sys.Clock } {
+    let now = wall_ms()
+    if move held is .Some(d) {
+        c.vault.with_mutex { mut v => if v.len_linear() == 0 { d.close() } else { let _ = v[0].songs.finish(move d, now) } }
+    }
+    let _ = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].songs.discard(p.id) } else { () } })
+    c.heads.with_mutex({ mut all => all.retain({ h => h.song != p.song }) })
 }
 
 priv fn Core.end_pipe(c: Core, p: Plan, move pipe: Pipe) needs { http.Client, std.sys.Fs, std.sys.Clock } {
@@ -372,8 +447,10 @@ priv fn Pipe.read_on(mut p: Pipe, s: nav.Session, plan: Plan, at: u64) -> Vec<u8
         let got = try st.read()
         match move got {
             .Ok(data) => {
+                if plan.original && st.size() != 0 { p.size = st.size() }
                 let from = p.stands
                 p.stands += data.len()
+                if data.len() > 0 { p.got = true }
                 if !plan.original && data.len() > 0 && p.stands <= at { continue }
                 hold_stream(mut p, move st)
                 return if plan.original || data.len() == 0 || from == at { data } else { data[at - from..].to_vec() }

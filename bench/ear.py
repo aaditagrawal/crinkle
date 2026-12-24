@@ -162,45 +162,50 @@ def heard_from(ear, t, song, target, secs=3.5):
     at, and the milliseconds of holes in what followed; or None if the song never came.
 
     A piece from late in the recording is found in the song near `target`; from there both are followed back. Where
-    they part because sound was lost, the piece before the hole is looked up again."""
-    x, at = ear.since(t, t + secs)
-    c, ref, r = _low(x), _low(song), RATE / 6
-    n, b = int(0.3 * r), int(0.010 * r)
-    lo, hi = max(int((target - 15) * r), 0), int((target + 25) * r)
+    they part because sound was lost, the piece before the hole is looked up again. This is done at the full rate and
+    asks for near identity: songs repeat themselves, and at a lower rate a loop's last round passes for this one."""
+    c, at = ear.since(t, t + secs)
+    n, b, fine = int(0.3 * RATE), RATE // 100, RATE // 500
+    lo, hi = max(int((target - 15) * RATE), 0), int((target + 25) * RATE)
+
+    def same(i, shift, size):
+        """Whether `size` samples of the recording ending at `i` are the song's, at any volume."""
+        if i < size or i - size + shift < 0:
+            return False
+        u, v = c[i - size:i], song[i - size + shift:i + shift]
+        return len(v) == size and np.abs(u).max() > QUIET and float(u @ v) > 0.95 * np.sqrt(float(u @ u) * float(v @ v))
+
     end = len(c)
     while end > n:
-        k, score = _match(c[end - n:end], ref[lo:hi])
-        if score > 0.8:
+        k, score = _match(c[end - n:end], song[lo:hi])
+        if score > 0.95:
             break
         end -= n // 2
     else:
         return None
-    first, shift, holes = end - n, lo + k - (end - n), 0  # ref index = captured index + shift
+    first, shift, holes = end - n, lo + k - (end - n), 0  # index in the song = index in the recording + shift
     while True:
-        i, misses = first, 0
-        while i >= b and i - b + shift >= 0 and misses < 3:
-            i -= b
-            u, v = c[i:i + b], ref[i + shift:i + shift + b]
-            if float(u @ v) > 0.8 * np.sqrt(float(u @ u) * float(v @ v)) and np.abs(u).max() > QUIET:
-                first, misses = i, 0
-            else:
-                misses += 1
-        # Over a hole of at most 0.6 s, if there is more of the same place in the song before it.
-        i = first
-        while i >= b and first - i < 0.6 * r and np.abs(c[i - b:i]).max() <= QUIET:
-            i -= b
+        while (step := next((i for i in range(3) if same(first - i * b, shift, b)), None)) is not None:
+            first -= (step + 1) * b
+        while same(first, shift, fine):
+            first -= fine
+        # Over a hole of at most 0.6 s, if what comes before it is the song from just before this place. A hole needs
+        # no silence in it: a player that runs dry may fade out and in.
         m, pos = 6 * b, first + shift
-        if i < m or pos < m // 2:
+        for gap in range(0, int(0.6 * RATE), b):
+            i, near = first - gap, max(pos - gap - m - b, 0)
+            if i < m or pos < m:
+                continue
+            k, score = _match(c[i - m:i], song[near:pos + b])
+            if score > 0.95:
+                break
+        else:
             break
-        near = max(pos - int(0.6 * r), 0)
-        k, score = _match(c[i - m:i], ref[near:pos + m])
-        if score < 0.9:
-            break
-        holes += first - i
+        holes += gap
         first, shift = i - m, near + k - (i - m)
     if first < b:
-        return None  # already there when the click came: the song repeats itself, and nothing can be said
-    return at + first / r - t, (first + shift) / r, round(1000 * holes / r)
+        return None  # already there when the click came, so nothing can be said
+    return at + first / RATE - t, (first + shift) / RATE, round(1000 * holes / RATE)
 
 
 def audible(x):

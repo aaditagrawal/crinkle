@@ -4,12 +4,13 @@
 /// Steps: `sign` (DRIVE_SERVER, DRIVE_USER, DRIVE_PASSWORD), `home` `albums` `artists` `songs` `album` `artist` `playlist`
 /// `ring` `playing`, `row:N` plays row N of the page, `shuffle` `toggle` `next` `previous` `radio` `mute` `star`, `seek:MS`,
 /// `find:TEXT`, `scroll:POINTS`, `wait:MS`, `until:library|sound|covers|lyrics|peaks|found`, `calm:MS` counts frames,
-/// `shot:NAME`, `quit`.
+/// `shot:NAME`, `storm:SEED` does 400 things at random, `sum` tells queue, stars and playlists as numbers, `quit`. After a storm
+/// and a start anew the sums are the same, or the window showed something the player did not have.
 namespace app.drive
 
 pub fn main() -> u8 {
     provide {
-        ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, desk.Host, sound.Native,
+        ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, desk.Host, sound.Native, app.KeySys,
         http.DnsLookup, http.Client.Reactor(nav.network()), http.Client.DecompressWith(nav.unpacking()),
     } {
         try { run()? } catch { _ => {
@@ -29,7 +30,7 @@ struct Stage {
 }
 
 fn run() -> u8
-    needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, std.sys.Random, std.sys.Process, http.Client, sound.AlsaSys, sound.QueueSys, desk.Panel, desk.Sys, desk.FontSys }
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, std.sys.Random, std.sys.Process, http.Client, sound.AlsaSys, sound.QueueSys, desk.Panel, app.KeySys, desk.Sys, desk.FontSys }
     fails { std.sys.IoError, store.NoHome, core.OpenError } {
     let args = std.os.args()
     if args.is_empty() { say("which folder?"); return 2 }
@@ -67,7 +68,7 @@ fn run() -> u8
 fn ms_since(t: u64) -> u64 { (std.perf.now_ns() - t) / 1_000_000 }
 
 fn steps(args: Vec<str>, c: core.Core, d: desk.Desk, shop: app.Shop, bell: app.Bell)
-    needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, desk.Panel } {
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, desk.Panel, app.KeySys } {
     let began = std.perf.now_ns()
     let g = Stage { r: ui.app.Runner.open_headless<app.Win, app.Msg>(), s: app.State.blank(), h: app.Host.new() }
     defer g.r.close()
@@ -100,7 +101,7 @@ fn number(s: str) -> u64 { std.num.parse_u64(s) ?? 0 }
 
 /// Turns the loop until `done`, for at most `most_ms`. False when it never was.
 fn turn_until(mut g: Stage, most_ms: u64, c: core.Core, d: desk.Desk, shop: app.Shop, bell: app.Bell, done: (app.State) -> bool) -> bool
-    needs { ui.WindowHost, std.sys.Net, std.sys.Clock, desk.Panel } {
+    needs { ui.WindowHost, std.sys.Net, std.sys.Clock, desk.Panel, app.KeySys } {
     let t = std.perf.now_ns()
     while !done(g.s) {
         if ms_since(t) >= most_ms { return false }
@@ -113,7 +114,7 @@ fn turn_until(mut g: Stage, most_ms: u64, c: core.Core, d: desk.Desk, shop: app.
 }
 
 fn step(mut g: Stage, word: str, rest: str, folder: str, c: core.Core, d: desk.Desk, shop: app.Shop, bell: app.Bell) -> bool
-    needs { ui.WindowHost, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Stdio, desk.Panel } {
+    needs { ui.WindowHost, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Stdio, desk.Panel, app.KeySys } {
     let msg: Option<app.Msg> = match word {
         "home" => .Some(.Open(.Home))
         "albums" => .Some(.Open(.Albums))
@@ -186,6 +187,26 @@ fn step(mut g: Stage, word: str, rest: str, folder: str, c: core.Core, d: desk.D
             "found" => turn_until(mut g, 10_000, c, d, shop, bell, { s => s.searched })
             _ => false
         }
+        "storm" => {
+            let dice = Dice { seed: number(rest) * 2654435761 + 1 }
+            for _ in 0..400 {
+                if !storm(mut g, mut dice) { continue }
+                if dice.roll(3) == 0 { let _ = turn_until(mut g, dice.roll(30), c, d, shop, bell, { _ => false }) }
+                if unsound(g.s) is .Some(why) { say("storm: $why"); return false }
+            }
+            if g.s.player.playing { let _ = g.r.send(mut g.s, .Main, .Toggle, app.on) }
+            let _ = turn_until(mut g, 1500, c, d, shop, bell, { _ => false })
+            return unsound(g.s) is .None
+        }
+        "sum" => {
+            let queue = sum_of(g.s.queue)
+            let stars: Vec<u32> = []
+            for i in 0..g.s.lib.songs.len() { if g.s.lib.songs[i].starred { stars.push(i.to_u32()) } }
+            let lists: Vec<u32> = []
+            for one in g.s.lib.playlists { lists.push(sum_of(one.songs)) }
+            say("sum: queue ${g.s.queue.len()} $queue at ${g.s.at}, repeat ${g.s.player.repeat}, stars ${stars.len()} ${sum_of(stars)}, playlists ${lists.len()} ${sum_of(lists)}")
+            return true
+        }
         "calm" => {
             // The window's own sleep, so that only what really happens ends it.
             g.r.set_idle_wait_ms(60_000)
@@ -222,4 +243,87 @@ fn ahead(s: app.State) -> str {
     let out = ""
     for i in 0u64..6 { if s.at + 1 + i < s.queue.len() { out.push("${s.queue[s.at + 1 + i]} ") } }
     out.trim().clone()
+}
+
+fn sum_of(rows: [u32]) -> u32 {
+    let x: u64 = 7
+    for r in rows { x = (x * 31 + r.to_u64() + 1) % 1_000_003 }
+    x.to_u32()
+}
+
+struct Dice { seed: u64 }
+
+fn Dice.roll(mut d: Dice, sides: u64) -> u64 {
+    d.seed = (d.seed * 48271) % 2147483647
+    (d.seed / 7) % std.num.max<u64>(sides, 1)
+}
+
+/// What must hold in the window at any moment.
+fn unsound(s: app.State) -> Option<str> {
+    let n = s.lib.songs.len()
+    if !s.queue.is_empty() && s.at >= s.queue.len() { return .Some("the place ${s.at} is not in the queue of ${s.queue.len()}") }
+    for x in s.queue { if x.to_u64() >= n { return .Some("song $x of the queue is not in the library") } }
+    for x in s.rows { if x.to_u64() >= n { return .Some("song $x of the page is not in the library") } }
+    if s.auto > s.queue.len() { return .Some("more came by itself than there is") }
+    if s.player.song != app.NONE && !s.queue.is_empty() && s.queue[s.at] != s.player.song {
+        return .Some("song ${s.player.song} plays and the queue is at ${s.queue[s.at]}")
+    }
+    .None
+}
+
+/// Does one thing a listener could do. False when there was nothing to act on.
+fn storm(mut g: Stage, mut d: Dice) -> bool needs { ui.WindowHost, std.sys.Clock } {
+    let .Some(msg) = move whim(mut g, mut d) else { return false }
+    let _ = g.r.send(mut g.s, .Main, move msg, app.on)
+    true
+}
+
+fn whim(mut g: Stage, mut d: Dice) -> Option<app.Msg> needs { ui.WindowHost, std.sys.Clock } {
+    let songs = g.s.lib.songs.len()
+    if songs == 0 { return .None }
+    let any = d.roll(songs).to_u32()
+    // Now and then a place behind the end, as when a list became shorter under a click.
+    let place = d.roll(std.num.min<u64>(g.s.queue.len(), 40) + 2)
+    let row = d.roll(g.s.rows.len() + 1)
+    let msg: app.Msg = match d.roll(34) {
+        0 => .Open(.Home)
+        1 => .Open(.Album { ix: d.roll(g.s.lib.albums.len()).to_u32() })
+        2 => .Open(.Artist { ix: d.roll(g.s.lib.artists.len()).to_u32() })
+        3 | 4 => if g.s.lib.playlists.is_empty() { .Back } else { .Open(.Playlist { ix: d.roll(g.s.lib.playlists.len()).to_u32() }) }
+        5 => .Open(.Songs)
+        6 => .Open(.Playing)
+        7 => .Back
+        8 | 9 => if row < g.s.rows.len() { .Play { from: .Page, at: row.to_u32() } } else { .PlayPage }
+        10 => .ShufflePage
+        11 => .Toggle
+        12 | 13 => .Next
+        14 => .Previous
+        15 => if place < g.s.queue.len() { .Jump(place) } else { .Next }
+        16 | 17 => .PlayNext { song: any }
+        18 => .PlayLast { song: any }
+        19 | 20 => .Drop(place)
+        21 | 22 => .Nudge { place, down: d.roll(2) == 0 }
+        23 | 24 => .Undo
+        25 => .Repeat
+        26 => .Star
+        27 => .Radio
+        28 => .TakeOut(row)
+        29 => .SeekTo { ms: d.roll(200_000) }
+        30 => .Query(match place % 4 { 0 => "", 1 => "a", 2 => "line", _ => "zzzz" })
+        31 => .SortBy(match place % 4 { 0 => .Song, 1 => .Album, 2 => .Plays, _ => .Time })
+        32 => {
+            let load: app.Load = if d.roll(2) == 0 { .Song(any) } else { .Next(place) }
+            let _ = g.r.send(mut g.s, .Main, .Grab { load, tap: .None, x: 500.0, y: 400.0 }, app.on)
+            let (x, y) = (g.s.w - 100.0, app.TOP_H + app.HEAD_H + app.NEXT_ROW_H * d.roll(8).to_f32())
+            let _ = g.r.send(mut g.s, .Main, .Carry { x, y }, app.on)
+            .Release { x, y }
+        }
+        _ => {
+            if g.s.lib.playlists.len() > 20 { return .None }
+            let _ = g.r.send(mut g.s, .Main, .NewList, app.on)
+            let _ = g.r.send(mut g.s, .Main, .NameList("Storm $row"), app.on)
+            .MakeList
+        }
+    }
+    .Some(move msg)
 }

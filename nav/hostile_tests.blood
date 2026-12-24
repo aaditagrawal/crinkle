@@ -1,0 +1,121 @@
+/// Answers no honest server gives: nothing of them may trap, run on for ever or be taken for something else.
+namespace nav
+
+priv fn odd_reply(status: u16, body: str, pairs: [(str, str)]) -> http.StubReply fails { http.InvalidHeader } {
+    let h = http.ClientHeaders.new()
+    for p in pairs { h.set(p.0, p.1)? }
+    .Ok { status, headers: h, body: std.bytes.of_str(body) }
+}
+
+test "numbers beyond any clock in plays and lyrics do not trap" {
+    for n in ["1e300", "-1e300", "9223372036854775807", "-9223372036854775808", "1e999", "null", "{}", "[1]", "true"] {
+        let plays: Result<Vec<Play>, Error> = try { .Ok(read_plays("[{\"mediaFileId\":\"x\",\"submissionTime\":$n}]")?) } catch { e => .Err(e) }
+        assert plays is .Ok(p) && p.len() == 1 || plays is .Err(.Garbled)
+        for at in ["5", "1e300", "-1e300"] {
+            let sung: Result<Lyrics, Error> = try {
+                .Ok(read_lyrics("{\"subsonic-response\":{\"status\":\"ok\",\"lyricsList\":{\"structuredLyrics\":[{\"synced\":true,\"offset\":$n,\"line\":[{\"start\":$at,\"value\":\"x\"},{\"start\":$n,\"value\":\"y\"}]}]}}}")?)
+            } catch { e => .Err(e) }
+            assert sung is .Ok(l) && l.lines.len() == 2 && l.lines[0].at >= 0 || sung is .Err(.Garbled)
+        }
+    }
+}
+
+test "every field with every wrong type reads as its default or as garbage, never as a trap" {
+    let fields = ["id", "title", "album", "albumId", "artist", "artists", "participants", "contributors", "genres", "moods", "tags", "duration", "size", "year", "bpm", "playCount",
+        "playDate", "starred", "starredAt", "rating", "replayGain", "rgTrackGain", "suffix", "lyrics", "explicitStatus", "createdAt", "updatedAt", "missing", "bitDepth", "sampleRate",
+        "songCount", "maxYear", "rules", "readonly", "owner", "albumCount", "name", "comment"]
+    let values = ["null", "true", "-1", "1e300", "-1e300", "99999999999999999999999999", "\"\"", "\"x\"", "\"1e300\"", "\"9999-99-99T99:99:99.99999999999999999999999+99:99\"", "[]", "[null,1,[],{}]", "{}",
+        "{\"mood\":3,\"language\":[1,null,{}],\"trackGain\":\"loud\",\"albumPeak\":1e300}", "[{\"name\":7,\"id\":null,\"role\":[],\"artist\":[]}]"]
+    for f in fields {
+        for v in values {
+            let row: str = "{\"id\":\"a\",\"$f\":$v}"
+            let whole: Option<Error> = try {
+                let songs = songs_of("[$row]")?
+                assert songs.len() <= 1
+                let _ = albums_in("[$row]", "", "")?
+                let _ = artists_in("[$row]", "", "")?
+                let _ = playlists_in("[$row]", "", "", "me")?
+                let _ = subsonic_songs("{\"subsonic-response\":{\"status\":\"ok\",\"x\":{\"song\":$row}}}", "x", "song")?
+                .None
+            } catch { e => .Some(e) }
+            assert whole is .None || whole is .Some(.Garbled)
+        }
+    }
+}
+
+test "an answer cut at any byte, or with any byte replaced, is garbage or still an answer" {
+    let whole: str = r#"{"subsonic-response":{"status":"ok","playQueueByIndex":{"currentIndex":1,"position":5,"entry":[{"id":"a","title":"A \u00e9"},{"id":"b","replayGain":{"trackGain":-3.5}}]}}}"#
+    let bytes: Vec<u8> = []
+    bytes.push_bytes(std.bytes.of_str(whole))
+    for n in 0..bytes.len() {
+        let cut: Option<Error> = try { let _ = read_queue(bytes.view_of()[..n])?; .None } catch { e => .Some(e) }
+        assert cut is .Some(.Garbled) || (n > whole.len() - 3)
+        for b in [0u8, '"', '{', '}', '[', ']', '\\', '9', '-', 0xFF] {
+            let odd = bytes.clone()
+            odd[n] = b
+            let _: Option<Error> = try { let q = read_queue(odd)?; assert q.songs.len() == 0 || q.current < q.songs.len(); .None } catch { e => .Some(e) }
+        }
+    }
+}
+
+test "a total no library has is refused before it is asked for" {
+    for total in ["18446744073709551615", "9000000000000", "2000000000"] {
+        provide { std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}), Script([odd_reply(200, "[]", [("x-total-count", total.clone())])?]) } {
+            let s = guest()
+            let e: Option<Error> = try { let _ = load_songs(mut s)?; .None } catch { e => .Some(e) }
+            assert e is .Some(.TooLarge) && http.ClientStubCtrl.request_count() == 4
+        }
+    }
+}
+
+test "a dropped TLS connection may have carried the play, so it is not told as unsent" {
+    for kind in [http.TlsErrorKind.Closed, http.TlsErrorKind.Protocol, http.TlsErrorKind.Handshake] {
+        provide { std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}), Script([.Err(.Tls { kind, detail: "x" })]) } {
+            let e: Option<Error> = try { send_plays(guest(), [Play { song: "x", at: 1700000000000 }])?; .None } catch { e => .Some(e) }
+            assert e is .Some(.Cut) && http.ClientStubCtrl.request_count() == 1
+        }
+    }
+}
+
+test "a song asked for beyond its end is refused once, not asked for again and again" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}), Script([odd_reply(416, "", [("content-range", "bytes */100")])?]) } {
+        let e: Option<Error> = try { let st = open_original(guest(), "x", 100)?; (move st).close(); .None } catch { e => .Some(e) }
+        assert e is .Some(.Status(416)) && http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "odd heads of a song are refused or read as nothing" {
+    for d in ["-5", "nan", "inf", "1e300", "x", ""] {
+        provide { std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}), Script([odd_reply(200, "fLaC", [("content-type", "audio/flac"), ("x-content-duration", d.clone())])?]) } {
+            let st = open_converted(guest(), "x", 0)?
+            let n: u64 = try { st.read()?.len() } catch { _ => 0 }
+            (move st).close()
+            assert n == 4
+        }
+    }
+    for r in ["bytes 0-3/*", "bytes */4", "bytes 5-9/10", "bytes -/", "bytes 0-3/99999999999999999999999", "x", "bytes 18446744073709551615-0/3"] {
+        provide { std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}), Script([odd_reply(206, "fLaC", [("content-type", "audio/flac"), ("content-range", r.clone())])?]) } {
+            let e: Option<Error> = try { let st = open_original(guest(), "x")?; (move st).close(); .None } catch { e => .Some(e) }
+            assert e is .Some(.Garbled)
+        }
+    }
+}
+
+test "an event line that talks nonsense changes nothing" {
+    for data in ["", "null", "[]", "1", "{", "{\"song\":{}}", "{\"song\":[{}]}", "{\"scanning\":[],\"count\":-1e300}", "\"x\""] {
+        let _ = read_change("scanStatus", data)
+        let c = read_change("refreshResource", data)
+        assert c is .None || c is .Some(.Songs(_))
+    }
+}
+
+test "a server that repeats its album list for ever is left" {
+    let page: str = r#"{"subsonic-response":{"status":"ok","albumList2":{"album":["#
+    for i in 0u64..500 { if i > 0 { page.push(",") }; page.push("{\"id\":\"n$i\"}") }
+    page.push("]}}}")
+    provide { std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}), Script([text_reply(401, ""), text_reply(200, page)]) } {
+        let s = guest()
+        let e: Option<Error> = try { let _ = load_albums(mut s)?; .None } catch { e => .Some(e) }
+        assert e is .Some(.TooLarge)
+    }
+}

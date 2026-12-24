@@ -1,0 +1,88 @@
+namespace app
+
+test "steps of the interface go one by one, and 0 is the desktop's" {
+    let s = State { w: 1600.0, h: 1000.0 }
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    on(mut s, .Rescale(1), mut cmds)
+    assert s.chosen_scale == 1100 && s.zoom() == 1100
+    on(mut s, .Rescale(-1), mut cmds)
+    on(mut s, .Rescale(-1), mut cmds)
+    assert s.zoom() == 920
+    for _ in 0..9 { on(mut s, .Rescale(-1), mut cmds) }
+    assert s.zoom() == SCALE_LEAST
+    s.desk_scale = 1250
+    on(mut s, .Rescale(0), mut cmds)
+    assert s.chosen_scale == 0 && s.zoom() == 1250
+}
+
+test "a step that leaves less than the least window is not taken" {
+    let s = State { w: 1280.0, h: 640.0 }
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    on(mut s, .Rescale(1), mut cmds)
+    assert s.zoom() == 1000
+    on(mut s, .Rescale(-1), mut cmds)
+    assert s.zoom() == 920
+}
+
+test "the desktop's scale gives way to a small screen" {
+    assert fitting_scale(1500, 2560.0, 1600.0) == 1500
+    assert fitting_scale(1500, 1366.0, 768.0) == 1280
+    // Not below what a screen shows of itself.
+    assert fitting_scale(1500, 800.0, 600.0) == 1000 && fitting_scale(750, 800.0, 600.0) == 750
+}
+
+test "the display is one on this machine" {
+    assert display_number(":0") == Option<str>.Some("0") && display_number("unix:12.0") == Option<str>.Some("12")
+    assert display_number("far:0") is .None && display_number("") is .None && display_number(":") is .None && display_number("x") is .None
+}
+
+test "the text resources name the dots per inch" {
+    assert dpi_in(std.bytes.of_str("*foo: 1\nXft.dpi:\t144\nXft.rgba: rgb\n")) == Option<u32>.Some(144)
+    assert dpi_in(std.bytes.of_str("Xft.dpi: 0\n")) is .None && dpi_in(std.bytes.of_str("Xft.antialias: 1")) is .None && dpi_in([]) is .None
+}
+
+priv fn monitors(list: [(u32, u32, bool)]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for _ in 0..12 { b.push_byte(0) }
+    b.push_u32_le(list.len().to_u32())
+    while b.len() < 32 { b.push_byte(0) }
+    for (w, mm, main) in list {
+        b.push_u32_le(7)
+        b.push_byte(if main { 1 } else { 0 })
+        b.push_byte(0)
+        b.push_u16_le(1)
+        b.push_u32_le(0)
+        b.push_u16_le(w.to_u16())
+        b.push_u16_le(1000)
+        b.push_u32_le(mm)
+        b.push_u32_le(200)
+        b.push_u32_le(99)
+    }
+    b
+}
+
+test "the monitor's size speaks when nobody else does" {
+    // A 27 inch screen, a dense laptop, a very dense one, a beamer that says nonsense.
+    assert monitor_scale(monitors([(2560, 597, true)])) == 1000
+    assert monitor_scale(monitors([(1920, 309, true)])) == 1250
+    assert monitor_scale(monitors([(3840, 344, true)])) == SCALE_MOST
+    assert monitor_scale(monitors([(1920, 16, true)])) == 1000
+    // The main one counts, wherever it stands in the list.
+    assert monitor_scale(monitors([(2560, 597, false), (1920, 309, true)])) == 1250
+    assert monitor_scale([]) == 1000
+}
+
+test "the secret is the one for this display" {
+    let b = std.bytes.Bytes.new()
+    for (number, secret) in [("7", "seven"), ("210", "right")] {
+        b.push_u16_be(256)
+        for part in ["host", number.clone(), COOKIE, secret.clone()] {
+            b.push_u16_be(part.len().to_u16())
+            b.push_str(part)
+        }
+    }
+    assert cookie_of(b, "210") == std.bytes.of_str("right")
+    assert cookie_of(b, "3").is_empty()
+    // A file cut anywhere answers nothing and does not trap.
+    for n in 0..b.len() { let _ = cookie_of(b.view_of()[0..n], "210") }
+}

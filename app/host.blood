@@ -13,8 +13,6 @@ pub struct Host {
     /// Whether there is something after and before the current song.
     priv can_next: bool = false
     priv can_previous: bool = false
-    /// Steps the last edit of the queue takes to undo.
-    priv steps: u64 = 1
     /// The playlist the queue came from, by its id, until a library knows its row.
     priv source: str = ""
     /// A library is being made ready, so what came after it waits: it speaks of rows the window does not have yet.
@@ -30,6 +28,10 @@ pub struct Host {
     priv inside: bool = false
     /// The desktop asked for the window.
     priv raise: bool = false
+    /// The window is the one that gets the keys.
+    priv front: bool = false
+    /// The library before this one. Letting go of its many texts takes a while, so a helper does it.
+    priv worn: Option<Library> = .None
     /// The song the listener clicked, until it sounds: when it can't play, the player bar says so.
     priv asked: u32 = NONE
     /// The song that plays in place of the refused one, and as long as it does its refusal shows.
@@ -37,6 +39,12 @@ pub struct Host {
     /// The window's size in points as the player last heard it, or zeros before the first frame.
     priv w: u32 = 0
     priv h: u32 = 0
+    /// The interface's scale as the window has it, and the listener's choice as the player last heard it.
+    priv scale: u32 = 1000
+    /// The window's size on the screen, which steps of the scale leave alone.
+    priv across: f32 = 0.0
+    priv down: f32 = 0.0
+    priv kept_scale: u32 = 0
     /// The visualiser it was chosen last, as the player last heard it.
     priv noted: str = ""
     /// The cover media panels show, and the file it lies in once there is one.
@@ -63,7 +71,6 @@ pub fn Host.obey(mut h: Host, mut s: State, mut out: Vec<core.Command>) {
     let whole = false
     for ask in move std.mem.take(mut s.asks) {
         if whole && ask is .Insert { .. } | .Remove { .. } | .Move { .. } { continue }
-        if ask is .Start | .Shuffle { .. } | .Radio { .. } | .Remove { .. } | .Move { .. } { h.steps = 1 }
         match move ask {
             .Start => {
                 let one = h.start(s)
@@ -107,10 +114,7 @@ pub fn Host.obey(mut h: Host, mut s: State, mut out: Vec<core.Command>) {
                 h.put([one], to)
                 out.push(.Move { key, to })
             }
-            .Undo => {
-                for _ in 0..h.steps { out.push(.Undo) }
-                h.steps = 1
-            }
+            .Undo => out.push(.Undo)
             .Repeat { on } => out.push(.Repeat(on))
             .NewList { name, songs } => out.push(.NewPlaylist { name: move name, songs: move songs })
             .AddTo { list, songs } => {
@@ -138,30 +142,14 @@ priv fn Host.put(mut h: Host, entries: Vec<core.Entry>, to: u64) {
     h.list.append_copy(tail)
 }
 
-/// Puts songs before the entry at `to`. The player knows two places by name, right after the current song and behind
-/// all that was asked for. Anywhere else what stands before `to` moves back in front of them.
+/// Puts songs before the entry at `to`.
 priv fn Host.insert(mut h: Host, s: State, move songs: Vec<u32>, to: u64, mut out: Vec<core.Command>) {
     let first = if h.list.is_empty() { 0 } else { s.at + 1 }
-    let wanted = h.list.len()
-    while wanted > first && h.list[wanted - 1].auto { wanted -= 1 }
-    h.steps = 1
-    if to > h.list.len() || to < first {
-        // The player's own queue is on the way.
-        out.push(.PlayNext(move songs))
-        return
-    }
     let entries: Vec<core.Entry> = []
     for song in songs { entries.push(core.Entry { key: 0, song, nth: 0 }) }
-    if to == wanted && to != first {
-        out.push(.Append(move songs))
-    } else {
-        out.push(.PlayNext(move songs))
-        for i in first..to { if h.key_at(i) is .Some(key) {
-            out.push(.Move { key, to: i })
-            h.steps += 1
-        } }
-    }
-    h.put(entries, to)
+    out.push(.Insert { songs: move songs, to })
+    // Otherwise the player's own queue is on the way.
+    if to >= first && to <= h.list.len() { h.put(entries, to) }
 }
 
 /// Forgets the listener who signed out.
@@ -170,7 +158,6 @@ priv fn Host.leave(mut h: Host) {
     h.faults.clear()
     h.source = ""
     h.shuffled = false
-    h.steps = 1
     h.asked = NONE
     h.instead = NONE
     h.art = 0
@@ -397,6 +384,7 @@ pub fn Host.shelve(mut h: Host, mut s: State, move lib: Library) -> Errand {
         let was = std.mem.replace(mut s.lib, move lib)
         h.faults.for_each { song, fault => if song.to_u64() < s.lib.songs.len() { s.lib.songs[song.to_u64()].fault = fault } }
         follow_pages(mut s, was)
+        h.worn = .Some(move was)
         s.source = s.lib.source_row(h.source)
         s.refresh()
     }
@@ -514,7 +502,12 @@ priv fn Host.learn(mut h: Host, mut s: State, move e: core.Event) -> bool {
             h.take_lists(mut s, move lists)
             true
         }
-        .Library(_) | .Cover { .. } | .Unsaved(_) => false
+        .Unsaved(what) => {
+            s.unsaved_queue = what.queue
+            s.unsaved_settings = what.settings
+            true
+        }
+        .Library(_) | .Cover { .. } => false
     }
 }
 
@@ -676,6 +669,8 @@ pub enum Job {
     Shelve(core.Library)
     Paint { art: Art, file: Vec<u8> }
     Fit(Scripts)
+    /// Let go of a library nobody shows any more.
+    Drop(Library)
     /// Lay this cover where the desktop's media panel can read it.
     Lay(u32)
     /// Give the visualiser the colours of this cover.
@@ -744,6 +739,7 @@ pub fn Shop.help(p: Shop, c: core.Core, bell: Bell) needs { http.Client, std.sys
                 let _ = p.shelved.try_send(move lib)
             }
             .Fit(scripts) => for f in move families(scripts) { let _ = p.families.try_send(move f) }
+            .Drop(_) => continue
             .Paint { art, file } => { let _ = p.painted.try_send(Painted { art, picture: (try prepare(file, art.px, art.look)).ok() }) }
             // Songs may have gone by while this waited; only the last one's cover matters.
             .Lay(cover) => { let _ = p.laid.try_send((cover, p.lay(c, cover))) }
@@ -790,14 +786,64 @@ pub fn Host.send(mut h: Host, mut s: State, c: core.Core) {
 priv fn Host.keep_size(mut h: Host, s: State, c: core.Core) {
     let (w, tall) = (s.w.to_u32(), s.h.to_u32())
     let note = s.board.note()
-    if (w == h.w && tall == h.h && note == h.noted) || w == 0 || tall == 0 { return }
+    if (w == h.w && tall == h.h && note == h.noted && s.chosen_scale == h.kept_scale) || w == 0 || tall == 0 { return }
     let first = h.w == 0
     h.w = w
     h.h = tall
     h.noted = note.clone()
+    h.kept_scale = s.chosen_scale
     if first { return }
     h.sent += 1
-    c.send(.Remember(core.Look { width: w, height: tall, page: note }))
+    c.send(.Remember(core.Look { width: w, height: tall, page: note, scale: s.chosen_scale }))
+}
+
+/// Gives the window a size in points and tells its own view of it. On Linux nothing else does: on Wayland a program that
+/// sizes itself hears no answer, and would lay out for the size before.
+priv fn resize(mut w: ui.Window, across: f32, down: f32) needs { ui.WindowHost } {
+    let (a, d) = (std.num.max(across, MIN_W).to_u32(), std.num.max(down, MIN_H).to_u32())
+    w.set_logical_size(a, d)
+    if std.os.target() is .Linux { let _ = w.post_event(ui.engine.EV_RESIZE, 0, a.to_i32() * 16, d.to_i32() * 16) }
+}
+
+/// Gives the window the interface's scale. It keeps its size on the screen and shows more or less in it.
+priv fn Host.rescale(mut h: Host, s: State, mut w: ui.Window) -> bool needs { ui.WindowHost } {
+    let to = s.zoom()
+    if to == h.scale { return false }
+    // Points are whole, so what one step rounds away the next one must not lose again.
+    let (across, down) = (s.w * h.scale.to_f32() / 1000.0, s.h * h.scale.to_f32() / 1000.0)
+    if std.f32.abs(across - h.across) > 2.0 { h.across = across }
+    if std.f32.abs(down - h.down) > 2.0 { h.down = down }
+    h.scale = to
+    if !w.set_ui_scale(to.to_u64()) { return false }
+    let k = to.to_f32() / 1000.0
+    resize(mut w, std.f32.round(h.across / k), std.f32.round(h.down / k))
+    true
+}
+
+/// Finds faces for the scripts of what is typed.
+priv fn Host.fit_typed(mut h: Host, mut s: State, p: Shop) {
+    let new = s.typed_scripts().beyond(h.scripts)
+    if new.is_empty() { return }
+    h.scripts.join(new)
+    p.take(mut s, .Fit(new))
+}
+
+/// Gives a window that was just opened its scale. At the desktop's own scale it is never larger than the screen.
+pub fn Host.first_scale(mut h: Host, mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
+    let _ = r.with_window(.Main) { mut w =>
+        let (across, down): (f32, f32) = match w.window_display() {
+            .Some(m) => (std.simd.f32x4.lane(m.visible, 2), std.simd.f32x4.lane(m.visible, 3))
+            .None => (0.0, 0.0)
+        }
+        if across > 0.0 && down > 0.0 { s.desk_scale = fitting_scale(s.desk_scale, across, down) }
+        let zoom = s.zoom()
+        if zoom == h.scale || !w.set_ui_scale(zoom.to_u64()) { return }
+        h.scale = zoom
+        let k = zoom.to_f32() / 1000.0
+        if across > 0.0 && down > 0.0 && (s.w * k > across || s.h * k > down) {
+            resize(mut w, std.num.min(s.w, std.f32.floor(across / k)), std.num.min(s.h, std.f32.floor(down / k)))
+        }
+    }
 }
 
 /// Has the current song's cover laid out for media panels.
@@ -822,6 +868,7 @@ pub fn Host.catch_up(mut h: Host, mut s: State, c: core.Core, p: Shop) -> bool n
     while move p.shelved.try_recv() is .Ok(lib) {
         let next = h.shelve(mut s, move lib)
         p.take(mut s, move next)
+        if move h.worn.take() is .Some(old) { let _ = p.jobs.try_send(.Drop(move old)) }
         seen = true
     }
     while move c.next() is .Some(e) {
@@ -845,7 +892,6 @@ priv fn Host.catch_keys(mut h: Host, mut s: State, c: core.Core, d: desk.Desk, m
             }
             .SetShuffle { on } => {
                 h.sent += 1
-                h.steps = 1
                 c.send(.SetShuffle(on))
             }
             .Raise { .. } => h.raise = true
@@ -862,6 +908,7 @@ priv fn Host.keep_board(h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, p
     let leased = r.take_slot(at)
     let anew = false
     if move leased is .Some(slot) {
+        rest_focus(mut slot.session.scene, mut s)
         anew = p.easel.show(mut s, mut slot)
         r.restore_slot(at, move slot)
     }
@@ -870,7 +917,7 @@ priv fn Host.keep_board(h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, p
 
 /// One turn: draws what changed, sleeps until something happens, and passes it on both ways. False when it is over.
 pub fn Host.turn(mut h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, c: core.Core, d: desk.Desk, p: Shop, bell: Bell) -> bool
-    needs { ui.WindowHost, std.sys.Net, std.sys.Clock, desk.Panel } {
+    needs { ui.WindowHost, std.sys.Net, std.sys.Clock, desk.Panel, KeySys } {
     for f in move std.mem.take(mut h.families) { install_family(mut r, f) }
     let more = r.next(mut s,
         { s, mut sh =>
@@ -889,13 +936,19 @@ pub fn Host.turn(mut h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, c: c
                 let _ = h.catch_up(mut s, c, p)
                 h.catch_keys(mut s, c, d, mut cmds)
             }
+            if msg is .Window(info) { h.front = info.focused }
             on(mut s, move msg, mut cmds)
         })
     if !more { return false }
     let changed = false
     let _ = r.with_window(.Main) { mut w =>
         changed = s.serve_covers(mut w, p.orders, p.painted)
-        if h.raise { w.set_visible(true) }
+        if h.raise && !h.front {
+            // On Linux nothing brings a window forward that is open already, but every desktop does it with a new one.
+            if std.os.target() is .Linux { w.set_visible(false) }
+            w.set_visible(true)
+        }
+        if h.rescale(s, mut w) { changed = true }
     }
     h.raise = false
     let orders: Vec<Art> = []
@@ -903,6 +956,8 @@ pub fn Host.turn(mut h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, c: c
     if !orders.is_empty() { c.send(h.fetch(orders)) }
     h.send(mut s, c)
     h.keep_size(s, c)
+    tell_typing(s.in_field())
+    h.fit_typed(mut s, p)
     h.keep_art(s, p)
     if h.keep_board(mut r, mut s, p) { changed = true }
     d.publish(h.now_playing(s))

@@ -27,19 +27,23 @@ fn busy() -> u64 needs { std.sys.Fs } {
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks } {
+    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, desk.Host } {
         for n in [3400u64, 100000] {
-            build_only(n)
-            whole_frame(n)
+            build_only(n, false)
+            whole_frame(n, false)
         }
+        build_only(3400, true)
+        whole_frame(3400, true)
         covers()
         0
     }
 }
 
 /// Declaring, laying out and encoding, with measured widths instead of shaped type and no GPU.
-fn build_only(n: u64) needs { std.sys.Stdio, std.sys.Fs } {
+fn build_only(n: u64, world: bool) needs { std.sys.Stdio, std.sys.Fs } {
     let s = app.fixture_state(n)
+    let kind = if world { "songs in many scripts" } else { "songs" }
+    if world { app.fixture_babel(mut s) }
     s.player.playing = false
     let cmds = ui.Cmds.new<app.Msg>()
     app.on(mut s, .Open(.Songs), mut cmds)
@@ -68,7 +72,7 @@ fn build_only(n: u64) needs { std.sys.Stdio, std.sys.Fs } {
         }
     }
     t.cpu = busy() - spent
-    t.line("songs ${n}, frame build", ", ${w.node_count()} nodes, ${allocs} allocations in ${FRAMES} frames")
+    t.line("$kind ${n}, frame build", ", ${w.node_count()} nodes, ${allocs} allocations in ${FRAMES} frames")
     let pages: [app.Page; 4] = [.Home, .Albums, .Songs, .Playlist { ix: 1 }]
     let turns = Tally {}
     let spent = busy()
@@ -80,12 +84,14 @@ fn build_only(n: u64) needs { std.sys.Stdio, std.sys.Fs } {
         turns.times.push(std.perf.now_ns() - from)
     }
     turns.cpu = busy() - spent
-    turns.line("songs ${n}, page switch", "")
+    turns.line("$kind ${n}, page switch", "")
 }
 
 /// A whole turn of the window: shaped type, encoding and handing the frame to the GPU, off screen at 2x.
-fn whole_frame(n: u64) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+fn whole_frame(n: u64, world: bool) needs { ui.WindowHost, desk.FontSys, std.sys.Fs, std.sys.Stdio } {
     let s = app.fixture_state(n)
+    let kind = if world { "songs in many scripts" } else { "songs" }
+    if world { app.fixture_babel(mut s) }
     s.player.playing = false
     let cmds = ui.Cmds.new<app.Msg>()
     app.on(mut s, .Open(.Songs), mut cmds)
@@ -94,6 +100,7 @@ fn whole_frame(n: u64) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
     defer r.close()
     r.set_idle_wait_ms(0)
     app.install_fonts(mut r, app.fonts_dir(["app/assets/fonts"]))
+    if world { for f in app.families(s.lib.scripts()) { app.install_family(mut r, f) } }
     let draws = Tally {}
     let count: u64 = 0
     let from = std.perf.now_ns()
@@ -121,7 +128,7 @@ fn whole_frame(n: u64) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
         last = at
     }
     gaps.cpu = busy() - spent
-    gaps.line("songs ${n}, whole turn with type and GPU at 2x", "")
+    gaps.line("$kind ${n}, whole turn with type and GPU at 2x", "")
 }
 
 /// One cover from its JPEG file to pixels ready for the GPU, on one worker.

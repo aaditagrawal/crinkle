@@ -16,6 +16,8 @@ pub struct Look {
     pub height: u32 = 800
     pub maximized: bool = false
     pub page: str = ""
+    /// The interface's scale in thousandths, or 0 for the desktop's.
+    pub scale: u32 = 0
 }
 
 priv struct Near {
@@ -38,6 +40,10 @@ priv linear struct Runner {
     /// Which song a token stands for, and the switch that ends its feeder.
     tokens: Vec<Loaded> = []
     warming: Option<nav.Stop> = .None
+    /// The last song that went on with new bytes after those on the disk were no good.
+    mended: u32 = NO_SONG
+    /// Songs that could not be decoded: what is kept of them is not used again.
+    spoilt: Vec<u32> = []
     near: Vec<Near> = []
     told: Player = Player {}
     told_rev: u64 = 0
@@ -60,6 +66,8 @@ priv struct Login { server: str = "", user: str = "", password: str = "" }
 priv struct Loaded {
     token: u64
     song: u32
+    /// Its bytes come from the disk.
+    here: bool
     stop: nav.Stop
 }
 
@@ -215,13 +223,13 @@ priv fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock
                 .SignIn { server, user, password } => r.login = Login { server: server.clone(), user: user.clone(), password: password.clone() }
                 .Search(q) => { let _ = c.taste_jobs.try_send(.Search(q.clone())) }
                 .Remember(look) => {
-                    r.look = .Some(Look { width: look.width, height: look.height, maximized: look.maximized, page: look.page.clone() })
+                    r.look = .Some(Look { width: look.width, height: look.height, maximized: look.maximized, page: look.page.clone(), scale: look.scale })
                 }
                 _ => {}
             }
             r.mind.obey(move cmd, now)
         }
-        .Hear(news) => r.mind.hear(move news, now)
+        .Hear(news) => if !(news is .Failed { token, why: .Unplayable }) || !c.mend(mut r, token) { r.mind.hear(move news, now) }
         .Wrote(news) => r.mind.hear(move news, now)
         .Opened { signed, volume, muted, plays } => {
             let known = plays.len()
@@ -369,7 +377,17 @@ priv fn Core.do_work(c: Core, mut r: Runner, move w: Work) needs { std.sys.Clock
             .None => c.hear(.PlaySent { ticket, answer: .Never })
         }
         .Star { song, on } => { let _ = c.talk_jobs.try_send(.Star { song, id: c.id_of(song), on }) }
-        .EditList { ticket, list, edit } => { let _ = c.talk_jobs.try_send(.List { ticket, list, edit: c.list_edit(edit, r.mind.lists.shown) }) }
+        .EditList { ticket, list, edit, before } => {
+            let held: Option<Vec<str>> = match before {
+                .Some(rows) => .Some(c.ids_of(rows))
+                .None => .None
+            }
+            let _ = c.talk_jobs.try_send(.List { ticket, list, edit: c.list_edit(edit, r.mind.lists.shown), before: held })
+        }
+        .SavePromises => {
+            let (stars, edits) = r.mind.promises()
+            let _ = c.disk_jobs.try_send(.Promises(c.written(stars, edits)))
+        }
 
         .SaveQueue => {
             let q = r.mind.queue
@@ -411,16 +429,54 @@ priv fn plan_of(songs: Catalog, song: u32, from_ms: u64) -> Option<Plan> {
     })
 }
 
+/// How much of a song the engine holds: half a minute, or ten seconds of what the disk has whole. The feeders put the
+/// rest on the disk, so more would only cost memory.
+priv fn window_of(p: Plan, here: bool) -> u64 {
+    let pace = if p.original && p.ms > 0 { p.size / p.ms } else { 125 }
+    if here { std.num.clamp<u64>(pace * 10_000, 1_048_576, 8_388_608) } else { std.num.clamp<u64>(pace * 30_000, 4_194_304, 16_777_216) }
+}
+
+/// A song from the disk that can't be decoded was damaged there or on its way: its bytes are thrown away, and it goes on
+/// where it stood with new ones. False when the song itself is to blame.
+priv fn Core.mend(c: Core, mut r: Runner, token: u64) -> bool needs { std.sys.Clock, std.sys.Net } {
+    let song = NO_SONG
+    let here = false
+    let others: Vec<(u64, u32)> = []
+    for t in r.tokens {
+        if t.token == token {
+            song = t.song
+            here = t.here
+        } else { others.push((t.token, t.song)) }
+    }
+    if song == NO_SONG { return false }
+    if !r.spoilt.contains(song) { r.spoilt.push(song) }
+    if !here || r.mended == song { return false }
+    r.mended = song
+    if r.deck.status().key == token || others.is_empty() {
+        c.load(mut r, token, song, r.mind.position(), r.mind.playing)
+        for o in others { c.do_work(mut r, .Follow { token: o.0, song: o.1 }) }
+    } else {
+        r.deck.unqueue()
+        c.do_work(mut r, .Follow { token, song })
+    }
+    true
+}
+
 /// Makes the engine's side of a song and sends a feeder for the other. The second answer is where to seek to at once.
 priv fn Core.track(c: Core, mut r: Runner, token: u64, song: u32, from_ms: u64) -> Option<(sound.Track, u64)> {
     let plan = c.plan(song, from_ms)?
     let here = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].songs.has(plan.id, plan.tag) } else { false } })
+    if r.spoilt.contains(song) {
+        r.spoilt.retain { s => s != song }
+        plan.fresh = true
+        here = false
+    }
     // On the disk even a converted song can start anywhere.
     if here { plan.from_ms = 0 }
     let begin = plan.from_ms
     let options = sound.SourceOptions {
         total: if plan.original && plan.size != 0 { .Some(plan.size) } else { .None }, seekable: plan.original || here
-        window: 16_777_216
+        window: window_of(plan, here)
     }
     let (feed, source) = sound.Source.open(options)
     let (gain, peak) = c.gain_of(r, song)
@@ -432,7 +488,7 @@ priv fn Core.track(c: Core, mut r: Runner, token: u64, song: u32, from_ms: u64) 
         .Err(.Closed { item }) => item.drop()
     }
     r.forget_token(token)
-    r.tokens.push(Loaded { token, song, stop: move stop })
+    r.tokens.push(Loaded { token, song, here, stop: move stop })
     .Some((sound.Track.new(token, move source, sound.TrackOptions { gain_db: gain, peak, begin_ms: begin }), if begin == 0 { from_ms } else { 0 }))
 }
 
@@ -471,7 +527,7 @@ priv fn Core.load(c: Core, mut r: Runner, token: u64, song: u32, from_ms: u64, p
     if move c.track(mut r, token, song, from_ms) is .Some(t) {
         let (track, seek) = move t
         let _ = r.deck.load(move track)
-        if seek > 0 { r.send_to(token, seek) }
+        if seek > 0 { r.send_to(token, seek) } else { r.clock.aim(token, from_ms, clock_ms()) }
     } else { c.hear(.Failed { token, why: .Unavailable }) }
 }
 
