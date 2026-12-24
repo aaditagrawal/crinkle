@@ -12,7 +12,9 @@ We call those through `extern service` from Blood; we add no C, no Objective-C, 
 | `viz`   | Pure: PCM in, analysis and dot fields out. No I/O, clock or random | std |
 | `store` | Disk: library snapshot, cover cache, song cache, settings, session (0600), all atomic writes, versioned | std |
 | `desk`  | OS edges: MPRIS over D-Bus (pure Blood wire protocol), macOS now playing + media keys, single instance | objc |
-| `app`   | State, messages, update, views, image pipeline, wiring, `main` | all, ui, image |
+| `core`  | The player without a window: session, library sync, queue, prefetch, plays, workers. Commands in, snapshots and events out | nav, sound, taste, store, desk |
+| `mock`  | Test only: a Navidrome stand-in with an invented library, generated audio and faults on demand | http, flac |
+| `app`   | View state, messages, views, image pipeline, `main`. Talks to `core` only | core, viz, ui, image |
 
 ## Threads
 UI thread draws and runs `on`, never blocks, never decodes, never touches the network. Workers get jobs by channel and answer by
