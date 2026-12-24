@@ -1,4 +1,9 @@
 Workspace {
-    members: ["nav", "sound", "taste", "store", "desk", "app"]
+    members: ["nav", "sound", "taste", "store", "desk", "viz", "app"]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
     toolchain: "0.0.22"
 }

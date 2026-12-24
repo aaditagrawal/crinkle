@@ -9,6 +9,7 @@ We call those through `extern service` from Blood; we add no C, no Objective-C, 
 | `nav`   | Navidrome: sign in, OpenSubsonic + native API, models, retry, reauth, range streaming | http, tls, std.json |
 | `sound` | FLAC streaming decode, WAV, ring buffer, gapless engine, waveform peaks, ALSA + CoreAudio outputs | flac, audio |
 | `taste` | Pure: shuffle, rings, mixes, radio ordering, local search. No clock, no random, no I/O: all are arguments | nothing |
+| `viz`   | Pure: PCM in, analysis and dot fields out. No I/O, clock or random | std |
 | `store` | Disk: library snapshot, cover cache, song cache, settings, session (0600), all atomic writes, versioned | std |
 | `desk`  | OS edges: MPRIS over D-Bus (pure Blood wire protocol), macOS now playing + media keys, single instance | objc |
 | `app`   | State, messages, update, views, image pipeline, wiring, `main` | all, ui, image |

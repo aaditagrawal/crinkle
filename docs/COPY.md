@@ -53,6 +53,7 @@ Expose selection, disabled state, keyboard shortcuts and slider values through a
 | Previous, triangle, pause bars, next | `Previous song`, `Play`, `Pause`, `Next song` |
 | Radio tower | `Start radio from this song` |
 | Waveform slider | `Seek` with elapsed time and duration |
+| Visualiser | `Next visualiser`. The field itself is decorative. No visualiser has a visible name. |
 | Speaker or muted speaker | `Mute` or `Unmute` |
 | Volume slider | `Volume` with percentage |
 | Lyrics heading and arrow | One button named `Lyrics` with expanded or collapsed state. |

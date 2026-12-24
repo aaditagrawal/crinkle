@@ -47,13 +47,25 @@ playlist, search results, now playing (full window: cover in colour, lyrics, bar
 
 ## Opinionated playback
 - Always the original file. Lossless, at its own sample rate, no resampling when the device allows it. No quality menu.
-- Always gapless. No crossfade, no equaliser, no speed, no visualiser.
+- Always gapless. No crossfade, no equaliser, no speed.
 - ReplayGain is applied when tagged and never shown.
 - Music never just stops: when the queue runs out, it goes on with songs that belong (radio).
 - One shuffle, and it is good: no artist twice in a row, albums spread, recently heard songs held back, skipped songs sink.
 - Rings split the library: **Starred**, **Played** (most played first in line), **New** (added in 45 days, unheard), **Unplayed**.
 - Everything is keyboard reachable. Space, arrows, / search, L lyrics, S shuffle, R radio from this, F star, Ctrl/Cmd+Q quits anywhere.
 
-## Speed targets (measured, compared with Feishin on the same machine)
-Cold start to first frame < 150 ms, to usable library < 400 ms from disk cache · click to sound < 250 ms on a prefetched song ·
-idle CPU ~0 % · memory < 200 MB with 3 400 songs · 60+ fps scrolling through every list · search result < 5 ms per key.
+## Visualisers
+Grids of dots that feel like old hardware remembered well: fluorescent hi-fi displays, flip dots, punched paper, halftone print,
+phosphor that lingers. Original designs, drawn by our own maths. No copies of known visualisers, skins or characters.
+They live in now playing (key V, or a click on the cover, steps through them) and as a small one in place of the lyrics when a song has none.
+Grayscale like everything else; the dots may take the colours of the playing cover, because colour means playing.
+They follow what is heard, not what is decoded. On pause the dots settle and then nothing is drawn. Reduced motion shows a still field.
+Few and excellent: ship only those that still look good after ten minutes.
+
+## Performance contract
+Baseline: Feishin 1.17.0 AppImage, same laptop, same server and account, same window size, machine otherwise idle, medians of at least 5 runs.
+**Everything our code decides must be at least 10x better**: cold start to first frame, start to usable library, resident memory,
+idle CPU, CPU while playing, installed size, search latency per key, frame build time while scrolling, page switch time.
+What the network or the sound card decides can't be 10x, so it is measured apart and has absolute targets:
+click to sound < 250 ms uncached, < 50 ms cached or prefetched; zero gaps between songs; zero underruns in an hour.
+Every number is published in docs/PERFORMANCE.md with the command that produced it, including any that miss.
