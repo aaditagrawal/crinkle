@@ -1,0 +1,132 @@
+/// The right column: what comes next, and the words of what plays now.
+namespace app
+
+const NEXT_ROWS: u64 = 5
+
+pub fn side(mut v: ui.View<Msg>, s: State, g: Grid) {
+    let ahead = if s.queue.len() > s.at + 1 { s.queue.len() - s.at - 1 } else { 0 }
+    let words = !s.lyrics.lines.is_empty()
+    let open = words && !s.lyrics_folded
+    v.stack("side", wide(g.side)) { mut v =>
+        v.col("in", ui.Box.fill()) { mut v =>
+            let left = g.body
+            if ahead > 0 {
+                // Without lyrics to show, the list takes the column.
+                let room = ((left - HEAD_H * (if words { 2.0 } else { 1.0 })) / NEXT_ROW_H).to_u64()
+                let n = std.num.min<u64>(ahead, if open { NEXT_ROWS } else { room })
+                heading(mut v, "next head", "Up next")
+                for k in 0..n { next_row(mut v, s, g, k) }
+                left -= HEAD_H + n.to_f32() * NEXT_ROW_H
+            }
+            if words {
+                lyrics_head(mut v, s, ahead > 0)
+                left -= HEAD_H
+                if open { lyrics(mut v, s, g.side, left, 22.0, 30.0, 16.0) }
+            }
+        }
+        hairline(mut v, "edge", .Left)
+    }
+}
+
+fn heading(mut v: ui.View<Msg>, key: str, text: str) {
+    v.row(key, tall(HEAD_H)) { mut v =>
+        gap(mut v, "in", 16.0)
+        line(mut v, "text", text, 12.0, REGULAR, MUTE, HEAD_H)
+    }
+}
+
+fn next_row(mut v: ui.View<Msg>, s: State, g: Grid, k: u64) {
+    let song = s.lib.songs[s.queue[s.at + 1 + k].to_u64()]
+    let faulty = !(song.fault is .Fine)
+    v.stack_at("next", k, tall(NEXT_ROW_H)) { mut v =>
+        v.row("in", ui.Box.fill()) { mut v =>
+            v.decorative()
+            gap(mut v, "edge", 1.0)
+            v.stack("art", wide(NEXT_ROW_H)) { mut v =>
+                cover_box(mut v, s, "cover", song.cover, NEXT_ROW_H, NEXT_ROW_H - SEAM, NEXT_ROW_H, false)
+                if faulty { sign(mut v, .Muted, 16.0, PAPER, NEXT_ROW_H, NEXT_ROW_H) }
+            }
+            gap(mut v, "gap", 15.0)
+            v.col("names", ui.Box { w: .Fixed { pt: g.side - NEXT_ROW_H - 32.0 }, h: .Fill, pad: ui.Insets.xy(0.0, 4.0), style: clipped(mut v) }) { mut v =>
+                line(mut v, "title", song.title, 13.0, MEDIUM, TEXT, 16.0)
+                line(mut v, "artist", if faulty { song.fault.line() } else { song.artist }, 12.0, REGULAR, SOFT, 16.0)
+            }
+        }
+        act(mut v, song.spoken, .Dark, .Skip { ahead: k.to_u32() + 1 })
+    }
+}
+
+fn lyrics_head(mut v: ui.View<Msg>, s: State, over: bool) {
+    v.stack("lyrics head", tall(HEAD_H)) { mut v =>
+        v.row("in", ui.Box.fill()) { mut v =>
+            v.decorative()
+            gap(mut v, "in", 16.0)
+            line(mut v, "text", "Lyrics", 12.0, REGULAR, MUTE, HEAD_H)
+            sign(mut v, if s.lyrics_folded { .Unfold } else { .Fold }, 14.0, MUTE, 46.0, HEAD_H)
+        }
+        if over { hairline(mut v, "over", .Top) }
+        hairline(mut v, "under", .Bottom)
+        act(mut v, "Lyrics", .Dark, .FoldLyrics)
+        v.describe(if s.lyrics_folded { 0 } else { ui.EXPANDED }, "")
+    }
+}
+
+/// The words in a box `w` by `h`. Timed lines keep the one being sung a third of the way down and glide to
+/// the next; a click on a line plays from there. Lines without times only scroll.
+pub fn lyrics(mut v: ui.View<Msg>, s: State, w: f32, h: f32, pt: f32, pitch: f32, pad: f32) {
+    if h < pitch { return }
+    if !s.lyrics.synced {
+        v.scroll("words", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, pad: ui.Insets.xy(pad, 16.0), gap: 8.0 }) { mut v =>
+            for i in 0..s.lyrics.lines.len() {
+                let st = v.style(ui.Style { font: ui.Font.sized(pt, MEDIUM), color: .Some(SOFT) })
+                v.item_styled(i, s.lyrics.lines[i].text, st)
+            }
+        }
+        return
+    }
+    let count = s.lyrics.lines.len()
+    let now = s.lyrics.at(s.shown_ms())
+    let held = s.lyric_shift != 0.0 && s.lyric_hold_ms > s.now_ns / 1_000_000
+    let anchor = now.unwrap_or(0)
+    // Between two lines nothing moves: the anchor changes and every line springs from where it was.
+    let top = std.f32.round(h / 3.0) - 12.0 - (if held { s.lyric_shift } else { 0.0 })
+    // Lines are at least one row tall, so this many reach past both ends of the box.
+    let least = pitch + 12.0
+    let up = std.num.max<f32>(top / least, 0.0).to_u64() + 2
+    let down = std.num.max<f32>((h - top) / least, 0.0).to_u64() + 2
+    let first = if anchor > up { anchor - up } else { 0 }
+    let end = std.num.min<u64>(anchor + down, count)
+    v.stack("words", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: clipped(mut v) }) { mut v =>
+        v.list("lines", ui.Box.fill(), ui.ListAt { first, end, anchor, top, sticky: .None, count }) { mut v =>
+            for i in first..end {
+                let line = s.lyrics.lines[i]
+                let current = now == Option<u64>.Some(i)
+                let glide = v.style(ui.Style { animate: true, transition: .Curve(GLIDE), pad: ui.Insets.xy(pad, 6.0) })
+                v.col_ix(i, ui.Box { style: glide }) { mut v =>
+                    let clear = ui.Color.clear()
+                    let st = v.style(ui.Style {
+                        font: ui.Font.sized(pt, MEDIUM)
+                        color: .Some(if current { PAPER } else { MUTE })
+                        hover_color: .Some(if current { PAPER } else { SOFT })
+                        bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(RAISED), pad: ui.Insets.zero()
+                    })
+                    let say = "Seek to "
+                    say.push(clock(line.at_ms.to_u64() / 1000))
+                    if line.text.is_empty() { drop(mut v, "rest", pitch) } else {
+                        v.text("say", line.text, st)
+                        v.on_click(.SeekTo { ms: line.at_ms.to_u64() })
+                        v.describe(if current { ui.SELECTED } else { 0 }, say)
+                    }
+                }
+            }
+        }
+        sink(mut v, "in", .Top, pitch * 1.5)
+        sink(mut v, "out", .Bottom, pitch * 2.0)
+    }
+    v.on_input() { move e =>
+        match e.kind {
+            .Wheel { dy, .. } => .Send(.ScrollLyrics(dy))
+            _ => .Pass
+        }
+    }
+}

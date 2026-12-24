@@ -1,0 +1,243 @@
+/// The whole window: the top bar, the rail, the centre, the side column and the player, and the keys that work
+/// everywhere. `draw` reads the state and nothing else, and may run any number of times for one frame.
+namespace app
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    s.covers.begin_frame()
+    // The window's own size, not the last message about it, so the first frame after a resize is right.
+    let g = Grid.of(v.width(), v.height())
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: tone(mut v, GROUND) }) { mut v =>
+        match s.page {
+            .SignIn => sign_in(mut v, s, g)
+            .Playing => now_playing(mut v, s, g)
+            _ => browse(mut v, s, g)
+        }
+    }
+    keys(mut v, s)
+}
+
+fn browse(mut v: ui.View<Msg>, s: State, g: Grid) {
+    v.col("body", ui.Box.fill()) { mut v =>
+        top_bar(mut v, s, g)
+        v.row("mid", tall(g.body)) { mut v =>
+            rail(mut v, s, g)
+            centre(mut v, s, g)
+            side(mut v, s, g)
+        }
+        player_bar(mut v, s, g, true)
+    }
+    if g.compact { peek(mut v, s, g) }
+}
+
+/// Keys that work wherever the focus is. Quit comes first and is bound in every state of the window; letters
+/// step aside while a field has the caret.
+fn keys(mut v: ui.View<Msg>, s: State) {
+    let plain = ui.Mods {}
+    let cmd = ui.Mods { cmd: true }
+    v.key(char_key("q"), cmd, .Quit)
+    if s.page is .SignIn {
+        v.key(.Enter, plain, .SignIn)
+        return
+    }
+    v.key(.Escape, plain, .Back)
+    v.key(char_key("f"), cmd, .Find)
+    v.key(.Right, cmd, .Next)
+    v.key(.Left, cmd, .Previous)
+    v.key(.Up, cmd, .VolumeBy(VOLUME_STEP))
+    v.key(.Down, cmd, .VolumeBy(-VOLUME_STEP))
+    if !(s.page is .Playing) {
+        v.key(.Down, plain, .Step { rows: 1, cells: 0 })
+        v.key(.Up, plain, .Step { rows: -1, cells: 0 })
+        let screen = std.num.max<u64>((s.grid().body / ROW_H).to_u64(), 2) - 1
+        v.key(.PageDown, plain, .Step { rows: screen.to_i64(), cells: 0 })
+        v.key(.PageUp, plain, .Step { rows: -screen.to_i64(), cells: 0 })
+    }
+    if s.typing {
+        v.key(.Enter, plain, .Submit)
+        return
+    }
+    v.key(.Space, plain, .Toggle)
+    if s.page is .Playing {
+        v.key(.Left, plain, .SeekBy { ms: -SEEK_STEP_MS })
+        v.key(.Right, plain, .SeekBy { ms: SEEK_STEP_MS })
+        v.key(.Up, plain, .VolumeBy(VOLUME_STEP))
+        v.key(.Down, plain, .VolumeBy(-VOLUME_STEP))
+    } else {
+        v.key(.Left, plain, .Step { rows: 0, cells: -1 })
+        v.key(.Right, plain, .Step { rows: 0, cells: 1 })
+        v.key(.Home, plain, .Edge { end: false })
+        v.key(.End, plain, .Edge { end: true })
+        v.key(.Backspace, plain, .Back)
+        for i in 0u64..4 { v.key(.Char { ch: 49 + i.to_u32() }, plain, .Open(TABS[i])) }
+    }
+    v.key(char_key("/"), plain, .Find)
+    v.key(char_key("l"), plain, .FoldLyrics)
+    v.key(char_key("s"), plain, .ShufflePage)
+    v.key(char_key("r"), plain, .Radio)
+    v.key(char_key("f"), plain, .Star)
+    v.key(char_key("m"), plain, .Mute)
+}
+
+fn char_key(c: str) -> ui.KeyIn { .Char { ch: c.byte(0).to_u32() } }
+
+fn top_bar(mut v: ui.View<Msg>, s: State, g: Grid) {
+    let why = if s.trouble is .NoLibrary { "" } else { s.trouble.line() }
+    v.stack("top", tall(TOP_H)) { mut v =>
+        v.row("in", ui.Box.fill()) { mut v =>
+            v.row("home", ui.Box { w: .Fixed { pt: g.rail }, h: .Fill, align: .Center }) { mut v =>
+                gap(mut v, "in", 16.0)
+                mark(mut v, "mark", 24.0)
+                if !g.compact {
+                    gap(mut v, "gap", 16.0)
+                    line(mut v, "trouble", why, 13.0, MEDIUM, TEXT, TOP_H)
+                }
+            }
+            tabs(mut v, s)
+            gap(mut v, "gap", 16.0)
+            line(mut v, "trouble", if g.compact { why } else { "" }, 13.0, MEDIUM, TEXT, TOP_H)
+            find(mut v, s, g)
+        }
+        hairline(mut v, "under", .Bottom)
+    }
+}
+
+const TAB_NAMES: [str; 4] = ["Home", "Albums", "Artists", "Songs"]
+const TAB_PAD: f32 = 20.0
+
+/// Four words. The open one is an inverted block that slides to where it is wanted.
+fn tabs(mut v: ui.View<Msg>, s: State) {
+    let w: [f32; 4] = [0.0; 4]
+    let x: [f32; 5] = [0.0; 5]
+    for i in 0u64..4 {
+        w[i] = std.f32.ceil((text_width(mut v, TAB_NAMES[i], 14.0, MEDIUM) + TAB_PAD * 2.0) / 4.0) * 4.0
+        x[i + 1] = x[i] + w[i]
+    }
+    let lit = s.page.tab()
+    v.stack("tabs", ui.Box { w: .Fixed { pt: x[4] }, h: .Fill }) { mut v =>
+        if lit is .Some(i) {
+            let left = v.spring("tab x", x[i], SLIDE)
+            let across = v.spring("tab w", w[i], SLIDE)
+            v.row("lit", ui.Box.fill()) { mut v =>
+                v.decorative()
+                v.spacer("to", .Fixed { pt: left }, .Fill)
+                v.rect("block", ui.Box { w: .Fixed { pt: across }, h: .Fill, style: tone(mut v, PAPER) })
+            }
+        }
+        v.row("hits", ui.Box.fill()) { mut v =>
+            let clear = ui.Color.clear()
+            for i in 0u64..4 {
+                let on = lit == Option<u64>.Some(i)
+                let st = v.style(ui.Style {
+                    font: ui.Font.aligned(14.0, MEDIUM, .Center), color: .Some(if on { INK } else { SOFT }), hover_color: .Some(if on { INK } else { PAPER }), text_trim: .Cap
+                    bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(if on { clear } else { RAISED }), pad: ui.Insets.zero()
+                    border_w: FRAME_W, border: .Some(clear), hover_border: .Some(clear), pressed_border: .Some(if on { INK } else { PAPER })
+                })
+                v.button_box(TAB_NAMES[i], TAB_NAMES[i], .Fixed { pt: w[i] }, .Fill, st, .Open(TABS[i]))
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+            }
+        }
+    }
+}
+
+/// The search field, over the side column.
+fn find(mut v: ui.View<Msg>, s: State, g: Grid) {
+    v.stack("find", wide(g.side)) { mut v =>
+        v.row("in", ui.Box.fill()) { mut v =>
+            sign(mut v, .Search, 18.0, if s.typing { PAPER } else { SOFT }, 48.0, TOP_H - 1.0)
+            let clear = ui.Color.clear()
+            let st = v.style(ui.Style {
+                font: ui.Font.sized(14.0, REGULAR), color: .Some(if s.query.is_empty() { MUTE } else { PAPER }), caret_ink: .Some(PAPER)
+                bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets.xy(0.0, 18.0)
+            })
+            v.field("query", "Search", s.query, ui.FieldSpec { h: .Fixed { pt: TOP_H - 1.0 }, style: st }) { move text => .Query(move text) }
+            v.on_input() { move e => typing(e.kind) }
+        }
+        hairline(mut v, "side", .Left)
+    }
+}
+
+/// Follows the caret in and out of a field.
+fn typing(kind: ui.InputKind) -> ui.Reply<Msg> {
+    match kind {
+        .Focus => .Send(.Typing(true))
+        .Blur => .Send(.Typing(false))
+        _ => .Pass
+    }
+}
+
+/// The playlists. On a narrow window only their covers stay, and a name shows beside the one in question.
+fn rail(mut v: ui.View<Msg>, s: State, g: Grid) {
+    let n = s.lib.playlists.len()
+    let y = v.spring("rail", s.rail_scroll, ROLL)
+    v.stack("rail", ui.Box { w: .Fixed { pt: g.rail }, h: .Fill, style: clipped(mut v) }) { mut v =>
+        if n > 0 {
+            let first = std.num.min<u64>((y / RAIL_ROW_H).to_u64(), n - 1)
+            let end = std.num.min<u64>(((y + g.body) / RAIL_ROW_H).to_u64() + 1, n)
+            v.list("lists", ui.Box.fill(), ui.ListAt { first, end, anchor: first, top: first.to_f32() * RAIL_ROW_H - y, sticky: .None, count: n }) { mut v =>
+                for i in first..end { rail_row(mut v, s, g, i) }
+            }
+        }
+        hairline(mut v, "edge", .Right)
+    }
+    v.on_input() { move e =>
+        match e.kind {
+            .Wheel { dy, .. } => .Send(.ScrollRail(dy))
+            _ => .Pass
+        }
+    }
+}
+
+fn rail_row(mut v: ui.View<Msg>, s: State, g: Grid, i: u64) {
+    let p = s.lib.playlists[i]
+    let ix = i.to_u32()
+    let open = s.page == Page.Playlist { ix }
+    let lit = s.source == ix && s.player.song != NONE
+    v.stack_ix(i, tall(RAIL_ROW_H)) { mut v =>
+        let name = if g.compact { "Open playlist ${p.name}" } else { p.name.clone() }
+        if open { bed(mut v, PAPER) }
+        v.row("in", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            gap(mut v, "in", if g.compact { 8.0 } else { 16.0 })
+            cover(mut v, s, "cover", p.cover, 40.0, lit)
+            if !g.compact {
+                gap(mut v, "gap", 12.0)
+                v.col("names", ui.Box { w: .Fixed { pt: g.rail - 84.0 }, h: .Hug, style: clipped(mut v) }) { mut v =>
+                    line(mut v, "name", p.name, 14.0, MEDIUM, if open { INK } else if lit { PAPER } else { TEXT }, 20.0)
+                    song_count(mut v, "count", p.songs.len(), 12.0, if open { MUTE } else if lit { PAPER } else { MUTE }, 16.0)
+                }
+            }
+        }
+        act(mut v, name, if open { .Paper } else { .Dark }, .Open(.Playlist { ix }))
+        if g.compact { v.on_input() { move e =>
+            match e.kind {
+                .Focus => .Send(.Peek(ix))
+                .Blur => .Send(.Peek(NONE))
+                _ => .Pass
+            }
+        } }
+    }
+}
+
+/// The name of the rail entry under the pointer or the keyboard, beside its cover.
+fn peek(mut v: ui.View<Msg>, s: State, g: Grid) {
+    let list = root_id().child("body").child("mid").child("rail").child("lists")
+    let ix = s.peek
+    for i in 0..s.lib.playlists.len() {
+        if v.hover_within(list.index(i)) { ix = i.to_u32() }
+    }
+    if ix.to_u64() >= s.lib.playlists.len() { return }
+    let name = s.lib.playlists[ix.to_u64()].name
+    let w = std.num.min<f32>(text_width(mut v, name, 14.0, MEDIUM), g.w * 0.5)
+    let y = TOP_H + ix.to_f32() * RAIL_ROW_H - s.rail_scroll
+    v.col("peek", ui.Box.fill()) { mut v =>
+        v.decorative()
+        drop(mut v, "above", y)
+        v.row("at", tall(RAIL_ROW_H)) { mut v =>
+            gap(mut v, "rail", g.rail)
+            let st = v.style(ui.Style { bg: .Some(RAISED), pad: ui.Insets.xy(16.0, 0.0), clip_children: true })
+            v.row("label", ui.Box { w: .Fixed { pt: w + 32.0 }, h: .Fill, style: st }) { mut v =>
+                line(mut v, "name", name, 14.0, MEDIUM, TEXT, RAIL_ROW_H)
+            }
+        }
+    }
+}

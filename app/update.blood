@@ -1,0 +1,452 @@
+/// What each message does. It only changes `State` and leaves `Ask`s; nothing here waits, reads or draws.
+namespace app
+
+/// How far one arrow key moves the music and the volume.
+const SEEK_STEP_MS: i64 = 5_000
+const VOLUME_STEP: f32 = 0.05
+/// Pressing "previous" later than this into a song starts it again instead.
+const RESTART_AFTER_MS: u64 = 3_000
+/// How long the lyrics stay where the hand put them.
+const LYRIC_HOLD_MS: u64 = 4_000
+const MAX_BACK: u64 = 64
+
+pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Wake => {}
+        .Window(info) => {
+            s.w = info.w
+            s.h = info.h
+            s.scale = info.scale
+            settle_scroll(mut s)
+        }
+        .Beat(now) => s.now_ns = std.num.max<u64>(now, s.now_ns)
+        .Settle => {
+            if !s.wish.is_none() { cmds.focus(s.wish) }
+            s.wish = ui.Id.none()
+        }
+        .Quit => if !s.quitting {
+            s.quitting = true
+            s.asks.push(.Quit)
+        }
+        .Open(page) => open(mut s, page)
+        .Back => if s.typing && !(s.page is .SignIn) {
+            // The first Escape only gives the keys back to the player.
+            s.typing = false
+            cmds.focus(ui.Id.none())
+        } else { go_back(mut s) }
+        .Scroll(dy) => {
+            s.keys = false
+            s.scroll += dy
+            settle_scroll(mut s)
+        }
+        .ScrollTo(share) => {
+            let g = s.grid()
+            s.scroll = std.f32.round(share * sheet_of(s, g).most(g.body))
+            s.jump += 1
+            settle_scroll(mut s)
+        }
+        .ScrollRail(dy) => {
+            let g = s.grid()
+            let most = std.num.max<f32>(s.lib.playlists.len().to_f32() * RAIL_ROW_H - g.body, 0.0)
+            s.rail_scroll = std.num.clamp<f32>(s.rail_scroll + dy, 0.0, most)
+        }
+        .ScrollLyrics(dy) => {
+            let most = s.lyrics.lines.len().to_f32() * 120.0
+            s.lyric_shift = std.num.clamp<f32>(s.lyric_shift + dy, if s.lyrics.synced { -most } else { 0.0 }, most)
+            s.lyric_hold_ms = s.now_ns / 1_000_000 + LYRIC_HOLD_MS
+        }
+        .Step { rows, cells } => step_cursor(mut s, rows, cells, mut cmds)
+        .Edge { end } => {
+            let rows = sheet_of(s, s.grid()).rows()
+            if rows > 0 { move_cursor(mut s, if end { rows - 1 } else { 0 }, !end, mut cmds) }
+        }
+        .Submit => submit(mut s)
+        .Play { from, at } => play_from(mut s, from, at.to_u64())
+        .Skip { ahead } => play_at(mut s, s.at + ahead.to_u64())
+        .PlayPage => if !s.rows.is_empty() { play_from(mut s, .Page, 0) }
+        .ShufflePage => if s.rows.is_empty() { shuffle_all(mut s) } else {
+            s.source = source_of(s.page)
+            s.asks.push(.Shuffle { songs: s.rows.clone() })
+        }
+        .ShuffleAll => shuffle_all(mut s)
+        .Toggle => toggle(mut s)
+        .Next => {
+            let at = s.at + 1
+            while at < s.queue.len() && !s.can_play(at) { at += 1 }
+            play_at(mut s, at)
+        }
+        .Previous => {
+            let at = s.at
+            while at > 0 && (at == s.at || !s.can_play(at)) { at -= 1 }
+            // Nothing before it plays: the song starts over.
+            if s.player.position(s.now_ns) > RESTART_AFTER_MS || at == s.at || !s.can_play(at) { seek(mut s, 0) } else { play_at(mut s, at) }
+        }
+        .Seek { to, held } => {
+            if s.player.length_ms == 0 { return }
+            s.seeking = .Some(std.num.clamp<f32>(to, 0.0, 1.0))
+            if !held {
+                let ms = s.shown_ms()
+                s.seeking = .None
+                seek(mut s, ms)
+            }
+        }
+        .SeekCancel => s.seeking = .None
+        .Hint(to) => s.hint = to
+        .SeekTo { ms } => {
+            s.lyric_shift = 0.0
+            seek(mut s, ms)
+        }
+        .SeekBy { ms } => {
+            let now = s.player.position(s.now_ns).to_i64()
+            seek(mut s, std.num.max<i64>(now + ms, 0).to_u64())
+        }
+        .Volume(level) => set_volume(mut s, level)
+        .VolumeBy(d) => set_volume(mut s, s.player.volume + d)
+        .Mute => {
+            s.player.muted = !s.player.muted
+            s.asks.push(.Volume { level: if s.player.muted { 0.0 } else { s.player.volume } })
+        }
+        .Star => {
+            let i = s.player.song.to_u64()
+            if i < s.lib.songs.len() {
+                let on = !s.lib.songs[i].starred
+                s.lib.songs[i].starred = on
+                s.asks.push(.Star { song: s.player.song, on })
+            }
+        }
+        .Radio => if s.player.song != NONE { s.asks.push(.Radio { song: s.player.song }) }
+        .FoldLyrics => s.lyrics_folded = !s.lyrics_folded
+        .Find => if !(s.page is .SignIn) {
+            let hidden = s.page is .Playing
+            if hidden { go_back(mut s) }
+            focus_on(mut s, search_id(), hidden, mut cmds)
+        }
+        .Typing(on) => s.typing = on
+        .Query(text) => set_query(mut s, move text)
+        .Peek(ix) => s.peek = ix
+        .Server(text) => {
+            s.server = move text
+            if s.sign_in_fault is .BadAddress { s.sign_in_fault = .None }
+        }
+        .User(text) => s.user = move text
+        .Password(change) => s.password.apply(change)
+        .SignIn => if !s.signing_in {
+            s.signing_in = true
+            s.sign_in_fault = .None
+            s.asks.push(.SignIn)
+        }
+    }
+}
+
+fn settle_scroll(mut s: State) {
+    let g = s.grid()
+    s.scroll = std.num.clamp<f32>(s.scroll, 0.0, sheet_of(s, g).most(g.body))
+}
+
+fn open(mut s: State, page: Page) {
+    if page == s.page {
+        s.scroll = 0.0
+        return
+    }
+    if s.back.len() >= MAX_BACK && (try s.back.remove(0)) is .Err(_) { return }
+    s.back.push(Visit { page: s.page, scroll: s.scroll, row: s.cursor })
+    show(mut s, page, 0.0, .None)
+}
+
+/// Puts a page on screen with its songs, scrolled to where it was left.
+fn show(mut s: State, page: Page, scroll: f32, row: Option<u64>) {
+    s.page = page
+    s.cursor = row
+    s.cell = 0
+    s.jump += 1
+    fill_rows(mut s)
+    s.scroll = scroll
+    settle_scroll(mut s)
+}
+
+/// Lists the open page's songs again; the host calls it after the library changed under the page.
+pub fn State.refresh(mut s: State) {
+    fill_rows(mut s)
+    settle_scroll(mut s)
+}
+
+fn fill_rows(mut s: State) {
+    s.rows.clear()
+    match s.page {
+        .Album { ix } => if ix.to_u64() < s.lib.albums.len() { s.rows.append_copy(s.lib.albums[ix.to_u64()].songs) }
+        .Artist { ix } => if ix.to_u64() < s.lib.artists.len() { s.rows.append_copy(s.lib.artists[ix.to_u64()].songs) }
+        .Playlist { ix } => if ix.to_u64() < s.lib.playlists.len() { s.rows.append_copy(s.lib.playlists[ix.to_u64()].songs) }
+        .Ring { ring } => if ring.at() < s.lib.rings.len() { s.rows.append_copy(s.lib.rings[ring.at()]) }
+        _ => {}
+    }
+    let total: u64 = 0
+    for i in s.rows { total += s.lib.songs[i.to_u64()].seconds.to_u64() }
+    s.row_seconds = total
+}
+
+fn go_back(mut s: State) {
+    if s.page is .SignIn { return }
+    if s.page is .Search { s.query.clear() }
+    let v = (try s.back.pop()).ok().unwrap_or(Visit { page: .Home })
+    show(mut s, v.page, v.scroll, v.row)
+}
+
+fn set_query(mut s: State, move text: str) {
+    s.query = move text
+    let blank = s.query.trim().is_empty()
+    if blank {
+        s.found.clear()
+        s.searched = false
+        if s.page is .Search {
+            let v = (try s.back.pop()).ok().unwrap_or(Visit { page: .Home })
+            show(mut s, v.page, v.scroll, v.row)
+        }
+        return
+    }
+    if !(s.page is .Search) { open(mut s, .Search) }
+    s.scroll = 0.0
+    s.cursor = .None
+    s.asks.push(.Search)
+}
+
+/// The host's answer to `Ask.Search`. An answer to an older query is dropped.
+pub fn State.answer(mut s: State, query: str, move found: Found) {
+    if query != s.query { return }
+    s.found = move found
+    s.searched = true
+    settle_scroll(mut s)
+}
+
+fn step_cursor(mut s: State, rows: i64, cells: i64, mut cmds: ui.Cmds<Msg>) {
+    let g = s.grid()
+    let sh = sheet_of(s, g)
+    if sh.rows() == 0 { return }
+    let row = s.cursor.unwrap_or(0)
+    if s.cursor is .None {
+        // The first press lands on the first row in view, not on the top of a page scrolled far down.
+        let first = sh.seek(s.scroll + HEAD_H)
+        move_cursor(mut s, first.row, true, mut cmds)
+        return
+    }
+    if cells != 0 {
+        let here = sh.spot(row)
+        let n = row_cells(s, g, sh, here)
+        if n <= 1 {
+            if s.player.song != NONE { on(mut s, .SeekBy { ms: cells * SEEK_STEP_MS }, mut cmds) }
+            return
+        }
+        let to = s.cell.to_i64() + cells
+        if to >= 0 && to < n.to_i64() {
+            s.cell = to.to_u64()
+            move_cursor(mut s, row, cells > 0, mut cmds)
+        } else if sh.step(row, cells > 0) is .Some(next) && sh.spot(next).run == here.run {
+            s.cell = if cells > 0 { 0 } else { row_cells(s, g, sh, sh.spot(next)) - 1 }
+            move_cursor(mut s, next, cells > 0, mut cmds)
+        }
+        return
+    }
+    let down = rows > 0
+    let to = row
+    for _ in 0..(if down { rows } else { -rows }).to_u64() {
+        match sh.step(to, down) {
+            .Some(next) => to = next
+            .None => break
+        }
+    }
+    move_cursor(mut s, to, down, mut cmds)
+}
+
+/// Puts the cursor on `row`, or on the nearest row that takes one, and brings it into view.
+fn move_cursor(mut s: State, row: u64, down: bool, mut cmds: ui.Cmds<Msg>) {
+    let g = s.grid()
+    let sh = sheet_of(s, g)
+    let at = sh.spot(row)
+    if !sh.runs[at.run].band.selectable() {
+        match sh.step(row, down) {
+            .Some(next) => at = sh.spot(next)
+            .None => {
+                match sh.step(row, !down) {
+                    .Some(next) => at = sh.spot(next)
+                    .None => return
+                }
+            }
+        }
+    }
+    let run = sh.runs[at.run]
+    let n = row_cells(s, g, sh, at)
+    s.cell = std.num.min<u64>(s.cell, std.num.max<u64>(n, 1) - 1)
+    s.cursor = .Some(at.row)
+    s.keys = true
+    let head: f32 = if run.band is .Songs { .. } { HEAD_H } else { 0.0 }
+    let before = s.scroll
+    // The first row of a group shows the heading over it, so the top of a page is never cut off.
+    let lead: f32 = if at.ix == 0 { above(sh, at.run, g.body - run.h) } else { head }
+    if at.top - lead < s.scroll { s.scroll = std.num.max<f32>(at.top - lead, 0.0) }
+    if at.top + run.h > s.scroll + g.body { s.scroll = at.top + run.h - g.body }
+    if std.f32.abs(s.scroll - before) > g.body * 0.75 { s.jump += 1 }
+    focus_on(mut s, cell_id(at.row, s.cell), s.scroll != before, mut cmds)
+}
+
+/// Gives the keyboard to `id`. A control that is `new` on screen can't take it before the next frame has drawn
+/// it, and the toolkit drops such a request, so it is made again then.
+fn focus_on(mut s: State, id: ui.Id, new: bool, mut cmds: ui.Cmds<Msg>) {
+    cmds.focus(id)
+    s.wish = if new { id } else { ui.Id.none() }
+    if new { cmds.after(std.time.millis(16), .Settle) }
+}
+
+/// The height of the rows over run `run` that no cursor can stand on, as much of them as fits in `most`.
+fn above(sh: Sheet, run: u64, most: f32) -> f32 {
+    let h: f32 = 0.0
+    let i = run
+    while i > 0 {
+        i -= 1
+        let r = sh.runs[i]
+        if r.band.selectable() || h + r.h * r.n.to_f32() > most { return h }
+        h += r.h * r.n.to_f32()
+    }
+    h
+}
+
+fn submit(mut s: State) {
+    if !(s.page is .Search) { return }
+    let sh = sheet_of(s, s.grid())
+    for i in 0..sh.len {
+        if open_first(mut s, sh.runs[i].band) { return }
+    }
+}
+
+/// Does what a click on the first row of `band` does.
+fn open_first(mut s: State, band: Band) -> bool {
+    match band {
+        .Artists { from } => if s.artist_count(from) > 0 {
+            open(mut s, .Artist { ix: s.artist_at(from, 0) })
+            return true
+        }
+        .Albums { from } => if s.album_count(from) > 0 {
+            open(mut s, .Album { ix: s.album_at(from, 0) })
+            return true
+        }
+        .Playlists => if !s.found.playlists.is_empty() {
+            open(mut s, .Playlist { ix: s.found.playlists[0] })
+            return true
+        }
+        .Songs { from } => if s.song_count(from) > 0 {
+            play_from(mut s, from, 0)
+            return true
+        }
+        _ => {}
+    }
+    false
+}
+
+/// The playlist a page's music comes from, which then keeps its colour in the rail.
+fn source_of(page: Page) -> u32 {
+    match page {
+        .Playlist { ix } => ix
+        _ => NONE
+    }
+}
+
+fn play_from(mut s: State, from: Source, at: u64) {
+    let n = s.song_count(from)
+    if at >= n { return }
+    s.queue.clear()
+    match from {
+        .Library => s.queue.append_copy(s.lib.order)
+        .Found => s.queue.append_copy(s.found.songs)
+        _ => s.queue.append_copy(s.rows)
+    }
+    s.source = source_of(s.page)
+    let sh = sheet_of(s, s.grid())
+    let first: u64 = 0
+    for i in 0..sh.len {
+        if (sh.runs[i].band == Band.Songs { from }) { s.cursor = .Some(first + at) }
+        first += sh.runs[i].n
+    }
+    start(mut s, at)
+}
+
+/// Whether the song at `at` in the queue is not known to be missing.
+fn State.can_play(s: State, at: u64) -> bool { at < s.queue.len() && s.lib.songs[s.queue[at].to_u64()].fault is .Fine }
+
+fn play_at(mut s: State, at: u64) {
+    if at < s.queue.len() { start(mut s, at) }
+}
+
+/// Shows `queue[at]` as playing at once; the engine's next report corrects the clock.
+fn start(mut s: State, at: u64) {
+    s.at = at
+    let song = s.queue[at]
+    let same = song == s.player.song
+    s.player.song = song
+    s.player.refused = NONE
+    s.player.playing = true
+    s.player.at_ms = 0
+    s.player.since_ns = s.now_ns
+    s.player.length_ms = s.lib.songs[song.to_u64()].seconds.to_u64() * 1000
+    s.player.buffered = 0
+    s.seeking = .None
+    s.lyric_shift = 0.0
+    if !same {
+        s.player.peaks.clear()
+        s.player.codec.clear()
+        s.lyrics.lines.clear()
+        s.lyrics.synced = false
+    }
+    s.asks.push(.Start)
+}
+
+fn toggle(mut s: State) {
+    if s.player.song == NONE {
+        if s.rows.is_empty() { shuffle_all(mut s) } else { play_from(mut s, .Page, 0) }
+        return
+    }
+    s.player.at_ms = s.player.position(s.now_ns)
+    s.player.since_ns = s.now_ns
+    s.player.playing = !s.player.playing
+    s.asks.push(if s.player.playing { .Resume } else { .Pause })
+}
+
+fn seek(mut s: State, ms: u64) {
+    if s.player.song == NONE { return }
+    s.player.at_ms = std.num.min<u64>(ms, s.player.length_ms)
+    s.player.since_ns = s.now_ns
+    s.asks.push(.Seek { ms: s.player.at_ms })
+}
+
+fn set_volume(mut s: State, level: f32) {
+    s.player.volume = std.num.clamp<f32>(level, 0.0, 1.0)
+    s.player.muted = false
+    s.asks.push(.Volume { level: s.player.volume })
+}
+
+fn shuffle_all(mut s: State) {
+    if s.lib.order.is_empty() { return }
+    s.source = NONE
+    s.asks.push(.Shuffle { songs: s.lib.order.clone() })
+}
+
+/// When the display next changes by itself, by the host's clock: a second, a tick of the bars or a lyric line,
+/// whichever comes first. `None` while nothing moves, and then the window needs no timer at all.
+pub fn State.next_beat(s: State) -> Option<u64> {
+    if !s.player.playing || s.player.song == NONE || s.player.length_ms == 0 { return .None }
+    let ms = s.player.position(s.now_ns)
+    if ms >= s.player.length_ms { return .None }
+    let next = (ms / 1000 + 1) * 1000
+    if !s.lyrics_folded && s.lyrics.synced {
+        let i: u64 = match s.lyrics.at(ms) {
+            .Some(line) => line + 1
+            .None => 0
+        }
+        if i < s.lyrics.lines.len() { next = std.num.min<u64>(next, s.lyrics.lines[i].at_ms.to_u64()) }
+    }
+    let ticks = std.num.max<u64>(s.ticks(), 1)
+    let lit = ms * ticks / s.player.length_ms
+    next = std.num.min<u64>(next, (lit + 1) * s.player.length_ms / ticks + 1)
+    if s.lyric_shift != 0.0 && s.lyrics.synced {
+        let now_ms = s.now_ns / 1_000_000
+        if s.lyric_hold_ms > now_ms { next = std.num.min<u64>(next, ms + s.lyric_hold_ms - now_ms) }
+    }
+    .Some(s.player.since_ns + (std.num.max<u64>(next, ms + 1) - s.player.at_ms) * 1_000_000)
+}

@@ -1,0 +1,184 @@
+/// The top of a page: a very large title in the light of its own cover, one line of numbers, and its two blocks.
+namespace app
+
+const BLOCK: f32 = 72.0
+const TITLE_MOST: f32 = 72.0
+const TITLE_LEAST: f32 = 28.0
+
+/// The largest size, in steps of 2 points, at which `text` fits in `w`.
+pub fn fit_title(mut v: ui.View<Msg>, text: str, w: f32, most: f32, face: u8) -> f32 {
+    let full = v.measure_text(text, ui.Font.sized(most, face))
+    if full <= w { return most }
+    std.num.max<f32>(std.f32.floor(most * w / full / 2.0) * 2.0, TITLE_LEAST)
+}
+
+/// The cover as light, across the hero.
+fn light(mut v: ui.View<Msg>, s: State, cover: u32, w: f32) {
+    let field = s.covers.get(Art { cover, px: FIELD_W, look: .Field })
+    if field.is_none() { return }
+    let st = v.style(ui.Style { fade_enter: true, transition: .Curve(FLOOD) })
+    v.image_styled("light", ui.Size { w, h: HERO_H }, field, st)
+}
+
+/// Below this size a title takes two lines instead of shrinking on.
+const TITLE_ONE_LINE: f32 = 44.0
+
+/// The air a face keeps at the left of a first letter: stems and bowls have some, crossbars and diagonals almost none.
+fn air(text: str) -> f32 {
+    if text.is_empty() { return 0.0 }
+    let open = "AJTVWXYZ"
+    for i in 0..open.len() { if open.byte(i) == text.byte(0) { return 0.02 } }
+    0.055
+}
+
+/// The page's name, standing on the row of numbers under it. Its first letter stands on the column's edge.
+fn title(mut v: ui.View<Msg>, text: str, w: f32, h: f32) {
+    let pt = fit_title(mut v, text, w - 32.0, TITLE_MOST, SEMIBOLD)
+    let bearing = std.f32.round(pt * air(text))
+    v.col("title", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, justify: .End, pad: ui.Insets { left: 16.0 - bearing, top: 0.0, right: 16.0, bottom: 0.0 }, style: clipped(mut v) }) { mut v =>
+        if pt >= TITLE_ONE_LINE { line(mut v, "text", text, pt, SEMIBOLD, PAPER, std.f32.ceil(pt * 1.25)) } else {
+            // Two lines at 36, or three at 24 when it is longer than that.
+            let long = v.measure_text(text, ui.Font.sized(36.0, SEMIBOLD)) > (w - 32.0) * 1.8
+            let st = v.style(ui.Style { font: ui.Font.sized(if long { 24.0 } else { 36.0 }, SEMIBOLD), color: .Some(PAPER) })
+            v.text_box("text", text, .Fill, .Fixed { pt: 96.0 }, st)
+            drop(mut v, "foot", 8.0)
+        }
+    }
+}
+
+/// An album, artist, playlist or ring.
+pub fn hero(mut v: ui.View<Msg>, s: State, g: Grid) {
+    match s.page {
+        .Album { ix } if ix.to_u64() < s.lib.albums.len() => {
+            let a = s.lib.albums[ix.to_u64()]
+            hero_of(mut v, s, g, a.title, a.cover, .Some(a.artist), a.artist_ix, a.year)
+        }
+        .Artist { ix } if ix.to_u64() < s.lib.artists.len() => {
+            let a = s.lib.artists[ix.to_u64()]
+            hero_of(mut v, s, g, a.name, a.cover, .None, NONE, 0)
+        }
+        .Playlist { ix } if ix.to_u64() < s.lib.playlists.len() => {
+            let p = s.lib.playlists[ix.to_u64()]
+            hero_of(mut v, s, g, p.name, p.cover, .None, NONE, 0)
+        }
+        .Ring { ring } => {
+            let first = if s.rows.is_empty() { 0 } else { s.lib.songs[s.rows[0].to_u64()].cover }
+            hero_of(mut v, s, g, ring.name(), first, .None, NONE, 0)
+        }
+        _ => {}
+    }
+}
+
+fn hero_of(mut v: ui.View<Msg>, s: State, g: Grid, name: str, cover: u32, by: Option<str>, by_ix: u32, year: u32) {
+    v.stack("hero", ui.Box.fill()) { mut v =>
+        light(mut v, s, cover, g.centre)
+        v.col("in", ui.Box.fill()) { mut v =>
+            v.row("top", tall(HERO_H - BLOCK)) { mut v =>
+                title(mut v, name, g.centre, HERO_H - BLOCK)
+            }
+            v.row("foot", tall(BLOCK)) { mut v =>
+                gap(mut v, "in", 16.0)
+                v.row("facts", ui.Box { h: .Fill, gap: 20.0, align: .Center, style: clipped(mut v) }) { mut v =>
+                    if by is .Some(artist) && !artist.is_empty() { artist_link(mut v, artist, by_ix, std.f32.floor(g.centre * 0.3)) }
+                    if year > 0 {
+                        let y: str = ""
+                        y.push_u64(year.to_u64())
+                        line_in(mut v, "year", y, 13.0, MONO, SOFT, 34.0, BLOCK, .Left)
+                    }
+                    song_count(mut v, "songs", s.rows.len(), 13.0, SOFT, BLOCK)
+                    let long = clock(s.row_seconds)
+                    line_in(mut v, "time", long, 13.0, MONO, SOFT, text_width(mut v, long, 13.0, MONO), BLOCK, .Left)
+                }
+                let play = "Play "
+                play.push(name)
+                let mix = "Shuffle "
+                mix.push(name)
+                icon_button(mut v, "shuffle", mix, BLOCK, BLOCK, Sign { icon: .Shuffle, side: 24.0, ink: TEXT, rest: RAISED }, .ShufflePage)
+                icon_button(mut v, "play", play, BLOCK, BLOCK, Sign { icon: .Play, side: 24.0, ink: INK, rest: PAPER }, .PlayPage)
+            }
+        }
+    }
+}
+
+fn artist_link(mut v: ui.View<Msg>, name: str, ix: u32, most: f32) {
+    let w = std.num.min<f32>(text_width(mut v, name, 14.0, MEDIUM), most)
+    let clear = ui.Color.clear()
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(14.0, MEDIUM), color: .Some(TEXT), hover_color: .Some(PAPER), text_trim: .Cap
+        bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(LINE), pad: ui.Insets.zero(), clip_children: true
+    })
+    if ix == NONE { v.text_box("by", name, .Fixed { pt: w }, .Fixed { pt: 32.0 }, st) } else {
+        v.button_box("by", name, .Fixed { pt: w }, .Fixed { pt: 32.0 }, st, .Open(.Artist { ix }))
+    }
+}
+
+/// Home's hero is one button: everything, shuffled.
+pub fn home_hero(mut v: ui.View<Msg>, s: State, g: Grid) {
+    v.stack("hero", ui.Box.fill()) { mut v =>
+        let newest = if s.lib.recent.is_empty() { 0 } else { s.lib.albums[s.lib.recent[0].to_u64()].cover }
+        light(mut v, s, newest, g.centre)
+        v.col("in", ui.Box.fill()) { mut v =>
+            v.decorative()
+            v.row("top", tall(HERO_H - BLOCK)) { mut v =>
+                title(mut v, "Shuffle all", g.centre, HERO_H - BLOCK)
+            }
+            v.row("foot", tall(BLOCK)) { mut v =>
+                gap(mut v, "in", 16.0)
+                v.row("facts", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                    song_count(mut v, "songs", s.lib.order.len(), 13.0, SOFT, BLOCK)
+                }
+                v.stack("block", ui.Box { w: .Fixed { pt: BLOCK }, h: .Fixed { pt: BLOCK }, style: tone(mut v, PAPER) }) { mut v =>
+                    sign(mut v, .Shuffle, 24.0, INK, BLOCK, BLOCK)
+                }
+            }
+        }
+        act(mut v, "Shuffle all", .Dark, .ShuffleAll)
+    }
+}
+
+const RING: f32 = 112.0
+
+/// Four rings, each drawn as its share of the library.
+pub fn rings(mut v: ui.View<Msg>, s: State, g: Grid, h: f32) {
+    let all = std.num.max<u64>(s.lib.order.len(), 1)
+    let c = Cells { w: g.centre, n: 4 }
+    let side: f32 = if g.compact { 96.0 } else { RING }
+    for ring in RINGS {
+        let k = ring.at()
+        let n = s.lib.ring_count(ring)
+        let share = n.to_f32() / all.to_f32()
+        let w = c.width(k)
+        v.stack_ix(k, fixed(w, h)) { mut v =>
+            let on = n > 0
+            v.col("in", ui.Box.fill()) { mut v =>
+                v.decorative()
+                let top = std.f32.floor((h - side - 28.0) * 0.5)
+                drop(mut v, "above", top)
+                v.row("mid", tall(side)) { mut v =>
+                    gap(mut v, "left", std.f32.floor((w - side) * 0.5))
+                    v.stack("dial", fixed(side, side)) { mut v =>
+                        v.canvas_static("ring", ui.Size { w: side, h: side }) { mut c =>
+                            let mid = ui.canvas.Pt.new(side * 0.5, side * 0.5)
+                            let r = side * 0.5 - 3.0
+                            c.ring(mid, r, 0.0, 6.2831855, 1.0, ui.canvas.StrokeStyle { width: 2.0, ink: LINE })
+                            if on { c.ring(mid, r, -1.5707964, 4.712389, std.num.max<f32>(share, 0.004), ui.canvas.StrokeStyle { width: 6.0, ink: PAPER }) }
+                        }
+                        line_in(mut v, "n", grouped(n), 26.0, LIGHT, if on { TEXT } else { MUTE }, side, side, .Center)
+                        v.col("unit", ui.Box { w: .Fixed { pt: side }, h: .Fill, pad: ui.Insets { left: (side - 12.0) * 0.5, top: std.f32.floor(side * 0.5) + 18.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                            app.icon(mut v, "note", .Note, 12.0, MUTE, ui.StyleId.none())
+                        }
+                    }
+                }
+                drop(mut v, "gap", 8.0)
+                line_in(mut v, "name", ring.name(), 13.0, REGULAR, if on { SOFT } else { MUTE }, w, 24.0, .Center)
+            }
+            if k > 0 { hairline(mut v, "side", .Left) }
+            hairline(mut v, "over", .Top)
+            hairline(mut v, "under", .Bottom)
+            if on { act(mut v, ring.name(), .Dark, .Open(.Ring { ring })) } else {
+                v.rect("act", ui.Box { h: .Fill })
+                v.describe(ui.DISABLED, ring.name())
+            }
+        }
+    }
+}

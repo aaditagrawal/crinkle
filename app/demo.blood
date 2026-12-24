@@ -1,0 +1,105 @@
+/// The window on the invented library, with nothing behind it: `blood build app.demo.main`. Music is only a
+/// clock here, so every control can be tried without a server or a sound.
+namespace app
+
+/// Answers what the window asks, as far as a clock can.
+pub fn pretend(mut s: State) -> bool {
+    let quit = false
+    for ask in move std.mem.take(mut s.asks) {
+        match move ask {
+            .Start => {
+                let i = s.player.song.to_u64()
+                s.player.peaks = fixture_peaks(i)
+                s.player.codec = "FLAC"
+                s.player.bits = 24
+                s.player.rate = 96_000
+                s.player.buffered = 300
+                s.lyrics = fixture_lyrics(s.player.length_ms / 1000)
+            }
+            .Shuffle { songs } => {
+                let n = songs.len()
+                for i in 0..n {
+                    let k = i + pick(s.now_ns + i, n - i)
+                    let a = songs[i]
+                    songs[i] = songs[k]
+                    songs[k] = a
+                }
+                s.queue = move songs
+                s.at = 0
+                s.asks.push(.Start)
+                start(mut s, 0)
+                s.asks.clear()
+                s.player.peaks = fixture_peaks(s.player.song.to_u64())
+                s.lyrics = fixture_lyrics(s.player.length_ms / 1000)
+            }
+            .Search => {
+                let found = fixture_search(s)
+                let q = s.query.clone()
+                s.answer(q, move found)
+            }
+            .SignIn => {
+                s.signing_in = false
+                s.sign_in_fault = if s.server.contains(".") { .None } else { .BadAddress }
+                if s.sign_in_fault is .None { s.page = .Home }
+            }
+            .Quit => quit = true
+            _ => {}
+        }
+    }
+    quit
+}
+
+namespace app.demo
+
+const PLACES: [str; 2] = ["app/assets/fonts", "../share/chillifries/fonts"]
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks } {
+        let code = try { run()?; 0u8 } catch {
+            e => {
+                std.sys.Stdio.eprintln("${e}")
+                1u8
+            }
+        }
+        code
+    }
+}
+
+fn run() needs { ui.WindowHost, std.sys.Fs, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
+    let jobs: std.sync.Channel<app.Art> = std.sync.Channel.new<app.Art>(0)
+    defer std.sync.Channel.release(move jobs)
+    let done: std.sync.Channel<app.Painted> = std.sync.Channel.new<app.Painted>(0)
+    defer std.sync.Channel.release(move done)
+    let bell = app.Bell.new()?
+    defer bell.close()
+    let s = app.fixture_state(3400)
+    scope {
+        let a = fork { app.paint(jobs, done, bell, app.fixture_cover) }
+        let b = fork { app.paint(jobs, done, bell, app.fixture_cover) }
+        let r = ui.app.Runner.open<app.Win, app.Msg>()
+        defer r.close()
+        app.install_fonts(mut r, app.fonts_dir(PLACES))
+        s.player.since_ns = std.perf.now_ns()
+        s.now_ns = s.player.since_ns
+        while r.next(mut s,
+            { s, mut sh => app.stage(s, mut sh, bell.fd()) },
+            { _, s, mut v =>
+                app.draw(s, mut v)
+                if s.covers.hungry() { bell.ring() }
+            },
+            { mut s, move msg, mut cmds =>
+                s.now_ns = std.perf.now_ns()
+                app.on(mut s, move msg, mut cmds)
+            }) {
+            bell.hush()
+            let changed = false
+            let _ = r.with_window(.Main) { mut w => changed = s.serve_covers(mut w, jobs, done) }
+            if s.asks.len() > 0 { changed = true }
+            if app.pretend(mut s) { r.request_quit() }
+            if changed { r.invalidate(.Main) }
+        }
+        jobs.close()
+        let _ = std.tasks.Task.join(move a)
+        let _ = std.tasks.Task.join(move b)
+    }
+}

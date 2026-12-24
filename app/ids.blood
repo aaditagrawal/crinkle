@@ -1,0 +1,39 @@
+/// The names of the controls the keyboard is sent to. Views build the same paths.
+namespace app
+
+/// The window's own container.
+pub fn root_id() -> ui.Id { ui.key("root") }
+
+pub fn body_id() -> ui.Id { root_id().child("body") }
+
+pub fn search_id() -> ui.Id { body_id().child("top").child("in").child("find").child("in").child("query") }
+
+/// The button of cell `cell` in row `row` of the centre.
+pub fn cell_id(row: u64, cell: u64) -> ui.Id { body_id().child("mid").child("centre").child("rows").index(row).index(cell).child("act") }
+
+/// The parts of the player bar that keep their width, left to right.
+@derive(Copy, Eq)
+pub struct Deck {
+    /// The cover and the title, which now playing leaves out.
+    pub title: f32
+    pub small: f32
+    pub play: f32
+    pub bars: f32
+    pub side: f32
+}
+
+/// `full`: with cover and title. The bars take what is left, up to the side column.
+pub fn Deck.of(g: Grid, full: bool) -> Deck {
+    let small: f32 = if g.compact { 40.0 } else { 48.0 }
+    let play: f32 = if g.compact { 48.0 } else { 56.0 }
+    let title: f32 = if !full { 0.0 } else if g.compact { 160.0 } else { std.f32.floor(std.num.clamp<f32>(232.0 + (g.w - 1280.0) * 0.25, 200.0, 360.0) / 4.0) * 4.0 }
+    let cover = if full { PLAYER_H } else { 0.0 }
+    let left = cover + title + small * 4.0 + play
+    Deck { title, small, play, bars: std.num.max<f32>(g.w - g.side - left - 32.0, 60.0), side: g.side }
+}
+
+/// One bar every 3 points: 2 of ink and 1 of air.
+pub const TICK: f32 = 3.0
+
+/// How many bars the waveform has room for on this page.
+pub fn State.ticks(s: State) -> u64 { (Deck.of(s.grid(), !(s.page is .Playing)).bars / TICK).to_u64() }

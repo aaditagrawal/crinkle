@@ -1,0 +1,324 @@
+/// What messages do to the state, with no window at all.
+namespace app
+
+priv fn tell(mut s: State, move msg: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, move msg, mut cmds)
+}
+
+/// The asks since the last call.
+fn asked(mut s: State) -> Vec<Ask> { std.mem.take(mut s.asks) }
+
+priv fn ready() -> State {
+    let s = fixture_state(400)
+    s.now_ns = 5_000_000_000
+    s.player.since_ns = s.now_ns
+    s
+}
+
+test "a click on a song plays the page's list from there" {
+    let s = ready()
+    tell(mut s, .Open(.Playlist { ix: 3 }))
+    assert s.rows == s.lib.playlists[3].songs && s.scroll == 0.0
+    tell(mut s, .Play { from: .Page, at: 4 })
+    assert s.queue == s.lib.playlists[3].songs && s.at == 4 && s.source == 3
+    assert s.player.song == s.queue[4] && s.player.playing && s.shown_ms() == 0
+    assert asked(mut s) == [Ask.Start]
+    // What belonged to the song before is gone at once.
+    assert s.player.peaks.is_empty() && s.lyrics.lines.is_empty() && s.player.codec == ""
+    // Past the end of a list nothing happens.
+    tell(mut s, .Play { from: .Page, at: 100000 })
+    assert s.at == 4 && s.asks.is_empty()
+}
+
+test "the whole library plays from the Songs page, whatever its length" {
+    let s = ready()
+    tell(mut s, .Open(.Songs))
+    tell(mut s, .Play { from: .Library, at: 399 })
+    assert s.queue.len() == 400 && s.at == 399 && s.player.song == 399 && s.source == NONE
+    // The last song has no next one.
+    asked(mut s)
+    tell(mut s, .Next)
+    assert s.at == 399 && s.asks.is_empty()
+}
+
+test "previous starts the song again after three seconds, and goes back before that" {
+    let s = ready()
+    tell(mut s, .Skip { ahead: 0 })
+    asked(mut s)
+    let at = s.at
+    s.now_ns += 3_500_000_000
+    tell(mut s, .Previous)
+    assert s.at == at && asked(mut s) == [Ask.Seek { ms: 0 }]
+    s.now_ns += 1_000_000_000
+    tell(mut s, .Previous)
+    assert s.at == at - 1 && asked(mut s) == [Ask.Start]
+    // At the first song there is nothing before it, so it starts again.
+    s.at = 0
+    tell(mut s, .Previous)
+    assert s.at == 0 && asked(mut s) == [Ask.Seek { ms: 0 }]
+}
+
+test "a drag over the bars only shows the place, and letting go seeks once" {
+    let s = ready()
+    let length = s.player.length_ms
+    asked(mut s)
+    tell(mut s, .Seek { to: 0.25, held: true })
+    tell(mut s, .Seek { to: 0.5, held: true })
+    assert s.asks.is_empty() && s.shown_ms() == length / 2
+    tell(mut s, .Seek { to: 0.75, held: false })
+    assert asked(mut s) == [Ask.Seek { ms: length * 3 / 4 }] && s.shown_ms() == length * 3 / 4
+    // Outside the bars counts as their ends, and the very start is reachable.
+    tell(mut s, .Seek { to: -4.0, held: false })
+    assert asked(mut s) == [Ask.Seek { ms: 0 }]
+    tell(mut s, .Seek { to: 9.0, held: false })
+    assert asked(mut s) == [Ask.Seek { ms: length }]
+    // Letting go of the drag with Escape changes nothing.
+    tell(mut s, .Seek { to: 0.1, held: true })
+    tell(mut s, .SeekCancel)
+    assert s.asks.is_empty() && s.shown_ms() == length
+}
+
+test "with no song, the player's controls do no harm" {
+    let s = State {}
+    let all: Vec<Msg> = [.Next, .Previous, .Toggle, .Star, .Radio, .ShuffleAll, .ShufflePage, .PlayPage, .Seek { to: 0.5, held: false }, .SeekBy { ms: -5000 }, .Skip { ahead: 3 }]
+    for msg in move all {
+        tell(mut s, move msg)
+    }
+    assert s.asks.is_empty() && s.player.song == NONE && s.next_beat() is .None
+}
+
+test "pause keeps the place, and time stands still" {
+    let s = ready()
+    let was = s.shown_ms()
+    s.now_ns += 2_000_000_000
+    assert s.shown_ms() == was + 2000
+    tell(mut s, .Toggle)
+    assert !s.player.playing && asked(mut s) == [Ask.Pause]
+    s.now_ns += 60_000_000_000
+    assert s.shown_ms() == was + 2000 && s.next_beat() is .None
+    tell(mut s, .Toggle)
+    assert asked(mut s) == [Ask.Resume] && s.shown_ms() == was + 2000
+}
+
+test "the next beat is the next thing that changes on screen" {
+    let s = ready()
+    s.lyrics = Lyrics {}
+    let .Some(plain) = s.next_beat() else { assert false; return }
+    // Within a second, because the clock shows seconds.
+    assert plain > s.now_ns && plain <= s.now_ns + 1_001_000_000
+    let ms = s.shown_ms()
+    s.lyrics = Lyrics { synced: true, lines: [Line { at_ms: ms.to_u32() + 40, text: "First line of the song" }] }
+    let .Some(line) = s.next_beat() else { assert false; return }
+    assert line == s.now_ns + 40_000_000
+    // Folded away, the words wake nothing.
+    s.lyrics_folded = true
+    assert s.next_beat() == Option<u64>.Some(plain)
+    // Every beat moves on, up to the end of the song and not beyond.
+    s.lyrics_folded = false
+    s.lyrics = fixture_lyrics(s.player.length_ms / 1000)
+    let beats: u64 = 0
+    while s.next_beat() is .Some(at) {
+        assert at > s.now_ns
+        s.now_ns = at
+        beats += 1
+        assert beats < 5000
+    }
+    assert s.shown_ms() == s.player.length_ms
+}
+
+test "pages remember where they were left" {
+    let s = ready()
+    tell(mut s, .Open(.Songs))
+    tell(mut s, .Scroll(4000.0))
+    let left = s.scroll
+    assert left == 4000.0
+    tell(mut s, .Open(.Album { ix: 5 }))
+    assert s.scroll == 0.0 && s.rows.len() == 10
+    tell(mut s, .Back)
+    assert s.page is .Songs && s.scroll == left && s.rows.is_empty()
+    tell(mut s, .Back)
+    assert s.page is .Home
+    // Before the first page there is nothing, and Home is where that ends.
+    for _ in 0u64..5 { tell(mut s, .Back) }
+    assert s.page is .Home
+}
+
+test "scrolling stops at both ends, and the end shows the last song" {
+    let s = ready()
+    tell(mut s, .Open(.Songs))
+    tell(mut s, .Scroll(-500.0))
+    assert s.scroll == 0.0
+    tell(mut s, .Scroll(1.0e8))
+    let g = s.grid()
+    assert s.scroll == sheet_of(s, g).most(g.body) && s.scroll == 32.0 + 400.0 * 48.0 - g.body
+    tell(mut s, .ScrollTo(1.0))
+    assert sheet_of(s, g).seek(s.scroll + g.body - 1.0).ix == 399
+    // A window that grows taller doesn't leave the page past its end.
+    tell(mut s, .Window(ui.WindowInfo { w: 1280.0, h: 2400.0, scale: 1.0, focused: true }))
+    assert s.scroll == 32.0 + 400.0 * 48.0 - s.grid().body
+}
+
+test "a search shows its own page, and clearing it goes back" {
+    let s = ready()
+    tell(mut s, .Open(.Albums))
+    tell(mut s, .Scroll(300.0))
+    let left = s.scroll
+    tell(mut s, .Query("sl"))
+    assert s.page is .Search && asked(mut s) == [Ask.Search] && !s.searched
+    // An answer to what was typed before is dropped.
+    s.answer("s", Found { songs: [1, 2, 3] })
+    assert !s.searched && s.found.is_empty()
+    s.answer("sl", Found { songs: [7] })
+    assert s.searched && s.found.songs == [7]
+    // Only a finished search with nothing in it says so.
+    tell(mut s, .Query("slx"))
+    assert sheet_of(s, s.grid()).len > 0
+    s.answer("slx", Found {})
+    assert sheet_of(s, s.grid()).runs[0].band is .Note
+    tell(mut s, .Query("   "))
+    assert s.page is .Albums && s.scroll == left && s.found.is_empty()
+    // Escape does the same and empties the field.
+    tell(mut s, .Query("a"))
+    tell(mut s, .Back)
+    assert s.page is .Albums && s.query == ""
+}
+
+test "Enter in the search opens the first result, in the order shown" {
+    let s = ready()
+    tell(mut s, .Query("x"))
+    s.answer("x", Found { albums: [9], songs: [3] })
+    tell(mut s, .Submit)
+    assert s.page == Page.Album { ix: 9 }
+    tell(mut s, .Query("y"))
+    s.answer("y", Found { songs: [3, 5] })
+    asked(mut s)
+    tell(mut s, .Submit)
+    assert s.queue == [3, 5] && s.player.song == 3 && asked(mut s) == [Ask.Start]
+}
+
+test "volume stays in range, and mute keeps the level" {
+    let s = ready()
+    asked(mut s)
+    tell(mut s, .Volume(3.0))
+    assert s.player.volume == 1.0
+    tell(mut s, .Volume(0.4))
+    asked(mut s)
+    tell(mut s, .Mute)
+    assert s.player.muted && s.player.volume == 0.4 && asked(mut s) == [Ask.Volume { level: 0.0 }]
+    tell(mut s, .Mute)
+    assert asked(mut s) == [Ask.Volume { level: 0.4 }]
+    tell(mut s, .Mute)
+    tell(mut s, .VolumeBy(0.05))
+    assert !s.player.muted && s.player.volume > 0.44 && s.player.volume < 0.46
+    for _ in 0u64..60 { tell(mut s, .VolumeBy(-0.05)) }
+    assert s.player.volume == 0.0
+}
+
+test "a star shows at once and is asked for once" {
+    let s = ready()
+    let i = s.player.song.to_u64()
+    let was = s.lib.songs[i].starred
+    asked(mut s)
+    tell(mut s, .Star)
+    assert s.lib.songs[i].starred != was && asked(mut s) == [Ask.Star { song: s.player.song, on: !was }]
+}
+
+test "the keyboard cursor keeps itself in view" {
+    let s = ready()
+    tell(mut s, .Open(.Songs))
+    let g = s.grid()
+    for _ in 0u64..40 { tell(mut s, .Step { rows: 1, cells: 0 }) }
+    let at = sheet_of(s, g).spot(s.cursor ?? 0)
+    assert at.ix == 39 && at.top >= s.scroll + HEAD_H && at.top + ROW_H <= s.scroll + g.body
+    tell(mut s, .Edge { end: true })
+    assert sheet_of(s, g).spot(s.cursor ?? 0).ix == 399 && s.scroll == sheet_of(s, g).most(g.body)
+    tell(mut s, .Edge { end: false })
+    assert sheet_of(s, g).spot(s.cursor ?? 9).ix == 0 && s.scroll == 0.0
+    // After the wheel the first press lands in view, not at the top.
+    tell(mut s, .Open(.Playlist { ix: 1 }))
+    tell(mut s, .Open(.Songs))
+    tell(mut s, .Scroll(4800.0))
+    tell(mut s, .Step { rows: 1, cells: 0 })
+    let from = sheet_of(s, g).spot(s.cursor ?? 0)
+    assert from.top >= s.scroll && from.top <= s.scroll + ROW_H * 2.0
+}
+
+test "arrows cross a grid of albums cell by cell, over the ends of its rows" {
+    let s = ready()
+    tell(mut s, .Open(.Albums))
+    let n = s.cells(s.grid()).n
+    assert n > 1
+    tell(mut s, .Step { rows: 1, cells: 0 })
+    assert s.cursor == Option<u64>.Some(0) && s.cell == 0
+    for _ in 0..n { tell(mut s, .Step { rows: 0, cells: 1 }) }
+    assert s.cursor == Option<u64>.Some(1) && s.cell == 0
+    tell(mut s, .Step { rows: 0, cells: -1 })
+    assert s.cursor == Option<u64>.Some(0) && s.cell == n - 1
+    // The last row may be short: the cursor stays on an album that exists.
+    tell(mut s, .Edge { end: true })
+    let sh = sheet_of(s, s.grid())
+    assert s.cell < row_cells(s, s.grid(), sh, sh.spot(s.cursor ?? 0))
+}
+
+test "quit is asked for once" {
+    let s = ready()
+    asked(mut s)
+    tell(mut s, .Quit)
+    tell(mut s, .Quit)
+    assert s.quitting && asked(mut s) == [Ask.Quit]
+}
+
+test "signing in again while it is under way does nothing" {
+    let s = State { page: .SignIn }
+    tell(mut s, .Back)
+    assert s.page is .SignIn
+    tell(mut s, .SignIn)
+    tell(mut s, .SignIn)
+    assert s.signing_in && asked(mut s) == [Ask.SignIn]
+}
+
+test "going back is remembered for 64 pages and no more" {
+    let s = ready()
+    for i in 0u32..200 { tell(mut s, .Open(.Album { ix: i % 30 })) }
+    assert s.back.len() == 64
+    tell(mut s, .Back)
+    assert s.back.len() == 63 && s.page == (.Album { ix: 198 % 30 })
+}
+
+test "the Songs page lists the library in its own order" {
+    let s = ready()
+    s.lib.order = [7, 3, 9]
+    tell(mut s, .Open(.Songs))
+    assert s.song_count(.Library) == 3 && s.song_at(.Library, 0) == 7
+    tell(mut s, .Play { from: .Library, at: 1 })
+    assert s.queue == [7, 3, 9] && s.player.song == 3
+    let _ = asked(mut s)
+    tell(mut s, .ShuffleAll)
+    assert asked(mut s) == [Ask.Shuffle { songs: [7, 3, 9] }]
+}
+
+test "next and previous pass over songs that cannot play" {
+    let s = ready()
+    s.lib.order = [1, 2, 3, 4]
+    for i in [1u64, 2, 3, 4] { s.lib.songs[i].fault = .Fine }
+    tell(mut s, .Play { from: .Library, at: 0 })
+    s.lib.songs[2].fault = .Unavailable
+    s.player.refused = 2
+    tell(mut s, .Next)
+    assert s.player.song == 3 && s.at == 2 && s.player.refused == NONE
+    tell(mut s, .Previous)
+    assert s.player.song == 1 && s.at == 0
+    // Nothing left ahead: the song goes on. Nothing playable behind: it starts over.
+    s.lib.songs[3].fault = .Unavailable
+    s.lib.songs[4].fault = .Unavailable
+    tell(mut s, .Next)
+    assert s.player.song == 1 && s.at == 0
+    s.lib.songs[4].fault = .Fine
+    s.lib.songs[1].fault = .Unavailable
+    tell(mut s, .Next)
+    assert s.player.song == 4
+    let _ = asked(mut s)
+    tell(mut s, .Previous)
+    assert s.player.song == 4 && asked(mut s) == [Ask.Seek { ms: 0 }]
+}

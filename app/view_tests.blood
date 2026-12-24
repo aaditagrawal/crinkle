@@ -1,0 +1,371 @@
+/// The whole window without a screen: real keys, clicks and typing go in, and the state and the frame come out.
+namespace app
+
+struct Rig {
+    w: ui.Scene<Msg>
+    sh: ui.Window
+    s: State
+    now: u64
+}
+
+fn Rig.new(move s: State) -> Rig {
+    let r = Rig { w: ui.Scene.open<Msg>(4096, s.w, s.h), sh: ui.Window.headless(ui.tokens.Theme.Dark), s: move s, now: 1_000_000_000 }
+    r.w.prefer(.Instant)
+    r.frame()
+    r
+}
+
+/// Draws until nothing is waiting to be drawn.
+fn Rig.frame(mut r: Rig) {
+    for _ in 0u64..20 {
+        let _ = r.w.step_with(r.s, mut r.sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+        if !r.w.wants_frame() { return }
+        r.now += 16_000_000
+        r.send(.Tick { now_ns: r.now })
+    }
+    assert false
+}
+
+fn Rig.send(mut r: Rig, ev: ui.Input) {
+    r.w.input_with(mut r.s, ev, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+        on(mut s, move msg, mut cmds)
+        cmds
+    })
+}
+
+fn Rig.key(mut r: Rig, key: ui.KeyIn) {
+    r.send(.Key { key })
+    r.frame()
+}
+
+fn Rig.cmd(mut r: Rig, c: str) {
+    r.send(.Key { key: .Char { ch: c.byte(0).to_u32() }, mods: ui.Mods { cmd: true } })
+    r.frame()
+}
+
+/// Types as a keyboard does: the key, and then its text for whatever field has the caret.
+fn Rig.type_in(mut r: Rig, text: str) {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        r.send(.Key { key: if c == ' ' { .Space } else { .Char { ch: c.to_u32() } } })
+        r.frame()
+    }
+}
+
+fn Rig.click(mut r: Rig, x: f32, y: f32) {
+    r.send(.Move { x, y })
+    r.frame()
+    r.send(.Down { x, y })
+    r.send(.Up { x, y })
+    r.frame()
+}
+
+fn Rig.click_on(mut r: Rig, id: ui.Id) {
+    let .Some(at) = r.w.rect_of(id) else { assert false; return }
+    r.click(at.x + at.w * 0.5, at.y + at.h * 0.5)
+}
+
+priv fn in_use(page: Page) -> Rig {
+    let s = fixture_state(400)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Open(page), mut cmds)
+    // Paused, so no clock takes part in a test.
+    s.player.playing = false
+    Rig.new(move s)
+}
+
+const PAGES: [Page; 9] = [.Home, .Albums, .Artists, .Songs, .Album { ix: 1 }, .Artist { ix: 2 }, .Playlist { ix: 0 }, .Ring { ring: .Played }, .Playing]
+
+test "Ctrl+Q quits from every page, and before anything else" {
+    for page in PAGES {
+        let r = in_use(page)
+        r.cmd("q")
+        assert r.s.quitting && asked(mut r.s) == [Ask.Quit]
+    }
+    let door = Rig.new(State { page: .SignIn })
+    door.cmd("q")
+    assert door.s.quitting
+}
+
+test "Ctrl+Q quits while a field has the caret, and leaves its text alone" {
+    let r = in_use(.Songs)
+    r.key(.Char { ch: 47 })
+    assert r.s.typing && r.w.focused() == search_id()
+    r.type_in("sal")
+    assert r.s.query == "sal"
+    r.cmd("q")
+    assert r.s.quitting && r.s.query == "sal"
+    // The sign in page has three fields; the password is the one with its own editor.
+    for name in ["server", "user", "password"] {
+        let door = Rig.new(State { page: .SignIn })
+        let id = body_id().child("form").child(name)
+        door.click_on(if name == "password" { body_id().child("form").child("password box").child("password") } else { id })
+        door.type_in("ab")
+        door.cmd("q")
+        assert door.s.quitting
+        assert door.s.server == (if name == "server" { "ab" } else { "" }) && door.s.password.value == (if name == "password" { "ab" } else { "" })
+    }
+}
+
+test "letters, space and arrows in the search field only edit it" {
+    let r = in_use(.Songs)
+    let _ = asked(mut r.s)
+    r.key(.Char { ch: 47 })
+    let before = r.s.lib.songs[r.s.player.song.to_u64()].starred
+    r.type_in("s l/r f1m")
+    assert r.s.query == "s l/r f1m"
+    r.key(.Left)
+    r.key(.Left)
+    r.type_in("x")
+    assert r.s.query == "s l/r fx1m"
+    assert !r.s.player.playing && !r.s.player.muted && !r.s.lyrics_folded && r.s.lib.songs[r.s.player.song.to_u64()].starred == before
+    for ask in asked(mut r.s) { assert ask is .Search }
+    // Escape gives the keys back; the second one leaves the results.
+    r.key(.Escape)
+    assert !r.s.typing && r.w.focused() != search_id() && r.s.page is .Search
+    r.key(.Char { ch: 109 })
+    assert r.s.player.muted && r.s.query == "s l/r fx1m"
+    r.key(.Escape)
+    assert r.s.page is .Songs && r.s.query == ""
+}
+
+test "the player's keys work from every page" {
+    for page in PAGES {
+        let r = in_use(page)
+        let _ = asked(mut r.s)
+        r.key(.Space)
+        assert r.s.player.playing && asked(mut r.s) == [Ask.Resume]
+        r.key(.Space)
+        assert !r.s.player.playing && asked(mut r.s) == [Ask.Pause]
+        r.key(.Char { ch: 102 })
+        assert asked(mut r.s)[0] is .Star { .. }
+        r.key(.Char { ch: 114 })
+        assert asked(mut r.s) == [Ask.Radio { song: r.s.player.song }]
+        r.key(.Char { ch: 115 })
+        assert asked(mut r.s)[0] is .Shuffle { .. }
+        r.key(.Char { ch: 108 })
+        assert r.s.lyrics_folded
+    }
+}
+
+test "from now playing, search opens the window behind it with the caret in the field" {
+    let r = in_use(.Playing)
+    r.key(.Char { ch: 47 })
+    assert r.s.page is .Home
+    assert r.w.focused() == search_id()
+    assert r.s.typing
+    r.type_in("ha")
+    assert r.s.query == "ha" && r.s.page is .Search
+}
+
+test "arrows move the focus with the cursor, and Enter plays the row" {
+    let r = in_use(.Playlist { ix: 2 })
+    let _ = asked(mut r.s)
+    for _ in 0u64..3 { r.key(.Down) }
+    let row = r.s.cursor ?? 0
+    assert row == 4 && r.w.focused() == cell_id(row, 0) && r.w.rect_of(cell_id(row, 0)) is .Some(_)
+    r.key(.Enter)
+    assert r.s.at == 2 && asked(mut r.s) == [Ask.Start]
+    // To the far end, where the row was not yet drawn when the key went down.
+    r.key(.End)
+    assert r.s.rows.len() > 20
+    let last = r.s.cursor ?? 0
+    assert last == r.s.rows.len() + 1 && r.w.focused() == cell_id(last, 0)
+    r.key(.Enter)
+    assert r.s.at == r.s.rows.len() - 1
+    r.key(.PageUp)
+    assert r.w.focused() == cell_id(r.s.cursor ?? 0, 0) && (r.s.cursor ?? 0) < last
+}
+
+test "a row far away takes the focus once it is drawn" {
+    let r = in_use(.Songs)
+    r.key(.Down)
+    r.key(.End)
+    assert r.s.cursor == Option<u64>.Some(400) && r.w.focused() == cell_id(400, 0)
+    r.key(.Home)
+    assert r.s.cursor == Option<u64>.Some(1) && r.w.focused() == cell_id(1, 0)
+    for _ in 0u64..5 { r.key(.PageDown) }
+    let at = r.s.cursor ?? 0
+    assert at > 40 && r.w.focused() == cell_id(at, 0)
+    r.key(.Enter)
+    assert r.s.at == at - 1 && r.s.player.song.to_u64() == at - 1
+}
+
+test "arrows cross the album grid, and Enter opens the album" {
+    let r = in_use(.Albums)
+    r.key(.Down)
+    r.key(.Right)
+    r.key(.Right)
+    assert r.w.focused() == cell_id(0, 2)
+    r.key(.Enter)
+    assert r.s.page == Page.Album { ix: 2 }
+    r.key(.Backspace)
+    assert r.s.page is .Albums
+}
+
+test "a click on a row plays it and a click on its album opens the album" {
+    let r = in_use(.Songs)
+    let _ = asked(mut r.s)
+    r.click_on(cell_id(3, 0))
+    assert r.s.player.song == 2 && asked(mut r.s) == [Ask.Start]
+    let album = body_id().child("mid").child("centre").child("rows").index(3).index(0).child("to").child("album")
+    r.click_on(album)
+    assert r.s.page == Page.Album { ix: 0 } && r.s.player.song == 2 && r.s.asks.is_empty()
+}
+
+test "a click on the bars seeks to the place under it, and its very start is the start" {
+    let r = in_use(.Home)
+    let _ = asked(mut r.s)
+    let id = root_id().child("body").child("player").child("in").child("bars").child("act")
+    let .Some(at) = r.w.rect_of(id) else { assert false; return }
+    r.click(at.x + at.w * 0.5, at.y + 40.0)
+    let mid = r.s.shown_ms()
+    assert mid * 2 >= r.s.player.length_ms - 1000 && mid * 2 <= r.s.player.length_ms + 1000
+    assert asked(mut r.s) == [Ask.Seek { ms: mid }]
+    r.click(at.x, at.y + 40.0)
+    assert r.s.shown_ms() == 0
+    // The time under the pointer shows before the click.
+    r.send(.Move { x: at.x + at.w * 0.25, y: at.y + 40.0 })
+    assert r.s.hint is .Some(h) && h > 0.24 && h < 0.26 && r.s.shown_ms() == 0
+    r.send(.Move { x: 600.0, y: 300.0 })
+    assert r.s.hint is .None
+}
+
+test "a click on a lyric line plays from it" {
+    let r = in_use(.Playing)
+    let _ = asked(mut r.s)
+    let now = r.s.lyrics.at(r.s.shown_ms()) ?? 0
+    let line = body_id().child("mid").child("words").child("words").child("lines").index(now + 2).child("say")
+    let at = r.s.lyrics.lines[now + 2].at_ms.to_u64()
+    r.click_on(line)
+    assert asked(mut r.s) == [Ask.Seek { ms: at }] && r.s.lyrics.at(r.s.shown_ms()) == Option<u64>.Some(now + 2)
+}
+
+test "the password shows as dots, and only the state knows it" {
+    let r = Rig.new(State { page: .SignIn })
+    let id = body_id().child("form").child("password box").child("password")
+    r.click_on(id)
+    r.type_in("correct 1")
+    assert r.s.password.value == "correct 1" && r.s.password.field.value.len() == 9 * 3 && !r.s.password.field.value.contains("c")
+    r.key(.Backspace)
+    r.key(.Left)
+    r.type_in("y")
+    assert r.s.password.value == "correcty "
+    r.key(.Enter)
+    assert r.s.signing_in && asked(mut r.s) == [Ask.SignIn]
+    r.s.password.clear()
+    r.w.invalidate()
+    r.frame()
+    assert r.s.password.value == "" && r.s.password.field.value == ""
+}
+
+test "a table declares only the rows in view, however long it is" {
+    let few = Rig.new(State { lib: fixture_library(400), page: .Songs })
+    let many = Rig.new(State { lib: fixture_library(20000), page: .Songs })
+    assert few.w.node_count() == many.w.node_count() && many.w.node_count() < 700
+    // The middle of a long table is no larger than its top, give or take the row cut at each edge.
+    many.s.scroll = 480_010.0
+    many.s.jump += 1
+    many.w.invalidate()
+    many.frame()
+    assert many.w.node_count() < few.w.node_count() + 60
+    assert many.w.rect_of(cell_id(10001, 0)) is .Some(_) && many.w.rect_of(cell_id(1, 0)) is .None
+}
+
+test "nothing moves while paused, and a playing song asks for a timer and not for frames" {
+    for page in PAGES {
+        let r = in_use(page)
+        assert !r.w.wants_frame() && r.s.next_beat() is .None
+        r.s.player.playing = true
+        r.w.invalidate()
+        r.frame()
+        assert !r.w.wants_frame_now() && r.s.next_beat() is .Some(_)
+    }
+}
+
+test "a warm frame of the songs table allocates nothing" {
+    let r = in_use(.Songs)
+    for i in 0u64..6 {
+        r.s.scroll = 100.0 * i.to_f32()
+        r.w.invalidate()
+        r.frame()
+    }
+    let before = std.perf.heap_allocs()
+    for i in 0u64..12 {
+        r.s.scroll = 90.0 * i.to_f32()
+        r.w.invalidate()
+        let _ = r.w.step_with(r.s, mut r.sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+    }
+    let spent = std.perf.heap_allocs() - before
+    assert spent == 0
+}
+
+test "every page draws at every size, with everything, with one album and with nothing" {
+    let bare = State {}
+    let one = State { lib: fixture_library(1) }
+    let full = fixture_state(120)
+    full.player.playing = false
+    for lib in 0u64..3 {
+        for (w, h) in [(960.0f32, 600.0f32), (1099.0, 700.0), (1100.0, 700.0), (1280.0, 800.0), (3840.0, 2160.0), (960.0, 2600.0)] {
+            for page in PAGES {
+                let s = if lib == 0 { State {} } else if lib == 1 { State { lib: fixture_library(1) } } else { fixture_state(120) }
+                s.w = w
+                s.h = h
+                s.player.playing = false
+                let cmds = ui.Cmds.new<Msg>()
+                on(mut s, .Open(page), mut cmds)
+                let r = Rig.new(move s)
+                assert r.w.node_count() > 0
+            }
+        }
+    }
+    let _ = (bare.asks.len(), one.asks.len(), full.asks.len())
+}
+
+test "a thousand random messages leave a window that still draws" {
+    for lib in 0u64..3 {
+        let s = if lib == 0 { State {} } else if lib == 1 { State { lib: fixture_library(1) } } else { fixture_state(90) }
+        s.player.playing = false
+        let r = Rig.new(move s)
+        let cmds = ui.Cmds.new<Msg>()
+        for i in 0u64..1000 {
+            let n = pick(i * 31 + lib, 1000).to_u32()
+            let msg: Msg = match pick(i + lib * 7, 30) {
+                0 => .Open(.Home), 1 => .Open(.Albums), 2 => .Open(.Artists), 3 => .Open(.Songs), 4 => .Open(.Album { ix: n % 12 })
+                5 => .Open(.Artist { ix: n % 20 }), 6 => .Open(.Playlist { ix: n % 15 }), 7 => .Open(.Ring { ring: RINGS[(n % 4).to_u64()] }), 8 => .Open(.Playing), 9 => .Back
+                10 => .Scroll(n.to_f32() * 3.0 - 1500.0), 11 => .ScrollTo(n.to_f32() / 1000.0), 12 => .ScrollLyrics(n.to_f32() - 500.0), 13 => .ScrollRail(n.to_f32() - 500.0)
+                14 => .Step { rows: n.to_i64() % 9 - 4, cells: 0 }, 15 => .Step { rows: 0, cells: n.to_i64() % 3 - 1 }, 16 => .Edge { end: n % 2 == 0 }, 17 => .Submit
+                18 => .Play { from: .Page, at: n % 40 }, 19 => .Play { from: .Library, at: n % 100 }, 20 => .Skip { ahead: n % 5 }, 21 => .Next, 22 => .Previous
+                23 => .Seek { to: n.to_f32() / 900.0, held: n % 2 == 0 }, 24 => .Query(if n % 3 == 0 { "" } else { "o" }), 25 => .FoldLyrics, 26 => .Toggle, 27 => .Star, 28 => .Peek(n % 14), _ => .VolumeBy(0.3)
+            }
+            on(mut r.s, move msg, mut cmds)
+            let _ = pretend(mut r.s)
+            if i % 9 == 0 {
+                r.w.invalidate()
+                let _ = r.w.step_with(r.s, mut r.sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+            }
+        }
+        r.s.player.playing = false
+        r.w.invalidate()
+        r.frame()
+        assert r.w.node_count() > 0
+    }
+}
+
+test "Tab walks through every control and shows where it is" {
+    let r = in_use(.Home)
+    let seen: Vec<ui.Id> = []
+    for _ in 0u64..200 {
+        r.key(.Tab)
+        let id = r.w.focused()
+        assert !id.is_none() && r.w.focus_visible()
+        if seen.contains(id) { break }
+        seen.push(id)
+    }
+    // Four tabs, the search, the rail, the hero, the rings, the shelves, what is next, the words and the player.
+    let deck = root_id().child("body").child("player").child("in")
+    for id in [search_id(), body_id().child("top").child("in").child("tabs").child("hits").child("Songs"), deck.child("play").child("act"), deck.child("bars").child("act"), deck.child("read").child("volume").child("act")] {
+        assert seen.contains(id)
+    }
+    assert seen.len() > 30
+}

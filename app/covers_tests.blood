@@ -1,0 +1,112 @@
+namespace app
+
+priv fn gray(cover: u32) -> Art { Art { cover, px: 48, look: .Gray } }
+
+/// Draws one frame that shows `ids`.
+priv fn frame(c: Covers, ids: [u32]) {
+    c.begin_frame()
+    for id in ids { let _ = c.get(gray(id)) }
+}
+
+priv fn wanted(mut c: Covers) -> Vec<Art> {
+    let out: Vec<Art> = []
+    c.take_wants(mut out)
+    out
+}
+
+/// What `upload` does, without a GPU: makes room, then keeps.
+priv fn arrive(mut c: Covers, a: Art, bytes: u64) {
+    while c.stalest(bytes) is .Some(at) { let _ = c.drop_at(at) }
+    c.keep(a, ui.ImageId { raw: a.cover }, bytes)
+}
+
+test "every name for a picture survives packing" {
+    for a in [Art { cover: 1, px: 1, look: .Gray }, Art { cover: 4294967294, px: 7680, look: .Colour }, Art { cover: 77, px: FIELD_W, look: .Field }] {
+        assert Art.unpack(a.pack()) == a
+    }
+}
+
+test "a cover is asked for once while it is on its way, and only while it is in view" {
+    let c = Covers.new()
+    frame(c, [1, 2, 2, 0])
+    // Cover 0 is no cover. Asking twice in a frame is one order.
+    assert c.hungry() && wanted(mut c) == [gray(1), gray(2)]
+    frame(c, [1, 2, 3])
+    assert wanted(mut c) == [gray(3)]
+    // Scrolled past before it was ordered, a cover is forgotten.
+    frame(c, [4, 5])
+    frame(c, [1])
+    assert wanted(mut c).is_empty()
+    arrive(mut c, gray(1), 9216)
+    frame(c, [1])
+    assert !c.get(gray(1)).is_none() && c.get(gray(2)).is_none() && c.len() == 1
+}
+
+test "a fixed number of covers is under way at once" {
+    let c = Covers.new()
+    let ids: Vec<u32> = []
+    for i in 1u32..60 { ids.push(i) }
+    frame(c, ids.view_of())
+    let first = wanted(mut c)
+    assert first.len() == MAX_FLIGHT && c.busy()
+    frame(c, ids.view_of())
+    assert !c.hungry() && wanted(mut c).is_empty()
+    arrive(mut c, first[0], 9216)
+    frame(c, ids.view_of())
+    let next = wanted(mut c)
+    assert next.len() == 1 && next[0] == gray(first[MAX_FLIGHT - 1].cover + 1)
+}
+
+test "a missing cover is not asked for again until the server is back" {
+    let c = Covers.new()
+    frame(c, [9])
+    let _ = wanted(mut c)
+    c.fail_art(gray(9))
+    frame(c, [9])
+    assert !c.hungry() && !c.busy() && c.get(gray(9)).is_none()
+    c.retry()
+    frame(c, [9])
+    assert wanted(mut c) == [gray(9)]
+}
+
+test "the budget holds, and what was unseen for longest goes first" {
+    let c = Covers.new()
+    for id in 1u32..2000 {
+        frame(c, [1, id])
+        let _ = wanted(mut c)
+        arrive(mut c, gray(id), 300_000)
+        assert c.len() <= MAX_ART && c.bytes <= ART_BUDGET
+    }
+    // Cover 1 was in every frame, so it is still here; 2 is long gone, and nothing answers for another.
+    c.begin_frame()
+    assert c.get(gray(1)) == ui.ImageId { raw: 1 } && c.get(gray(2)).is_none()
+    for id in 1500u32..2000 {
+        let got = c.get(gray(id))
+        assert got.is_none() || got == ui.ImageId { raw: id }
+    }
+}
+
+test "what is on screen is never dropped for something new" {
+    let c = Covers.new()
+    let ids: Vec<u32> = []
+    for i in 1u32..9 { ids.push(i) }
+    for id in ids { arrive(mut c, gray(id), ART_BUDGET / 8) }
+    frame(c, ids.view_of())
+    assert c.stalest(1024) is .None
+    frame(c, ids[1..])
+    let .Some(at) = c.stalest(1024) else { assert false; return }
+    let _ = c.drop_at(at)
+    assert c.get(gray(1)).is_none()
+    for id in ids[1..] { assert !c.get(gray(id)).is_none() }
+}
+
+test "looking up covers costs no allocation" {
+    let c = Covers.new()
+    for id in 1u32..30 { arrive(mut c, gray(id), 9216) }
+    let before = std.perf.heap_allocs()
+    for _ in 0u64..50 {
+        c.begin_frame()
+        for id in 1u32..60 { let _ = c.get(gray(id)) }
+    }
+    assert std.perf.heap_allocs() == before
+}

@@ -1,0 +1,175 @@
+/// The covers the window holds on the GPU. Views ask for one by name, size and look while they draw; a miss is
+/// noted, never waited for. The host takes the misses to a worker, and uploads what comes back.
+namespace app
+
+/// One picture: which cover, how many pixels to a side, and how it looks. Packed, so it is a map key as it is.
+@derive(Copy, Eq, Show)
+pub struct Art {
+    pub cover: u32
+    pub px: u32
+    pub look: Look
+}
+
+pub fn Art.pack(a: Art) -> u64 {
+    let look: u64 = match a.look {
+        .Gray => 0
+        .Colour => 1
+        .Field => 2
+    }
+    (a.cover.to_u64() << 32) | (a.px.to_u64() << 2) | look
+}
+
+pub fn Art.unpack(key: u64) -> Art {
+    Art {
+        cover: (key >> 32).to_u32()
+        px: ((key >> 2) & 0x3fffffff).to_u32()
+        look: match key & 3 {
+            0 => .Gray
+            1 => .Colour
+            _ => .Field
+        }
+    }
+}
+
+/// Textures the renderer has room for are 256; the rest stay free for a frame that shows more than it should.
+pub const MAX_ART: u64 = 224
+pub const ART_BUDGET: u64 = 64 * 1024 * 1024
+priv const MAX_WANTS: u64 = 256
+/// Covers being painted at one time. What does not fit is wanted again by the next frame if it is still in
+/// view, so scrolling fast never leaves a queue of covers nobody sees any more.
+const MAX_FLIGHT: u64 = 12
+
+struct Held {
+    key: u64
+    image: ui.ImageId
+    bytes: u64
+    /// The last frame that drew it. Written while drawing, when the state is only borrowed.
+    seen: Atomic<u64>
+}
+
+pub struct Covers {
+    priv held: Vec<Held>
+    priv index: Map<u64, u64>
+    priv pending: Set<u64>
+    /// Covers that failed to load, so a missing file is asked for once and not on every frame.
+    priv failed: Set<u32>
+    priv wants: Vec<Atomic<u64>>
+    priv want_n: Atomic<u64>
+    priv frame: Atomic<u64>
+    priv bytes: u64
+}
+
+pub fn Covers.new() -> Covers {
+    let wants: Vec<Atomic<u64>> = Vec.with_capacity<Atomic<u64>>(MAX_WANTS)
+    for _ in 0..MAX_WANTS { wants.push(Atomic.new(0)) }
+    Covers { held: [], index: Map.new(), pending: Set.new(), failed: Set.new(), wants, want_n: Atomic.new(0), frame: Atomic.new(1), bytes: 0 }
+}
+
+/// The picture for `a` if it is on the GPU. If not, it is noted as wanted and the slot stays empty this frame.
+pub fn Covers.get(c: Covers, a: Art) -> ui.ImageId {
+    if a.cover == 0 || a.px == 0 { return ui.ImageId.none() }
+    let key = a.pack()
+    match c.index.get_view(key) {
+        .Some(at) => {
+            let held: [Held] = c.held.view_of()
+            std.sync.Atomic.store<u64>(held[at].seen, c.frame.load(.Relaxed), .Relaxed)
+            held[at].image
+        }
+        .None => {
+            if !c.pending.contains(key) && !c.failed.contains(a.cover) {
+                let n = c.want_n.load(.Relaxed)
+                if n < MAX_WANTS {
+                    let wants: [Atomic<u64>] = c.wants.view_of()
+                    std.sync.Atomic.store<u64>(wants[n], key, .Relaxed)
+                    c.want_n.store(n + 1, .Relaxed)
+                }
+            }
+            ui.ImageId.none()
+        }
+    }
+}
+
+/// Starts a frame: what is drawn from here on counts as in use.
+pub fn Covers.begin_frame(c: Covers) {
+    c.frame.store(c.frame.load(.Relaxed) + 1, .Relaxed)
+    c.want_n.store(0, .Relaxed)
+}
+
+/// Whether the last frame missed covers that a painter is free to make. The draw closure asks, and rings.
+pub fn Covers.hungry(c: Covers) -> bool { c.want_n.load(.Relaxed) > 0 && c.pending.len() < MAX_FLIGHT }
+
+/// Moves this frame's misses to `out`, as many as there are painters for, and marks them on their way.
+pub fn Covers.take_wants(mut c: Covers, mut out: Vec<Art>) {
+    let n = c.want_n.load(.Relaxed)
+    for i in 0..n {
+        if c.pending.len() >= MAX_FLIGHT { break }
+        let key = c.want_at(i)
+        if c.pending.insert(key) { out.push(Art.unpack(key)) }
+    }
+    c.want_n.store(0, .Relaxed)
+}
+
+fn Covers.want_at(c: Covers, i: u64) -> u64 {
+    let wants: [Atomic<u64>] = c.wants.view_of()
+    std.sync.Atomic.load<u64>(wants[i], .Relaxed)
+}
+
+/// Whether pictures are being painted or wanted.
+pub fn Covers.busy(c: Covers) -> bool { c.pending.len() > 0 || c.want_n.load(.Relaxed) > 0 }
+
+pub fn Covers.len(c: Covers) -> u64 { c.held.len() }
+
+/// The picture could not be made. Its cover is not asked for again.
+pub fn Covers.fail_art(mut c: Covers, a: Art) {
+    let _ = c.pending.remove(a.pack())
+    let _ = c.failed.insert(a.cover)
+}
+
+/// Forgets which covers failed, for when the server is reachable again.
+pub fn Covers.retry(mut c: Covers) { c.failed.clear() }
+
+/// The held picture to drop so that `incoming` bytes fit: the one unseen for longest, never one on screen now.
+fn Covers.stalest(c: Covers, incoming: u64) -> Option<u64> {
+    if c.held.len() < MAX_ART && c.bytes + incoming <= ART_BUDGET { return .None }
+    let now = c.frame.load(.Relaxed)
+    let best: Option<u64> = .None
+    let oldest: u64 = now
+    let held: [Held] = c.held.view_of()
+    for i in 0..held.len() {
+        let seen = std.sync.Atomic.load<u64>(held[i].seen, .Relaxed)
+        if seen < oldest {
+            oldest = seen
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+/// Files an uploaded picture under its name.
+pub fn Covers.keep(mut c: Covers, a: Art, image: ui.ImageId, bytes: u64) {
+    let key = a.pack()
+    let _ = c.pending.remove(key)
+    if image.is_none() { return }
+    c.index.insert(key, c.held.len())
+    c.held.push(Held { key, image, bytes, seen: Atomic.new(c.frame.load(.Relaxed)) })
+    c.bytes += bytes
+}
+
+/// Takes the picture at `at` out and gives its texture back to release.
+fn Covers.drop_at(mut c: Covers, at: u64) -> ui.ImageId {
+    let last = c.held.len() - 1
+    let gone = c.held[at].image
+    let _ = c.index.remove(c.held[at].key)
+    c.bytes -= c.held[at].bytes
+    if at != last { c.index.insert(c.held[last].key, at) }
+    if at != last { c.held.swap(at, last) }
+    c.held.truncate(last)
+    gone
+}
+
+/// Uploads `made` and keeps it, first letting go of what has not been seen for longest while over budget.
+pub fn Covers.upload(mut c: Covers, mut w: ui.Window, a: Art, made: view image.Image) needs { ui.WindowHost } {
+    let bytes = made.pixels.len()
+    while c.stalest(bytes) is .Some(at) { w.release_image(c.drop_at(at)) }
+    c.keep(a, w.upload_image(made.pixels.view_of(), made.w.to_u64(), made.h.to_u64()), bytes)
+}

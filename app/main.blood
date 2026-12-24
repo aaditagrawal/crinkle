@@ -1,0 +1,131 @@
+/// Chillifries: the window, the player behind it and the desktop around it.
+namespace app
+
+/// How long the first frame may wait for what the disk knows.
+priv const SETTLE_MS: u64 = 300
+/// How long quitting may take before the program ends anyway. Core promises to be done in 1.5 seconds.
+priv const QUIT_MOST_NS: u64 = 1_900_000_000
+
+pub fn main() -> u8 {
+    provide {
+        ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, desk.Host, sound.Native,
+        http.DnsLookup, http.Client.Reactor(nav.network()), http.Client.DecompressWith(nav.unpacking()),
+    } {
+        try { play()? } catch {
+            std.sys.IoError { .. } => failed("the desktop's folder can't be used")
+            store.NoHome { .. } => failed("HOME is not set")
+            core.OpenError.Busy => failed("already running")
+            core.OpenError.Disk => failed("its folders can't be used")
+        }
+    }
+}
+
+priv fn failed(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("chillifries: $why")
+    1
+}
+
+/// `CHILLIFRIES_OUTPUT` names another ALSA device or, with `null`, plays into nothing.
+priv fn output() -> sound.Output needs { std.sys.Env } {
+    match std.sys.Env.var("CHILLIFRIES_OUTPUT") {
+        .Some(name) => if name == "null" { .Null } else { .System { device: name } }
+        .None => .System { device: "default" }
+    }
+}
+
+/// Where the fonts may lie: beside the program, where a package puts them, or in the source tree.
+priv fn font_places() -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let me = (try std.sys.Fs.read_link("/proc/self/exe")).ok() ?? ""
+    let dir = std.path.parent(me) ?? ""
+    if !dir.is_empty() {
+        out.push(std.path.join(dir, "fonts"))
+        out.push(std.path.join(dir, "../share/chillifries/fonts"))
+        out.push(std.path.join(dir, "../Resources/fonts"))
+    }
+    out.push("app/assets/fonts")
+    out
+}
+
+priv fn play() -> u8
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, std.sys.Random, std.sys.Process, http.Client, sound.AlsaSys, sound.QueueSys, desk.Panel, desk.Sys }
+    fails { std.sys.IoError, store.NoHome, core.OpenError } {
+    // Before any window, so that a second launch shows the first one's and not its own.
+    let started = desk.start(desk.Options {})?
+    let .First(d) = move started else { return 0 }
+    defer d.close()
+    let places = store.Places.find()?
+    let cache = places.cache.clone()
+    let c = core.open(core.Options { places: move places, output: output() })?
+    defer c.close()
+    let bell = Bell.new()?
+    defer bell.close()
+    let shop = Shop.new(cache)
+    defer shop.close()
+    let leaving: std.sync.Channel<u8> = std.sync.Channel.new(0)
+    defer std.sync.Channel.release(move leaving)
+    let done: u8 = 0
+    scope {
+        let player = fork { c.serve() }
+        let desktop = fork { d.serve() }
+        let first = fork { shop.help(c, bell) }
+        let second = fork { shop.help(c, bell) }
+        let guard = fork { leave_in_time(leaving) }
+        if !attend(c, d, shop, bell, leaving) { done = failed("no window can be opened here") }
+        shop.jobs.close()
+        d.stop()
+        player.join_ok()
+        desktop.join_ok()
+        first.join_ok()
+        second.join_ok()
+        leaving.close()
+        guard.join_ok()
+    }
+    done
+}
+
+/// Ends the program when quitting takes too long, whatever hangs. The queue and the plays were written when they changed.
+priv fn leave_in_time(leaving: std.sync.Channel<u8>) needs { std.tasks.Tasks, std.sys.Process } {
+    if (try leaving.recv()) is .Err(_) { return }
+    if leaving.recv_timeout(QUIT_MOST_NS) is .Err(.Timeout) { std.sys.Process.exit(0) }
+}
+
+/// The window, from the first frame to the last write. False when there is no screen to open it on.
+priv fn attend(c: core.Core, d: desk.Desk, shop: Shop, bell: Bell, leaving: std.sync.Channel<u8>) -> bool
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks, std.sys.Random, desk.Panel } {
+    let s = State {}
+    let h = Host {}
+    s.now_ns = std.perf.now_ns()
+    let kept = c.settings()
+    s.player.volume = kept.volume
+    s.player.muted = kept.muted
+    let (server, user) = c.account()
+    s.server = server
+    s.user = user
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    install_fonts(mut r, fonts_dir(font_places()))
+    // The window opens while the player reads the disk; then the first frame shows both.
+    // Its first size is the last one; after it is open `stage` only repeats what it is.
+    s.w = std.num.max(kept.width.to_f32(), MIN_W)
+    s.h = std.num.max(kept.height.to_f32(), MIN_H)
+    r.sh.clear()
+    r.sh.window_with(.Main, "Chillifries", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.app.Size { w: s.w, h: s.h }, min: .Some(ui.app.Size { w: MIN_W, h: MIN_H }) }
+    })
+    r.sh.on_change() { info => .Window(info) }
+    r.reconcile_windows()
+    if r.open_error_count() > 0 {
+        c.send(.Quit)
+        return false
+    }
+    h.settle_in(mut s, c, shop, SETTLE_MS)
+    let told = false
+    while h.turn(mut r, mut s, c, d, shop, bell) {
+        if s.quitting && !told {
+            told = true
+            let _ = leaving.try_send(1)
+        }
+    }
+    true
+}

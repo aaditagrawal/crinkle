@@ -1,0 +1,88 @@
+/// The look in one place: tones, faces, sizes and the grid. No other file names a colour or a font slot.
+namespace app
+
+pub const INK: ui.Color = ui.Color.srgb(0, 0, 0, 1.0)
+pub const GROUND: ui.Color = ui.Color.srgb(10, 10, 10, 1.0)
+pub const PANEL: ui.Color = ui.Color.srgb(18, 18, 18, 1.0)
+pub const RAISED: ui.Color = ui.Color.srgb(28, 28, 28, 1.0)
+pub const LINE: ui.Color = ui.Color.srgb(38, 38, 38, 1.0)
+pub const MUTE: ui.Color = ui.Color.srgb(110, 110, 110, 1.0)
+pub const SOFT: ui.Color = ui.Color.srgb(163, 163, 163, 1.0)
+pub const TEXT: ui.Color = ui.Color.srgb(242, 242, 242, 1.0)
+pub const PAPER: ui.Color = ui.Color.srgb(255, 255, 255, 1.0)
+
+/// Geist by weight, then Geist Mono: the slots `install_fonts` fills.
+pub const LIGHT: u8 = 16
+pub const REGULAR: u8 = 17
+pub const MEDIUM: u8 = 18
+pub const SEMIBOLD: u8 = 19
+pub const MONO: u8 = 20
+
+pub const TOP_H: f32 = 56.0
+pub const PLAYER_H: f32 = 88.0
+pub const ROW_H: f32 = 48.0
+pub const HERO_H: f32 = 232.0
+pub const HEAD_H: f32 = 32.0
+pub const NEXT_ROW_H: f32 = 40.0
+pub const RAIL_W: f32 = 232.0
+pub const RAIL_COMPACT_W: f32 = 56.0
+pub const RAIL_ROW_H: f32 = 56.0
+pub const SIDE_W: f32 = 344.0
+pub const SIDE_COMPACT_W: f32 = 296.0
+pub const COMPACT_BELOW: f32 = 1100.0
+pub const CAPTION_H: f32 = 56.0
+
+/// Selection, indicators and covers gaining colour.
+pub const SLIDE: ui.motion.Token = ui.motion.SETTLE
+/// A list catching up with the wheel: short enough to feel attached to the hand.
+pub const ROLL: ui.motion.Token = ui.motion.INSTANT
+/// The lyric column moving to its next line.
+pub const GLIDE: ui.motion.Spring = ui.motion.Spring { duration: 0.42, bounce: 0.0 }
+/// Colour entering and leaving a cover.
+pub const FLOOD: ui.motion.Spring = ui.motion.Spring { duration: 0.5, bounce: 0.0 }
+
+/// Where every column stands for a window size. Every view reads it, so edges line up by construction.
+@derive(Copy, Eq, Show)
+pub struct Grid {
+    pub w: f32
+    pub h: f32
+    /// Below 1100 pt the rail keeps only its covers.
+    pub compact: bool
+    pub rail: f32
+    pub side: f32
+    pub centre: f32
+    /// Height between the top bar and the player.
+    pub body: f32
+}
+
+pub fn Grid.of(w: f32, h: f32) -> Grid {
+    let compact = w < COMPACT_BELOW
+    let rail: f32 = if compact { RAIL_COMPACT_W } else { RAIL_W }
+    let side: f32 = if compact { SIDE_COMPACT_W } else { SIDE_W }
+    Grid { w, h, compact, rail, side, centre: std.num.max<f32>(w - rail - side, 200.0), body: std.num.max<f32>(h - TOP_H - PLAYER_H, 100.0) }
+}
+
+/// Cells of equal width that fill `w` exactly on whole points; the grid behind rings, shelves and albums.
+@derive(Copy, Eq, Show)
+pub struct Cells {
+    pub w: f32
+    pub n: u64
+}
+
+/// As many cells as keep each near `want` points, always a multiple of `step`.
+pub fn Cells.near(w: f32, want: f32, step: u64) -> Cells {
+    let groups = std.f32.round(w / (want * step.to_f32())).to_u64()
+    Cells { w, n: std.num.max<u64>(groups, 1) * step }
+}
+
+/// The left edge of cell `i`, on a whole point.
+pub fn Cells.x(c: Cells, i: u64) -> f32 { std.f32.floor(c.w * i.to_f32() / c.n.to_f32()) }
+
+/// The width of cell `i`: cells differ by at most a point.
+pub fn Cells.width(c: Cells, i: u64) -> f32 { c.x(i + 1) - c.x(i) }
+
+/// The widest cell, which sets the height of a row of covers.
+pub fn Cells.side(c: Cells) -> f32 { std.f32.ceil(c.w / c.n.to_f32()) }
+
+/// The number of rows that hold `count` cells.
+pub fn Cells.rows(c: Cells, count: u64) -> u64 { (count + c.n - 1) / c.n }

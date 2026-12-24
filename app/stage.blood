@@ -1,0 +1,47 @@
+/// What a window needs around `draw` and `on`: its fonts, its size and title, and the times it wakes.
+namespace app
+
+/// The one window there is.
+@derive(Copy, Eq, Show)
+pub enum Win { Main }
+
+pub const MIN_W: f32 = 960.0
+pub const MIN_H: f32 = 600.0
+
+/// Registers Geist from the folder `dir`. Without the files the system sans stands in, so nothing is unreadable.
+pub fn install_fonts(mut r: ui.app.Runner<Win, Msg>, dir: Option<str>) needs { ui.WindowHost } {
+    let files: [str; 5] = ["Geist-Light.ttf", "Geist-Regular.ttf", "Geist-Medium.ttf", "Geist-SemiBold.ttf", "GeistMono-Regular.ttf"]
+    for i in 0u64..5 {
+        let face = LIGHT + i.to_u8()
+        match dir {
+            .Some(folder) => r.font(face, "${folder}/${files[i]}")
+            .None => if face == MONO { r.font(face, "monospace") } else { r.font(face, "sans-serif", [1u8, 0, 1, 2][i]) }
+        }
+    }
+}
+
+/// The folder that holds the fonts: beside the program, in its shared files, or in the source tree.
+pub fn fonts_dir(places: [str]) -> Option<str> needs { std.sys.Fs } {
+    for place in places {
+        let there = match try std.sys.Fs.exists("${place}/Geist-Regular.ttf") {
+            .Ok(yes) => yes
+            .Err { .. } => false
+        }
+        if there { return .Some(place.clone()) }
+    }
+    .None
+}
+
+/// Declares the window and its wakes for one turn: the next moment the picture changes by itself, and the bell.
+/// While paused there is no timer, and the window sleeps until something happens.
+pub fn stage(s: State, mut sh: ui.app.Shell<Win, Msg>, bell: i32) {
+    sh.window_with(.Main, "Chillifries", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.app.Size { w: 1280.0, h: 800.0 }, min: .Some(ui.app.Size { w: MIN_W, h: MIN_H })
+            // Gone at once on quitting; the last writes finish behind it.
+            visible: !s.quitting }
+    })
+    sh.on_change() { info => .Window(info) }
+    sh.on_quit(.Quit)
+    sh.fd(bell, .Wake)
+    if s.next_beat() is .Some(at) { sh.at("beat", at, .Beat(at)) }
+}

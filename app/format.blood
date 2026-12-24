@@ -1,0 +1,57 @@
+/// Numbers and times as docs/COPY.md writes them. Everything here fits a `str`'s inline 23 bytes, so nothing allocates.
+namespace app
+
+/// `3,400`
+pub fn grouped(n: u64) -> str {
+    let digits: [u8; 24] = [0u8; 24]
+    let len = std.text.write_decimal(mut digits, 0, n)
+    let out: str = ""
+    for i in 0..len {
+        if i > 0 && (len - i) % 3 == 0 { out.push(",") }
+        out.push_u64((digits[i] - '0').to_u64())
+    }
+    out
+}
+
+/// `3:07`, and `27:04:09` from one hour up. Fractions of a second are dropped.
+pub fn clock(seconds: u64) -> str {
+    let h = seconds / 3600
+    let m = (seconds / 60) % 60
+    let s = seconds % 60
+    let out: str = ""
+    if h > 0 {
+        out.push_u64(h)
+        out.push(if m < 10 { ":0" } else { ":" })
+    }
+    out.push_u64(m)
+    out.push(if s < 10 { ":0" } else { ":" })
+    out.push_u64(s)
+    out
+}
+
+/// `44.1`, `48`, `88.2`: a sample rate in kHz with only the decimals it needs.
+pub fn khz(rate: u32) -> str {
+    let out: str = ""
+    out.push_u64((rate / 1000).to_u64())
+    let rest = rate % 1000
+    if rest == 0 { return out }
+    out.push(".")
+    let scale: u32 = 100
+    while rest > 0 && scale > 0 {
+        out.push_u64((rest / scale).to_u64())
+        rest = rest % scale
+        scale = scale / 10
+    }
+    out
+}
+
+/// `FLAC 24/96`; the codec alone when either number is unknown.
+pub fn format_line(codec: str, bits: u32, rate: u32) -> str {
+    let out = codec.clone()
+    if codec.is_empty() || bits == 0 || rate == 0 { return out }
+    out.push(" ")
+    out.push_u64(bits.to_u64())
+    out.push("/")
+    out.push(khz(rate))
+    out
+}

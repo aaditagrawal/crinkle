@@ -1,0 +1,168 @@
+/// The pieces every view is built from: text on its cap height, covers, buttons, hairlines.
+namespace app
+
+/// One line of text in a box `h` tall, centred on its capitals. Too long is cut at the edge of the box.
+pub fn line(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, ink: ui.Color, h: f32) {
+    let st = v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(ink), text_trim: .Cap })
+    v.text_box(key, text, .Fill, .Fixed { pt: h }, st)
+}
+
+/// `line` in a box `w` wide, set to one side of it.
+pub fn line_in(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, ink: ui.Color, w: f32, h: f32, align: ui.TextAlign) {
+    let st = v.style(ui.Style { font: ui.Font.aligned(pt, face, align), color: .Some(ink), text_trim: .Cap })
+    v.text_box(key, text, .Fixed { pt: w }, .Fixed { pt: h }, st)
+}
+
+/// Whole points: text widths rounded up, so what follows a text stands on the grid.
+pub fn text_width(mut v: ui.View<Msg>, text: str, pt: f32, face: u8) -> f32 { std.f32.ceil(v.measure_text(text, ui.Font.sized(pt, face))) }
+
+pub fn fixed(w: f32, h: f32) -> ui.Box { ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } } }
+
+pub fn tall(h: f32) -> ui.Box { ui.Box { h: .Fixed { pt: h } } }
+
+pub fn wide(w: f32) -> ui.Box { ui.Box { w: .Fixed { pt: w }, h: .Fill } }
+
+pub fn gap(mut v: ui.View<Msg>, key: str, w: f32) { v.spacer(key, .Fixed { pt: w }, .Fill) }
+
+pub fn drop(mut v: ui.View<Msg>, key: str, h: f32) { v.spacer(key, .Fill, .Fixed { pt: h }) }
+
+/// A plain area of one tone.
+pub fn tone(mut v: ui.View<Msg>, c: ui.Color) -> ui.StyleId { v.style(ui.Style { bg: .Some(c) }) }
+
+/// Clips what is inside to the box.
+pub fn clipped(mut v: ui.View<Msg>) -> ui.StyleId { v.style(ui.Style { clip_children: true }) }
+
+@derive(Copy, Eq)
+pub enum Edge { Top, Bottom, Left, Right }
+
+/// A hairline along one edge of the stack it is in.
+pub fn hairline(mut v: ui.View<Msg>, key: str, edge: Edge) {
+    let ink = tone(mut v, LINE)
+    match edge {
+        .Top | .Bottom => v.col(key, ui.Box.fill()) { mut v =>
+            v.decorative()
+            if edge == .Bottom { v.spacer("to", .Fill, .Fill) }
+            v.rect("line", ui.Box { style: ink, h: .Fixed { pt: 1.0 } })
+        }
+        _ => v.row(key, ui.Box.fill()) { mut v =>
+            v.decorative()
+            if edge == .Right { v.spacer("to", .Fill, .Fill) }
+            v.rect("line", ui.Box { style: ink, w: .Fixed { pt: 1.0 }, h: .Fill })
+        }
+    }
+}
+
+/// What a pressable area lies on, which decides the tint under the pointer and the frame of the keyboard.
+@derive(Copy, Eq)
+pub enum Under {
+    Dark
+    Paper
+    /// The row the arrow keys stand on, which is a paper block already and needs no frame.
+    Cursor
+    /// No tint, only the frame: the bars and the volume answer the pointer in their own way.
+    Still
+}
+
+const FRAME_W: f32 = 2.0
+
+/// The button of a composed view. It fills the stack it is declared last in, so its tint and its frame lie over
+/// the content; it carries the spoken name and shows no text.
+pub fn act(mut v: ui.View<Msg>, name: str, under: Under, move msg: Msg) {
+    let clear = ui.Color.clear()
+    // Blending is linear, where this much white lifts the ground to just over `RAISED`.
+    let tint = match under {
+        .Dark => PAPER.with_alpha(0.011)
+        .Paper => INK.with_alpha(0.08)
+        .Cursor | .Still => clear
+    }
+    let frame = match under {
+        .Dark | .Still => PAPER
+        .Paper => INK
+        .Cursor => clear
+    }
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(0.0, REGULAR), pad: ui.Insets.zero()
+        bg: .Some(clear), hover_bg: .Some(tint), pressed_bg: .Some(tint)
+        border_w: FRAME_W, border: .Some(clear), hover_border: .Some(clear), pressed_border: .Some(frame)
+    })
+    v.button_box("act", name, .Fill, .Fill, st, move msg)
+}
+
+/// A tone behind the content of a stack; clear draws nothing.
+pub fn bed(mut v: ui.View<Msg>, c: ui.Color) { if c.a > 0.0 { v.rect("bed", ui.Box { style: tone(mut v, c), h: .Fill }) } }
+
+@derive(Copy)
+pub struct Sign {
+    pub icon: Icon
+    pub side: f32 = 20.0
+    pub ink: ui.Color = SOFT
+    pub rest: ui.Color = ui.Color.clear()
+}
+
+/// A square button with one sign in its middle.
+pub fn icon_button(mut v: ui.View<Msg>, key: str, name: str, w: f32, h: f32, look: Sign, move msg: Msg) {
+    v.stack(key, fixed(w, h)) { mut v =>
+        bed(mut v, look.rest)
+        sign(mut v, look.icon, look.side, look.ink, w, h)
+        act(mut v, name, if look.rest == PAPER { .Paper } else { .Dark }, move msg)
+    }
+}
+
+/// Centres an icon in a `w` by `h` area, on whole points.
+pub fn sign(mut v: ui.View<Msg>, icon: Icon, side: f32, ink: ui.Color, w: f32, h: f32) {
+    let x = std.f32.floor((w - side) * 0.5)
+    let y = std.f32.floor((h - side) * 0.5)
+    v.col("sign", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.decorative()
+        app.icon(mut v, "icon", icon, side, ink, ui.StyleId.none())
+    }
+}
+
+/// A cover `side` points square. Gray, and in colour over it while its song plays: the colour floods in and
+/// drains away. A cover that is missing or on its way is a quiet box of the same size.
+pub fn cover(mut v: ui.View<Msg>, s: State, key: str, id: u32, side: f32, lit: bool) { cover_box(mut v, s, key, id, side, side, side, lit) }
+
+/// `cover` in a box that may differ from the picture by the point that makes grid cells come out even.
+pub fn cover_box(mut v: ui.View<Msg>, s: State, key: str, id: u32, w: f32, h: f32, side: f32, lit: bool) {
+    let px = std.f32.round(side * s.scale).to_u32()
+    let st = v.style(ui.Style { bg: .Some(RAISED), clip_children: true })
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: st }) { mut v =>
+        v.decorative()
+        let size = ui.Size { w: side, h: side }
+        let gray = s.covers.get(Art { cover: id, px, look: .Gray })
+        if !gray.is_none() { v.image("gray", size, gray) }
+        if lit {
+            let colour = s.covers.get(Art { cover: id, px, look: .Colour })
+            let flood = v.style(ui.Style { fade_enter: true, fade_exit: true, transition: .Curve(FLOOD) })
+            if !colour.is_none() { v.image_styled("colour", size, colour, flood) }
+        }
+    }
+}
+
+/// A note and a number: how many songs.
+pub fn song_count(mut v: ui.View<Msg>, key: str, n: u64, pt: f32, ink: ui.Color, h: f32) {
+    let text = grouped(n)
+    let w = text_width(mut v, text, pt, MONO)
+    let side = std.f32.round(pt)
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: h }, align: .Center }) { mut v =>
+        app.icon(mut v, "note", .Note, side, ink, ui.StyleId.none())
+        gap(mut v, "gap", 6.0)
+        line_in(mut v, "n", text, pt, MONO, ink, w, h, .Left)
+    }
+}
+
+/// Lets what scrolls under it sink into the ground along the top or the bottom of the stack it is in.
+pub fn sink(mut v: ui.View<Msg>, key: str, edge: Edge, h: f32) {
+    let clear = GROUND.with_alpha(0.0)
+    let (from, to) = if edge == .Top { (GROUND, clear) } else { (clear, GROUND) }
+    let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from, to, vertical: true }) })
+    // Blending is linear, so one even fade leaves cut letters readable at the very edge. The second, shorter
+    // one takes them away.
+    for (layer, tall) in [("far", h), ("near", h * 0.6)] {
+        v.col("${key}${layer}", ui.Box.fill()) { mut v =>
+            v.decorative()
+            if edge == .Bottom { v.spacer("to", .Fill, .Fill) }
+            v.rect("fade", ui.Box { style: st, h: .Fixed { pt: tall } })
+        }
+    }
+}

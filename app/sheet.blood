@@ -1,0 +1,169 @@
+/// One page of the centre column as a short list of bands, each a run of rows of one height. A page of a
+/// hundred thousand songs is a handful of bands, so finding what is on screen costs the same at any length.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub enum Band {
+    /// Title over a light field, with its two blocks.
+    Hero
+    /// The Home hero: shuffle everything.
+    ShuffleAll
+    Rings
+    /// A word over the group that follows.
+    Label { text: Word }
+    /// The song table's header, which stays at the top while its rows scroll.
+    TableHead
+    Songs { from: Source }
+    /// Rows of album covers.
+    Albums { from: Source }
+    Artists { from: Source }
+    Playlists
+    Space
+    /// `No results`, or why the library is missing.
+    Note
+}
+
+/// Which list of the state a band's rows come from.
+@derive(Copy, Eq, Show)
+pub enum Source { Page, Library, Recent, Newest, Found, OfArtist }
+
+@derive(Copy, Eq, Show)
+pub enum Word { RecentlyPlayed, RecentlyAdded, Artists, Albums, Songs, Playlists }
+
+pub fn Word.text(w: Word) -> str {
+    match w {
+        .RecentlyPlayed => "Recently played"
+        .RecentlyAdded => "Recently added"
+        .Artists => "Artists"
+        .Albums => "Albums"
+        .Songs => "Songs"
+        .Playlists => "Playlists"
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Run {
+    pub band: Band = .Space
+    pub h: f32 = 0.0
+    pub n: u64 = 0
+}
+
+pub const MAX_RUNS: u64 = 12
+
+pub struct Sheet {
+    pub runs: [Run; 12] = [Run {}; 12]
+    pub len: u64 = 0
+}
+
+/// A row of a sheet: which run it is in, its place in that run, and where it starts.
+@derive(Copy, Eq, Show)
+pub struct Spot {
+    pub row: u64
+    pub run: u64
+    pub ix: u64
+    pub top: f32
+}
+
+/// Adds `n` rows of height `h`; none at all when `n` is 0, so an empty group leaves no trace.
+pub fn Sheet.add(mut s: Sheet, band: Band, h: f32, n: u64) {
+    if n == 0 || s.len >= MAX_RUNS { return }
+    s.runs[s.len] = Run { band, h, n }
+    s.len += 1
+}
+
+pub fn Sheet.rows(s: Sheet) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len { n += s.runs[i].n }
+    n
+}
+
+pub fn Sheet.height(s: Sheet) -> f32 {
+    let h: f32 = 0.0
+    for i in 0..s.len { h += s.runs[i].h * s.runs[i].n.to_f32() }
+    h
+}
+
+/// The row that covers `y`; the last row when `y` is past the end.
+pub fn Sheet.seek(s: Sheet, y: f32) -> Spot {
+    let row: u64 = 0
+    let top: f32 = 0.0
+    for i in 0..s.len {
+        let r = s.runs[i]
+        let tall = r.h * r.n.to_f32()
+        if y < top + tall || i + 1 == s.len {
+            let into = std.num.max<f32>(y - top, 0.0)
+            let ix = std.num.min<u64>((into / r.h).to_u64(), r.n - 1)
+            return Spot { row: row + ix, run: i, ix, top: top + r.h * ix.to_f32() }
+        }
+        row += r.n
+        top += tall
+    }
+    Spot { row: 0, run: 0, ix: 0, top: 0.0 }
+}
+
+/// Where row `row` lies. Rows past the end give the last.
+pub fn Sheet.spot(s: Sheet, row: u64) -> Spot {
+    let first: u64 = 0
+    let top: f32 = 0.0
+    for i in 0..s.len {
+        let r = s.runs[i]
+        if row < first + r.n || i + 1 == s.len {
+            let ix = std.num.min<u64>(row - first, r.n - 1)
+            return Spot { row: first + ix, run: i, ix, top: top + r.h * ix.to_f32() }
+        }
+        first += r.n
+        top += r.h * r.n.to_f32()
+    }
+    Spot { row: 0, run: 0, ix: 0, top: 0.0 }
+}
+
+/// How far the sheet can scroll in a view `view` tall.
+pub fn Sheet.most(s: Sheet, view: f32) -> f32 { std.num.max<f32>(s.height() - view, 0.0) }
+
+/// The table header that `y` has scrolled past, which is then pinned to the top.
+pub fn Sheet.pinned(s: Sheet, y: f32) -> Option<Spot> {
+    let row: u64 = 0
+    let top: f32 = 0.0
+    let found: Option<Spot> = .None
+    for i in 0..s.len {
+        let r = s.runs[i]
+        if top > y { return found }
+        found = match r.band {
+            .TableHead => .Some(Spot { row, run: i, ix: 0, top })
+            .Songs { .. } => found
+            _ => .None
+        }
+        row += r.n
+        top += r.h * r.n.to_f32()
+    }
+    found
+}
+
+/// The next row past `row` in direction `down` that a cursor can stand on.
+pub fn Sheet.step(s: Sheet, row: u64, down: bool) -> Option<u64> {
+    let first: u64 = 0
+    let before: Option<u64> = .None
+    for i in 0..s.len {
+        let r = s.runs[i]
+        let last = first + r.n - 1
+        if r.band.selectable() {
+            if down {
+                if row < last { return .Some(std.num.max<u64>(row + 1, first)) }
+            } else {
+                if row <= first { return before }
+                if row <= last + 1 { return .Some(row - 1) }
+                before = .Some(last)
+            }
+        } else if !down && row <= last { return before }
+        first += r.n
+    }
+    if down { .None } else { before }
+}
+
+/// Whether the keyboard cursor stops on this band's rows.
+pub fn Band.selectable(b: Band) -> bool {
+    match b {
+        .Songs { .. } | .Albums { .. } | .Artists { .. } | .Playlists => true
+        _ => false
+    }
+}

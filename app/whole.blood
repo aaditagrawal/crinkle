@@ -1,0 +1,106 @@
+/// The two pages that take the whole window: now playing, and sign in.
+namespace app
+
+/// The cover in full colour from edge to edge, the words beside it, and the player's controls under both.
+pub fn now_playing(mut v: ui.View<Msg>, s: State, g: Grid) {
+    let h = g.h - PLAYER_H
+    // On a wide low window the cover is as tall as the room; on a narrow one it leaves the words 400 points.
+    let side = std.f32.floor(std.num.min<f32>(h, std.num.max<f32>(g.w - 400.0, 240.0)))
+    let w = g.w - side
+    v.col("body", ui.Box.fill()) { mut v =>
+        v.row("mid", tall(h)) { mut v =>
+            let id = match s.song() {
+                .Some(song) => song.cover
+                .None => 0
+            }
+            v.col("art", wide(side)) { mut v =>
+                cover(mut v, s, "cover", id, side, true)
+            }
+            v.col("words", ui.Box { w: .Fixed { pt: w }, h: .Fill }) { mut v =>
+                v.row("top", tall(TOP_H)) { mut v =>
+                    v.spacer("push", .Fill, .Fill)
+                    icon_button(mut v, "close", "Close now playing", TOP_H, TOP_H, Sign { icon: .Down, ink: TEXT }, .Back)
+                }
+                if s.song() is .Some(song) {
+                    let pt = fit_title(mut v, song.title, w - 48.0, 48.0, SEMIBOLD)
+                    v.col("names", ui.Box { h: .Fixed { pt: 112.0 }, pad: ui.Insets.xy(24.0, 0.0), style: clipped(mut v) }) { mut v =>
+                        line(mut v, "title", song.title, pt, SEMIBOLD, PAPER, 64.0)
+                        line(mut v, "artist", song.artist, 20.0, REGULAR, SOFT, 32.0)
+                    }
+                    lyrics(mut v, s, w, h - TOP_H - 112.0, 28.0, 38.0, 24.0)
+                }
+            }
+        }
+        player_bar(mut v, s, g, false)
+    }
+}
+
+const FORM_W: f32 = 344.0
+const FIELD_H_PT: f32 = 56.0
+
+/// The mark at the size of a poster, and four lines to fill in.
+pub fn sign_in(mut v: ui.View<Msg>, s: State, g: Grid) {
+    let left = std.f32.floor(g.w * 0.5)
+    v.row("body", ui.Box.fill()) { mut v =>
+        v.stack("poster", ui.Box { w: .Fixed { pt: left }, h: .Fill, style: tone(mut v, PANEL) }) { mut v =>
+            v.decorative()
+            poster(mut v, left, g.h)
+        }
+        let pad = std.f32.floor((g.w - left - FORM_W) * 0.5)
+        gap(mut v, "in", pad)
+        v.col("form", ui.Box { w: .Fixed { pt: FORM_W }, h: .Fill, justify: .Center }) { mut v =>
+            let bad = s.sign_in_fault is .BadAddress || s.sign_in_fault is .Offline || s.sign_in_fault is .Unreachable || s.sign_in_fault is .Insecure
+            form_field(mut v, "server", "Server address", s.server) { move t => .Server(move t) }
+            line(mut v, "server fault", if bad { s.sign_in_fault.line() } else { "" }, 13.0, MEDIUM, TEXT, 24.0)
+            drop(mut v, "gap a", 16.0)
+            form_field(mut v, "user", "Username", s.user) { move t => .User(move t) }
+            drop(mut v, "gap b", 40.0)
+            line(mut v, "password label", "Password", 13.0, REGULAR, SOFT, 24.0)
+            field_box(mut v, "password box") { mut v =>
+                let st = field_style(mut v, s.password.value.is_empty())
+                v.text_field("password", "Password", s.password.field, ui.FieldSpec { h: .Fixed { pt: FIELD_H_PT }, style: st }) { move c => .Password(move c) }
+            }
+            line(mut v, "sign in fault", if s.sign_in_fault is .Rejected { s.sign_in_fault.line() } else { "" }, 13.0, MEDIUM, TEXT, 40.0)
+            let st = v.style(ui.Style {
+                font: ui.Font.aligned(15.0, MEDIUM, .Center), text_trim: .Cap, pad: ui.Insets.zero()
+                bg: .Some(if s.signing_in { RAISED } else { PAPER }), hover_bg: .Some(if s.signing_in { RAISED } else { TEXT }), pressed_bg: .Some(if s.signing_in { RAISED } else { TEXT })
+                color: .Some(if s.signing_in { MUTE } else { INK })
+                border_w: FRAME_W, border: .Some(ui.Color.clear()), hover_border: .Some(ui.Color.clear()), pressed_border: .Some(MUTE)
+            })
+            v.button_box("go", "Sign in", .Fill, .Fixed { pt: FIELD_H_PT }, st, .SignIn)
+            v.describe(if s.signing_in { ui.DISABLED } else { 0 }, "")
+        }
+    }
+}
+
+/// Text in a field. The label stands over it, so the engine's own hint in an empty field is drawn in no ink.
+fn field_style(mut v: ui.View<Msg>, empty: bool) -> ui.StyleId {
+    let clear = ui.Color.clear()
+    v.style(ui.Style {
+        font: ui.Font.sized(17.0, REGULAR), color: .Some(if empty { clear } else { PAPER }), caret_ink: .Some(PAPER)
+        bg: .Some(PANEL), hover_bg: .Some(RAISED), pressed_bg: .Some(RAISED), pad: ui.Insets.xy(16.0, 17.0)
+        border_w: 1.0, border: .Some(LINE), pressed_border: .Some(PAPER)
+    })
+}
+
+fn field_box(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) { v.col(key, tall(FIELD_H_PT), body) }
+
+fn form_field(mut v: ui.View<Msg>, key: str, label: str, value: str, send: |move str| -> Msg) {
+    line(mut v, "${key} label", label, 13.0, REGULAR, SOFT, 24.0)
+    let st = field_style(mut v, value.is_empty())
+    v.field(key, label, value, ui.FieldSpec { h: .Fixed { pt: FIELD_H_PT }, style: st }, send)
+}
+
+/// The mark at the full width of its half of the window, cut off by the bottom edge when the window is low.
+fn poster(mut v: ui.View<Msg>, w: f32, h: f32) {
+    v.canvas_static("poster", ui.Size { w, h }) { mut c =>
+        let k = w / 14.0
+        let top = std.num.max<f32>(h - 18.0 * k, 48.0) - k
+        for (x, y) in FRIES {
+            let mid = (x - 3.0) * k
+            c.line(ui.canvas.Pt.new(mid, top + y * k), ui.canvas.Pt.new(mid, top + 10.5 * k), ui.canvas.StrokeStyle { width: 2.0 * k, ink: RAISED })
+        }
+        let from = top + 11.5 * k
+        c.line(ui.canvas.Pt.new(0.0, (from + h) * 0.5), ui.canvas.Pt.new(w, (from + h) * 0.5), ui.canvas.StrokeStyle { width: h - from, ink: RAISED })
+    }
+}

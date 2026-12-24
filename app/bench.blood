@@ -1,0 +1,145 @@
+/// What a frame costs: `blood build app.bench.main --release`, then `bench`. Scrolls the songs table of the
+/// invented library at 3,400 and 100,000 songs and prints medians, once without a GPU and once with real type
+/// and an off-screen window. Also times the page switch, a search answer and the painting of covers.
+namespace app.bench
+
+const FRAMES: u64 = 600
+
+/// Turns timed by the clock, and what they cost the processor: on a busy machine only the second is steady.
+struct Tally { times: Vec<u64> = [], cpu: u64 = 0 }
+
+fn Tally.line(mut t: Tally, what: str, tail: str) needs { std.sys.Stdio } {
+    t.times.sort()
+    let n = t.times.len()
+    let line = "${what}: median ${t.times[n / 2] / 1000} us, p99 ${t.times[n * 99 / 100] / 1000} us, worst ${t.times[n - 1] / 1000} us, processor ${t.cpu / n / 1000} us a turn${tail}\n"
+    if (try std.sys.Stdio.write_out(line)) is .Err(_) { std.sys.Stdio.eprintln(line) }
+}
+
+/// How long this thread has truly run, in nanoseconds, as Linux counts it.
+fn busy() -> u64 needs { std.sys.Fs } {
+    let text = (try std.sys.Fs.read("/proc/self/schedstat")).ok() ?? []
+    let ns: u64 = 0
+    for b in text {
+        if b < 48 || b > 57 { break }
+        ns = ns * 10 + (b - 48).to_u64()
+    }
+    ns
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks } {
+        for n in [3400u64, 100000] {
+            build_only(n)
+            whole_frame(n)
+        }
+        covers()
+        0
+    }
+}
+
+/// Declaring, laying out and encoding, with measured widths instead of shaped type and no GPU.
+fn build_only(n: u64) needs { std.sys.Stdio, std.sys.Fs } {
+    let s = app.fixture_state(n)
+    s.player.playing = false
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .Open(.Songs), mut cmds)
+    let w = ui.Scene.open<app.Msg>(4096, s.w, s.h)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let warm = 60u64
+    let t = Tally {}
+    let allocs: u64 = 0
+    // From the middle of the list, so the length would show if it mattered.
+    s.scroll = n.to_f32() * 24.0
+    s.jump += 1
+    t.times.reserve(FRAMES)
+    let spent: u64 = 0
+    for i in 0..FRAMES + warm {
+        s.scroll += 61.0
+        w.invalidate()
+        if i == warm { spent = busy() }
+        let a = std.perf.heap_allocs()
+        let from = std.perf.now_ns()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => app.draw(s, mut v) })
+        let took = std.perf.now_ns() - from
+        if i >= warm {
+            t.times.push(took)
+            allocs += std.perf.heap_allocs() - a
+        }
+    }
+    t.cpu = busy() - spent
+    t.line("songs ${n}, frame build", ", ${w.node_count()} nodes, ${allocs} allocations in ${FRAMES} frames")
+    let pages: [app.Page; 4] = [.Home, .Albums, .Songs, .Playlist { ix: 1 }]
+    let turns = Tally {}
+    let spent = busy()
+    for i in 0u64..200 {
+        let from = std.perf.now_ns()
+        app.on(mut s, .Open(pages[i % 4]), mut cmds)
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => app.draw(s, mut v) })
+        turns.times.push(std.perf.now_ns() - from)
+    }
+    turns.cpu = busy() - spent
+    turns.line("songs ${n}, page switch", "")
+}
+
+/// A whole turn of the window: shaped type, encoding and handing the frame to the GPU, off screen at 2x.
+fn whole_frame(n: u64) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    let s = app.fixture_state(n)
+    s.player.playing = false
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .Open(.Songs), mut cmds)
+    s.scroll = n.to_f32() * 24.0
+    let r = ui.app.Runner.open_headless<app.Win, app.Msg>()
+    defer r.close()
+    r.set_idle_wait_ms(0)
+    app.install_fonts(mut r, app.fonts_dir(["app/assets/fonts"]))
+    let draws = Tally {}
+    let count: u64 = 0
+    let from = std.perf.now_ns()
+    let began: u64 = 0
+    let spent: u64 = 0
+    while r.next(mut s,
+        { _, mut sh => sh.window_with(.Main, "Chillifries", ui.app.WindowSpec.standard(1280.0, 800.0)) },
+        { _, s, mut v => app.draw(s, mut v) },
+        { mut s, move msg, mut cmds => app.on(mut s, move msg, mut cmds) }) {
+        count += 1
+        if count == 60 {
+            began = std.perf.now_ns()
+            spent = busy()
+        }
+        if count > 60 { draws.times.push(std.perf.now_ns() - from) }
+        if count >= 60 + FRAMES { r.request_quit() }
+        s.scroll += 61.0
+        r.invalidate(.Main)
+    }
+    // Times between the ends of turns.
+    let gaps = Tally {}
+    let last = began - from
+    for at in draws.times {
+        gaps.times.push(at - last)
+        last = at
+    }
+    gaps.cpu = busy() - spent
+    gaps.line("songs ${n}, whole turn with type and GPU at 2x", "")
+}
+
+/// One cover from its JPEG file to pixels ready for the GPU, on one worker.
+fn covers() needs { std.sys.Stdio, std.sys.Fs } {
+    let files: Vec<Vec<u8>> = []
+    for id in 1u32..13 { if app.fixture_cover(id) is .Some(f) { files.push(move f) } }
+    for (what, px, look) in [("row, 96 px gray", 96u32, app.Look.Gray), ("album, 352 px gray", 352, .Gray), ("player, 176 px colour", 176, .Colour), ("light field", app.FIELD_W, .Field)] {
+        let t = Tally {}
+        let spent = busy()
+        for round in 0u64..3 {
+            for f in files {
+                let from = std.perf.now_ns()
+                let made = (try app.prepare(f.view_of(), px, look)).ok()
+                if made is .Some(_) { t.times.push(std.perf.now_ns() - from) }
+            }
+            let _ = round
+        }
+        t.cpu = busy() - spent
+        t.line("cover of 640 px to ${what}", "")
+    }
+}

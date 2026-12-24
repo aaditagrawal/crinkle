@@ -1,0 +1,188 @@
+/// Drives the real window off screen against a real server, for checking the joints: `blood build app.drive.main`, then
+/// `drive FOLDER STEP...`. It says what the state is in numbers and never prints a name, a title or a line.
+///
+/// Steps: `sign` (DRIVE_SERVER, DRIVE_USER, DRIVE_PASSWORD), `home` `albums` `artists` `songs` `album` `artist` `playlist`
+/// `ring` `playing`, `row:N` plays row N of the page, `shuffle` `toggle` `next` `previous` `radio` `mute`, `seek:MS`,
+/// `find:TEXT`, `scroll:POINTS`, `wait:MS`, `until:library|sound|covers|lyrics|peaks|found`, `calm:MS` counts frames,
+/// `shot:NAME`, `quit`.
+namespace app.drive
+
+pub fn main() -> u8 {
+    provide {
+        ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, desk.Host, sound.Native,
+        http.DnsLookup, http.Client.Reactor(nav.network()), http.Client.DecompressWith(nav.unpacking()),
+    } {
+        try { run()? } catch { _ => {
+            say("could not start")
+            1
+        } }
+    }
+}
+
+fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("drive: $line") }
+
+struct Stage {
+    r: ui.app.Runner<app.Win, app.Msg>
+    s: app.State
+    h: app.Host
+    over: bool = false
+}
+
+fn run() -> u8
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, std.sys.Random, std.sys.Process, http.Client, sound.AlsaSys, sound.QueueSys, desk.Panel, desk.Sys }
+    fails { std.sys.IoError, store.NoHome, core.OpenError } {
+    let args = std.os.args()
+    if args.is_empty() { say("which folder?"); return 2 }
+    let started = desk.start(desk.Options { session_bus: .None, system_bus: .None, folder: .Some(args[0].clone()) })?
+    let .First(d) = move started else { say("another one runs in this folder"); return 1 }
+    defer d.close()
+    let places = store.Places.find()?
+    let cache = places.cache.clone()
+    let c = core.open(core.Options { places: move places, output: .Null })?
+    defer c.close()
+    let bell = app.Bell.new()?
+    defer bell.close()
+    let shop = app.Shop.new(cache)
+    defer shop.close()
+    scope {
+        let player = fork { c.serve() }
+        let desktop = fork { d.serve() }
+        let first = fork { shop.help(c, bell) }
+        let second = fork { shop.help(c, bell) }
+        steps(args, c, d, shop, bell)
+        shop.jobs.close()
+        d.stop()
+        player.join_ok()
+        desktop.join_ok()
+        first.join_ok()
+        second.join_ok()
+    }
+    say("ended")
+    0
+}
+
+fn ms_since(t: u64) -> u64 { (std.perf.now_ns() - t) / 1_000_000 }
+
+fn steps(args: Vec<str>, c: core.Core, d: desk.Desk, shop: app.Shop, bell: app.Bell)
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, desk.Panel } {
+    let began = std.perf.now_ns()
+    let g = Stage { r: ui.app.Runner.open_headless<app.Win, app.Msg>(), s: app.State.blank(), h: app.Host.new() }
+    defer g.r.close()
+    app.install_fonts(mut g.r, app.fonts_dir(["app/assets/fonts", "app/assets/fonts"]))
+    g.h.settle_in(mut g.s, c, shop, 300)
+    say("settled in ${ms_since(began)} ms: ${g.s.lib.songs.len()} songs, sign in page ${g.s.page is .SignIn}")
+    g.r.set_idle_wait_ms(10)
+    let _ = g.h.turn(mut g.r, mut g.s, c, d, shop, bell)
+    say("first frame after ${ms_since(began)} ms")
+    for i in 1..args.len() {
+        let t = std.perf.now_ns()
+        let (word, rest) = halves(args[i])
+        if !step(mut g, word, rest, args[0], c, d, shop, bell) { say("$word: did not happen in ${ms_since(t)} ms") }
+        let p = g.s.player
+        say("$word ${ms_since(t)} ms: songs ${g.s.lib.songs.len()}, queue ${g.s.queue.len()} at ${g.s.at}, playing ${p.playing}, at ${p.position(std.perf.now_ns())} of ${p.length_ms}, buffered ${p.buffered}, ${p.bits}/${p.rate}, peaks ${p.peaks.len()}, lines ${g.s.lyrics.lines.len()}, covers ${g.s.covers.len()}, trouble \"${g.s.trouble.line()}\", fault \"${g.s.sign_in_fault.line()}\"")
+        if g.over { return }
+    }
+    // Never leave the player behind a window that is gone.
+    if !g.over { let _ = step(mut g, "quit", "", "", c, d, shop, bell) }
+}
+
+fn halves(s: str) -> (str, str) {
+    match (try s.find(":")).ok() {
+        .Some(i) => (s[..i].clone(), s[i + 1..].clone())
+        .None => (s.clone(), "")
+    }
+}
+
+fn number(s: str) -> u64 { std.num.parse_u64(s) ?? 0 }
+
+/// Turns the loop until `done`, for at most `most_ms`. False when it never was.
+fn turn_until(mut g: Stage, most_ms: u64, c: core.Core, d: desk.Desk, shop: app.Shop, bell: app.Bell, done: (app.State) -> bool) -> bool
+    needs { ui.WindowHost, std.sys.Net, std.sys.Clock, desk.Panel } {
+    let t = std.perf.now_ns()
+    while !done(g.s) {
+        if ms_since(t) >= most_ms { return false }
+        if !g.h.turn(mut g.r, mut g.s, c, d, shop, bell) {
+            g.over = true
+            return true
+        }
+    }
+    true
+}
+
+fn step(mut g: Stage, word: str, rest: str, folder: str, c: core.Core, d: desk.Desk, shop: app.Shop, bell: app.Bell) -> bool
+    needs { ui.WindowHost, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Stdio, desk.Panel } {
+    let msg: Option<app.Msg> = match word {
+        "home" => .Some(.Open(.Home))
+        "albums" => .Some(.Open(.Albums))
+        "artists" => .Some(.Open(.Artists))
+        "songs" => .Some(.Open(.Songs))
+        "album" => .Some(.Open(.Album { ix: number(rest).to_u32() }))
+        "artist" => .Some(.Open(.Artist { ix: number(rest).to_u32() }))
+        "playlist" => .Some(.Open(.Playlist { ix: number(rest).to_u32() }))
+        "ring" => .Some(.Open(.Ring { ring: app.RINGS[number(rest) % 4] }))
+        "playing" => .Some(.Open(.Playing))
+        "row" => .Some(.Play { from: if g.s.page is .Songs { .Library } else if g.s.page is .Search { .Found } else { .Page }, at: number(rest).to_u32() })
+        "shuffle" => .Some(.ShuffleAll)
+        "toggle" => .Some(.Toggle)
+        "next" => .Some(.Next)
+        "previous" => .Some(.Previous)
+        "radio" => .Some(.Radio)
+        "mute" => .Some(.Mute)
+        "seek" => .Some(.SeekTo { ms: number(rest) })
+        "find" => .Some(.Query(rest.clone()))
+        "scroll" => .Some(.Scroll(number(rest).to_f32()))
+        "quit" => .Some(.Quit)
+        "sign" => {
+            g.s.server = std.sys.Env.var("DRIVE_SERVER") ?? ""
+            g.s.user = std.sys.Env.var("DRIVE_USER") ?? ""
+            g.s.password.value = std.sys.Env.var("DRIVE_PASSWORD") ?? ""
+            .Some(.SignIn)
+        }
+        _ => .None
+    }
+    let mine = msg is .Some(_)
+    if move msg is .Some(m) { let _ = g.r.send(mut g.s, .Main, move m, app.on) }
+    match word {
+        "sign" => return turn_until(mut g, 30_000, c, d, shop, bell, { s => !s.signing_in })
+        "quit" => return turn_until(mut g, 2_500, c, d, shop, bell, { _ => false }) && g.over
+        "wait" => {
+            let _ = turn_until(mut g, number(rest), c, d, shop, bell, { _ => false })
+            return true
+        }
+        "until" => return match rest {
+            "library" => turn_until(mut g, 60_000, c, d, shop, bell, { s => !s.lib.songs.is_empty() })
+            "sound" => turn_until(mut g, 20_000, c, d, shop, bell, { s => s.player.playing && s.player.since_ns < app.STILL && s.player.position(std.perf.now_ns()) > 0 })
+            "covers" => turn_until(mut g, 30_000, c, d, shop, bell, { s => !s.covers.busy() && s.covers.len() > 0 })
+            "lyrics" => turn_until(mut g, 20_000, c, d, shop, bell, { s => !s.lyrics.lines.is_empty() })
+            "peaks" => turn_until(mut g, 20_000, c, d, shop, bell, { s => !s.player.peaks.is_empty() })
+            "found" => turn_until(mut g, 10_000, c, d, shop, bell, { s => s.searched })
+            _ => false
+        }
+        "calm" => {
+            // The window's own sleep, so that only what really happens ends it.
+            g.r.set_idle_wait_ms(60_000)
+            let frames = g.s.covers.frames()
+            let t = std.perf.now_ns()
+            let turns: u64 = 0
+            while ms_since(t) < number(rest) {
+                g.r.set_idle_wait_ms(std.num.max<u64>(number(rest).saturating_sub(ms_since(t)), 1))
+                let _ = g.h.turn(mut g.r, mut g.s, c, d, shop, bell)
+                turns += 1
+            }
+            g.r.set_idle_wait_ms(10)
+            say("calm: ${g.s.covers.frames() - frames} frames drawn, $turns turns")
+            return true
+        }
+        "shot" => {
+            g.r.invalidate(.Main)
+            let _ = turn_until(mut g, 300, c, d, shop, bell, { _ => false })
+            let ok = false
+            let _ = g.r.with_window(.Main) { mut w => ok = w.screenshot("$folder/$rest.png") }
+            return ok
+        }
+        _ => {
+            let _ = turn_until(mut g, 50, c, d, shop, bell, { _ => false })
+            return mine
+        }
+    }
+}

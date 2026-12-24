@@ -1,0 +1,221 @@
+/// An invented library to look at and to test with: no name, title, cover or line in it is a real one. Covers
+/// are drawn here as plain geometry in two or three colours.
+namespace app
+
+const FIRST: [str; 20] = [
+    "Paper", "Slow", "Northern", "Glass", "Hollow", "Amber", "Quiet", "Second", "Winter", "Copper",
+    "Distant", "Open", "Velvet", "Broken", "Morning", "Salt", "Electric", "Hidden", "Long", "Silver",
+]
+const SECOND: [str; 20] = [
+    "Harbour", "Machinery", "Rooms", "Meridian", "Orchard", "Signals", "Weather", "Atlas", "Cathedral", "Tides",
+    "Gardens", "Letters", "Engines", "Shoreline", "Lanterns", "Theory", "Avenue", "Static", "Horizon", "Kites",
+]
+const BANDS: [str; 14] = [
+    "Ida Korrin", "The Tall Ferns", "Marlo Vesk", "Octave Parish", "Sunday Cartographers", "Nell Arbour", "Kestrel & Low",
+    "Dovetail Union", "Aurel Finch", "Tin Observatory", "Hana Oduya Quartet", "Brass Meadow", "Lune Okafor", "Fjord Department",
+]
+const LISTS: [str; 12] = [
+    "Late trains", "Kitchen, Sunday", "Focus", "Rain on the roof", "Long drives with the windows down in September", "Piano",
+    "First coffee", "Loud", "Gym", "For Nell", "Slow evenings", "Everything with brass",
+]
+
+fn pick(seed: u64, n: u64) -> u64 { mix(seed) % n }
+
+@overflow(wrap)
+fn mix(seed: u64) -> u64 {
+    let z = seed + 0x9e3779b97f4a7c15
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+    z ^ (z >> 31)
+}
+
+fn invented(seed: u64) -> str {
+    let out: str = ""
+    out.push(FIRST[pick(seed, 20)])
+    out.push(" ")
+    out.push(SECOND[pick(seed + 77, 20)])
+    out
+}
+
+/// A library of `n` songs, ten to an album.
+pub fn fixture_library(n: u64) -> Library {
+    let lib = Library {}
+    for name in BANDS { lib.artists.push(Artist { id: "", name: name.clone(), cover: 0 }) }
+    let albums = std.num.max<u64>((n + 9) / 10, 1)
+    for a in 0..albums {
+        let who = pick(a * 3 + 5, BANDS.len())
+        let title = if a == 3 { "A Complete and Unabridged Inventory of the Rooms We Never Used" } else { invented(a * 31) }
+        // One album in eleven has no cover, as in any real library.
+        let cover = if a % 11 == 7 { 0 } else { a.to_u32() + 1 }
+        lib.albums.push(Album { id: "", title: move title, artist: BANDS[who].clone(), artist_ix: who.to_u32(), year: (1971 + pick(a, 54)).to_u32(), cover })
+        lib.artists[who].albums.push(a.to_u32())
+        if lib.artists[who].cover == 0 { lib.artists[who].cover = cover }
+    }
+    for r in 0u64..4 { lib.rings.push([]) }
+    for i in 0..n {
+        let a = i / 10
+        let who = lib.albums[a].artist_ix.to_u64()
+        let plays: u64 = if pick(i, 10) < 4 { pick(i + 9, 1400) / (1 + pick(i, 30)) } else { 0 }
+        let starred = pick(i + 3, 14) == 0
+        let title = if i % 37 == 4 { "The Unreasonable Length of Certain Titles, Which Continue Well Past the Edge (Live)" } else { invented(i * 7 + 1) }
+        lib.songs.push(Song {
+            id: "", title: move title, artist: BANDS[who].clone(), album: lib.albums[a].title.clone(), album_ix: a.to_u32(), artist_ix: who.to_u32()
+            cover: lib.albums[a].cover, track: (i % 10 + 1).to_u32(), seconds: (95 + pick(i + 1, 320)).to_u32(), plays: plays.to_u32(), starred
+            fault: if i % 53 == 16 { .Unavailable } else { .Fine }
+        })
+        lib.albums[a].songs.push(i.to_u32())
+        lib.artists[who].songs.push(i.to_u32())
+        let ring: Ring = if starred { .Starred } else if plays > 0 { .Played } else if a >= albums - (albums + 7) / 8 { .New } else { .Unplayed }
+        lib.rings[ring.at()].push(i.to_u32())
+    }
+    for k in 0u64..12 {
+        let songs: Vec<u32> = []
+        for i in 0..std.num.min<u64>(14 + pick(k, 160), n) { songs.push(pick(k * 1000 + i, n).to_u32()) }
+        let cover = lib.songs[songs[0].to_u64()].cover
+        lib.playlists.push(Playlist { id: "", name: LISTS[k].clone(), cover, songs: move songs })
+    }
+    for k in 0..std.num.min<u64>(albums, 8) {
+        lib.recent.push(((k * 5 + 1) % albums).to_u32())
+        lib.newest.push((albums - 1 - k).to_u32())
+    }
+    lib.seal()
+    lib
+}
+
+const LINES: [str; 12] = [
+    "First line of the song", "Second line of the song", "The third line is a little longer than the others", "A short one",
+    "Fifth line of the song", "Line six repeats line five", "Line six repeats line five", "Something like a chorus begins here",
+    "And here it goes on", "And on", "The last line of the chorus", "Back to an ordinary line",
+]
+
+pub fn fixture_lyrics(seconds: u64) -> Lyrics {
+    let out = Lyrics { synced: true }
+    let at: u64 = 9_000
+    let i: u64 = 0
+    while at < seconds * 1000 {
+        out.lines.push(Line { at_ms: at.to_u32(), text: LINES[i % LINES.len()].clone() })
+        at += 3_400 + pick(i, 3_000)
+        i += 1
+    }
+    out
+}
+
+/// A loudness curve with verses, choruses and an end, one value for every third of a second or so.
+pub fn fixture_peaks(seed: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(900)
+    for i in 0u64..900 {
+        let part = i / 75
+        let loud: u64 = if i < 40 { 40 + i * 2 } else if part % 4 == 2 { 215 } else if i > 840 { (900 - i) * 3 } else { 130 + pick(seed + part, 50) }
+        let beat = if i % 4 == 0 { 30 } else { 0 }
+        out.push(std.num.min<u64>(loud * (60 + pick(seed * 7 + i, 41)) / 100 + beat, 255).to_u8())
+    }
+    out
+}
+
+/// A window in use: a song under way with its words, a queue, and a volume.
+pub fn fixture_state(n: u64) -> State {
+    let s = State { lib: fixture_library(n) }
+    s.queue.append_copy(s.lib.playlists[1].songs)
+    s.at = 2
+    s.source = 1
+    let i = s.queue[2].to_u64()
+    let seconds = s.lib.songs[i].seconds.to_u64()
+    s.player = Player {
+        song: i.to_u32(), playing: true, at_ms: seconds * 380, length_ms: seconds * 1000, buffered: 620
+        peaks: fixture_peaks(i), codec: "FLAC", bits: 24, rate: 96_000, volume: 0.72
+    }
+    s.lyrics = fixture_lyrics(seconds)
+    s
+}
+
+/// Finds by plain containment of ASCII letters, enough to fill the search page of the fixture.
+pub fn fixture_search(s: State) -> Found {
+    let out = Found {}
+    let q = s.query.trim()
+    for i in 0..s.lib.artists.len() { if holds(s.lib.artists[i].name, q) { out.artists.push(i.to_u32()) } }
+    for i in 0..s.lib.albums.len() { if holds(s.lib.albums[i].title, q) { out.albums.push(i.to_u32()) } }
+    for i in 0..s.lib.playlists.len() { if holds(s.lib.playlists[i].name, q) { out.playlists.push(i.to_u32()) } }
+    for i in 0..s.lib.songs.len() { if out.songs.len() < 200 && holds(s.lib.songs[i].title, q) { out.songs.push(i.to_u32()) } }
+    out
+}
+
+fn small(b: u8) -> u8 { if b >= 65 && b <= 90 { b + 32 } else { b } }
+
+fn holds(text: str, part: str) -> bool {
+    let n = part.len()
+    if n > text.len() { return false }
+    for i in 0..text.len() - n + 1 {
+        let k: u64 = 0
+        while k < n && small(text.byte(i + k)) == small(part.byte(k)) { k += 1 }
+        if k == n { return true }
+    }
+    false
+}
+
+const INKS: [u32; 24] = [
+    0xf2542d, 0x0e9594, 0xf5dfbb, 0x1b1b3a, 0xff6978, 0xfffcf9, 0x2d3047, 0xe0a458, 0x419d78, 0xf4d35e, 0x0d3b66, 0xee964b,
+    0x5f0f40, 0xfb8b24, 0x0f4c5c, 0x3a86ff, 0xffbe0b, 0x8338ec, 0xe9edde, 0x264653, 0xe76f51, 0x7fb685, 0x132a13, 0xecf39e,
+]
+
+const SIDE: u32 = 640
+
+/// Cover `id` as a JPEG file: one of six designs in three of the colours above.
+pub fn fixture_cover(id: u32) -> Option<Vec<u8>> {
+    let seed = id.to_u64()
+    let group = pick(seed, 8) * 3
+    let inks: [u32; 3] = [INKS[group], INKS[group + 1], INKS[group + 2]]
+    let design = pick(seed + 11, 6)
+    let turn = pick(seed + 5, 4)
+    let px: Vec<u8> = Vec.with_capacity<u8>(SIDE.to_u64() * SIDE.to_u64() * 4)
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let u = (x.to_f32() + 0.5) / SIDE.to_f32()
+            let v = (y.to_f32() + 0.5) / SIDE.to_f32()
+            let (a, b) = match turn {
+                0 => (u, v)
+                1 => (v, 1.0 - u)
+                2 => (1.0 - u, 1.0 - v)
+                _ => (1.0 - v, u)
+            }
+            let c = inks[ink_at(design, a, b)]
+            px.push(((c >> 16) & 255).to_u8())
+            px.push(((c >> 8) & 255).to_u8())
+            px.push((c & 255).to_u8())
+            px.push(255)
+        }
+    }
+    (try image.jpeg_encode(image.Image { w: SIDE, h: SIDE, pixels: move px }, 88)).ok()
+}
+
+/// Which of three inks design `d` puts at `(x, y)`.
+fn ink_at(d: u64, x: f32, y: f32) -> u64 {
+    match d {
+        // Quarter circles growing out of a corner.
+        0 => {
+            let r = std.f32.sqrt(x * x + y * y)
+            if r > 1.05 { 2 } else { (r * 6.0).to_u64() % 2 }
+        }
+        // A sun over a horizon of lines.
+        1 => {
+            let dx = x - 0.5
+            let dy = y - 0.42
+            if y > 0.62 { if (y * 40.0).to_u64() % 2 == 0 { 0 } else { 1 } } else if dx * dx + dy * dy < 0.075 { 1 } else { 2 }
+        }
+        // Blocks.
+        2 => ((x * 4.0).to_u64() * 7 + (y * 4.0).to_u64() * 5 + (x * 4.0).to_u64() * (y * 4.0).to_u64()) % 3
+        // One diagonal and a square.
+        3 => if x > 0.18 && x < 0.52 && y > 0.18 && y < 0.52 { 2 } else if x + y > 1.0 { 1 } else { 0 }
+        // Dots that grow downwards.
+        4 => {
+            let fx = x * 8.0 - std.f32.floor(x * 8.0) - 0.5
+            let fy = y * 8.0 - std.f32.floor(y * 8.0) - 0.5
+            let r = 0.12 + 0.4 * std.f32.floor(y * 8.0) / 8.0
+            if fx * fx + fy * fy < r * r { 1 } else { 0 }
+        }
+        // Bars of uneven height.
+        _ => {
+            let k = (x * 7.0).to_u64()
+            if y > 0.15 + (k * 5 % 7).to_f32() * 0.1 { if k == 4 { 2 } else { 1 } } else { 0 }
+        }
+    }
+}

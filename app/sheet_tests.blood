@@ -1,0 +1,67 @@
+namespace app
+
+priv fn a_page() -> Sheet {
+    let s = Sheet {}
+    s.add(.Hero, 232.0, 1)
+    s.add(.TableHead, 32.0, 1)
+    s.add(.Songs { from: .Page }, 48.0, 1000)
+    s
+}
+
+test "a position finds its row and a row its position" {
+    let s = a_page()
+    assert s.rows() == 1002 && s.height() == 264.0 + 48000.0
+    assert s.seek(0.0) == Spot { row: 0, run: 0, ix: 0, top: 0.0 }
+    assert s.seek(231.9).row == 0 && s.seek(232.0).row == 1
+    assert s.seek(264.0 + 48.0 * 7.0 + 1.0) == Spot { row: 9, run: 2, ix: 7, top: 264.0 + 336.0 }
+    // Past the end is the last row, not a row that isn't there.
+    assert s.seek(1.0e9).row == 1001 && s.spot(5000).row == 1001
+    for row in 0u64..1002 {
+        let at = s.spot(row)
+        assert at.row == row && s.seek(at.top) == at
+    }
+}
+
+test "an empty group leaves no row, and an empty page none at all" {
+    let s = Sheet {}
+    s.add(.Label { text: .Songs }, 48.0, 0)
+    assert s.len == 0 && s.rows() == 0 && s.height() == 0.0 && s.most(500.0) == 0.0
+    assert s.seek(10.0).row == 0 && s.spot(3).row == 0 && s.step(0, true) is .None && s.pinned(0.0) is .None
+}
+
+test "the table header is pinned only while its own songs are under it" {
+    let s = a_page()
+    assert s.pinned(0.0) is .None && s.pinned(231.0) is .None
+    let .Some(at) = s.pinned(232.0) else { assert false; return }
+    assert at.row == 1
+    let .Some(far) = s.pinned(20000.0) else { assert false; return }
+    assert far.row == 1
+    s.add(.Label { text: .Albums }, 48.0, 1)
+    s.add(.Albums { from: .Found }, 200.0, 3)
+    assert s.pinned(264.0 + 48000.0 + 10.0) is .None
+}
+
+test "the cursor steps over what cannot be chosen, both ways" {
+    let s = Sheet {}
+    s.add(.Label { text: .Artists }, 48.0, 1)
+    s.add(.Artists { from: .Found }, 56.0, 2)
+    s.add(.Label { text: .Songs }, 48.0, 1)
+    s.add(.TableHead, 32.0, 1)
+    s.add(.Songs { from: .Found }, 48.0, 2)
+    // Rows: 0 label, 1 2 artists, 3 label, 4 head, 5 6 songs.
+    assert s.step(0, true) == Option<u64>.Some(1) && s.step(1, true) == Option<u64>.Some(2) && s.step(2, true) == Option<u64>.Some(5)
+    assert s.step(6, true) is .None && s.step(5, false) == Option<u64>.Some(2) && s.step(1, false) is .None
+    assert s.step(4, false) == Option<u64>.Some(2)
+}
+
+test "cells fill the width to the point" {
+    for w in 200u64..1900 {
+        let c = Cells.near(w.to_f32(), 176.0, 1)
+        let sum: f32 = 0.0
+        for i in 0..c.n {
+            sum += c.width(i)
+            assert c.side() >= c.width(i) && c.side() - c.width(i) <= 1.0
+        }
+        assert sum == w.to_f32()
+    }
+}

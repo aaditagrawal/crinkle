@@ -1,0 +1,278 @@
+/// The centre column: one virtual list of rows, whatever the page. Only rows in view are declared.
+namespace app
+
+/// Room at the right of the table for the scroll bar.
+const BAR_W: f32 = 8.0
+/// The line of ground that keeps two covers side by side from running into one picture.
+pub const SEAM: f32 = 1.0
+const PLAYS_W: f32 = 72.0
+const TIME_W: f32 = 72.0
+
+pub fn centre(mut v: ui.View<Msg>, s: State, g: Grid) {
+    let sh = sheet_of(s, g)
+    let most = sh.most(g.body)
+    v.stack("centre", ui.Box { w: .Fixed { pt: g.centre }, h: .Fixed { pt: g.body }, style: clipped(mut v) }) { mut v =>
+        if sh.len > 0 {
+            // The spring has a new name after a jump, so it starts where it ends.
+            let name = "roll"
+            name.push_u64(s.jump)
+            let rolled = v.spring(name, s.scroll, ROLL)
+            let y = std.f32.round(std.num.clamp<f32>(rolled, 0.0, most) * s.scale) / s.scale
+            rows(mut v, s, g, sh, y)
+            // Over a hero the thumb would cut into its blocks, so it waits until the page has left the top.
+            let shown = y >= 72.0 || !(sh.runs[0].band is .Hero | .ShuffleAll)
+            if most > 0.5 { scroll_bar(mut v, g, y / (most + g.body), g.body / (most + g.body), shown) }
+        }
+    }
+    v.on_input() { move e =>
+        match e.kind {
+            .Wheel { dy, .. } => .Send(.Scroll(dy))
+            _ => .Pass
+        }
+    }
+}
+
+fn rows(mut v: ui.View<Msg>, s: State, g: Grid, sh: Sheet, y: f32) {
+    let total = sh.rows()
+    let top = sh.seek(y)
+    let last = sh.seek(y + g.body - 0.01)
+    // One row past each edge, so the keyboard always has the next row to land on.
+    let first = if top.row > 0 { top.row - 1 } else { 0 }
+    let end = std.num.min<u64>(last.row + 2, total)
+    let pin = sh.pinned(y)
+    let sticky: Option<ui.Sticky> = match pin {
+        .Some(at) => .Some(ui.Sticky { row: at.row, y: 0.0 })
+        .None => .None
+    }
+    let at = ui.ListAt { first, end, anchor: top.row, top: top.top - y, sticky, count: total }
+    v.list("rows", ui.Box.fill(), at) { mut v =>
+        let spot = sh.spot(first)
+        for row in first..end {
+            let run = sh.runs[spot.run]
+            // A pinned header is declared last, in its pinned place, and only once.
+            let pinned = pin is .Some(p) && p.row == row
+            if pinned { v.spacer("under", .Fill, .Fixed { pt: run.h }) } else {
+                v.row_ix(row, tall(run.h)) { mut v => band_row(mut v, s, g, sh, spot, run) }
+            }
+            spot = Spot { row: row + 1, run: spot.run, ix: spot.ix + 1, top: spot.top + run.h }
+            if spot.ix >= run.n { spot = Spot { row: row + 1, run: spot.run + 1, ix: 0, top: spot.top } }
+        }
+        if pin is .Some(p) {
+            v.row_ix(p.row, tall(sh.runs[p.run].h)) { mut v => band_row(mut v, s, g, sh, p, sh.runs[p.run]) }
+        }
+    }
+}
+
+fn band_row(mut v: ui.View<Msg>, s: State, g: Grid, sh: Sheet, at: Spot, run: Run) {
+    match run.band {
+        .Hero => hero(mut v, s, g)
+        .ShuffleAll => home_hero(mut v, s, g)
+        .Rings => rings(mut v, s, g, run.h)
+        .Label { text } => {
+            gap(mut v, "in", 16.0)
+            line(mut v, "text", text.text(), 13.0, MEDIUM, SOFT, run.h)
+        }
+        .TableHead => table_head(mut v, s, g)
+        .Songs { from } => song_row(mut v, s, g, from, at)
+        .Albums { from } => album_row(mut v, s, g, from, at, run.h)
+        .Artists { from } => {
+            let i = s.artist_at(from, at.ix)
+            let a = s.lib.artists[i.to_u64()]
+            name_row(mut v, s, g, at, a.name, a.cover, RAIL_ROW_H, .Open(.Artist { ix: i }))
+        }
+        .Playlists => {
+            let i = s.found.playlists[at.ix]
+            let p = s.lib.playlists[i.to_u64()]
+            name_row(mut v, s, g, at, p.name, p.cover, RAIL_ROW_H, .Open(.Playlist { ix: i }))
+        }
+        .Space => {}
+        .Note => {
+            gap(mut v, "in", 16.0)
+            line(mut v, "text", if s.trouble is .NoLibrary { s.trouble.line() } else { "No results" }, 20.0, REGULAR, SOFT, run.h)
+        }
+    }
+}
+
+/// Whether the keyboard stands on this row, or on this cell of it.
+fn has_cursor(s: State, at: Spot, cell: u64) -> bool { s.keys && s.cursor == Option<u64>.Some(at.row) && s.cell == cell }
+
+/// The tones of a row: plain, or inverted under the keyboard cursor.
+struct Tones { rest: ui.Color, under: Under, text: ui.Color, soft: ui.Color, mute: ui.Color }
+
+priv fn row_tones(cursor: bool, playing: bool) -> Tones {
+    if cursor { Tones { rest: PAPER, under: .Cursor, text: INK, soft: LINE, mute: MUTE } } else {
+        Tones { rest: ui.Color.clear(), under: .Dark, text: if playing { PAPER } else { TEXT }, soft: if playing { PAPER } else { SOFT }, mute: if playing { PAPER } else { MUTE } }
+    }
+}
+
+/// Where the columns of the song table stand. The album column goes when its album is the page, or when the
+/// keyboard is on the row and the title needs the room.
+@derive(Copy)
+struct Columns { title: f32, album: f32 }
+
+fn columns(g: Grid, album: bool) -> Columns {
+    let free = g.centre - ROW_H * 2.0 - 16.0 - PLAYS_W - TIME_W - 16.0
+    if !album { return Columns { title: free - 16.0, album: 0.0 } }
+    let a = std.f32.floor(free * 0.4 / 4.0) * 4.0
+    Columns { title: free - a - 16.0, album: a }
+}
+
+fn table_head(mut v: ui.View<Msg>, s: State, g: Grid) {
+    let c = columns(g, !(s.page is .Album { .. }))
+    v.stack("head", ui.Box { h: .Fill, style: tone(mut v, GROUND) }) { mut v =>
+        v.row("cells", ui.Box.fill()) { mut v =>
+            gap(mut v, "in", ROW_H * 2.0 + 16.0)
+            line_in(mut v, "song", "Song", 12.0, REGULAR, MUTE, c.title + 16.0, HEAD_H, .Left)
+            if c.album > 0.0 { line_in(mut v, "album", "Album", 12.0, REGULAR, MUTE, c.album, HEAD_H, .Left) }
+            line_in(mut v, "plays", "Plays", 12.0, REGULAR, MUTE, PLAYS_W, HEAD_H, .Right)
+            gap(mut v, "before", TIME_W - 14.0)
+            v.col("time", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fill, pad: ui.Insets { left: 0.0, top: 9.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                app.icon(mut v, "clock", .Clock, 14.0, MUTE, ui.StyleId.none())
+            }
+        }
+        hairline(mut v, "under", .Bottom)
+    }
+}
+
+fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
+    let i = s.song_at(from, at.ix)
+    let song = s.lib.songs[i.to_u64()]
+    let playing = i == s.player.song
+    let cursor = has_cursor(s, at, 0)
+    let t = row_tones(cursor, playing)
+    let own_album = s.page is .Album { .. }
+    let c = columns(g, !own_album)
+    // Under the keyboard a title too long for its column takes the album's room.
+    let wide_title = cursor && c.album > 0.0 && v.measure_text(song.title, ui.Font.sized(14.0, MEDIUM)) > c.title
+    let title_w = if wide_title { c.title + c.album } else { c.title }
+    v.stack_ix(0, ui.Box.fill()) { mut v =>
+        bed(mut v, t.rest)
+        v.row("in", ui.Box.fill()) { mut v =>
+            v.decorative()
+            if !(song.fault is .Fine) { sign(mut v, .Muted, 16.0, t.mute, ROW_H, ROW_H) } else if playing {
+                sign(mut v, if s.player.playing { .Speaker } else { .Pause }, 16.0, t.text, ROW_H, ROW_H)
+            } else {
+                let n: str = ""
+                n.push_u64(if own_album && song.track > 0 { song.track.to_u64() } else { at.ix + 1 })
+                line_in(mut v, "n", n, 12.0, MONO, t.mute, ROW_H, ROW_H, .Center)
+            }
+            cover_box(mut v, s, "cover", song.cover, ROW_H, ROW_H - SEAM, ROW_H, playing)
+            gap(mut v, "in", 16.0)
+            v.col("names", ui.Box { w: .Fixed { pt: title_w }, h: .Fill, pad: ui.Insets.xy(0.0, 6.0), style: clipped(mut v) }) { mut v =>
+                line(mut v, "title", song.title, 14.0, MEDIUM, t.text, 18.0)
+                let faulty = !(song.fault is .Fine)
+                line(mut v, "artist", if faulty { song.fault.line() } else { song.artist }, 13.0, REGULAR, t.soft, 18.0)
+            }
+            gap(mut v, "mid", 16.0)
+            if c.album > 0.0 && !wide_title { gap(mut v, "album", c.album) }
+            line_in(mut v, "plays", grouped(song.plays.to_u64()), 12.0, MONO, t.mute, PLAYS_W, ROW_H, .Right)
+            line_in(mut v, "time", clock(song.seconds.to_u64()), 12.0, MONO, t.soft, TIME_W, ROW_H, .Right)
+        }
+        act(mut v, song.spoken, t.under, .Play { from, at: at.ix.to_u32() })
+        if c.album > 0.0 && !wide_title && !song.album.is_empty() {
+            v.row("to", ui.Box.fill()) { mut v =>
+                gap(mut v, "in", ROW_H * 2.0 + 16.0 + c.title + 16.0)
+                album_link(mut v, song, c.album - 16.0, t)
+            }
+        }
+    }
+}
+
+/// The album of a song: text that opens its album, brighter under the pointer.
+fn album_link(mut v: ui.View<Msg>, song: Song, w: f32, t: Tones) {
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, REGULAR)
+        color: .Some(t.soft)
+        hover_color: .Some(t.text)
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(ui.Color.clear())
+        pressed_bg: .Some(if t.under is .Cursor { ui.Color.clear() } else { LINE })
+        text_trim: .Cap
+        pad: ui.Insets.zero()
+        clip_children: true
+    })
+    if song.album_ix == NONE { v.text_box("album", song.album, .Fixed { pt: w }, .Fill, st) } else {
+        v.button_box("album", song.album, .Fixed { pt: w }, .Fill, st, .Open(.Album { ix: song.album_ix }))
+    }
+}
+
+/// A row of album covers, edge to edge, each with its title and artist under it.
+fn album_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot, h: f32) {
+    let c = if s.page is .Home { home_cells(g) } else { s.cells(g) }
+    let count = s.album_count(from)
+    let first = at.ix * c.n
+    let side = c.side()
+    for k in 0..c.n {
+        if first + k >= count { break }
+        let ix = s.album_at(from, first + k)
+        let a = s.lib.albums[ix.to_u64()]
+        let cursor = has_cursor(s, at, k)
+        let t = row_tones(cursor, false)
+        let w = c.width(k)
+        v.stack_ix(k, fixed(w, h)) { mut v =>
+            bed(mut v, t.rest)
+            v.col("in", ui.Box.fill()) { mut v =>
+                v.decorative()
+                cover_box(mut v, s, "cover", a.cover, if k + 1 < c.n { w - SEAM } else { w }, side, side, false)
+                v.col("names", ui.Box { h: .Fill, pad: ui.Insets { left: 16.0, top: 9.0, right: 12.0, bottom: 0.0 }, style: clipped(mut v) }) { mut v =>
+                    line(mut v, "title", a.title, 14.0, MEDIUM, t.text, 18.0)
+                    // On the artist's own page the year says more than the name again.
+                    if s.page is .Artist { .. } && a.year > 0 {
+                        let year: str = ""
+                        year.push_u64(a.year.to_u64())
+                        line(mut v, "year", year, 12.0, MONO, t.soft, 18.0)
+                    } else { line(mut v, "artist", a.artist, 13.0, REGULAR, t.soft, 18.0) }
+                }
+            }
+            act(mut v, a.title, t.under, .Open(.Album { ix }))
+        }
+    }
+}
+
+/// A cover and a large name.
+fn name_row(mut v: ui.View<Msg>, s: State, g: Grid, at: Spot, name: str, cover_id: u32, h: f32, move msg: Msg) {
+    let t = row_tones(has_cursor(s, at, 0), false)
+    v.stack_ix(0, ui.Box.fill()) { mut v =>
+        bed(mut v, t.rest)
+        v.row("in", ui.Box.fill()) { mut v =>
+            v.decorative()
+            cover(mut v, s, "cover", cover_id, h, false)
+            gap(mut v, "gap", 16.0)
+            v.col("name", ui.Box { w: .Fixed { pt: g.centre - h - 32.0 }, h: .Fill, style: clipped(mut v) }) { mut v =>
+                line(mut v, "text", name, 20.0, REGULAR, t.text, h)
+            }
+        }
+        act(mut v, name, t.under, move msg)
+        hairline(mut v, "under", .Bottom)
+    }
+}
+
+/// A thin bar at the right edge that shows how far the page is scrolled and can be dragged.
+fn scroll_bar(mut v: ui.View<Msg>, g: Grid, from: f32, part: f32, shown: bool) {
+    let h = std.num.max<f32>(std.f32.round(part * g.body), 32.0)
+    let y = std.f32.round((g.body - h) * std.num.clamp<f32>(from / std.num.max<f32>(1.0 - part, 0.0001), 0.0, 1.0))
+    v.row("bar", ui.Box.fill()) { mut v =>
+        v.decorative()
+        v.spacer("left", .Fill, .Fill)
+        v.stack("track", ui.Box { w: .Fixed { pt: BAR_W }, h: .Fill }) { mut v =>
+            v.rect("grab", ui.Box { style: tone(mut v, ui.Color.clear()), h: .Fill })
+            v.on_drag() { e =>
+                match e.kind {
+                    .Start | .Move => {
+                        let room = std.num.max<f32>(e.rect.h - h, 1.0)
+                        // The page follows the middle of the thumb.
+                        .Some(.ScrollTo(std.num.clamp<f32>((e.y - e.rect.y - h * 0.5) / room, 0.0, 1.0)))
+                    }
+                    _ => .None
+                }
+            }
+            if shown { v.col("at", ui.Box.fill()) { mut v =>
+                drop(mut v, "above", y)
+                v.row("thumb", tall(h)) { mut v =>
+                    gap(mut v, "in", BAR_W - 3.0)
+                    v.rect("ink", ui.Box { style: tone(mut v, MUTE), w: .Fixed { pt: 3.0 }, h: .Fill })
+                }
+            } }
+        }
+    }
+}

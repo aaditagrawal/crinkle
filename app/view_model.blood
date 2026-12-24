@@ -1,0 +1,212 @@
+/// The plain data the views draw. Nothing here knows a server, a file or a thread: whoever fills a `Library`,
+/// a `Player` and a `Lyrics` decides what the window shows.
+namespace app
+
+/// "No such row": an index that names nothing.
+pub const NONE: u32 = 4294967295
+
+/// Why a song cannot play. The row says it in one line.
+@derive(Copy, Eq, Show)
+pub enum Fault { Fine, Unavailable, Unplayable }
+
+pub fn Fault.line(f: Fault) -> str {
+    match f {
+        .Fine => ""
+        .Unavailable => "Song unavailable"
+        .Unplayable => "Can't play song"
+    }
+}
+
+pub struct Song {
+    pub id: str
+    pub title: str
+    pub artist: str
+    pub album: str
+    /// Index into `Library.albums`, or `NONE`.
+    pub album_ix: u32 = NONE
+    pub artist_ix: u32 = NONE
+    /// The cover this song shows, named by the owner of the covers; 0 is no cover.
+    pub cover: u32 = 0
+    pub track: u32 = 0
+    pub seconds: u32 = 0
+    pub plays: u32 = 0
+    pub starred: bool = false
+    pub fault: Fault = .Fine
+    /// `Play {title} by {artist}`, made once by `Library.seal` so a scrolling table never builds it.
+    pub spoken: str = ""
+}
+
+pub struct Album {
+    pub id: str
+    pub title: str
+    pub artist: str
+    pub artist_ix: u32 = NONE
+    pub year: u32 = 0
+    pub cover: u32 = 0
+    pub songs: Vec<u32> = []
+}
+
+pub struct Artist {
+    pub id: str
+    pub name: str
+    pub cover: u32 = 0
+    pub albums: Vec<u32> = []
+    pub songs: Vec<u32> = []
+}
+
+pub struct Playlist {
+    pub id: str
+    pub name: str
+    pub cover: u32 = 0
+    pub songs: Vec<u32> = []
+}
+
+/// The four parts the whole library falls into. Every song is in exactly one.
+@derive(Copy, Eq, Show)
+pub enum Ring { Starred, Played, New, Unplayed }
+
+pub const RINGS: [Ring; 4] = [.Starred, .Played, .New, .Unplayed]
+
+pub fn Ring.name(r: Ring) -> str {
+    match r {
+        .Starred => "Starred"
+        .Played => "Played"
+        .New => "New"
+        .Unplayed => "Unplayed"
+    }
+}
+
+pub fn Ring.at(r: Ring) -> u64 {
+    match r {
+        .Starred => 0
+        .Played => 1
+        .New => 2
+        .Unplayed => 3
+    }
+}
+
+/// Everything the library pages show, held by index: a page is a list of `u32`.
+pub struct Library {
+    pub songs: Vec<Song> = []
+    /// The Songs page: the rows of `songs` in the order to show, without those the server dropped.
+    pub order: Vec<u32> = []
+    pub albums: Vec<Album> = []
+    pub artists: Vec<Artist> = []
+    pub playlists: Vec<Playlist> = []
+    /// Songs by `Ring.at`.
+    pub rings: Vec<Vec<u32>> = []
+    /// Albums by last play, then by when they were added, newest first.
+    pub recent: Vec<u32> = []
+    pub newest: Vec<u32> = []
+}
+
+/// Makes the spoken names, and lists every song when `order` is still empty. Call it once after filling or
+/// changing `songs`.
+pub fn Library.seal(mut l: Library) {
+    for song in mut l.songs { song.spoken = "Play ${song.title} by ${song.artist}" }
+    if l.order.is_empty() { for i in 0..l.songs.len() { l.order.push(i.to_u32()) } }
+}
+
+/// The songs of a ring, or 0 before the library is known.
+pub fn Library.ring_count(l: Library, r: Ring) -> u64 { if r.at() < l.rings.len() { l.rings[r.at()].len() } else { 0 } }
+
+/// What a search found, as indexes into the library.
+pub struct Found {
+    pub artists: Vec<u32> = []
+    pub albums: Vec<u32> = []
+    pub songs: Vec<u32> = []
+    pub playlists: Vec<u32> = []
+}
+
+pub fn Found.is_empty(f: Found) -> bool {
+    f.artists.is_empty() && f.albums.is_empty() && f.songs.is_empty() && f.playlists.is_empty()
+}
+
+pub fn Found.clear(mut f: Found) {
+    f.artists.clear()
+    f.albums.clear()
+    f.songs.clear()
+    f.playlists.clear()
+}
+
+pub struct Line {
+    pub at_ms: u32
+    pub text: str
+}
+
+/// The words of the playing song. `synced` lines carry a time and follow the music; others only scroll.
+pub struct Lyrics {
+    pub synced: bool = false
+    pub lines: Vec<Line> = []
+}
+
+/// The line being sung at `ms`: the last one that has begun, or `None` before the first.
+pub fn Lyrics.at(l: Lyrics, ms: u64) -> Option<u64> {
+    if !l.synced { return .None }
+    let lo: u64 = 0
+    let hi: u64 = l.lines.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if l.lines[mid].at_ms.to_u64() <= ms { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 { .None } else { .Some(lo - 1) }
+}
+
+/// The music, as the engine last reported it. While `playing`, the position now is `at_ms` plus the time
+/// since `since_ns`; the window works that out itself, so a playing song needs no stream of reports.
+pub struct Player {
+    pub song: u32 = NONE
+    /// The song that was asked for by name and could not play, until another is asked for. The engine has moved on
+    /// by then, so the playing song's own fault cannot tell.
+    pub refused: u32 = NONE
+    pub playing: bool = false
+    pub at_ms: u64 = 0
+    pub since_ns: u64 = 0
+    pub length_ms: u64 = 0
+    /// How much is decoded and ready, in thousandths of the song.
+    pub buffered: u32 = 0
+    /// Loudest sample of each slice of the song, 0 to 255. Empty until it is known.
+    pub peaks: Vec<u8> = []
+    pub codec: str = ""
+    pub bits: u32 = 0
+    pub rate: u32 = 0
+    pub volume: f32 = 1.0
+    pub muted: bool = false
+    /// `Audio output unavailable`, in place of the format.
+    pub no_output: bool = false
+}
+
+/// Where the song is at `now_ns`, never past its end.
+pub fn Player.position(p: Player, now_ns: u64) -> u64 {
+    let ms = if p.playing && now_ns > p.since_ns { p.at_ms + (now_ns - p.since_ns) / 1_000_000 } else { p.at_ms }
+    if p.length_ms > 0 { std.num.min<u64>(ms, p.length_ms) } else { ms }
+}
+
+/// The one line that says why the server is out of reach.
+@derive(Copy, Eq, Show)
+pub enum Trouble { None, Offline, Unreachable, Insecure, NoLibrary }
+
+pub fn Trouble.line(t: Trouble) -> str {
+    match t {
+        .None => ""
+        .Offline => "Offline"
+        .Unreachable => "Server unreachable"
+        .Insecure => "Secure connection failed"
+        .NoLibrary => "Library unavailable"
+    }
+}
+
+/// Which field of the sign in page is wrong, if any.
+@derive(Copy, Eq, Show)
+pub enum SignInFault { None, BadAddress, Rejected, Offline, Unreachable, Insecure }
+
+pub fn SignInFault.line(f: SignInFault) -> str {
+    match f {
+        .None => ""
+        .BadAddress => "Invalid server address"
+        .Rejected => "Sign in failed"
+        .Offline => "Offline"
+        .Unreachable => "Server unreachable"
+        .Insecure => "Secure connection failed"
+    }
+}

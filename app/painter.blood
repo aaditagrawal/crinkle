@@ -1,0 +1,91 @@
+/// The other side of `Covers`: the worker that reads a cover file and paints it, away from the UI thread, and
+/// the few lines the UI thread runs to hand out work and take in results.
+namespace app
+
+/// A finished picture, or `None` when the file is missing or no image.
+pub struct Painted {
+    pub art: Art
+    pub picture: Option<image.Image>
+}
+
+/// The descriptors that wake a sleeping window: a byte written to `send` makes `wait` readable. A plain struct,
+/// because a `linear` one cannot be lent to a `fork`.
+pub struct Bell { wait: std.os.Fd, send: std.os.Fd }
+
+pub fn Bell.new() -> Bell needs { std.sys.Unix } fails { std.sys.IoError } {
+    let (wait, send): (std.os.Fd, std.os.Fd) = std.sys.Unix.pair_nonblocking()?
+    Bell { wait: move wait, send: move send }
+}
+
+/// The number to give `Shell.fd`.
+pub fn Bell.fd(b: Bell) -> i32 { b.wait.borrow().raw_fd() }
+
+/// Wakes the window. Safe from any thread; a bell already ringing is loud enough.
+pub fn Bell.ring(b: Bell) needs { std.sys.Net } {
+    // Refused only when full of rings nobody has heard yet, and then the window wakes anyway.
+    if (try std.sys.Net.send(b.send, b"!")) is .Err(_) { return }
+}
+
+/// Empties the bell, so the next ring is heard.
+pub fn Bell.hush(b: Bell) needs { std.sys.Net } {
+    let got: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64)
+    loop {
+        got.clear()
+        let n: u64 = match try std.sys.Net.recv(b.wait, mut got) {
+            .Ok(n) => n
+            .Err { .. } => 0
+        }
+        if n < 64 { return }
+    }
+}
+
+pub fn Bell.close(move b: Bell) needs { std.sys.Net } {
+    let Bell { wait, send } = move b
+    std.sys.Net.close_quiet(move wait)
+    std.sys.Net.close_quiet(move send)
+}
+
+/// Paints until `jobs` closes. `load` gives the bytes of a cover file, or nothing; it may block. Run one or two
+/// of these, each in its own fork.
+pub fn paint(jobs: std.sync.Channel<Art>, done: std.sync.Channel<Painted>, bell: Bell, load: |u32| -> Option<Vec<u8>>) needs { std.sys.Net } {
+    loop {
+        let art = match try jobs.recv() {
+            .Ok(art) => art
+            .Err { .. } => return
+        }
+        let picture: Option<image.Image> = match load(art.cover) {
+            .Some(file) => (try prepare(file.view_of(), art.px, art.look)).ok()
+            .None => .None
+        }
+        let _ = done.try_send(Painted { art, picture: move picture })
+        bell.ring()
+    }
+}
+
+/// Uploads at most this many bytes in one turn, so a burst of large covers cannot hold up a frame.
+const UPLOAD_PER_TURN: u64 = 12 * 1024 * 1024
+
+/// One turn of the UI thread's share: takes in what is painted, then hands out what the last frame missed.
+/// Gives whether the window has to be drawn again.
+pub fn State.serve_covers(mut s: State, mut w: ui.Window, jobs: std.sync.Channel<Art>, done: std.sync.Channel<Painted>) -> bool needs { ui.WindowHost } {
+    let sent: u64 = 0
+    while sent < UPLOAD_PER_TURN {
+        let p = match done.try_recv() {
+            .Ok(p) => move p
+            .Err { .. } => break
+        }
+        let Painted { art, picture } = move p
+        match move picture {
+            .Some(made) => {
+                s.covers.upload(mut w, art, made)
+                sent += made.pixels.len()
+            }
+            .None => s.covers.fail_art(art)
+        }
+        sent += 1
+    }
+    let orders: Vec<Art> = []
+    s.covers.take_wants(mut orders)
+    for a in orders { let _ = jobs.try_send(a) }
+    sent > 0
+}

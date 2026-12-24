@@ -1,0 +1,75 @@
+namespace app
+
+/// A picture `w` by `h`: a red square in the middle on blue.
+priv fn a_picture(w: u32, h: u32) -> image.Image {
+    let side = std.num.min<u32>(w, h)
+    let px: Vec<u8> = []
+    for y in 0..h {
+        for x in 0..w {
+            let inside = x >= (w - side) / 2 && x < (w - side) / 2 + side && y >= (h - side) / 2 && y < (h - side) / 2 + side
+            px.push(if inside { 220 } else { 10 })
+            px.push(20)
+            px.push(if inside { 30 } else { 230 })
+            px.push(255)
+        }
+    }
+    image.Image { w, h, pixels: px }
+}
+
+priv fn a_file(w: u32, h: u32) -> Vec<u8> { (try image.png_encode(a_picture(w, h))).ok() ?? [] }
+
+test "a wide or tall cover is cropped to its middle, never squashed" {
+    for (w, h) in [(90u32, 30u32), (30, 90), (31, 90), (40, 40)] {
+        let out = square(a_picture(w, h))
+        assert out.w == std.num.min<u32>(w, h) && out.w == out.h && out.pixels.len() == out.w.to_u64() * out.h.to_u64() * 4
+        for i in 0..out.pixels.len() / 4 { assert out.pixels[i * 4] == 220 }
+    }
+}
+
+test "a cover comes out at the exact size, gray or in colour" {
+    let file = a_file(300, 200)
+    let gray = (try prepare(file.view_of(), 96, .Gray)).ok()
+    let .Some(g) = move gray else { assert false; return }
+    assert g.w == 96 && g.h == 96 && g.pixels.len() == 96 * 96 * 4
+    for i in 0u64..96 * 96 { assert g.pixels[i * 4] == g.pixels[i * 4 + 1] && g.pixels[i * 4] == g.pixels[i * 4 + 2] && g.pixels[i * 4 + 3] == 255 }
+    let colour = (try prepare(file.view_of(), 96, .Colour)).ok()
+    let .Some(c) = move colour else { assert false; return }
+    let mid: u64 = (48 * 96 + 48) * 4
+    assert c.pixels[mid] > 200 && c.pixels[mid + 2] < 60
+}
+
+test "gray keeps how light a colour looks" {
+    let blue = luminance(0, 0, 255)
+    let red = luminance(255, 0, 0)
+    let green = luminance(0, 255, 0)
+    assert blue < red && red < green && luminance(0, 0, 0) == 0.0
+    assert luminance(255, 255, 255) > 0.999
+    // Gray stays the gray it was.
+    let mid = luminance(128, 128, 128)
+    assert mid > 0.500 && mid < 0.504
+}
+
+test "a light field is dark enough for white type, whatever the cover, and ends in the ground" {
+    for shade in [0u8, 128, 255] {
+        let px: Vec<u8> = Vec.filled<u8>(64 * 64 * 4, shade)
+        let made = (try light_field(image.Image { w: 64, h: 64, pixels: move px })).ok()
+        let .Some(f) = move made else { assert false; return }
+        assert f.w == FIELD_W && f.h == FIELD_H
+        let brightest: u8 = 0
+        for i in 0..f.pixels.len() / 4 { brightest = std.num.max<u8>(brightest, f.pixels[i * 4]) }
+        assert brightest < 125
+        let last = (FIELD_H.to_u64() - 1) * FIELD_W.to_u64() * 4
+        for x in 0..FIELD_W.to_u64() { assert f.pixels[last + x * 4] >= 9 && f.pixels[last + x * 4] <= 11 }
+    }
+}
+
+test "a cover that is no picture fails and does not trap" {
+    let file = a_file(80, 80)
+    let half = file[..file.len() / 2]
+    assert (try prepare(half, 40, .Gray)).ok() is .None
+    assert (try prepare(b"<error status=\"failed\"/>", 40, .Gray)).ok() is .None
+    assert (try prepare(b"", 40, .Colour)).ok() is .None
+    // One pixel is a picture.
+    assert (try prepare(a_file(1, 1).view_of(), 40, .Gray)).ok() is .Some(_)
+    assert (try prepare(a_file(400, 1).view_of(), 40, .Field)).ok() is .Some(_)
+}

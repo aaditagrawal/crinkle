@@ -1,0 +1,329 @@
+/// The host between a made up player and a window nobody sees.
+namespace app
+
+priv fn a_song(id: str, title: str) -> Song { Song { id: id.clone(), title: title.clone(), artist: "Vera Lind", album: "Tide Tables", seconds: 100 } }
+
+priv fn a_library() -> Library {
+    let l = Library {}
+    for i in 0u64..6 { l.songs.push(a_song("s$i", "Song $i")) }
+    l.playlists.push(Playlist { id: "p0", name: "Slow water", songs: [0, 1] })
+    l.playlists.push(Playlist { id: "p1", name: "Harbour", songs: [2, 3, 4] })
+    l.rings = [[], [0, 1], [2], [3, 4, 5]]
+    l.seal()
+    l
+}
+
+priv fn a_state() -> State { State { lib: a_library() } }
+
+priv fn entries(songs: [u32], from: u64) -> Vec<core.Entry> {
+    let out: Vec<core.Entry> = []
+    for i in 0..songs.len() { out.push(core.Entry { key: from + i, song: songs[i], nth: i.to_u32() }) }
+    out
+}
+
+priv fn do_all(mut s: State, move msgs: Vec<Msg>) {
+    let cmds = ui.Cmds.new<Msg>()
+    for m in move msgs { on(mut s, move m, mut cmds) }
+}
+
+/// What the host sends after these messages.
+priv fn told(mut h: Host, mut s: State, move msgs: Vec<Msg>) -> Vec<core.Command> {
+    do_all(mut s, move msgs)
+    let out: Vec<core.Command> = []
+    h.obey(mut s, mut out)
+    out
+}
+
+/// Hears one event that has no errand; true when there is something new to show.
+priv fn Host.learns(mut h: Host, mut s: State, move e: core.Event) -> bool {
+    let seen = false
+    let errand = h.hear(mut s, move e, mut seen)
+    assert errand is .None
+    seen
+}
+
+test "a click on a row plays the page from there" {
+    let h = Host {}
+    let s = a_state()
+    let out = told(mut h, mut s, [.Open(.Playlist { ix: 1 }), .Play { from: .Page, at: 2 }])
+    assert out.len() == 1
+    if out[0] is .Play { songs, at, source } {
+        assert songs == [2, 3, 4]
+        assert at == 2
+        assert source == "p1"
+    } else { assert false }
+}
+
+test "moving in the queue the player knows is a jump" {
+    let h = Host {}
+    let s = a_state()
+    let _ = told(mut h, mut s, [.Open(.Playlist { ix: 1 }), .Play { from: .Page, at: 0 }])
+    assert h.learns(mut s, .Queue { obeyed: 1, list: entries([2, 3, 4], 11), at: 0, source: "p1", shuffled: false })
+    let out = told(mut h, mut s, [.Next])
+    assert out.len() == 1 && out[0] is .Jump(12)
+    assert s.at == 1 && s.player.song == 3
+}
+
+test "before the player has told its queue a move sends the queue again" {
+    let h = Host {}
+    let s = a_state()
+    let out = told(mut h, mut s, [.Open(.Playlist { ix: 1 }), .Play { from: .Page, at: 0 }, .Next])
+    assert out.len() == 2
+    assert out[1] is .Play { at, .. } && at == 1
+}
+
+test "news from before a click does not undo it" {
+    let h = Host {}
+    let s = a_state()
+    assert h.learns(mut s, .Queue { obeyed: 0, list: entries([0, 1, 2], 1), at: 0, source: "", shuffled: false })
+    assert h.learns(mut s, .Music { obeyed: 0, now: core.Player { entry: 1, song: 0, playing: true, moving: true, length_ms: 100_000 } })
+    let _ = told(mut h, mut s, [.Next])
+    assert !h.learns(mut s, .Music { obeyed: 0, now: core.Player { entry: 1, song: 0, playing: true, moving: true, at_ms: 9, length_ms: 100_000 } })
+    assert !h.learns(mut s, .Place { obeyed: 0, at: 0 })
+    assert s.player.song == 1 && s.at == 1
+    assert h.learns(mut s, .Music { obeyed: 1, now: core.Player { entry: 2, song: 1, playing: true, moving: true, at_ms: 9, length_ms: 100_000 } })
+    assert s.player.at_ms == 9
+}
+
+test "a drag sends its last place only" {
+    let h = Host {}
+    let s = a_state()
+    let _ = h.learns(mut s, .Music { obeyed: 0, now: core.Player { entry: 1, song: 0, playing: true, length_ms: 100_000 } })
+    let out = told(mut h, mut s, [.Volume(0.2), .Volume(0.3), .Volume(0.5), .SeekTo { ms: 1000 }, .SeekTo { ms: 2000 }])
+    assert out.len() == 2
+    assert out[0] is .Volume(level) && level == 0.5
+    assert out[1] is .SeekTo(2000)
+}
+
+test "mute keeps the level, and turning it off gives it back" {
+    let h = Host {}
+    let s = a_state()
+    let out = told(mut h, mut s, [.Volume(0.4)])
+    out = told(mut h, mut s, [.Mute])
+    assert out.len() == 1 && out[0] is .Mute(true)
+    out = told(mut h, mut s, [.Mute])
+    assert out.len() == 1 && out[0] is .Volume(level) && level == 0.4
+}
+
+test "a song that is still arriving shows pause bars and stands still" {
+    let h = Host {}
+    let s = a_state()
+    assert h.learns(mut s, .Music { obeyed: 0, now: core.Player { entry: 1, song: 0, playing: true, at_ms: 5000, since_ms: 10, length_ms: 100_000 } })
+    assert s.player.playing
+    assert s.player.position(90_000_000_000) == 5000
+    assert h.learns(mut s, .Music { obeyed: 0, now: core.Player { entry: 1, song: 0, playing: true, moving: true, at_ms: 5000, since_ms: 10, length_ms: 100_000 } })
+    assert s.player.position(2_010_000_000) == 7000
+}
+
+test "the same music twice shows nothing new" {
+    let h = Host {}
+    let s = a_state()
+    let p = core.Player { entry: 1, song: 0, playing: true, moving: true, length_ms: 100_000, buffered_ms: 50_000, format: core.Format { rate: 44100, bits: 16 } }
+    assert h.learns(mut s, .Music { obeyed: 0, now: p })
+    assert !h.learns(mut s, .Music { obeyed: 0, now: p })
+    assert s.player.buffered == 500
+    // A hair more of the song is here: not a pixel's worth.
+    assert !h.learns(mut s, .Music { obeyed: 0, now: core.Player { buffered_ms: 50_050, ..p } })
+}
+
+test "lyrics and peaks of another song are dropped" {
+    let h = Host {}
+    let s = a_state()
+    let _ = h.learns(mut s, .Music { obeyed: 0, now: core.Player { entry: 1, song: 0, playing: true } })
+    assert !h.learns(mut s, .Peaks { song: 3, peaks: [1, 2] })
+    assert h.learns(mut s, .Peaks { song: 0, peaks: [1, 2] })
+    assert h.learns(mut s, .Lyrics { song: 0, lyrics: core.Lyrics { synced: true, lines: [core.Line { at_ms: 5, text: "x" }] } })
+    let _ = h.learns(mut s, .Music { obeyed: 0, now: core.Player { entry: 2, song: 1, playing: true } })
+    assert s.player.peaks.is_empty() && s.lyrics.lines.is_empty()
+}
+
+test "a new library keeps faults, the open page and the source" {
+    let h = Host {}
+    let s = a_state()
+    do_all(mut s, [.Open(.Playlist { ix: 1 })])
+    assert h.learns(mut s, .Queue { obeyed: 0, list: entries([2, 3, 4], 1), at: 0, source: "p1", shuffled: false })
+    assert h.learns(mut s, .Marked { song: 3, fault: .Unplayable })
+    let l = a_library()
+    l.playlists[1].songs.push(5)
+    let _ = h.shelve(mut s, move l)
+    assert s.lib.songs[3].fault is .Unplayable
+    assert s.source == 1
+    assert s.rows == [2, 3, 4, 5]
+    assert h.learns(mut s, .Marked { song: 3, fault: .Fine })
+    assert !h.learns(mut s, .Marked { song: 3, fault: .Fine })
+}
+
+test "a clicked song that can't play says so while the one in its place plays" {
+    let h = Host {}
+    let s = a_state()
+    let _ = told(mut h, mut s, [.Open(.Playlist { ix: 1 }), .Play { from: .Page, at: 0 }])
+    let _ = h.learns(mut s, .Marked { song: 5, fault: .Unavailable })
+    assert s.player.refused == NONE
+    let _ = h.learns(mut s, .Marked { song: 2, fault: .Unavailable })
+    assert s.player.refused == 2
+    let _ = h.learns(mut s, .Music { obeyed: 1, now: core.Player { song: 3, playing: true, moving: true } })
+    assert s.player.refused == 2
+    let _ = h.learns(mut s, .Music { obeyed: 1, now: core.Player { song: 3, playing: true, moving: true, at_ms: 9 } })
+    assert s.player.refused == 2
+    let _ = h.learns(mut s, .Music { obeyed: 1, now: core.Player { song: 4, playing: true, moving: true } })
+    assert s.player.refused == NONE
+}
+
+test "the door leads to the sign in page and back home" {
+    let h = Host {}
+    let s = a_state()
+    assert h.learns(mut s, .Door { door: .Shut, fault: .None })
+    assert s.page is .SignIn
+    s.server = "https://music.example"
+    s.user = "vera"
+    s.password.value = "tide"
+    let out = told(mut h, mut s, [.SignIn])
+    assert out.len() == 1
+    if out[0] is .SignIn { server, user, password } {
+        assert server == "https://music.example" && user == "vera" && password == "tide"
+    } else { assert false }
+    assert s.signing_in
+    assert h.learns(mut s, .Door { door: .Shut, fault: .Rejected })
+    assert !s.signing_in && s.sign_in_fault is .Rejected
+    assert s.password.value == "tide"
+    assert h.learns(mut s, .Door { door: .Open, fault: .None })
+    assert s.page is .Home && s.password.value.is_empty()
+}
+
+test "an answer to an older query is dropped" {
+    let h = Host {}
+    let s = a_state()
+    let out = told(mut h, mut s, [.Query("so"), .Query("son")])
+    assert out.len() == 1 && out[0] is .Search(q) && q == "son"
+    assert !h.learns(mut s, .Found { query: "so", found: core.Found { songs: [1] } })
+    assert h.learns(mut s, .Found { query: "son", found: core.Found { songs: [2] } })
+    assert s.searched && s.found.songs == [2]
+}
+
+test "trouble shows once and goes away" {
+    let h = Host {}
+    let s = a_state()
+    assert h.learns(mut s, .Trouble(.Offline))
+    assert !h.learns(mut s, .Trouble(.Offline))
+    assert h.learns(mut s, .Trouble(.None))
+    assert s.trouble is .None
+}
+
+test "quit is asked once and ends when all is written" {
+    let h = Host {}
+    let s = a_state()
+    let out = told(mut h, mut s, [.Quit, .Quit])
+    assert out.len() == 1 && out[0] is .Quit
+    assert !h.over
+    let _ = h.learns(mut s, .Over)
+    assert h.over
+}
+
+priv fn core_library() -> core.Library {
+    core.Library {
+        songs: [
+            core.Song { id: "a", title: "One", artist: "Vera Lind", album: "Tide Tables", album_ix: 0, artist_ix: 0, cover: 4, track: 7, ms: 61_900, plays: 3, starred: true }
+            core.Song { id: "b", title: "Two", gone: true }
+        ]
+        albums: [core.Album { id: "al", title: "Tide Tables", artist: "Vera Lind", artist_ix: 0, year: 2011, cover: 4, songs: [0] }]
+        artists: [core.Artist { id: "ar", name: "Vera Lind", cover: 4, albums: [0], songs: [0] }]
+        playlists: [core.Playlist { id: "p0", name: "Slow water", cover: 4, songs: [0, 1] }]
+        rings: [[0], [], [], []]
+        recent: [0]
+        newest: [0]
+        order: [0]
+    }
+}
+
+test "the player's library becomes the window's" {
+    let l = library_of(core_library())
+    assert l.songs.len() == 2
+    assert l.songs[0].title == "One" && l.songs[0].seconds == 61 && l.songs[0].track == 7 && l.songs[0].starred
+    assert l.songs[0].spoken == "Play One by Vera Lind"
+    assert l.songs[1].album_ix == NONE && l.songs[1].fault is .Unavailable
+    assert l.albums[0].year == 2011 && l.albums[0].songs == [0]
+    assert l.artists[0].albums == [0] && l.playlists[0].songs == [0, 1]
+    assert l.order == [0]
+    assert l.ring_count(.Starred) == 1 && l.recent == [0] && l.newest == [0]
+}
+
+test "an open album stays open when its row moves, and a lost one leads home" {
+    let h = Host {}
+    let s = State { lib: library_of(core_library()) }
+    do_all(mut s, [.Open(.Playlist { ix: 0 }), .Open(.Album { ix: 0 })])
+    let next = core_library()
+    next.albums = [core.Album { id: "new", title: "Aardvark", songs: [1] }, core.Album { id: "al", title: "Tide Tables", songs: [0] }]
+    next.playlists = []
+    let _ = h.shelve(mut s, library_of(move next))
+    assert s.page == Page.Album { ix: 1 }
+    assert s.rows == [0]
+    do_all(mut s, [.Back])
+    assert s.page is .Home
+    do_all(mut s, [.Open(.Album { ix: 1 })])
+    let bare = core_library()
+    bare.albums = []
+    let _ = h.shelve(mut s, library_of(move bare))
+    assert s.page is .Home
+}
+
+test "what comes after a library waits until it is on the shelf" {
+    let h = Host {}
+    let s = State {}
+    let seen = false
+    let first = h.hear(mut s, .Library(core_library()), mut seen)
+    assert first is .Shelve(_)
+    assert !h.learns(mut s, .Queue { obeyed: 0, list: entries([0], 1), at: 0, source: "p0", shuffled: false })
+    assert !h.learns(mut s, .Music { obeyed: 0, now: core.Player { entry: 1, song: 0 } })
+    assert s.queue.is_empty() && s.player.song == NONE
+    // The door never waits.
+    assert h.learns(mut s, .Door { door: .Open, fault: .None })
+    let _ = h.shelve(mut s, library_of(core_library()))
+    assert s.queue == [0] && s.player.song == 0 && s.source == 0
+}
+
+test "a second library that waited is shelved next" {
+    let h = Host {}
+    let s = State {}
+    let seen = false
+    let _ = h.hear(mut s, .Library(core_library()), mut seen)
+    let _ = h.hear(mut s, .Library(core_library()), mut seen)
+    let _ = h.learns(mut s, .Trouble(.Offline))
+    let next = h.shelve(mut s, library_of(core_library()))
+    assert next is .Shelve(_)
+    assert s.trouble is .None
+    let _ = h.shelve(mut s, library_of(core_library()))
+    assert s.trouble is .Offline
+}
+
+test "covers are asked for once per file and painted in every look that waited" {
+    let h = Host {}
+    let s = State {}
+    let small = Art { cover: 4, px: 80, look: .Gray }
+    let lit = Art { cover: 4, px: 176, look: .Colour }
+    let field = Art { cover: 9, px: 512, look: .Field }
+    let ask = h.fetch([small, lit, field])
+    if ask is .Covers(list) {
+        assert list == [core.CoverAsk { cover: 9, size: 300 }, core.CoverAsk { cover: 4, size: 300 }]
+    } else { assert false }
+    let seen = false
+    let errand = h.hear(mut s, .Cover { ask: core.CoverAsk { cover: 4, size: 300 }, file: .Some([1, 2]) }, mut seen)
+    if errand is .Paint { arts, file } {
+        assert arts == [small, lit]
+        assert file is .Some(_)
+    } else { assert false }
+    assert !seen
+}
+
+test "a star moves its song to the ring it belongs in" {
+    let h = Host {}
+    let s = a_state()
+    let _ = h.learns(mut s, .Music { obeyed: 0, now: core.Player { entry: 1, song: 3 } })
+    let out = told(mut h, mut s, [.Star])
+    assert out.len() == 1 && out[0] is .Star { song, on } && song == 3 && on
+    assert s.lib.rings == [[3], [0, 1], [2], [4, 5]]
+    assert h.learns(mut s, .Star { song: 3, on: false })
+    assert s.lib.rings == [[], [0, 1], [2], [4, 5, 3]]
+    assert h.learns(mut s, .Plays { song: 2, plays: 1 })
+    assert s.lib.rings == [[], [0, 1, 2], [], [4, 5, 3]]
+    assert s.lib.songs[2].plays == 1
+}

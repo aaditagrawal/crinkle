@@ -1,0 +1,320 @@
+/// What the window knows, and the messages that change it. `State` is owned by the UI thread; views only read it.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub enum Page {
+    SignIn
+    Home
+    Albums
+    Artists
+    Songs
+    Album { ix: u32 }
+    Artist { ix: u32 }
+    Playlist { ix: u32 }
+    Ring { ring: Ring }
+    Search
+    /// Now playing, over the whole window.
+    Playing
+}
+
+/// The tab that is lit for a page: an open album still belongs to Albums.
+pub fn Page.tab(p: Page) -> Option<u64> {
+    match p {
+        .Home | .Ring { .. } => .Some(0)
+        .Albums | .Album { .. } => .Some(1)
+        .Artists | .Artist { .. } => .Some(2)
+        .Songs => .Some(3)
+        _ => .None
+    }
+}
+
+pub const TABS: [Page; 4] = [.Home, .Albums, .Artists, .Songs]
+
+pub enum Msg {
+    /// Nothing changed that the view needs told apart; the host has work for the window.
+    Wake
+    /// The window's size, scale or focus changed.
+    Window(ui.WindowInfo)
+    /// Time reached a moment the display changes at: a second, a tick, a lyric line.
+    Beat(u64)
+    /// A frame has passed, so a control that was not there yet can take the focus now.
+    Settle
+    Quit
+    Open(Page)
+    Back
+    /// Scrolls the centre by points; a wheel or a page key.
+    Scroll(f32)
+    /// Puts the centre at this share of its whole height: the scroll bar.
+    ScrollTo(f32)
+    ScrollLyrics(f32)
+    ScrollRail(f32)
+    /// Moves the keyboard cursor by rows, or by cells in a grid.
+    Step { rows: i64, cells: i64 }
+    /// To the first or the last row.
+    Edge { end: bool }
+    /// Enter while typing a search: does what a click on the first result does.
+    Submit
+    /// Plays the page's list from song row `at`.
+    Play { from: Source, at: u32 }
+    /// Plays what is `ahead` songs after the current one.
+    Skip { ahead: u32 }
+    PlayPage
+    ShufflePage
+    ShuffleAll
+    Toggle
+    Next
+    Previous
+    /// A place in the song, 0 to 1. While `held` it is only shown; letting go plays from there.
+    Seek { to: f32, held: bool }
+    SeekCancel
+    /// The place in the song under the pointer, which the bars show before a click.
+    Hint(Option<f32>)
+    SeekTo { ms: u64 }
+    SeekBy { ms: i64 }
+    Volume(f32)
+    VolumeBy(f32)
+    Mute
+    Star
+    Radio
+    FoldLyrics
+    /// Puts the caret in the search field.
+    Find
+    /// The caret entered or left a text field, which owns the letter keys while it is there.
+    Typing(bool)
+    Query(str)
+    /// The keyboard rests on a rail entry, whose name the narrow rail then shows.
+    Peek(u32)
+    Server(str)
+    User(str)
+    Password(ui.FieldChange)
+    SignIn
+}
+
+/// What the window asks of the rest of the program. `on` never does work itself: it leaves these in `State.asks`,
+/// and the host takes them after each turn.
+@derive(Eq, Show)
+pub enum Ask {
+    /// Play `queue[at]` from its start.
+    Start
+    Pause
+    Resume
+    Seek { ms: u64 }
+    Volume { level: f32 }
+    Star { song: u32, on: bool }
+    /// Shuffle these songs into the queue and start.
+    Shuffle { songs: Vec<u32> }
+    Radio { song: u32 }
+    /// The query changed; fill `State.found`.
+    Search
+    SignIn
+    /// Finish pending writes, then `State.may_quit`.
+    Quit
+}
+
+@derive(Copy)
+pub struct Visit {
+    page: Page
+    scroll: f32 = 0.0
+    row: Option<u64> = .None
+}
+
+pub struct State {
+    pub lib: Library = Library {}
+    pub player: Player = Player {}
+    pub lyrics: Lyrics = Lyrics {}
+    /// Song indexes in play order, and which of them plays. Changed only by the host and by skipping.
+    pub queue: Vec<u32> = []
+    pub at: u64 = 0
+    /// The playlist the queue came from, which keeps its cover in colour, or `NONE`.
+    pub source: u32 = NONE
+    pub covers: Covers = Covers.new()
+    pub found: Found = Found {}
+    /// Whether `found` answers the query on screen; until then nothing claims there are no results.
+    pub searched: bool = false
+    pub trouble: Trouble = .None
+    pub sign_in_fault: SignInFault = .None
+    pub signing_in: bool = false
+    pub asks: Vec<Ask> = []
+
+    pub page: Page = .Home
+    /// The songs of the open page, in its order.
+    pub rows: Vec<u32> = []
+    pub row_seconds: u64 = 0
+    pub query: str = ""
+    pub server: str = ""
+    pub user: str = ""
+    pub password: Secret = Secret {}
+    pub scroll: f32 = 0.0
+    /// Changes when the centre must jump instead of glide: a new page, a far key.
+    pub jump: u64 = 0
+    pub cursor: Option<u64> = .None
+    pub cell: u64 = 0
+    /// The keyboard moved last, so its cursor shows. The pointer hides it.
+    pub keys: bool = false
+    pub typing: bool = false
+    pub peek: u32 = NONE
+    /// The control that gets the keyboard once it is drawn.
+    pub wish: ui.Id = ui.Id.none()
+    pub rail_scroll: f32 = 0.0
+    pub lyrics_folded: bool = false
+    /// Points the lyrics were scrolled away from the current line, and until when that holds.
+    pub lyric_shift: f32 = 0.0
+    pub lyric_hold_ms: u64 = 0
+    /// Where the held playhead is, 0 to 1.
+    pub seeking: Option<f32> = .None
+    /// Where the pointer rests over the bars.
+    pub hint: Option<f32> = .None
+    pub w: f32 = 1280.0
+    pub h: f32 = 800.0
+    pub scale: f32 = 1.0
+    /// The host's clock when it last looked. Only for the position; never for layout.
+    pub now_ns: u64 = 0
+    pub quitting: bool = false
+    back: Vec<Visit> = []
+}
+
+pub fn State.grid(s: State) -> Grid { Grid.of(s.w, s.h) }
+
+/// The song that plays, if any.
+pub fn State.song(s: State) -> Option<view Song> { s.lib.songs.get_view(s.player.song.to_u64()) }
+
+/// The position to show now: the held playhead first, then the music.
+pub fn State.shown_ms(s: State) -> u64 {
+    match s.seeking {
+        .Some(to) => (to * s.player.length_ms.to_f32()).to_u64()
+        .None => s.player.position(s.now_ns)
+    }
+}
+
+/// The songs a band lists. `OfArtist` is the open artist's.
+pub fn State.songs_of(s: State, from: Source) -> [u32] {
+    match from {
+        .Found => s.found.songs.view_of()
+        .Library => s.lib.order.view_of()
+        _ => s.rows.view_of()
+    }
+}
+
+pub fn State.albums_of(s: State, from: Source) -> [u32] {
+    match from {
+        .Recent => s.lib.recent.view_of()
+        .Newest => s.lib.newest.view_of()
+        .Found => s.found.albums.view_of()
+        .OfArtist => match s.page {
+            .Artist { ix } if ix.to_u64() < s.lib.artists.len() => s.lib.artists[ix.to_u64()].albums.view_of()
+            _ => s.lib.newest.view_of()[..0]
+        }
+        _ => s.rows.view_of()[..0]
+    }
+}
+
+/// How many albums a band shows; `.Library` is every album in the library's order.
+pub fn State.album_count(s: State, from: Source) -> u64 {
+    if from is .Library { s.lib.albums.len() } else { s.albums_of(from).len() }
+}
+
+pub fn State.album_at(s: State, from: Source, i: u64) -> u32 {
+    if from is .Library { i.to_u32() } else { s.albums_of(from)[i] }
+}
+
+pub fn State.artist_count(s: State, from: Source) -> u64 {
+    if from is .Found { s.found.artists.len() } else { s.lib.artists.len() }
+}
+
+pub fn State.artist_at(s: State, from: Source, i: u64) -> u32 {
+    if from is .Found { s.found.artists[i] } else { i.to_u32() }
+}
+
+pub fn State.song_count(s: State, from: Source) -> u64 { s.songs_of(from).len() }
+
+pub fn State.song_at(s: State, from: Source, i: u64) -> u32 { s.songs_of(from)[i] }
+
+/// The cells of the album grid at this width.
+pub fn State.cells(s: State, g: Grid) -> Cells { Cells.near(g.centre, 176.0, 1) }
+
+/// Home's rings and shelves stand on the same edges: four cells, or eight on a very wide window.
+pub fn home_cells(g: Grid) -> Cells { Cells.near(g.centre, 208.0, 4) }
+
+/// The bands of the open page, top to bottom.
+pub fn sheet_of(s: State, g: Grid) -> Sheet {
+    let out = Sheet {}
+    if !(s.trouble is .NoLibrary) { fill_sheet(s, g, mut out) } else { out.add(.Note, 96.0, 1) }
+    out
+}
+
+priv fn fill_sheet(s: State, g: Grid, mut out: Sheet) {
+    let shelf = home_cells(g)
+    let grid = s.cells(g)
+    match s.page {
+        .Home => {
+            out.add(.ShuffleAll, HERO_H, 1)
+            out.add(.Rings, ring_height(g), 1)
+            let show_recent: u64 = if s.lib.recent.is_empty() { 0 } else { 1 }
+            out.add(.Label { text: .RecentlyPlayed }, ROW_H, show_recent)
+            out.add(.Albums { from: .Recent }, shelf.side() + CAPTION_H, show_recent)
+            let show_new: u64 = if s.lib.newest.is_empty() { 0 } else { 1 }
+            out.add(.Label { text: .RecentlyAdded }, ROW_H, show_new)
+            out.add(.Albums { from: .Newest }, shelf.side() + CAPTION_H, show_new)
+        }
+        .Albums => out.add(.Albums { from: .Library }, grid.side() + CAPTION_H, grid.rows(s.lib.albums.len()))
+        .Artists => out.add(.Artists { from: .Library }, RAIL_ROW_H, s.lib.artists.len())
+        .Songs => add_songs(mut out, .Library, s.lib.order.len())
+        .Album { .. } | .Playlist { .. } | .Ring { .. } => {
+            out.add(.Hero, HERO_H, 1)
+            add_songs(mut out, .Page, s.rows.len())
+        }
+        .Artist { .. } => {
+            out.add(.Hero, HERO_H, 1)
+            let n = s.albums_of(.OfArtist).len()
+            if n > 0 {
+                // As tall as the table's header, so the covers start on the line beside the lyrics.
+                out.add(.Label { text: .Albums }, HEAD_H, 1)
+                out.add(.Albums { from: .OfArtist }, grid.side() + CAPTION_H, grid.rows(n))
+                out.add(.Label { text: .Songs }, ROW_H, if s.rows.is_empty() { 0 } else { 1 })
+            }
+            add_songs(mut out, .Page, s.rows.len())
+        }
+        .Search => {
+            if s.searched && s.found.is_empty() && !s.query.trim().is_empty() { out.add(.Note, 96.0, 1) }
+            if !s.found.artists.is_empty() {
+                out.add(.Label { text: .Artists }, ROW_H, 1)
+                out.add(.Artists { from: .Found }, RAIL_ROW_H, std.num.min<u64>(s.found.artists.len(), 4))
+            }
+            if !s.found.albums.is_empty() {
+                out.add(.Label { text: .Albums }, ROW_H, 1)
+                out.add(.Albums { from: .Found }, grid.side() + CAPTION_H, std.num.min<u64>(grid.rows(s.found.albums.len()), 1))
+            }
+            if !s.found.playlists.is_empty() {
+                out.add(.Label { text: .Playlists }, ROW_H, 1)
+                out.add(.Playlists, RAIL_ROW_H, s.found.playlists.len())
+            }
+            if !s.found.songs.is_empty() {
+                out.add(.Label { text: .Songs }, ROW_H, 1)
+                add_songs(mut out, .Found, s.found.songs.len())
+            }
+        }
+        .Playing | .SignIn => {}
+    }
+}
+
+priv fn add_songs(mut out: Sheet, from: Source, n: u64) {
+    if n == 0 { return }
+    out.add(.TableHead, HEAD_H, 1)
+    out.add(.Songs { from }, ROW_H, n)
+}
+
+pub fn ring_height(g: Grid) -> f32 { if g.compact { 176.0 } else { 200.0 } }
+
+/// Cells in one row of the band at `spot`: album covers stand side by side, everything else is one to a row.
+pub fn row_cells(s: State, g: Grid, sh: Sheet, spot: Spot) -> u64 {
+    if sh.len == 0 { return 0 }
+    match sh.runs[spot.run].band {
+        .Albums { from } => {
+            let c = if s.page is .Home { home_cells(g) } else { s.cells(g) }
+            let first = spot.ix * c.n
+            let n = s.album_count(from)
+            if first >= n { 0 } else { std.num.min<u64>(c.n, n - first) }
+        }
+        _ => 1
+    }
+}

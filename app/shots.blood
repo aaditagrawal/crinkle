@@ -1,0 +1,129 @@
+/// Every page at three sizes, drawn off screen at two pixels to the point: `blood build app.shots.main`, then
+/// `shots FOLDER [PAGE,PAGE] [WIDTH]`. It is how the look is checked, and it opens no window.
+namespace app.shots
+
+const PAGES: [str; 17] = [
+    "home", "albums", "artists", "songs", "album", "artist", "playlist", "ring", "search", "nothing", "playing", "sign-in",
+    "paused", "keys", "trouble", "bare", "scrolled",
+]
+
+const SIZES: [(f32, f32); 3] = [(1280.0, 800.0), (1600.0, 1000.0), (960.0, 600.0)]
+
+/// The fixture turned to page `name`.
+fn posed(name: str, w: f32, h: f32) -> app.State {
+    let s = app.fixture_state(3400)
+    s.w = w
+    s.h = h
+    s.scale = 2.0
+    let cmds: ui.Cmds<app.Msg> = ui.Cmds.new<app.Msg>()
+    let say: Option<app.Msg> = match name {
+        "albums" => .Some(.Open(.Albums))
+        "artists" => .Some(.Open(.Artists))
+        "songs" | "scrolled" => .Some(.Open(.Songs))
+        "album" => .Some(.Open(.Album { ix: 3 }))
+        "artist" => .Some(.Open(.Artist { ix: 1 }))
+        "playlist" | "keys" | "paused" => .Some(.Open(.Playlist { ix: 1 }))
+        "ring" => .Some(.Open(.Ring { ring: .Starred }))
+        "search" => .Some(.Query("sl"))
+        "nothing" => .Some(.Query("zzzz"))
+        "playing" => .Some(.Open(.Playing))
+        "sign-in" => .Some(.Open(.SignIn))
+        _ => .None
+    }
+    if move say is .Some(msg) { app.on(mut s, move msg, mut cmds) }
+    match name {
+        "paused" => app.on(mut s, .Toggle, mut cmds)
+        "keys" => for _ in 0u64..4 { app.on(mut s, .Step { rows: 1, cells: 0 }, mut cmds) }
+        "trouble" => s.trouble = .Unreachable
+        "bare" => {
+            s.lyrics = app.Lyrics {}
+            s.player.no_output = true
+            s.player.muted = true
+        }
+        "scrolled" => app.on(mut s, .Scroll(1210.0), mut cmds)
+        "sign-in" => {
+            s.server = "music.example.org"
+            s.user = "listener"
+            s.sign_in_fault = .Unreachable
+        }
+        _ => {}
+    }
+    let _ = app.pretend(mut s)
+    s
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.is_empty() {
+            std.sys.Stdio.eprintln("shots FOLDER [PAGE,PAGE] [WIDTH]")
+            return 2
+        }
+        let only = if args.len() > 1 { args[1].clone() } else { "" }
+        let width: u64 = if args.len() > 2 { std.text.parse_u64(args[2]) ?? 0 } else { 0 }
+        try { run(args[0], only, width)?; 0u8 } catch {
+            e => {
+                std.sys.Stdio.eprintln("${e}")
+                1u8
+            }
+        }
+    }
+}
+
+fn run(folder: str, only: str, width: u64) needs { ui.WindowHost, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let jobs: std.sync.Channel<app.Art> = std.sync.Channel.new<app.Art>(0)
+    defer std.sync.Channel.release(move jobs)
+    let done: std.sync.Channel<app.Painted> = std.sync.Channel.new<app.Painted>(0)
+    defer std.sync.Channel.release(move done)
+    let bell = app.Bell.new()?
+    defer bell.close()
+    scope {
+        let a = fork { app.paint(jobs, done, bell, app.fixture_cover) }
+        let b = fork { app.paint(jobs, done, bell, app.fixture_cover) }
+        let c = fork { app.paint(jobs, done, bell, app.fixture_cover) }
+        for (w, h) in SIZES {
+            if width > 0 && width != w.to_u64() { continue }
+            for page in PAGES {
+                if !only.is_empty() && !only.split(",").contains(page) { continue }
+                let s = posed(page, w, h)
+                shoot(mut s, "${folder}/${page}-${w.to_u64()}.png", jobs, done, bell)
+            }
+        }
+        jobs.close()
+        let _ = std.tasks.Task.join(move a)
+        let _ = std.tasks.Task.join(move b)
+        let _ = std.tasks.Task.join(move c)
+    }
+}
+
+/// Draws until every cover is there and nothing moves, then writes the picture.
+fn shoot(mut s: app.State, path: str, jobs: std.sync.Channel<app.Art>, done: std.sync.Channel<app.Painted>, bell: app.Bell) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Stdio } {
+    let r = ui.app.Runner.open_headless<app.Win, app.Msg>()
+    defer r.close()
+    r.set_idle_wait_ms(20)
+    app.install_fonts(mut r, app.fonts_dir(["app/assets/fonts"]))
+    let w = s.w
+    let h = s.h
+    let began = std.perf.now_ns()
+    let calm: u64 = 0
+    // The clock stands still for the picture.
+    s.now_ns = 1_000_000_000
+    s.player.since_ns = 1_000_000_000
+    while r.next(mut s,
+        { _, mut sh => sh.window_with(.Main, "Chillifries", ui.app.WindowSpec.standard(w, h)) },
+        { _, s, mut v => app.draw(s, mut v) },
+        { mut s, move msg, mut cmds => app.on(mut s, move msg, mut cmds) }) {
+        bell.hush()
+        let changed = false
+        let _ = r.with_window(.Main) { mut win => changed = s.serve_covers(mut win, jobs, done) }
+        if changed || s.covers.busy() { calm = 0 } else { calm += 1 }
+        r.invalidate(.Main)
+        let ms = (std.perf.now_ns() - began) / 1_000_000
+        if (calm > 8 && ms > 900) || ms > 8000 {
+            let _ = r.with_window(.Main) { mut win =>
+                if !win.screenshot(path) { std.sys.Stdio.eprintln("no picture: ${path}") }
+            }
+            r.request_quit()
+        }
+    }
+}

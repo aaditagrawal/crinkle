@@ -1,0 +1,169 @@
+/// Turning a cover file into the exact pixels a view shows: the size, the grayscale, the light field.
+/// Pure and slow, so it runs on a worker and never on the UI thread.
+namespace app
+
+/// How a cover is drawn: without colour, in colour because it plays, or blurred to light behind a title.
+@derive(Copy, Eq, Show)
+pub enum Look { Gray, Colour, Field }
+
+pub const FIELD_W: u32 = 512
+pub const FIELD_H: u32 = 168
+
+/// The largest cover worth reading: a scan above this is refused before any pixel is allocated.
+const COVER_CAPS: image.Caps = image.Caps { max_pixels: 36_000_000 }
+
+/// Decodes a cover and gives it as `look` asks: `px` by `px`, or the light field's own size.
+pub fn prepare(file: [u8], px: u32, look: Look) -> image.Image fails { image.Error } {
+    let whole = square(image.decode(file, COVER_CAPS)?)
+    if look is .Field { return light_field(whole)? }
+    let out = image.resample(whole, px, px, .Lanczos)?
+    if look is .Gray { to_gray(mut out.pixels) }
+    out
+}
+
+/// The middle square of an image, so a wide or tall scan is cropped and never squashed.
+pub fn square(move src: image.Image) -> image.Image {
+    if src.w == src.h { return src }
+    let side = std.num.min<u32>(src.w, src.h)
+    let x0 = ((src.w - side) / 2).to_u64()
+    let y0 = ((src.h - side) / 2).to_u64()
+    let stride = src.w.to_u64() * 4
+    let row = side.to_u64() * 4
+    let out: Vec<u8> = Vec.with_capacity<u8>(row * side.to_u64())
+    let from = src.pixels.view_of()
+    for y in 0..side.to_u64() {
+        let at = (y0 + y) * stride + x0 * 4
+        out.push_bytes(from[at..at + row])
+    }
+    image.Image { w: side, h: side, pixels: out }
+}
+
+/// How bright paper is on a gray cover. A little under full, so a white sleeve never outshines the text.
+const GRAY_TOP: f32 = 0.9
+
+/// Rec. 709 luminance of an sRGB pixel, back in sRGB, 0 to 1. Weighed in linear light, so a saturated blue
+/// stays as dark as it looks.
+@inline
+pub fn luminance(r: u8, g: u8, b: u8) -> f32 {
+    let c = ui.Color.srgb(r, g, b, 1.0)
+    encode(0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b)
+}
+
+@inline
+fn encode(linear: f32) -> f32 {
+    if linear <= 0.0031308 { linear * 12.92 } else { 1.055 * std.f32.pow(linear, 1.0 / 2.4) - 0.055 }
+}
+
+@inline
+fn to_byte(v: f32) -> u8 { std.f32.round(std.num.clamp<f32>(v, 0.0, 1.0) * 255.0).to_u8() }
+
+/// Every pixel becomes its luminance; alpha is flattened, since covers are opaque.
+pub fn to_gray(mut px: Vec<u8>) {
+    let n = px.len() / 4
+    let last: u32 = 0xffffffff
+    let shade: u8 = 0
+    for i in 0..n {
+        let at = i * 4
+        let r = px[at]
+        let g = px[at + 1]
+        let b = px[at + 2]
+        // Neighbours often match; the power function is the whole cost.
+        let packed = (r.to_u32() << 16) | (g.to_u32() << 8) | b.to_u32()
+        if packed != last {
+            last = packed
+            shade = to_byte(luminance(r, g, b) * GRAY_TOP)
+        }
+        px[at] = shade
+        px[at + 1] = shade
+        px[at + 2] = shade
+        px[at + 3] = 255
+    }
+}
+
+const SEED: u32 = 48
+
+/// The cover as soft light: its luminance blurred until no shape is left, stretched to a band and kept dark
+/// enough for white type. The last rows fall off to the ground so the table below begins without an edge.
+pub fn light_field(whole: view image.Image) -> image.Image fails { image.Error } {
+    let small = image.resample(whole, SEED, SEED, .Box)?
+    let side = SEED.to_u64()
+    let light: Vec<f32> = Vec.with_capacity<f32>(side * side)
+    for i in 0..side * side { light.push(luminance(small.pixels[i * 4], small.pixels[i * 4 + 1], small.pixels[i * 4 + 2])) }
+    for _ in 0u64..3 {
+        light = blur_turned(light, side, 6)
+        light = blur_turned(light, side, 6)
+    }
+    let lo: f32 = 1.0
+    let hi: f32 = 0.0
+    for v in light {
+        lo = std.num.min<f32>(lo, v)
+        hi = std.num.max<f32>(hi, v)
+    }
+    // Every field spans the same quiet range, whatever the cover: a dark one still glows, a white one never glares.
+    let span = std.num.max<f32>(hi - lo, 0.08)
+    let ground: f32 = 10.0 / 255.0
+    let out: Vec<u8> = Vec.with_capacity<u8>(FIELD_W.to_u64() * FIELD_H.to_u64() * 4)
+    let noise: u32 = 0x9e3779b9
+    for y in 0..FIELD_H {
+        let v = y.to_f32() / (FIELD_H - 1).to_f32()
+        let fall = 1.0 - smooth((v - 0.35) / 0.65)
+        for x in 0..FIELD_W {
+            let u = x.to_f32() / (FIELD_W - 1).to_f32()
+            let t = (sample(light, side, u, 0.2 + v * 0.6) - lo) / span
+            let tone = ground + (0.07 + 0.36 * t) * fall
+            noise = shuffle_bits(noise)
+            let grain = ((noise & 255).to_f32() - ((noise >> 8) & 255).to_f32()) / 65025.0
+            let b = to_byte(tone + grain)
+            out.push(b)
+            out.push(b)
+            out.push(b)
+            out.push(255)
+        }
+    }
+    image.Image { w: FIELD_W, h: FIELD_H, pixels: out }
+}
+
+@inline
+@overflow(wrap)
+fn shuffle_bits(n: u32) -> u32 {
+    let a = n ^ (n << 13)
+    let b = a ^ (a >> 17)
+    b ^ (b << 5)
+}
+
+@inline
+fn smooth(t: f32) -> f32 {
+    let c = std.num.clamp<f32>(t, 0.0, 1.0)
+    c * c * (3.0 - 2.0 * c)
+}
+
+/// One box blur along rows, written out with rows and columns swapped, so two calls blur both ways.
+fn blur_turned(src: Vec<f32>, side: u64, reach: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled<f32>(side * side, 0.0)
+    let share: f32 = 1.0 / (2 * reach + 1).to_f32()
+    for y in 0..side {
+        for x in 0..side {
+            let sum: f32 = 0.0
+            for k in 0..2 * reach + 1 {
+                let at = std.num.min<u64>(x + k, side - 1 + reach)
+                let cx = if at < reach { 0 } else { std.num.min<u64>(at - reach, side - 1) }
+                sum += src[y * side + cx]
+            }
+            out[x * side + y] = sum * share
+        }
+    }
+    out
+}
+
+fn sample(src: Vec<f32>, side: u64, u: f32, v: f32) -> f32 {
+    let top = (side - 1).to_f32()
+    let x = std.num.clamp<f32>(u, 0.0, 1.0) * top
+    let y = std.num.clamp<f32>(v, 0.0, 1.0) * top
+    let x0 = std.num.min<u64>(x.to_u64(), side - 2)
+    let y0 = std.num.min<u64>(y.to_u64(), side - 2)
+    let fx = x - x0.to_f32()
+    let fy = y - y0.to_f32()
+    let a = src[y0 * side + x0] * (1.0 - fx) + src[y0 * side + x0 + 1] * fx
+    let b = src[(y0 + 1) * side + x0] * (1.0 - fx) + src[(y0 + 1) * side + x0 + 1] * fx
+    a * (1.0 - fy) + b * fy
+}
