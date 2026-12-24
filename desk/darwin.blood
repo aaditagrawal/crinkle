@@ -86,7 +86,7 @@ pub extern service MediaSys {
     @objc_class("MPMediaItemArtwork")
     fn artworks() -> objc.ObjcClass
     @objc("initWithBoundsSize:requestHandler:")
-    fn artwork_from(a: Obj, bounds: objc.CgSize, draw: objc.ObjcBlock<fn(objc.CgSize) -> Obj>) -> Obj
+    fn artwork_from(a: Obj, move bounds: objc.CgSize, draw: objc.ObjcBlock<fn(objc.CgSize) -> Obj>) -> Obj
     @objc_block("repeatable")
     fn artwork_handler(f: (objc.CgSize) -> Obj) -> objc.ObjcBlock<fn(objc.CgSize) -> Obj>
     fn tie(owner: Obj, key: u64, value: Obj, policy: u64) = "objc_setAssociatedObject"

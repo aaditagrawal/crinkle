@@ -36,10 +36,16 @@ clock_ms() -> u64  needs { Clock }                                        // the
 ## Commands (`core/words.blood`)
 
 Songs are rows of `Library.songs`, queue entries are `Entry.key`.
-`SignIn SignOut Play Shuffle SetShuffle Radio PlayNext Append Jump Remove Move Undo Toggle Resume Pause Next Previous SeekTo SeekBy Volume Mute Star
-Covers Search Remember Refresh Sleep Wake Quit`
+`SignIn SignOut Play Shuffle SetShuffle Radio PlayNext Append Jump Remove Move Undo Toggle Resume Pause Next Previous SeekTo SeekBy Volume Mute Repeat Star
+NewPlaylist AddToPlaylist RemoveFromPlaylist Covers Search Remember Refresh Sleep Wake Quit`
 
 - `Play { songs, at, source }`: `source` is any text of yours; it comes back in `Queue` events and after a restart.
+- `Repeat(bool)`: the current song again and again, without a gap; `Player.repeat` says so. It ends by itself when another song is started by
+  hand (Next, a click, Radio) and survives a restart.
+- `NewPlaylist { name, songs }`, `AddToPlaylist { list, songs }`, `RemoveFromPlaylist { list, at, song }`: `list` is `Playlist.id`, `at` and `song` as the
+  window shows them. `Event.Playlists` answers each at once with all playlists, and again if the server refuses: then the edit is gone from it.
+  Edits of a `fixed` playlist are ignored. A new playlist has a made-up `id` until the server names it; after that `was` holds the made-up one, and
+  commands understand both.
 - `Covers([CoverAsk { cover, size }])`: the whole wish list, most urgent first, sent again whenever what is visible changes. What is not in the new
   list and has not begun is forgotten. Four at a time. Each asked-for cover ends as one `Event.Cover`.
 - `Search(text)`: of several waiting only the last is answered. An answer names its query.
@@ -55,6 +61,8 @@ Covers Search Remember Refresh Sleep Wake Quit`
 | `Music { obeyed, now: Player }` | Something in the player bar would look different. Not for a clock that agrees with `Player.position(clock_ms())`. |
 | `Queue { obeyed, list, at, source, shuffled }` | The list, the place or the source changed. |
 | `Star { song, on }`, `Marked { song, fault }`, `Plays { song, plays }` | One song changed. `Star` also takes back a star the server refused. |
+| `Playlists(list)` | All playlists by name, after an edit of ours. Takes the place of `Library.playlists`; rows move. |
+| `Unsaved { queue, settings }` | `Can't save changes`: the disk refuses the queue (beside Up next) or the settings (beside the volume). All false when it is over. |
 | `Lyrics { song, lyrics }`, `Peaks { song, peaks }` | For the current song, once known. Peaks: 512 bytes; first what was heard, later the whole song. |
 | `Found { query, found }`, `Cover { ask, file }` | Answers. `file` is `.None` when there is none or the server is away: ask again after `Trouble(.None)`. |
 | `Door { door, fault }` | `Opening`, `Shut` (show sign in), `Knocking`, `Open`. |
@@ -90,3 +98,6 @@ than the one before takes 0.15 s, which is the engine turning the output.
 `mind.blood` decides and does nothing else: no clock, disk, network or thread. `player.blood` runs it on one thread and hands its `Work` to the others:
 `shelf.blood` (sign in, sync, watching), `hands.blood` (disk, reports, stars, plays, lyrics, covers, waveforms), `feed.blood` (song bytes), `ear.blood` (engine),
 `think.blood` (taste). `sim_tests.blood` is a server, disk and engine made of simulated time for the tests of `mind`.
+
+`Player.format` is the original file: `codec.name()` is `FLAC`, `WAV`, `MP3`, `AAC`, `VORBIS`, `OPUS` or empty; `bits` is 0 for the lossy ones, whose
+line is the name alone.

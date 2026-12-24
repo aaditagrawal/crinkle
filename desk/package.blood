@@ -7,7 +7,7 @@ Package {
     deps: [Dep { name: "objc", source: .Blood, allow_ffi: true }]
     ffi: Ffi {
         symbols: [
-            "socket", "connect", "getuid", "getpid",
+            "socket", "connect", "getuid", "getpid", "_NSGetExecutablePath",
             "FcConfigAppFontAddFile", "FcNameParse", "FcConfigSubstitute", "FcDefaultSubstitute", "FcFontMatch",
             "FcPatternGetString", "FcPatternGetCharSet", "FcCharSetHasChar", "FcPatternDestroy",
             "MPNowPlayingInfoCenter", "defaultCenter", "nowPlayingInfo", "setNowPlayingInfo:", "setPlaybackState:",

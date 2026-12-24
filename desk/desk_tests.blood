@@ -305,6 +305,8 @@ priv fn evening_one(d: Desk, mut s: Side) needs { std.sys.Net, std.sys.Poll, std
     assert read_head(told)?.member.is(told, "Seeked")
 }
 
+/// Only Linux has a bus to dial.
+@target(os: "linux")
 test "keys, news, a lost bus and its return" {
     provide { NoPanel, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Unix.Live, std.sys.Clock.Live, std.tasks.PoolTasks, Sys } {
         let t = short_dir("cf-bus")?
@@ -322,5 +324,12 @@ test "keys, news, a lost bus and its return" {
             r
         }
         went?
+    }
+}
+
+test "the program knows its own file" {
+    provide { std.sys.SystemFs, Sys } {
+        assert program().starts_with("/")
+        assert std.sys.Fs.exists(program())?
     }
 }

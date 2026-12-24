@@ -83,6 +83,16 @@ priv const GUEST: std.sys.Token = std.sys.Token { raw: 2 }
 priv const SESSION: std.sys.Token = std.sys.Token { raw: 3 }
 priv const SYSTEM: std.sys.Token = std.sys.Token { raw: 4 }
 
+/// The path of this program's own file, links resolved, or nothing when the system will not say.
+pub fn program() -> str needs { Sys, std.sys.Fs } {
+    if !(std.os.target() is .MacOs) { return std.sys.Fs.read_link("/proc/self/exe") ?? "" }
+    let b = std.os.SelfBuf { bytes: [0; 1024] }
+    let room = std.os.SELF_BUF_LEN
+    if Sys.program_file(mut b, mut room) != 0 { return "" }
+    let .Some(end) = std.os.self_end(b) else { return "" }
+    std.sys.Fs.resolve(std.bytes.to_str(b.bytes[0..end]) ?? "") ?? ""
+}
+
 /// Takes the place of the running copy, or hands `o.note` to the one that has it. Everything the
 /// desktop lacks is simply not there afterwards: only a machine out of descriptors fails.
 pub fn start(o: Options) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, Panel } fails { std.sys.IoError } {

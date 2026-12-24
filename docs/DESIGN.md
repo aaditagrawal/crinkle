@@ -92,6 +92,9 @@ Only playlists the user owns take songs. An edit shows at once and is taken back
 - Text in any script is drawn, never a box: faces are chosen per run through `desk`.
 - On X11 the first scale comes from the desktop (`Xft.dpi`, then the monitor), so nothing is tiny on a dense screen.
 
+- We hand the system each song at its own sample rate and never change the system's own audio settings. If the system
+  mixes at another rate, it resamples, and that is the listener's choice to make in the system.
+
 ## Performance contract
 Baseline: Feishin 1.17.0 AppImage, same laptop, same server and account, same window size, machine otherwise idle, medians of at least 5 runs.
 **Everything our code decides must be at least 10x better**: cold start to first frame, start to usable library, resident memory,

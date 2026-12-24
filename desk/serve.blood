@@ -10,6 +10,8 @@ pub shareable extern service Sys {
     fn connect(fd: i32, addr: UnixAddress, len: u32) -> i32 fails { std.os.Errno } = "connect"
     fn getuid() -> u32 = "getuid"
     fn getpid() -> i32 = "getpid"
+    @target(os: "macos")
+    fn program_file(mut path: std.os.SelfBuf, mut room: u32) -> i32 = "_NSGetExecutablePath"
 }
 
 /// `struct sockaddr_un`.
