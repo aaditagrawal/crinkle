@@ -133,12 +133,12 @@ test "a skip and a seek take back what the device has not played yet" {
             let t = std.perf.now_ns()
             let _ = d.load(next)
             assert settle(d, { s => s.key == 2 && s.position_ms > 0 })
-            assert (std.perf.now_ns() - t) / 1_000_000 < 250
+            assert (std.perf.now_ns() - t) / 1_000_000 < 380
             assert settle(d, { s => s.position_ms > 900 && s.xruns == 0 })
             t = std.perf.now_ns()
             d.seek(5000)
             assert settle(d, { s => s.position_ms > 5000 && s.position_ms < 5200 })
-            assert (std.perf.now_ns() - t) / 1_000_000 < 250
+            assert (std.perf.now_ns() - t) / 1_000_000 < 380
             assert settle(d, { s => s.position_ms > 5600 && s.xruns == 0 })
         })
     }

@@ -8,6 +8,9 @@ pub shareable extern service KeySys {
     fn typing(on: i32) = "chillifries_typing"
     @target(os: "linux")
     fn place(key: u32, c: u32, latin: u32, command: u32, shift: u32) -> u32 = "chillifries_place"
+    /// Whether the window is minimised, from `board_linux.c`.
+    @target(os: "linux")
+    fn hidden() -> i32 = "chillifries_hidden"
 }
 
 /// Whether a text field has the caret: its letters are text then and stay what the layout says.

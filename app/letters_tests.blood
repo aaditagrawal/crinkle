@@ -131,3 +131,33 @@ test "what is typed asks for its scripts" {
     s.user = ""
     assert s.typed_scripts().is_empty()
 }
+
+/// Where the pieces of `text` and the ellipsis end when it has `w` points: the last piece's right edge, and the ellipsis's
+/// left and right ones.
+priv fn cut_to(text: str, w: f32) -> Option<(f32, f32, f32)> {
+    let r = Rig { w: ui.Scene.open<Msg>(256, 800.0, 100.0), sh: ui.Window.headless(ui.tokens.Theme.Dark), s: State { query: text.clone(), w }, now: 0 }
+    let _ = r.w.step_with(r.s, mut r.sh, ui.OutlineText {}, { s, mut v => one_line(s, mut v) })
+    let on = ui.key("top").child("words").child("on")
+    let .Some(dots) = r.w.rect_of(on.child("dots")) else { return .None }
+    let end: f32 = 0.0
+    for k in 0u64..16 {
+        let .Some(run) = r.w.rect_of(on.child("run").index(k)) else { break }
+        end = run.x + run.w
+    }
+    .Some((end, dots.x, dots.x + dots.w))
+}
+
+priv fn one_line(s: State, mut v: ui.View<Msg>) {
+    v.row("top", fixed(800.0, 100.0)) { mut v => words(mut v, "words", s.query, 15.0, REGULAR, ui.Color.clear(), s.w, 20.0) }
+}
+
+test "Japanese, Chinese and Korean are cut between letters and end in Geist's own ellipsis" {
+    for text in ["夜の港から朝の灯台まで", "雨后的灯塔雨后的灯塔", "종이배와 등대 종이배와 등대", "B 夜の港から朝の灯台まで"] {
+        assert cut_to(text, 600.0) is .None
+        for w in [52.0f32, 57.0, 63.5, 68.0] {
+            let .Some((end, dots, right)) = cut_to(text, w) else { assert false; return }
+            // It stands right behind the last letter, inside the line, and less than a letter and a half short of its end.
+            assert end > 0.0 && std.f32.abs(dots - end) < 1.0 && right <= w + 0.5 && right > w - 12.0
+        }
+    }
+}

@@ -100,7 +100,8 @@ fn point(name: str, s: app.State, scene: ui.Scene<app.Msg>) -> Vec<ui.Input> {
     let .Some(a) = scene.rect_of(from) else { return [] }
     let (ax, ay) = (a.x + std.num.min<f32>(a.w * 0.5, 200.0), a.y + a.h * 0.5)
     if name == "naming" { return [.Move { x: ax, y: ay }, .Down { x: ax, y: ay }, .Up { x: ax, y: ay }] }
-    let .Some(b) = scene.rect_of(to) else { return [.Move { x: ax, y: ay }] }
+    // In a low window the row to land on is only laid out once the held song has opened the list: three rows down.
+    let b = scene.rect_of(to) ?? ui.Rect { y: a.y + a.h * 3.0, ..a }
     [.Move { x: ax, y: ay }, .Down { x: ax, y: ay }, .Move { x: b.x + b.w * 0.6, y: b.y + b.h * 0.55 }]
 }
 
@@ -197,6 +198,10 @@ fn shoot(mut s: app.State, page: str, path: str, jobs: std.sync.Channel<app.Art>
         let _ = r.with_window(.Main) { mut win =>
             changed = s.serve_covers(mut win, jobs, done)
             hang(mut s, mut win)
+            while move s.field_job() is .Some(job) {
+                s.hang_field(mut win, job.light())
+                changed = true
+            }
         }
         if changed || s.covers.busy() { calm = 0 } else { calm += 1 }
         r.invalidate(.Main)

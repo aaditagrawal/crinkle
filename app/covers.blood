@@ -15,6 +15,7 @@ pub fn Art.pack(a: Art) -> u64 {
         .Gray => 0
         .Colour => 1
         .Field => 2
+        .Lamp => 3
     }
     (a.cover.to_u64() << 32) | (a.px.to_u64() << 2) | look
 }
@@ -26,7 +27,8 @@ pub fn Art.unpack(key: u64) -> Art {
         look: match key & 3 {
             0 => .Gray
             1 => .Colour
-            _ => .Field
+            2 => .Field
+            _ => .Lamp
         }
     }
 }

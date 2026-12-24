@@ -81,8 +81,23 @@ test "news from before a click does not undo it" {
     assert !h.learns(mut s, .Music { obeyed: 0, now: core.Player { entry: 1, song: 0, playing: true, moving: true, at_ms: 9, length_ms: 100_000 } })
     assert !h.learns(mut s, .Place { obeyed: 0, at: 0 })
     assert s.player.song == 1 && s.at == 1
+    assert !h.learns(mut s, .Place { obeyed: 1, at: 1 }) && s.player.song == 1
     assert h.learns(mut s, .Music { obeyed: 1, now: core.Player { entry: 2, song: 1, playing: true, moving: true, at_ms: 9, length_ms: 100_000 } })
-    assert s.player.at_ms == 9
+    assert s.player.at_ms == 9 && s.at == 1
+}
+
+test "news from before a click is the truth when the click changed nothing" {
+    let h = Host {}
+    let s = a_state()
+    assert h.learns(mut s, .Queue { obeyed: 0, list: entries([0, 1, 2], 1), at: 0, source: "", shuffled: false })
+    let _ = told(mut h, mut s, [.Drop(1), .Volume(0.5)])
+    assert s.queue == [0, 2]
+    // The player did not take the song out, and says so before it hears of the volume.
+    assert !h.learns(mut s, .Queue { obeyed: 1, list: entries([0, 2, 1], 1), at: 0, source: "", shuffled: false })
+    assert !h.learns(mut s, .Queue { obeyed: 1, list: entries([0, 1, 2], 1), at: 0, source: "", shuffled: false })
+    assert s.queue == [0, 2]
+    assert h.learns(mut s, .Music { obeyed: 2, now: core.Player { volume: 0.5 } })
+    assert s.queue == [0, 1, 2] && h.late.is_empty()
 }
 
 test "a drag sends its last place only" {

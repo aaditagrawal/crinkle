@@ -45,6 +45,9 @@ priv struct Day {
     p: core.Player = core.Player {}
     list: Vec<core.Entry> = []
     at: u64 = 0
+    /// The first one that came, and the place in it.
+    first: Vec<core.Entry> = []
+    first_at: u64 = 0
     queues: u64 = 0
     door: core.Door = .Opening
     trouble: core.Trouble = .None
@@ -332,6 +335,7 @@ priv fn take_in(mut d: Day, e: core.Event) needs { std.sys.Stdio, std.sys.Clock 
                 close_entry(mut d)
                 d.entries += 1
             }
+            if p.moving { d.row = 0 }
             if d.p.playing && !p.playing && d.now > d.halted_at + 2500 * MS && !d.locks && d.row < 9 {
                 blame(mut d, "the music stopped by itself")
             }
@@ -343,6 +347,10 @@ priv fn take_in(mut d: Day, e: core.Event) needs { std.sys.Stdio, std.sys.Clock 
             for x in list { if !seen.insert(x.key) { blame(mut d, "entry ${x.key} stands twice"); break } }
             d.list = list.clone()
             d.at = at
+            if d.first.is_empty() {
+                d.first = list.clone()
+                d.first_at = at
+            }
             note_queue(d)
         }
         .Star { song, on } => if song.to_u64() < d.starred.len() { d.starred[song.to_u64()] = on }
@@ -500,10 +508,7 @@ priv fn act(c: core.Core, mut d: Day, hands: bool) -> u64 {
     c.send(move cmd)
     d.sent += 1
     d.actions += 1
-    if turns {
-        d.turned_at = d.now
-        d.row = 0
-    }
+    if turns { d.turned_at = d.now }
     if halts { d.halted_at = d.now }
     d.asked_at = d.now
     // Bursts, and long whiles of just listening.
@@ -571,24 +576,28 @@ priv fn look_back(c: core.Core, mut d: Day, last: str) needs { std.sys.Stdio, st
     }
     let _ = tend_until(c, mut d, 300, { _d => false })
     if d.p.playing { blame(mut d, "music by itself after a start") }
-    let sum = "${sum_of(d.list, d.ids)}"
+    // As it came from the disk: near its end the player adds songs to it at once.
+    let sum = "${sum_of(d.first, d.ids)}"
     // An edit is on the disk 300 ms later at most, and the last one may be younger than that.
     let known = false
     let place: u64 = 0
     let places: Vec<u64> = []
     let since: i64 = 0
+    let been = false
     for q in queues {
         if q[2] == sum && end - (q[1].parse_i64() ?? 0) < 1600 { known = true }
+        if q[2] == sum && q[4] == "${d.first_at}" { been = true }
         if q[2] == sum { place = q[5].parse_u64() ?? 0 }
         // A seek is on the disk half a second later, so the place before one that came last is as good.
-        if q[2] == sum && q[4] == "${d.at}" && end - (q[1].parse_i64() ?? 0) < 1600 { places.push(place) }
-        if q[2] == sum && q[4] == "${d.at}" { if since == 0 { since = q[1].parse_i64() ?? 0 } } else { since = 0 }
+        if q[2] == sum && q[4] == "${d.first_at}" && end - (q[1].parse_i64() ?? 0) < 1600 { places.push(place) }
+        if q[2] == sum && q[4] == "${d.first_at}" { if since == 0 { since = q[1].parse_i64() ?? 0 } } else { since = 0 }
     }
-    if !known { blame(mut d, "after the kill the queue has ${d.list.len()} songs, sum $sum; the last run said ${want[3]} songs, sum ${want[2]}") }
-    say("BACK queue ${d.list.len()} at ${d.at} was ${want[4]}, ms ${d.p.at_ms} was $place of ${d.p.length_ms}")
+    if !known { blame(mut d, "after the kill the queue has ${d.first.len()} songs, sum $sum; the last run said ${want[3]} songs, sum ${want[2]}") }
+    if known && !been { blame(mut d, "place ${d.first_at} in a list of ${d.first.len()} songs, where it never was") }
+    say("BACK queue ${d.first.len()} at ${d.first_at} was ${want[4]}, ms ${d.p.at_ms} was $place of ${d.p.length_ms}")
     // It came to this song a moment ago: the place on the disk may still be its beginning.
     if since > 0 && end - since < 1600 { places.push(0) }
-    if known && "${d.at}" == want[4] {
+    if known && "${d.first_at}" == want[4] {
         let good = false
         for x in places { if x < d.p.at_ms + 6000 && d.p.at_ms < x + 6000 { good = true } }
         if !good { blame(mut d, "back at ${d.p.at_ms} ms, was at $place") }

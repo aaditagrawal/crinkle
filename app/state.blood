@@ -65,6 +65,8 @@ pub enum Msg {
     PlayPage
     ShufflePage
     ShuffleAll
+    /// The pointer rests on this ring, or on none.
+    Ring(u64)
     Toggle
     Next
     Previous
@@ -243,6 +245,7 @@ pub struct State {
     pub leaving: bool = false
     pub lyrics_folded: bool = false
     pub board: Board = Board {}
+    pub field: Field = Field {}
     /// Points the lyrics were scrolled away from the current line, and until when that holds.
     pub lyric_shift: f32 = 0.0
     pub lyric_hold_ms: u64 = 0

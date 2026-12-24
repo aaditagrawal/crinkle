@@ -78,6 +78,10 @@ pub fn fixture_library(n: u64) -> Library {
         lib.recent.push(((k * 5 + 1) % albums).to_u32())
         lib.newest.push((albums - 1 - k).to_u32())
     }
+    for i in 0..n { lib.joined.push(i.to_u32()) }
+    for i in 0..n { if lib.songs[i].plays > 0 { lib.heard.push(i.to_u32()) } }
+    lib.heard.sort_by_key { i => mix(i.to_u64() + 5) }
+    lib.heard.truncate(512)
     lib.seal()
     lib
 }

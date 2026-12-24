@@ -1,0 +1,434 @@
+/// The field behind Home's title: the whole library as lamps on an old display, one lamp for a song. They stand in the
+/// order the songs joined the library, the oldest at the left, column by column. A song nobody has heard is an unlit
+/// lamp, a new one a pilot light, a played one glows, a starred one is large, and what was heard last burns brightest.
+/// A worker makes the picture once per library; only the lamp of the playing song, a cover's colour, lies over it.
+namespace app
+
+/// The widest and the closest the lamps stand, in points. What needs more room than that shares lamps.
+priv const PITCH_MOST: f32 = 12.0
+priv const PITCH_LEAST: f32 = 5.0
+/// Rings at a time none of them is lit.
+pub const NO_RING: u64 = 4
+/// The part of a pitch an unlit lamp fills, as a radius, and its light, from 0 to 1.
+priv const GLASS: f32 = 0.30
+priv const GLASS_LIGHT: f32 = 0.017
+/// What is left of the light under the words, for lit and for unlit lamps.
+priv const DIM_LIT: f32 = 0.09
+priv const DIM_GLASS: f32 = 0.5
+/// The light of the ground the lamps stand on: `GROUND`, linear.
+priv const FLOOR: f32 = 0.003035
+/// The wave a press on shuffle sends out of its block. It is still well before half a second.
+priv const WAVE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.24, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.24, bounce: 0.0 } }
+/// Strokes one canvas takes, with some to spare.
+priv const WAVE_LAMPS: u64 = 250
+
+/// Where the lamps stand, in whole pixels. The corner under the shuffle block has none, so no song hides behind it.
+@derive(Copy, Eq, Show)
+pub struct Lattice {
+    pub w: u32
+    pub h: u32
+    pub scale: f32
+    pub pitch: u32
+    pub cols: u64
+    pub rows: u64
+    /// Pixels before the first column and row.
+    pub left: u32
+    pub top: u32
+    /// The columns the corner takes, and the rows those have.
+    pub cut: u64
+    pub short: u64
+    /// Songs to a lamp.
+    pub share: u64
+}
+
+/// The lattice for `n` songs: lamps as far apart as they can stand with one for each song.
+pub fn Lattice.of(n: u64, w: u32, h: u32, scale: f32) -> Lattice {
+    let least = std.num.max<u32>(std.f32.round(PITCH_LEAST * scale).to_u32(), 4)
+    let pitch = std.num.max<u32>(std.f32.round(PITCH_MOST * scale).to_u32(), least)
+    let l = Lattice.at(w, h, scale, pitch)
+    while pitch > least && l.lamps() < n {
+        pitch -= 1
+        l = Lattice.at(w, h, scale, pitch)
+    }
+    if l.lamps() > 0 { l.share = std.num.max<u64>((n + l.lamps() - 1) / l.lamps(), 1) }
+    l
+}
+
+priv fn Lattice.at(w: u32, h: u32, scale: f32, pitch: u32) -> Lattice {
+    let cols = w / pitch
+    let rows = h / pitch
+    let left = (w - cols * pitch) / 2
+    let top = (h - rows * pitch) / 2
+    let block = std.f32.ceil(BLOCK * scale).to_u32()
+    // Columns and rows that reach into the block.
+    let cut = if w <= block { cols } else { cols - std.num.min<u32>((w - block - std.num.min<u32>(left, w - block)) / pitch, cols) }
+    let short = if h <= block { 0 } else { std.num.min<u32>((h - block - std.num.min<u32>(top, h - block)) / pitch, rows) }
+    Lattice { w, h, scale, pitch, cols: cols.to_u64(), rows: rows.to_u64(), left, top, cut: cut.to_u64(), short: short.to_u64(), share: 1 }
+}
+
+/// How many lamps there are.
+pub fn Lattice.lamps(l: Lattice) -> u64 { (l.cols - l.cut) * l.rows + l.cut * l.short }
+
+/// The column and row of lamp `i`: down each column, then on to the next.
+pub fn Lattice.place(l: Lattice, i: u64) -> (u64, u64) {
+    let full = (l.cols - l.cut) * l.rows
+    if i < full || l.short == 0 { (i / l.rows, i % l.rows) } else { (l.cols - l.cut + (i - full) / l.short, (i - full) % l.short) }
+}
+
+/// The lamp of song `i` of `n`. The newest has the last one; what a small library leaves over stays dark at the left.
+pub fn Lattice.lamp_of(l: Lattice, i: u64, n: u64) -> u64 {
+    let used = (n + l.share - 1) / l.share
+    l.lamps() - used + i / l.share
+}
+
+/// The middle of a lamp in points.
+pub fn Lattice.middle(l: Lattice, i: u64) -> (f32, f32) {
+    let (c, r) = l.place(i)
+    let half = l.pitch.to_f32() * 0.5
+    (((l.left + c.to_u32() * l.pitch).to_f32() + half) / l.scale, ((l.top + r.to_u32() * l.pitch).to_f32() + half) / l.scale)
+}
+
+/// How far the field has come out from under the title and the count: 0 beneath them, 1 in the open.
+priv fn clear_of_words(x: f32, y: f32) -> f32 {
+    let right = std.num.max<f32>(x - 380.0, 0.0) / 170.0
+    let above = std.num.max<f32>(HERO_H - BLOCK - 62.0 - y, 0.0) / 75.0
+    smooth(std.f32.sqrt(right * right + above * above))
+}
+
+/// What a worker needs to make the picture: for each song that is there, in the order of the field, its ring in the two
+/// high bits and below them how lately it was heard, 63 for the last one.
+pub struct FieldJob {
+    of: FieldWish
+    marks: Vec<u8>
+}
+
+/// Which picture: its size in pixels, the library's turn, and the ring that is lit, or `NO_RING` for all of them.
+@derive(Copy, Eq, Show)
+pub struct FieldWish {
+    pub w: u32 = 0
+    pub h: u32 = 0
+    pub scale: f32 = 1.0
+    pub turn: u64 = 0
+    pub ring: u64 = NO_RING
+}
+
+pub struct FieldMade {
+    of: FieldWish
+    lattice: Lattice
+    picture: image.Image
+}
+
+/// One picture on the GPU.
+@derive(Copy)
+priv struct Pane {
+    image: ui.ImageId = ui.ImageId.none()
+    of: FieldWish = FieldWish {}
+    lattice: Lattice = Lattice { w: 0, h: 0, scale: 1.0, pitch: 1, cols: 0, rows: 0, left: 0, top: 0, cut: 0, short: 0, share: 1 }
+}
+
+/// The field's part of the window's state.
+pub struct Field {
+    /// The library as it is, and the same with one ring lit.
+    priv all: Pane = Pane {}
+    priv lit: Pane = Pane {}
+    /// A worker is at it. The next picture is asked for when this one has come, so resizing never piles them up.
+    priv busy: bool = false
+    /// The ring under the pointer.
+    pub ring: u64 = NO_RING
+    /// Counts what changed in the library, so that the picture is made again.
+    pub turn: u64 = 0
+    /// Waves sent so far.
+    pub waves: u32 = 0
+    /// The playing song, when that was looked up, and its place in the field.
+    priv seat_of: u32 = NONE
+    priv seat_turn: u64 = 0
+    priv seat: Option<u64> = .None
+}
+
+/// The ring whose songs the field shows alone: the one under the pointer, or the one the keyboard rests on.
+pub fn State.lit_ring(s: State) -> u64 {
+    if !(s.page is .Home) { return NO_RING }
+    if s.field.ring < NO_RING { return s.field.ring }
+    if s.keys && s.cursor == Option<u64>.Some(1) && s.cell < NO_RING { s.cell } else { NO_RING }
+}
+
+/// The picture the window wants for `ring`; one of width 0 is none.
+priv fn State.field_wish(s: State, ring: u64) -> FieldWish {
+    if !(s.page is .Home) || s.trouble is .NoLibrary { return FieldWish {} }
+    FieldWish { w: std.f32.floor(s.grid().centre * s.scale).to_u32(), h: std.f32.floor(HERO_H * s.scale).to_u32(), scale: s.scale, turn: s.field.turn, ring }
+}
+
+/// The next picture to make, if one is missing and none is being made. Give it to a worker and what `light` makes of it
+/// to `hang_field`.
+pub fn State.field_job(mut s: State) -> Option<FieldJob> {
+    s.find_seat()
+    if s.field.busy { return .None }
+    let of = s.field_wish(NO_RING)
+    if of.w == 0 { return .None }
+    if of == s.field.all.of {
+        let ring = s.lit_ring()
+        if ring == NO_RING { return .None }
+        of = s.field_wish(ring)
+        if of == s.field.lit.of { return .None }
+    }
+    s.field.busy = true
+    .Some(FieldJob { of, marks: marks_of(s.lib) })
+}
+
+priv fn marks_of(l: Library) -> Vec<u8> {
+    let of: Vec<u8> = Vec.filled<u8>(l.songs.len(), 192)
+    for r in 0..std.num.min<u64>(l.rings.len(), 3) { for song in l.rings[r] { of[song.to_u64()] = (r * 64).to_u8() } }
+    for i in 0..l.heard.len() {
+        let at = l.heard[i].to_u64()
+        // Half as bright every 55 songs.
+        if of[at] < 128 { of[at] += (std.f32.exp(-(i.to_f32()) / 80.0) * 63.0).to_u8() }
+    }
+    let out: Vec<u8> = Vec.with_capacity<u8>(l.joined.len())
+    for song in l.joined { out.push(of[song.to_u64()]) }
+    out
+}
+
+/// Finds the playing song in the field. Only when another plays or the library changed.
+priv fn State.find_seat(mut s: State) {
+    if s.field.seat_of == s.player.song && s.field.seat_turn == s.field.turn { return }
+    s.field.seat_of = s.player.song
+    s.field.seat_turn = s.field.turn
+    s.field.seat = if s.player.song == NONE { .None } else { s.lib.joined.find_index({ x => x == s.player.song }) }
+}
+
+/// Puts a new picture on the GPU in place of the one before.
+pub fn State.hang_field(mut s: State, mut w: ui.Window, made: FieldMade) needs { ui.WindowHost } {
+    s.field.busy = false
+    let old = if made.of.ring == NO_RING { s.field.all.image } else { s.field.lit.image }
+    let image = w.replace_image(old, made.picture.pixels.view_of(), made.picture.w.to_u64(), made.picture.h.to_u64())
+    let pane = Pane { image, of: made.of, lattice: made.lattice }
+    if made.of.ring == NO_RING { s.field.all = pane } else { s.field.lit = pane }
+}
+
+// ---- the worker's side ----
+
+/// How large and how bright a song's lamp is. In the field of one ring its songs shine and all others are out.
+priv fn lamp_of(mark: u8, ring: u64) -> (f32, f32) {
+    let r = (mark >> 6).to_u64()
+    let hot = (mark & 63).to_f32() / 63.0
+    let (size, light): (f32, f32) = match r {
+        0 => (0.42, 0.42)
+        1 => (0.34 + 0.08 * hot, 0.12)
+        2 => (0.19, 0.20)
+        _ => (GLASS, GLASS_LIGHT)
+    }
+    if ring < NO_RING {
+        if r != ring { return (GLASS, GLASS_LIGHT) }
+        return (std.num.max<f32>(size, 0.30), 0.42 + 0.58 * hot)
+    }
+    (size, light + (1.0 - light) * hot)
+}
+
+/// Draws the field.
+pub fn FieldJob.light(job: FieldJob) -> FieldMade {
+    let n = job.marks.len()
+    let l = Lattice.of(n, job.of.w, job.of.h, job.of.scale)
+    let line: Vec<u8> = Vec.with_capacity<u8>(l.w.to_u64() * 4)
+    for _ in 0..l.w { line.push_bytes([10, 10, 10, 255]) }
+    let px: Vec<u8> = Vec.with_capacity<u8>(l.w.to_u64() * l.h.to_u64() * 4)
+    for _ in 0..l.h { px.push_bytes(line.view_of()) }
+    let used = if n == 0 { 0 } else { (n + l.share - 1) / l.share }
+    let dark = l.lamps() - used
+    // The glass of every size of lamp, made when the first of it is drawn.
+    let shapes: Vec<Vec<u8>> = []
+    for _ in 0u64..33 { shapes.push([]) }
+    for i in 0..l.lamps() {
+        let (size, light) = (GLASS, GLASS_LIGHT * 0.6)
+        if i >= dark {
+            // Songs that share a lamp give it the mean of their light, and the brighter ones more of the size.
+            let sizes: f32 = 0.0
+            let lights: f32 = 0.0
+            let from = (i - dark) * l.share
+            let to = std.num.min<u64>(from + l.share, n)
+            for k in from..to {
+                let (a, b) = lamp_of(job.marks[k], job.of.ring)
+                sizes += a * b
+                lights += b
+            }
+            size = sizes / lights
+            light = lights / (to - from).to_f32()
+        }
+        let (x, y) = l.middle(i)
+        let open = clear_of_words(x, y)
+        let glass = std.num.min<f32>(light, GLASS_LIGHT)
+        let tone = glass * (DIM_GLASS + (1.0 - DIM_GLASS) * open) + (light - glass) * (DIM_LIT + (1.0 - DIM_LIT) * open)
+        let at = std.f32.round(size * 64.0).to_u64()
+        if shapes[at].is_empty() { shapes[at] = disc(l.pitch.to_u64(), at.to_f32() / 64.0 * l.pitch.to_f32()) }
+        let (c, r) = l.place(i)
+        stamp(mut px, l.w.to_u64(), l.left.to_u64() + c * l.pitch.to_u64(), l.top.to_u64() + r * l.pitch.to_u64(), shapes[at], l.pitch.to_u64(), tone)
+    }
+    FieldMade { of: job.of, lattice: l, picture: image.Image { w: l.w, h: l.h, pixels: move px } }
+}
+
+/// A disc of radius `r` in a square of `side` pixels: how much of each pixel it covers, in sixteenths.
+priv fn disc(side: u64, r: f32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(side * side)
+    let mid = side.to_f32() * 0.5
+    for y in 0..side {
+        for x in 0..side {
+            let n: u8 = 0
+            for k in 0u64..16 {
+                let dx = x.to_f32() + ((k % 4).to_f32() + 0.5) * 0.25 - mid
+                let dy = y.to_f32() + ((k / 4).to_f32() + 0.5) * 0.25 - mid
+                if dx * dx + dy * dy <= r * r { n += 1 }
+            }
+            out.push(n)
+        }
+    }
+    out
+}
+
+/// Sets one lamp into the picture. Light adds up in linear terms, so a rim is as soft as it should be.
+priv fn stamp(mut px: Vec<u8>, w: u64, left: u64, top: u64, shape: Vec<u8>, side: u64, tone: f32) {
+    let shades: [u8; 17] = [10; 17]
+    for i in 1u64..17 { shades[i] = to_byte(encode(FLOOR + tone * i.to_f32() / 16.0)) }
+    for y in 0..side {
+        for x in 0..side {
+            let n = shape[y * side + x]
+            if n == 0 { continue }
+            let at = ((top + y) * w + left + x) * 4
+            let b = shades[n.to_u64()]
+            px[at] = b
+            px[at + 1] = b
+            px[at + 2] = b
+        }
+    }
+}
+
+/// Lamps to a side of the playing song's picture, itself in the middle.
+priv const GLOW: u64 = 5
+
+/// The playing song's lamp in its cover's colour, on nothing, with some of its light on the lamps around it.
+pub fn playing_lamp(whole: image.Image, px: u32) -> image.Image fails { image.Error } {
+    let (r, g, b) = lead_colour(image.resample(whole, 24, 24, .Box)?)
+    let side = px.to_u64()
+    let pitch = side.to_f32() / GLOW.to_f32()
+    let out: Vec<u8> = Vec.with_capacity<u8>(side * side * 4)
+    for y in 0..side {
+        for x in 0..side {
+            let light: f32 = 0.0
+            for k in 0u64..16 {
+                let fx = (x.to_f32() + ((k % 4).to_f32() + 0.5) * 0.25) / pitch
+                let fy = (y.to_f32() + ((k / 4).to_f32() + 0.5) * 0.25) / pitch
+                let (cx, cy) = (std.f32.floor(fx) - 2.0, std.f32.floor(fy) - 2.0)
+                let (dx, dy) = (fx - 2.5, fy - 2.5)
+                if dx * dx + dy * dy < 0.56 * 0.56 { light += 1.0 } else {
+                    let (ex, ey) = (dx - cx, dy - cy)
+                    let far = cx * cx + cy * cy
+                    if ex * ex + ey * ey < 0.32 * 0.32 && far < 5.5 { light += 0.5 * std.f32.exp(-far * 0.55) }
+                }
+            }
+            out.push(r)
+            out.push(g)
+            out.push(b)
+            out.push(to_byte(light / 16.0))
+        }
+    }
+    image.Image { w: px, h: px, pixels: out }
+}
+
+/// The colour a cover is remembered by, as a lamp shows it: the strongest one, at full light. A gray cover is white.
+priv fn lead_colour(small: image.Image) -> (u8, u8, u8) {
+    // Colours are gathered by hue in twelve bins, by how strong and how light they are.
+    let sums: [f32; 48] = [0.0; 48]
+    for i in 0..small.pixels.len() / 4 {
+        let c = ui.Color.srgb(small.pixels[i * 4], small.pixels[i * 4 + 1], small.pixels[i * 4 + 2], 1.0)
+        let top = std.num.max<f32>(c.r, std.num.max<f32>(c.g, c.b))
+        let low = std.num.min<f32>(c.r, std.num.min<f32>(c.g, c.b))
+        let d = top - low
+        if d < 0.02 { continue }
+        let hue: f32 = if top == c.r { (c.g - c.b) / d + 6.0 } else if top == c.g { (c.b - c.r) / d + 8.0 } else { (c.r - c.g) / d + 10.0 }
+        let bin = (std.f32.round(hue * 2.0).to_u64() % 12) * 4
+        let weight = d * d / top
+        sums[bin] += weight
+        sums[bin + 1] += c.r * weight
+        sums[bin + 2] += c.g * weight
+        sums[bin + 3] += c.b * weight
+    }
+    let best: u64 = 0
+    for k in 1u64..12 { if sums[k * 4] > sums[best] { best = k * 4 } }
+    if sums[best] < 1.0 { return (255, 255, 255) }
+    let top = std.num.max<f32>(sums[best + 1], std.num.max<f32>(sums[best + 2], sums[best + 3]))
+    // A little white in it, so a deep blue still shines.
+    (to_byte(encode(0.06 + 0.94 * sums[best + 1] / top)), to_byte(encode(0.06 + 0.94 * sums[best + 2] / top)), to_byte(encode(0.06 + 0.94 * sums[best + 3] / top)))
+}
+
+// ---- drawing ----
+
+/// The field, `w` points wide, behind everything else in Home's hero.
+pub fn field(mut v: ui.View<Msg>, s: State, w: f32) {
+    let f = s.field
+    let lit = f.lit.of.ring < NO_RING && f.lit.of.ring == s.lit_ring() && FieldWish { ring: NO_RING, ..f.lit.of } == f.all.of
+    let on = v.spring("ring", if lit { 1.0 } else { 0.0 }, SLIDE)
+    let wave = v.spring("wave", f.waves.to_f32(), WAVE)
+    if f.all.image.is_none() { return }
+    let l = f.all.lattice
+    // Onto whole pixels, whatever the scale makes of the edges before it.
+    let g = s.grid()
+    v.stack("field", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: HERO_H }, style: clipped(mut v) }) { mut v =>
+        v.decorative()
+        let size = ui.Size { w: l.w.to_f32() / l.scale, h: l.h.to_f32() / l.scale }
+        layer(mut v, "all", size, f.all.image, 1.0, g, l.scale)
+        if on > 0.0 { layer(mut v, "lit", size, f.lit.image, on, g, l.scale) }
+        if f.seat is .Some(i) && s.song() is .Some(song) && i < s.lib.joined.len() {
+            let (x, y) = l.middle(l.lamp_of(i, s.lib.joined.len()))
+            let px = l.pitch * GLOW.to_u32()
+            let side = px.to_f32() / l.scale
+            let glow = s.covers.get(Art { cover: song.cover, px, look: .Lamp })
+            if !glow.is_none() {
+                let half = side * 0.5
+                let st = v.style(ui.Style { fade_enter: true, transition: .Curve(FLOOD) })
+                v.stack("at", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x - half + onto(g.rail, l.scale), top: y - half + onto(TOP_H, l.scale), right: 0.0, bottom: 0.0 } }) { mut v =>
+                    v.image_styled("glow", ui.Size { w: side, h: side }, glow, st)
+                }
+            }
+        }
+        if wave < f.waves.to_f32() { ripple(mut v, l, w, 1.0 + wave - f.waves.to_f32()) }
+    }
+}
+
+/// What is missing from `at` points to the next whole pixel.
+priv fn onto(at: f32, scale: f32) -> f32 { (std.f32.ceil(at * scale - 0.001) - at * scale) / scale }
+
+priv fn layer(mut v: ui.View<Msg>, key: str, size: ui.Size, image: ui.ImageId, opacity: f32, g: Grid, scale: f32) {
+    let st = v.style(ui.Style { opacity })
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: onto(g.rail, scale), top: onto(TOP_H, scale), right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.image_styled("image", size, image, st)
+    }
+}
+
+/// The wave: lamps that light up as it passes them on its way from the shuffle block to the far corner.
+priv fn ripple(mut v: ui.View<Msg>, l: Lattice, w: f32, gone: f32) {
+    let (cx, cy) = (w - BLOCK * 0.5, HERO_H - BLOCK * 0.5)
+    let pitch = l.pitch.to_f32() / l.scale
+    let band = pitch * 1.4
+    let r = gone * (std.f32.sqrt(cx * cx + cy * cy) + band)
+    v.canvas_static("wave", ui.Size { w, h: HERO_H }) { mut c =>
+        let n: u64 = 0
+        for i in 0..l.lamps() {
+            let (x, y) = l.middle(i)
+            let off = std.f32.abs(std.f32.sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy)) - r)
+            if off >= band || n >= WAVE_LAMPS { continue }
+            n += 1
+            let light = (1.0 - off / band) * (0.2 + 0.8 * clear_of_words(x, y))
+            c.line(ui.canvas.Pt.new(x - 0.01, y), ui.canvas.Pt.new(x + 0.01, y), ui.canvas.StrokeStyle { width: pitch * 0.84, ink: PAPER.with_alpha(light), caps: ui.CAP_ROUND })
+        }
+    }
+}
+
+/// Lights a ring's songs in the field while the pointer is on what was just drawn.
+pub fn lights_ring(mut v: ui.View<Msg>, s: State, ring: u64) {
+    let lit = s.field.ring
+    v.on_input() { move e =>
+        match e.kind {
+            .Move if lit != ring => .Send(.Ring(ring))
+            .Leave if lit == ring => .Send(.Ring(NO_RING))
+            _ => .Pass
+        }
+    }
+}

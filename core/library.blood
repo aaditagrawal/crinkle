@@ -72,7 +72,15 @@ pub struct Library {
     pub rings: Vec<Vec<u32>> = []
     pub recent: Vec<u32> = []
     pub newest: Vec<u32> = []
+    /// Songs that are there, by the day they joined the library, the oldest first. Within a day albums stay together.
+    pub joined: Vec<u32> = []
+    /// Songs by their last play, the latest first, up to `HEARD` of them.
+    pub heard: Vec<u32> = []
 }
+
+/// As many last plays as are worth telling apart.
+priv const HEARD: u64 = 512
+priv const DAY_MS: i64 = 86_400_000
 
 /// A playlist as the server has it: songs by id.
 @derive(Eq)
@@ -252,6 +260,8 @@ pub fn build_library(songs: Catalog, lists: [PlaylistFile], mut covers: CoverNam
     l.newest = latest(album_order, added, l.albums.len())
     link_artists(mut l)
     l.rings = rings_of(songs, l.order, now)
+    l.joined = joined_of(songs, l)
+    l.heard = heard_of(songs, l.order)
     l.playlists = lists_of(songs, l, lists)
     l
 }
@@ -317,6 +327,25 @@ priv fn rings_of(songs: Catalog, order: [u32], now: i64) -> Vec<Vec<u32>> {
     // A stable sort: equal counts stay by title.
     let rank = turned_rows(order, songs.len())
     out[1].sort_by { a, b => songs.list[b.to_u64()].plays.cmp(songs.list[a.to_u64()].plays).then(rank[a.to_u64()].cmp(rank[b.to_u64()])) }
+    out
+}
+
+priv fn joined_of(songs: Catalog, l: Library) -> Vec<u32> {
+    let out = l.order.clone()
+    out.sort_by { a, b =>
+        let x = songs.list[a.to_u64()]
+        let y = songs.list[b.to_u64()]
+        (x.added / DAY_MS).cmp(y.added / DAY_MS).then(l.songs[a.to_u64()].album_ix.cmp(l.songs[b.to_u64()].album_ix))
+            .then(x.disc.cmp(y.disc)).then(x.track.cmp(y.track)).then(a.cmp(b))
+    }
+    out
+}
+
+priv fn heard_of(songs: Catalog, order: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for row in order { if songs.list[row.to_u64()].played > 0 { out.push(row) } }
+    out.sort_by { a, b => songs.list[b.to_u64()].played.cmp(songs.list[a.to_u64()].played).then(a.cmp(b)) }
+    out.truncate(HEARD)
     out
 }
 

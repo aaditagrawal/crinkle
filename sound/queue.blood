@@ -47,17 +47,25 @@ priv struct QueueBuffer {
 @derive(Copy)
 priv struct PropertyAddress { selector: u32, scope: u32, element: u32 }
 
+/// Two `AudioQueueParameterEvent`s: over how many seconds the volume moves from now on, and where to.
+@repr(C)
+@derive(Copy)
+priv struct Loudness { ramp_id: u32 = 4, ramp: f32, volume_id: u32 = 1, volume: f32 }
+
 /// The parts of AudioToolbox, CoreAudio and libdispatch the engine calls.
 @target(os: "macos")
 pub shareable extern service QueueSys {
     priv fn new_output(format: StreamFormat, done: std.ffi.CFn<fn(Option<std.ffi.Ptr<u8>>, Option<std.ffi.Ptr<u8>>, Option<std.ffi.Ptr<u8>>) -> ()>, user: std.ffi.Ptr<u8>, run_loop: Option<std.ffi.Ptr<u8>>, mode: Option<std.ffi.Ptr<u8>>, flags: u32, mut queue: Option<std.ffi.Ptr<u8>>) -> i32 = "AudioQueueNewOutput"
     priv fn allocate(queue: std.ffi.Ptr<u8>, bytes: u32, mut buffer: Option<std.ffi.Ptr<u8>>) -> i32 = "AudioQueueAllocateBuffer"
     priv fn enqueue(queue: std.ffi.Ptr<u8>, buffer: std.ffi.Ptr<u8>, packets: u32, descriptions: Option<std.ffi.Ptr<u8>>) -> i32 = "AudioQueueEnqueueBuffer"
+    priv fn enqueue_with(queue: std.ffi.Ptr<u8>, buffer: std.ffi.Ptr<u8>, packets: u32, descriptions: Option<std.ffi.Ptr<u8>>, trim_front: u32, trim_back: u32, settings: u32, loudness: Loudness, at: Option<std.ffi.Ptr<u8>>, mut begins: TimeStamp) -> i32 = "AudioQueueEnqueueBufferWithParameters"
+    priv fn set(queue: std.ffi.Ptr<u8>, setting: u32, value: f32) -> i32 = "AudioQueueSetParameter"
+    priv fn reset(queue: std.ffi.Ptr<u8>) -> i32 = "AudioQueueReset"
     priv fn start(queue: std.ffi.Ptr<u8>, at: Option<std.ffi.Ptr<u8>>) -> i32 = "AudioQueueStart"
     priv fn pause(queue: std.ffi.Ptr<u8>) -> i32 = "AudioQueuePause"
     priv fn dispose(queue: std.ffi.Ptr<u8>, immediate: u8) -> i32 = "AudioQueueDispose"
     priv fn time(queue: std.ffi.Ptr<u8>, timeline: Option<std.ffi.Ptr<u8>>, mut at: TimeStamp, broke: Option<std.ffi.Ptr<u8>>) -> i32 = "AudioQueueGetCurrentTime"
-    priv fn property(object: u32, address: PropertyAddress, qualifier_size: u32, qualifier: Option<std.ffi.Ptr<u8>>, mut size: u32, mut value: u32) -> i32 = "AudioObjectGetPropertyData"
+    priv fn property(object: u32, address: PropertyAddress, qualifier_size: u32, qualifier: Option<std.ffi.Ptr<u8>>, mut size: u32, mut value: u64) -> i32 = "AudioObjectGetPropertyData"
     priv fn semaphore(value: i64) -> Option<std.ffi.Ptr<u8>> = "dispatch_semaphore_create"
     priv fn signal(semaphore: std.ffi.Ptr<u8>) -> i64 = "dispatch_semaphore_signal"
     priv fn wait(semaphore: std.ffi.Ptr<u8>, until: u64) -> i64 = "dispatch_semaphore_wait"
@@ -94,6 +102,8 @@ priv const LINEAR_PCM: u32 = 0x6C70636D
 /// Signed integers, packed.
 priv const PCM_FLAGS: u32 = 12
 priv const QUEUE_BUFFERS: u64 = 6
+/// Seconds the queue's own fade takes when a skip cuts the old song short.
+priv const CUT_SECONDS: f32 = 0.008
 
 /// An open AudioQueue. Buffers come back in the order they went out, so a count says which is free.
 struct Queue {
@@ -108,8 +118,14 @@ struct Queue {
     /// Frames handed over, on the queue's own clock.
     sent: u64 = 0
     started: bool = false
+    /// Where the clock stood at the last rest. It moves again only when the speaker does.
+    stood: u64 = 0
     /// Frames between the queue's clock and the speaker.
     latency: u64 = 0
+    /// The queue's own volume is down after a cut.
+    muted: bool = false
+    /// Nanoseconds between two looks of the device at the queue.
+    cycle: u64 = 0
 }
 
 fn queue_open(rate: u32, buffer_ms: u64) -> Option<(Queue, Grant)> needs { QueueSys } {
@@ -127,7 +143,8 @@ fn queue_open(rate: u32, buffer_ms: u64) -> Option<(Queue, Grant)> needs { Queue
         QueueSys.release(semaphore)
         return .None
     }
-    let q = Queue { queue, semaphore, buffers: [.None; 6], period, free: QUEUE_BUFFERS, latency: device_latency() }
+    let (latency, cycle) = device_pace(rate)
+    let q = Queue { queue, semaphore, buffers: [.None; 6], period, free: QUEUE_BUFFERS, latency, cycle }
     let ok = code == 0
     for i in 0..QUEUE_BUFFERS {
         let buffer: Option<std.ffi.Ptr<u8>> = .None
@@ -141,24 +158,29 @@ fn queue_open(rate: u32, buffer_ms: u64) -> Option<(Queue, Grant)> needs { Queue
     .Some((move q, Grant { buffer: period * QUEUE_BUFFERS, period }))
 }
 
-/// The default output device's own delay: small for speakers, a fifth of a second for Bluetooth.
-priv fn device_latency() -> u64 needs { QueueSys } {
-    if !(std.os.target() is .MacOs) { return 0 }
-    let device: u32 = 0
-    let size: u32 = 4
+/// A number CoreAudio keeps about `object`, as its bits.
+priv fn figure_of(object: u32, selector: u32, scope: u32, bytes: u32) -> Option<u64> needs { QueueSys } {
+    if !(std.os.target() is .MacOs) { return .None }
+    let size = bytes
+    let value: u64 = 0
+    if QueueSys.property(object, PropertyAddress { selector, scope, element: 0 }, 0, .None, mut size, mut value) != 0 { return .None }
+    .Some(value)
+}
+
+/// The default output device's own delay in frames of `rate`, small for speakers and a fifth of a second for Bluetooth,
+/// and the nanoseconds between two of its looks at the queue.
+priv fn device_pace(rate: u32) -> (u64, u64) needs { QueueSys } {
     // kAudioObjectSystemObject, kAudioHardwarePropertyDefaultOutputDevice ('dOut'), global scope.
-    let of_system = PropertyAddress { selector: 0x644F7574, scope: 0x676C6F62, element: 0 }
-    if QueueSys.property(1, of_system, 0, .None, mut size, mut device) != 0 { return 0 }
-    let total: u64 = 0
+    let .Some(found) = figure_of(1, 0x644F7574, 0x676C6F62, 4) else { return (0, 10_000_000) }
+    let device = found.to_u32()
+    // kAudioDevicePropertyNominalSampleRate ('nsrt'), a double: the figures below count its frames.
+    let own = std.f64.from_bits(figure_of(device, 0x6E737274, 0x676C6F62, 8) ?? 0)
+    if !(own >= 1000.0) { return (0, 10_000_000) }
     // kAudioDevicePropertyLatency ('ltnc') and kAudioDevicePropertySafetyOffset ('saft'), output scope.
-    let selectors: [u32; 2] = [0x6C746E63, 0x73616674]
-    for i in 0..2 {
-        let frames: u32 = 0
-        size = 4
-        let address = PropertyAddress { selector: selectors[i], scope: 0x6F757470, element: 0 }
-        if QueueSys.property(device, address, 0, .None, mut size, mut frames) == 0 { total += frames.to_u64() }
-    }
-    total
+    let frames = (figure_of(device, 0x6C746E63, 0x6F757470, 4) ?? 0) + (figure_of(device, 0x73616674, 0x6F757470, 4) ?? 0)
+    // kAudioDevicePropertyBufferFrameSize ('fsiz').
+    let cycle = figure_of(device, 0x6673697A, 0x676C6F62, 4) ?? 512
+    ((frames.to_f64() * rate.to_f64() / own).to_u64(), (cycle.to_f64() * 1e9 / own).to_u64())
 }
 
 fn Queue.close(q: Queue) needs { QueueSys } {
@@ -176,6 +198,40 @@ priv fn Queue.clock(q: Queue) -> u64 needs { QueueSys } {
     at.sample_time.to_u64()
 }
 
+/// Whether the speaker has moved since the last start: a device that slept takes up to a tenth of a second to begin.
+fn Queue.is_moving(q: Queue) -> bool needs { QueueSys } { q.started && q.clock() > q.stood }
+
+/// Frames that can be handed over now without waiting, a whole number of periods; else nanoseconds until some can.
+fn Queue.room(mut q: Queue, rate: u32) -> (u64, u64) needs { QueueSys } {
+    q.collect(0)
+    if q.free > 0 || !q.started { return (q.period, 0) }
+    let ahead = q.sent.saturating_sub(q.clock()).saturating_sub(q.period * (QUEUE_BUFFERS - 1))
+    (0, ahead * 1_000_000_000 / rate.to_u64())
+}
+
+/// Fades what is heard out and forgets the rest of it, while the device keeps running. The next write is heard at once
+/// and at full level. False when there is nothing to cut.
+fn Queue.cut(mut q: Queue) -> bool needs { QueueSys } {
+    if !(std.os.target() is .MacOs) || q.free == QUEUE_BUFFERS && !q.started { return false }
+    if q.started {
+        // The queue fades by itself; from the device's next look on it is on its way.
+        let _ = QueueSys.set(q.queue, 4, CUT_SECONDS)
+        let _ = QueueSys.set(q.queue, 1, 0.0)
+        let until = std.perf.now_ns() + q.cycle + (CUT_SECONDS.to_f64() * 1e9).to_u64() + 1_000_000
+        loop {
+            let now = std.perf.now_ns()
+            if now >= until { break }
+            q.collect_until(until - now)
+        }
+    }
+    let _ = QueueSys.reset(q.queue)
+    // Every buffer comes back now, and says so.
+    for _ in 0..QUEUE_BUFFERS { if q.free < QUEUE_BUFFERS { q.collect_until(20_000_000) } }
+    q.sent = 0
+    q.muted = true
+    true
+}
+
 fn Queue.delay(q: Queue) -> u64 needs { QueueSys } {
     if !q.started { return q.sent }
     q.sent.saturating_sub(q.clock().saturating_sub(q.latency))
@@ -186,6 +242,12 @@ priv fn Queue.collect(mut q: Queue, ns: i64) needs { QueueSys } {
     if !(std.os.target() is .MacOs) { return }
     if ns > 0 && q.free == 0 && QueueSys.wait(q.semaphore, QueueSys.after(0, ns)) == 0 { q.free += 1 }
     while q.free < QUEUE_BUFFERS && QueueSys.wait(q.semaphore, 0) == 0 { q.free += 1 }
+}
+
+/// Waits up to `ns` for one more buffer to come back.
+priv fn Queue.collect_until(mut q: Queue, ns: u64) needs { QueueSys } {
+    if !(std.os.target() is .MacOs) { return }
+    if QueueSys.wait(q.semaphore, QueueSys.after(0, ns.to_i64())) == 0 { q.free += 1 }
 }
 
 fn Queue.start(mut q: Queue) -> bool needs { QueueSys } {
@@ -200,6 +262,7 @@ fn Queue.start(mut q: Queue) -> bool needs { QueueSys } {
 fn Queue.rest(mut q: Queue) needs { QueueSys } {
     if !(std.os.target() is .MacOs) { return }
     let _ = QueueSys.pause(q.queue)
+    q.stood = q.clock()
     q.started = false
 }
 
@@ -226,7 +289,13 @@ fn Queue.write(mut q: Queue, c: Core, bytes: [u8], frames: u64) -> bool needs { 
         let .Some(buffer) = q.buffers[q.turn] else { return false }
         let memory = QueueSys.make_ready(buffer, (n * 8).to_u32())
         let _ = QueueSys.copy_bytes(memory, bytes[done * 8..], n * 8)
-        if QueueSys.enqueue(q.queue, buffer, 0, .None) != 0 { return false }
+        if q.free == QUEUE_BUFFERS && (q.started || q.muted) {
+            // The first of a stretch: at full level again, and the queue says when it will be heard.
+            let begins = TimeStamp {}
+            if QueueSys.enqueue_with(q.queue, buffer, 0, .None, 0, 0, 2, Loudness { ramp: 0.0, volume: 1.0 }, .None, mut begins) != 0 { return false }
+            q.muted = false
+            if q.started && begins.sample_time > 0.0 { q.sent = std.num.max(q.sent, begins.sample_time.to_u64()) }
+        } else if QueueSys.enqueue(q.queue, buffer, 0, .None) != 0 { return false }
         q.free -= 1
         q.turn = (q.turn + 1) % QUEUE_BUFFERS
         q.sent += n

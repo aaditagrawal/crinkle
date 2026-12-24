@@ -34,6 +34,8 @@ priv struct Sim {
     kept: Vec<u64> = []
     sent: Vec<u64> = []
     saved: u64 = 0
+    /// The queue as the disk has it, once it was written.
+    disk: Option<Vec<u32>> = .None
     pushed: u64 = 0
     starred: Vec<bool> = []
     played: Vec<u32> = []
@@ -219,8 +221,15 @@ priv fn work_all(mut s: Sim, mut t: std.Tape) {
                 if !s.dead_disk { post(mut s, 2, .PromisesSaved(!s.full_disk)) }
             }
             .EditList { ticket, list, edit, .. } => sim_edit(mut s, mut t, ticket, list, edit)
-            .SaveQueue | .SavePlace { .. } => {
+            .SaveQueue => {
                 s.saved += 1
+                s.disk = .Some(songs_of(s.m.queue))
+                if !s.dead_disk { post(mut s, 2, .QueueSaved(!s.full_disk)) }
+            }
+            .SavePlace { .. } => {
+                s.saved += 1
+                // A place in another list would be another song after a crash.
+                if s.disk is .Some(list) { assert list == songs_of(s.m.queue) }
                 if !s.dead_disk { post(mut s, 2, .QueueSaved(!s.full_disk)) }
             }
             .PushQueue => {

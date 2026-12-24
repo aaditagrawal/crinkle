@@ -2,9 +2,10 @@
 /// Pure and slow, so it runs on a worker and never on the UI thread.
 namespace app
 
-/// How a cover is drawn: without colour, in colour because it plays, or blurred to light behind a title.
+/// How a cover is drawn: without colour, in colour because it plays, blurred to light behind a title, or as nothing but
+/// the colour of one lamp in the library's field.
 @derive(Copy, Eq, Show)
-pub enum Look { Gray, Colour, Field }
+pub enum Look { Gray, Colour, Field, Lamp }
 
 pub const FIELD_W: u32 = 512
 pub const FIELD_H: u32 = 168
@@ -16,6 +17,7 @@ const COVER_CAPS: image.Caps = image.Caps { max_pixels: 36_000_000 }
 pub fn prepare(file: [u8], px: u32, look: Look) -> image.Image fails { image.Error } {
     let whole = square(image.decode(file, COVER_CAPS)?)
     if look is .Field { return light_field(whole)? }
+    if look is .Lamp { return playing_lamp(whole, px)? }
     let out = image.resample(whole, px, px, .Lanczos)?
     if look is .Gray { to_gray(mut out.pixels) }
     out

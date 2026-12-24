@@ -574,6 +574,20 @@ test "any commands in a storm" (seed: u64) {
     assert live(mut t, Weather { fail_song: 60, lose_request: 80, slow_ms: 20_000, refuse_seek: 100 })
 }
 
+test "a place is written only for the list the disk has" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    say(mut s, mut t, .Play { songs: row(0, 10), at: 0, source: "" })
+    pass(mut s, mut t, 1500)
+    // The place is due 500 ms after the seek, the list 300 ms after the edit.
+    say(mut s, mut t, .SeekTo(90_000))
+    pass(mut s, mut t, 400)
+    say(mut s, mut t, .Play { songs: row(20, 25), at: 4, source: "" })
+    pass(mut s, mut t, 200)
+    pass(mut s, mut t, 200)
+    assert s.disk is .Some(list) && list == songs_of(s.m.queue)
+}
+
 test "a seek is on the disk half a second later, whatever else is due" {
     let t = std.tape.zeros()
     let s = ready_sim(60, calm(), mut t)

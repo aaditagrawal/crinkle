@@ -96,8 +96,9 @@ test "the desktop shows the song that plays, and nothing without one" {
 test "a song is given up only for what is its own fault" {
     assert verdict(.NotFound, 1, false) is .Some(GONE) && verdict(.Refused { code: 0 }, 1, true) is .Some(GONE)
     // An empty file: the stream tried again and again already.
-    assert verdict(.Cut, 1, false) is .Some(BROKEN)
-    assert verdict(.Cut, 2, true) is .None && verdict(.Cut, 3, true) is .Some(BROKEN)
+    assert verdict(.Cut, 1, true) is .Some(BROKEN)
+    // Connections that break for a few seconds must not cost a row of songs.
+    assert verdict(.Cut, 7, false) is .None && verdict(.Cut, 8, false) is .Some(BROKEN)
     assert verdict(.Garbled, 2, false) is .None && verdict(.Garbled, 3, false) is .Some(BROKEN)
     assert verdict(.Busy { after_ms: 0 }, 99, false) is .None && verdict(.Stopped, 99, false) is .None
 }

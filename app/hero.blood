@@ -131,8 +131,7 @@ fn artist_link(mut v: ui.View<Msg>, name: str, ix: u32, most: f32) {
 /// Home's hero is one button: everything, shuffled.
 pub fn home_hero(mut v: ui.View<Msg>, s: State, g: Grid) {
     v.stack("hero", ui.Box.fill()) { mut v =>
-        let newest = if s.lib.recent.is_empty() { 0 } else { s.lib.albums[s.lib.recent[0].to_u64()].cover }
-        light(mut v, s, newest, g.centre)
+        field(mut v, s, g.centre)
         v.col("in", ui.Box.fill()) { mut v =>
             v.decorative()
             v.row("top", tall(HERO_H - BLOCK)) { mut v =>
@@ -196,5 +195,6 @@ pub fn rings(mut v: ui.View<Msg>, s: State, g: Grid, h: f32) {
                 v.describe(ui.DISABLED, ring.name())
             }
         }
+        if n > 0 { lights_ring(mut v, s, k) }
     }
 }

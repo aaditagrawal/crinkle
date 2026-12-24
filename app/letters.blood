@@ -290,6 +290,12 @@ priv fn strip_of(mut v: ui.View<Msg>, text: str, pt: f32, face: u8, back: bool, 
             out.slips[i] = Slip { p: Piece { to, ..one.p }, w: wide }
             if to == one.p.from { out.len = i }
             out.dots = true
+        } else if is_square(one.p.face) {
+            // Such a face has its ellipsis at half height, so Geist's follows instead.
+            let (to, wide) = letters_in(mut v, text, one.p, pt, room - dots_w)
+            out.slips[i] = Slip { p: Piece { to, ..one.p }, w: wide }
+            if to == one.p.from { out.len = i }
+            out.dots = true
         } else if one.w <= CUT_LEAST || room <= CUT_LEAST {
             if one.w + dots_w > room { out.len = i }
             out.dots = true
@@ -300,6 +306,29 @@ priv fn strip_of(mut v: ui.View<Msg>, text: str, pt: f32, face: u8, back: bool, 
         break
     }
     out
+}
+
+/// Whether `face` writes Korean, Japanese or Chinese, where a line may be cut after any letter.
+priv fn is_square(face: u8) -> bool { face >= foreign_face(.Hangul, 0) && face < foreign_face(.Chinese, 0) + WEIGHTS }
+
+/// How many of the letters of `p` fit in `room`: the byte after them and their width.
+priv fn letters_in(mut v: ui.View<Msg>, text: str, p: Piece, pt: f32, room: f32) -> (u64, f32) {
+    let all = part_width(mut v, text, p.from, p.to, pt, p.face)
+    if all <= room { return (p.to, all) }
+    let (lo, hi): (u64, u64) = (p.from, p.to)
+    // `lo` fits and `hi` does not.
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        while mid > lo && (!text.is_char_boundary(mid) || clings(std.text.decode_char(text, mid).c)) { mid -= 1 }
+        if mid == lo {
+            mid = lo + std.text.decode_char(text, lo).len
+            while mid < hi && clings(std.text.decode_char(text, mid).c) { mid += std.text.decode_char(text, mid).len }
+            if mid >= hi { break }
+        }
+        if part_width(mut v, text, p.from, mid, pt, p.face) <= room { lo = mid } else { hi = mid }
+    }
+    let to = trimmed(text, p.from, lo)
+    (to, if to > p.from { part_width(mut v, text, p.from, to, pt, p.face) } else { 0.0 })
 }
 
 /// How many of the words of `p` fit in `room`: the byte after them and their width.

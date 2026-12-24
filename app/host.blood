@@ -228,7 +228,7 @@ priv fn Library.source_row(l: Library, id: str) -> u32 {
 
 /// The player's library as the window draws it. Texts and lists are moved, never copied; run it on a worker.
 pub fn library_of(move from: core.Library) -> Library {
-    let core.Library { songs, albums, artists, playlists, rings, recent, newest, order, .. } = move from
+    let core.Library { songs, albums, artists, playlists, rings, recent, newest, order, joined, heard } = move from
     let l = Library { songs: Vec.with_capacity(songs.len()), albums: Vec.with_capacity(albums.len()), artists: Vec.with_capacity(artists.len()) }
     for one in move songs {
         let core.Song { id, title, artist, album, album_ix, artist_ix, cover, track, ms, plays, starred, gone, .. } = move one
@@ -249,6 +249,8 @@ pub fn library_of(move from: core.Library) -> Library {
     l.rings = move rings
     l.recent = move recent
     l.newest = move newest
+    l.joined = move joined
+    l.heard = move heard
     l.order = move order
     l.seal()
     l
@@ -386,6 +388,7 @@ pub fn Host.shelve(mut h: Host, mut s: State, move lib: Library) -> Errand {
         h.stale = false
     } else {
         let was = std.mem.replace(mut s.lib, move lib)
+        s.field.turn += 1
         h.faults.for_each { song, fault => if song.to_u64() < s.lib.songs.len() { s.lib.songs[song.to_u64()].fault = fault } }
         follow_pages(mut s, was)
         h.worn = .Some(move was)
@@ -413,13 +416,16 @@ priv fn Host.learn(mut h: Host, mut s: State, move e: core.Event) -> bool {
         _ => return h.accept(mut s, move e)
     }
     // Only the last of a kind matters, and a queue says where it stands.
+    if e is .Queue { .. } | .Place { .. } { h.late.retain { one => one is .Music { .. } || (e is .Place { .. } && !(one is .Place { .. })) } }
     if e is .Music { .. } { h.late.retain { one => !(one is .Music { .. }) } }
-    if e is .Queue { .. } { h.late.retain { one => one is .Music { .. } } }
-    if e is .Place { .. } { h.late.retain { one => !(one is .Place { .. }) } }
+    // The player tells the queue before the music. So after a queue the music may still come, and an old one waits on.
+    let all = !(e is .Queue { .. } | .Place { .. })
     h.late.push(move e)
     if told < h.sent { return false }
     let seen = false
-    for one in move std.mem.take(mut h.late) { if h.accept(mut s, move one) { seen = true } }
+    for one in move std.mem.take(mut h.late) {
+        if !all && one is .Music { .. } { h.late.push(move one) } else if h.accept(mut s, move one) { seen = true }
+    }
     seen
 }
 
@@ -464,6 +470,8 @@ priv fn Host.accept(mut h: Host, mut s: State, move e: core.Event) -> bool {
             let i = song.to_u64()
             if i >= s.lib.songs.len() || s.lib.songs[i].plays == plays { return false }
             s.lib.songs[i].plays = plays
+            s.lib.heard.retain { x => x != song }
+            s.lib.heard.insert(0, song) ?? ()
             move_ring(mut s, song)
             true
         }
@@ -536,6 +544,7 @@ priv fn Host.accept(mut h: Host, mut s: State, move e: core.Event) -> bool {
 /// Moves a song to the ring its star and its plays put it in now. Its place in there is right again with the next library.
 priv fn move_ring(mut s: State, song: u32) {
     if s.lib.rings.len() < 4 || song.to_u64() >= s.lib.songs.len() { return }
+    s.field.turn += 1
     let one = s.lib.songs[song.to_u64()]
     let was: Option<u64> = .None
     for r in 0u64..4 { if s.lib.rings[r].contains(song) { was = .Some(r) } }
@@ -697,6 +706,8 @@ pub enum Job {
     Lay(u32)
     /// Give the visualiser the colours of this cover.
     Dress(u32)
+    /// Draw the library's field.
+    Light(FieldJob)
 }
 
 /// What the window's thread shares with its helpers.
@@ -706,6 +717,7 @@ pub struct Shop {
     /// Faces for scripts that turned up, each before the library that needs it.
     pub families: std.sync.Channel<Family>
     pub painted: std.sync.Channel<Painted>
+    pub fields: std.sync.Channel<FieldMade>
     /// Covers the last frame missed. Only the window's thread touches it.
     pub orders: std.sync.Channel<Art>
     /// Covers laid out for media panels: which, and the file.
@@ -719,11 +731,12 @@ pub struct Shop {
 /// `cache` is a folder of the app's own. Panels read covers from files, one at a time, in a folder inside it.
 pub fn Shop.new(cache: str) -> Shop needs { std.sys.Unix } fails { std.sys.IoError } {
     let easel = Easel.new()?
-    Shop { easel: move easel, folder: std.path.join(cache, "panel"), laid: std.sync.Channel.new(0), jobs: std.sync.Channel.new(0), shelved: std.sync.Channel.new(0), families: std.sync.Channel.new(0), painted: std.sync.Channel.new(0), orders: std.sync.Channel.new(0) }
+    Shop { easel: move easel, folder: std.path.join(cache, "panel"), laid: std.sync.Channel.new(0), jobs: std.sync.Channel.new(0), fields: std.sync.Channel.new(0), shelved: std.sync.Channel.new(0), families: std.sync.Channel.new(0), painted: std.sync.Channel.new(0), orders: std.sync.Channel.new(0) }
 }
 
 pub fn Shop.close(move p: Shop) needs { std.sys.Net } {
-    let Shop { easel, jobs, shelved, painted, orders, laid, families, .. } = move p
+    let Shop { easel, jobs, shelved, painted, orders, laid, families, fields, .. } = move p
+    std.sync.Channel.release(move fields)
     std.sync.Channel.release(move families)
     std.sync.Channel.release(move laid)
     easel.close()
@@ -762,6 +775,7 @@ pub fn Shop.help(p: Shop, c: core.Core, bell: Bell) needs { http.Client, std.sys
             }
             .Fit(scripts) => for f in move families(scripts) { let _ = p.families.try_send(move f) }
             .Drop(_) => continue
+            .Light(job) => { let _ = p.fields.try_send(job.light()) }
             .Paint { art, file } => { let _ = p.painted.try_send(Painted { art, picture: (try prepare(file, art.px, art.look)).ok() }) }
             // Songs may have gone by while this waited; only the last one's cover matters.
             .Lay(cover) => { let _ = p.laid.try_send((cover, p.lay(c, cover))) }
@@ -923,7 +937,7 @@ priv fn Host.catch_keys(mut h: Host, mut s: State, c: core.Core, d: desk.Desk, m
 }
 
 /// Shows the visualiser's next picture and tells its painter what the window wants. True when the window must be drawn.
-priv fn Host.keep_board(h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, p: Shop) -> bool needs { ui.WindowHost, std.sys.Net } {
+priv fn Host.keep_board(h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, p: Shop) -> bool needs { ui.WindowHost, std.sys.Net, KeySys } {
     if h.over { return false }
     if p.easel.ask(mut s) is .Some(cover) { let _ = p.jobs.try_send(.Dress(cover)) }
     let .Some(at) = r.find_slot(.Main) else { return false }
@@ -965,6 +979,10 @@ pub fn Host.turn(mut h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, c: c
     let changed = false
     let _ = r.with_window(.Main) { mut w =>
         changed = s.serve_covers(mut w, p.orders, p.painted)
+        while move p.fields.try_recv() is .Ok(made) {
+            s.hang_field(mut w, made)
+            changed = true
+        }
         if h.raise && !h.front {
             // On Linux nothing brings a window forward that is open already, but every desktop does it with a new one.
             if std.os.target() is .Linux { w.set_visible(false) }
@@ -982,6 +1000,7 @@ pub fn Host.turn(mut h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, c: c
     h.fit_typed(mut s, p)
     h.keep_art(s, p)
     if h.keep_board(mut r, mut s, p) { changed = true }
+    if move s.field_job() is .Some(job) { let _ = p.jobs.try_send(.Light(move job)) }
     d.publish(h.now_playing(s))
     if changed { r.invalidate(.Main) }
     if h.over { r.request_quit() }

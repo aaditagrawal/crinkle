@@ -312,6 +312,9 @@ fn Easel.paint_as(e: Easel, move ears: sound.Tap, move by: Painter) needs { std.
 
 // ---- the window's side ----
 
+/// Whether the window is minimised, where nobody else would say so: `board_linux.c`.
+priv fn is_hidden() -> bool needs { KeySys } { if std.os.target() is .Linux { KeySys.hidden() != 0 } else { false } }
+
 /// The picture of the board on the GPU, and what it shows.
 @derive(Copy)
 pub struct Plate {
@@ -477,8 +480,10 @@ pub fn Board.leave(mut b: Board) needs { ui.WindowHost } {
 
 /// Takes a new picture and shows it in the frame the window has. True when the window has to be drawn anew, because
 /// the picture has another size or stands for the first time.
-pub fn Easel.show(e: Easel, mut s: State, mut slot: ui.app.WindowSlot<Win, Msg>) -> bool needs { ui.WindowHost, std.sys.Net } {
+pub fn Easel.show(e: Easel, mut s: State, mut slot: ui.app.WindowSlot<Win, Msg>) -> bool needs { ui.WindowHost, std.sys.Net, KeySys } {
     e.listen(mut s, slot.sh.host_handle())
+    // The painter waits for its last picture to be taken, so it sleeps until the window is back.
+    if is_hidden() { return false }
     // The last picture was not seen, and a frame since then was: the window is back.
     if s.board.unseen && slot.sh.last_gpu_us > 0 {
         s.board.unseen = false

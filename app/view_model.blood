@@ -103,6 +103,9 @@ pub struct Library {
     /// Albums by last play, then by when they were added, newest first.
     pub recent: Vec<u32> = []
     pub newest: Vec<u32> = []
+    /// Songs that are there, in the order they joined the library, and those heard last, the latest first.
+    pub joined: Vec<u32> = []
+    pub heard: Vec<u32> = []
 }
 
 /// Makes the spoken names, and lists every song when `order` is still empty. Call it once after filling or

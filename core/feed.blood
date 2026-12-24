@@ -44,7 +44,8 @@ priv struct Pipe {
     stands: u64 = 0
     /// Failures since the last new byte.
     misses: u32 = 0
-    /// A byte came at all.
+    /// The server began an answer, and a byte came at all.
+    opened: bool = false
     got: bool = false
     /// How long the file is. The library's word until the server says it: the file may have changed since.
     size: u64 = 0
@@ -218,17 +219,17 @@ priv fn Core.give_up(c: Core, s: nav.Session, e: nav.Error, pipe: Pipe) -> Optio
         if w is .SignedOut { c.hear(.SignedOut) } else if !(w is .Stopped) { c.lose(w) }
         return .None
     }
-    verdict(e, pipe.misses, pipe.got)
+    verdict(e, pipe.misses, pipe.opened && !pipe.got)
 }
 
-/// What a song deserves that a well server fails on.
-fn verdict(e: nav.Error, misses: u32, got: bool) -> Option<u32> {
+/// What a song deserves that a well server fails on. `empty`: it answered, and there was not one byte.
+fn verdict(e: nav.Error, misses: u32, empty: bool) -> Option<u32> {
     match e {
         // `Refused` is how this server says that the file is gone from its disk.
         .NotFound | .Forbidden | .Refused(_) => .Some(GONE)
         .Busy(_) | .Stopped => .None
-        // The stream tried seven times itself, and there was not one byte.
-        .Cut if !got => .Some(BROKEN)
+        // The stream tried seven times itself before it said so. A line that breaks before any answer is worth 20 seconds.
+        .Cut => if empty || misses >= 8 { .Some(BROKEN) } else { .None }
         _ => if misses >= 3 { .Some(BROKEN) } else { .None }
     }
 }
@@ -443,7 +444,9 @@ priv fn Pipe.read_on(mut p: Pipe, s: nav.Session, plan: Plan, at: u64) -> Vec<u8
         .Some(st) => move st
         .None => {
             p.stands = 0
-            if plan.original { nav.open_original(s, plan.id, at)? } else { nav.open_converted(s, plan.id, plan.from_ms)? }
+            let fresh = if plan.original { nav.open_original(s, plan.id, at)? } else { nav.open_converted(s, plan.id, plan.from_ms)? }
+            p.opened = true
+            fresh
         }
     }
     if plan.original { st.seek(at) }

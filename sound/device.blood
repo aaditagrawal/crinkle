@@ -38,6 +38,8 @@ priv const MOST_PATIENCE: u64 = 250
 struct Device {
     /// The open AudioQueue, on macOS.
     queues: Vec<Queue>
+    /// The one `parting` stands for.
+    left: Vec<Queue>
     line: Line = .Shut
     rate: u32 = 0
     buffer: u64 = 0
@@ -63,7 +65,7 @@ struct Device {
 }
 
 fn Device.new(buffer_ms: u64) -> Device {
-    Device { queues: [], buffer_ms, block: [] }
+    Device { queues: [], left: [], buffer_ms, block: [] }
 }
 
 fn Device.is_open(d: Device) -> bool { !(d.line is .Shut) }
@@ -119,11 +121,25 @@ priv fn Device.close(mut d: Device) needs { AlsaSys, QueueSys } {
 /// for it. False where that can't be, on a device that takes one stream alone for example: then nothing has changed.
 priv fn Device.hand_over(mut d: Device, c: Core, output: Output, rate: u32) -> bool needs { AlsaSys, QueueSys } {
     d.see_off()
-    if !(d.parting is .Shut) || !d.busy || d.rate == rate || !(d.line is .Alsa(_) | .Null { .. }) { return false }
-    if d.line is .Alsa(a) { a.start() }
+    if !(d.parting is .Shut) || d.rate == rate { return false }
+    let ready = match d.line {
+        .Alsa(a) => {
+            if d.busy { a.start() }
+            d.busy
+        }
+        .Null { .. } => d.busy
+        // Even an empty one: the speakers it keeps running take a tenth of a second to start again.
+        .Queue => d.queues[0].started
+        _ => false
+    }
+    if !ready { return false }
     let old = d.line
     let left = d.delay() * 1_000_000_000 / d.rate.to_u64()
-    if !d.open(c, output, rate) { return false }
+    std.mem.swap(mut d.queues, mut d.left)
+    if !d.open(c, output, rate) {
+        std.mem.swap(mut d.queues, mut d.left)
+        return false
+    }
     d.parting = old
     d.parting_until = std.perf.now_ns() + left + 20_000_000
     true
@@ -132,13 +148,27 @@ priv fn Device.hand_over(mut d: Device, c: Core, output: Output, rate: u32) -> b
 /// Closes the device that was left behind once it has nothing more to play.
 priv fn Device.see_off(mut d: Device, now: bool = false) needs { AlsaSys, QueueSys } {
     if d.parting is .Shut || (!now && std.perf.now_ns() < d.parting_until) { return }
-    if d.parting is .Alsa(a) { a.close() }
+    match d.parting {
+        .Alsa(a) => a.close()
+        .Queue => {
+            d.left[0].close()
+            d.left.clear()
+        }
+        _ => {}
+    }
     d.parting = .Shut
 }
 
 /// After a skip nobody wants the rest of the old song: takes back what the device has not played yet and puts a short
 /// fade in its place. Where that can't be, all of it is heard first.
 priv fn Device.cut_short(mut d: Device, c: Core, mut p: Player, bell: std.sync.Channel<u8>) needs { AlsaSys, QueueSys } {
+    if d.line is .Queue {
+        if d.queues[0].cut() {
+            d.settle_down()
+            p.fade = 0.0
+        }
+        return
+    }
     let fade = std.num.min((d.rate.to_f64() * FADE_SECONDS).to_u64(), d.period)
     let keep = d.buffer / 5
     let most = std.num.min(d.run, c.hold)
@@ -169,7 +199,13 @@ priv fn Device.cut_short(mut d: Device, c: Core, mut p: Player, bell: std.sync.C
 
 /// Waits a moment while the device has no room for a period. The bell ends the wait, so a skip is noticed at once.
 priv fn Device.is_full(mut d: Device, bell: std.sync.Channel<u8>) -> bool needs { AlsaSys, QueueSys } {
+    let left_ns: u64 = 0
     let room: u64 = match d.line {
+        .Queue => {
+            let (room, ns) = d.queues[0].room(d.rate)
+            left_ns = ns
+            room
+        }
         .Alsa(a) => if a.is_running() { a.room() ?? d.period } else { d.period }
         .Null { began_ns, sent, running: true } => d.buffer - std.num.min(d.buffer, sent.saturating_sub(null_played(began_ns, d.rate)))
         _ => d.period
@@ -180,7 +216,8 @@ priv fn Device.is_full(mut d: Device, bell: std.sync.Channel<u8>) -> bool needs 
         return false
     }
     d.waits += 1
-    let _ = bell.recv_timeout((d.period - room) * 1_000_000_000 / d.rate.to_u64() + 2_000_000)
+    if !(d.line is .Queue) { left_ns = (d.period - room) * 1_000_000_000 / d.rate.to_u64() }
+    let _ = bell.recv_timeout(left_ns + 2_000_000)
     true
 }
 
@@ -262,7 +299,8 @@ priv fn Device.delay(d: Device) -> u64 needs { AlsaSys, QueueSys } {
 priv fn Device.is_running(d: Device) -> bool needs { AlsaSys, QueueSys } {
     match d.line {
         .Alsa(a) => a.is_running()
-        .Queue => d.queues[0].started
+        // Its first frames wait for the device's next look.
+        .Queue => d.queues[0].is_moving() && d.queues[0].delay() <= d.sent
         .Null { running, .. } => running
         _ => false
     }

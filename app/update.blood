@@ -78,6 +78,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.asks.push(.Shuffle { songs: s.rows.clone() })
         }
         .ShuffleAll => shuffle_all(mut s)
+        .Ring(r) => s.field.ring = r
         .Toggle => toggle(mut s)
         .Next => {
             let at = s.at + 1
@@ -514,6 +515,7 @@ fn set_volume(mut s: State, level: f32) {
 fn shuffle_all(mut s: State) {
     if s.lib.order.is_empty() { return }
     s.source = NONE
+    s.field.waves += 1
     s.asks.push(.Shuffle { songs: s.lib.order.clone() })
 }
 

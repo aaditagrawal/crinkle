@@ -133,12 +133,16 @@ class Stage:
         for p in self.pids():
             try:
                 n += sum(int(x.split()[1]) for x in open(f"/proc/{p}/smaps_rollup") if x.startswith(("Pss:", "SwapPss:")))
-                for fd in os.listdir(f"/proc/{p}/fdinfo"):
+                fds = os.listdir(f"/proc/{p}/fdinfo")
+            except OSError:
+                continue  # it ended meanwhile
+            for fd in fds:
+                try:
                     got = dict(x.split(":", 1) for x in open(f"/proc/{p}/fdinfo/{fd}").read().splitlines() if x.startswith("drm-"))
-                    if "drm-client-id" in got:
-                        gpu[got["drm-client-id"]] = sum(int(v.split()[0]) for k, v in got.items() if k.startswith("drm-resident-"))
-            except (OSError, ValueError):
-                pass
+                except OSError:
+                    continue  # a file closed meanwhile must not cost the ones after it
+                if "drm-client-id" in got:
+                    gpu[got.get("drm-pdev"), got["drm-client-id"]] = sum(int(v.split()[0]) for k, v in got.items() if k.startswith("drm-resident-"))
         return {"pss_mb": round(n / 1024, 1), "gpu_mb": round(sum(gpu.values()) / 1024, 1), "processes": len(self.pids())}
 
     def stop_app(self):

@@ -1170,7 +1170,8 @@ priv fn flush(mut m: Mind) {
     }
     if due(m, m.place_at) {
         m.place_at = 0
-        if m.queue.len() > 0 {
+        // A list that waits to be written takes the place along. In the old list it would be another song.
+        if m.queue.len() > 0 && m.save_at == 0 {
             m.owed.queue += 1
             m.work.push(.SavePlace { index: m.queue.at.to_u32(), ms: m.position() })
         }
