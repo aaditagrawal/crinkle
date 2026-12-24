@@ -1,0 +1,6 @@
+namespace desk
+
+/// Placeholder until this package lands.
+pub fn ready() -> bool { true }
+
+test "desk loads" { assert ready() }

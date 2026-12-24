@@ -1,0 +1,6 @@
+namespace taste
+
+/// Placeholder until this package lands.
+pub fn ready() -> bool { true }
+
+test "taste loads" { assert ready() }

@@ -1,0 +1,4 @@
+Workspace {
+    members: ["nav", "sound", "taste", "store", "desk", "app"]
+    toolchain: "0.0.22"
+}

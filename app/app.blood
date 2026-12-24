@@ -1,0 +1,6 @@
+namespace app
+
+/// Placeholder until this package lands.
+pub fn ready() -> bool { true }
+
+test "app loads" { assert ready() }
