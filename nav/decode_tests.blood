@@ -1,0 +1,171 @@
+namespace nav
+
+priv const NATIVE: str = r#"[
+ {"id":"s1","title":"Copper \"Kettle\"","album":"Low Tide","albumId":"a1","artist":"Mira Vale","artistId":"p1","albumArtist":"Mira Vale","albumArtistId":"p1",
+  "trackNumber":3,"discNumber":1,"year":2019,"size":31234567,"suffix":"flac","duration":201.4567,"bitRate":1011,"sampleRate":96000,"bitDepth":24,"channels":2,
+  "genre":"Ambient","genres":[{"id":"g1","name":"Ambient"},{"id":"g2","name":"Drone"}],"orderTitle":"copper kettle","compilation":false,"lyrics":"[{\"line\":[]}]",
+  "explicitStatus":"e","bpm":92,"rgTrackGain":-6.5,"rgTrackPeak":0.98,"rgAlbumGain":null,"rgAlbumPeak":null,
+  "tags":{"mood":["Calm","Night"],"language":["eng"],"isrc":["X"]},
+  "participants":{"albumartist":[{"id":"p1","name":"Mira Vale"}],"artist":[{"id":"p1","name":"Mira Vale"},{"id":"p2","name":"Odd Lamp"}],"composer":[{"id":"p3","name":"J. Reed"}]},
+  "missing":false,"createdAt":"2024-01-02T00:00:00Z","addedAt":"2024-02-29T12:00:00.5Z","updatedAt":"2024-03-01T00:00:00Z","playCount":7,"playDate":"2025-05-06T07:08:09.123456789+02:00",
+  "rating":4,"starred":true,"starredAt":"2025-01-01T00:00:00Z","somethingNew":{"deep":[1,{"x":null}]}},
+ {"id":"s2","title":"Fen","album":"Low Tide","albumId":"a1","artist":"Mira Vale","artistId":"p1","suffix":"opus","genre":"Folk","duration":60,"lyrics":"[]",
+  "starred":false,"starredAt":"2025-01-01T00:00:00Z","playDate":null,"year":"2020","rating":null,"tags":null,"participants":null,"genres":null,"createdAt":"2024-01-02T00:00:00Z","missing":true},
+ {"title":"No id"},
+ null
+]"#
+
+priv const CHILD: str = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.65.0","openSubsonic":true,
+ "similarSongs":{"song":[{"id":"s9","title":"Ash","album":"Ember","albumId":"a9","artist":"Kiln","artistId":"p9","track":2,"discNumber":1,"year":2001,"size":10,"suffix":"mp3",
+  "duration":65,"bitRate":320,"samplingRate":44100,"channelCount":2,"bitDepth":16,"starred":"2025-01-01T00:00:00Z","played":"2025-01-02T00:00:00Z","userRating":5,"playCount":3,
+  "genres":[{"name":"Noise"}],"moods":["Tense"],"replayGain":{"trackGain":-3.25,"albumGain":-4,"trackPeak":1,"albumPeak":0.5},"sortName":"ash","created":"2020-01-01T00:00:00Z",
+  "artists":[{"id":"p9","name":"Kiln"}],"albumArtists":[{"id":"p8","name":"Various"}],"displayAlbumArtist":"Various","contributors":[{"artist":{"id":"p7","name":"Ana"},"role":"producer"},{"role":"lyricist","artist":{"id":"p6","name":"Bo"}}],"explicitStatus":"explicit"}]}}}"#
+
+test "the server's own song list decodes with escapes, nulls and unknown fields" {
+    let s = songs_of(NATIVE)?
+    assert s.len() == 2
+    let a = s.list[0]
+    assert s.title(0) == "Copper \"Kettle\"" && s.artist(0) == "Mira Vale" && s.album(0) == "Low Tide" && s.id(0) == "s1"
+    assert s.get(a.album_id) == "a1" && s.get(a.artist_id) == "p1" && s.get(a.album_artist) == "Mira Vale" && s.get(a.sort_title) == "copper kettle"
+    assert a.track == 3 && a.disc == 1 && a.year == 2019 && a.size == 31234567 && a.duration_ms == 201457
+    assert a.kbps == 1011 && a.sample_rate == 96000 && a.bits == 24 && a.channels == 2 && a.bpm == 92
+    assert a.codec is .Flac && a.is_original() && a.explicit && a.has_lyrics && !a.missing && !a.compilation
+    assert a.track_gain is .Some(g) && g == -6.5f32
+    assert a.album_gain is .None && a.album_peak is .None
+    assert a.added == 1709208000500 && a.updated == 1709251200000 && a.played == 1746508089123 && a.starred == 1735689600000
+    assert a.plays == 7 && a.rating == 4 && s.get(a.language) == "eng"
+    assert s.genres(0).len() == 2 && s.get(s.genres(0)[1]) == "Drone"
+    assert s.moods(0).len() == 2 && s.get(s.moods(0)[0]) == "Calm"
+    let c = s.credits(0)
+    assert c.len() == 4 && c[2].role is .Artist && s.get(c[2].name) == "Odd Lamp" && c[3].role is .Composer
+}
+
+test "null, missing and stale fields give defaults" {
+    let s = songs_of(NATIVE)?
+    let b = s.list[1]
+    assert b.codec is .Opus && !b.is_original() && b.missing && !b.has_lyrics
+    assert b.starred == 0 && b.played == 0 && b.rating == 0 && b.year == 2020 && b.plays == 0
+    assert b.added == 1704153600000
+    assert s.genres(1).len() == 1 && s.get(s.genres(1)[0]) == "Folk" && s.credits(1).len() == 0
+}
+
+test "equal words are one word" {
+    let s = songs_of(NATIVE)?
+    assert s.list[0].album == s.list[1].album && s.list[0].artist == s.list[1].artist
+    assert s.list[0].artist == s.list[0].album_artist
+}
+
+test "an OpenSubsonic song decodes into the same shape" {
+    let s = subsonic_songs(CHILD, "similarSongs", "song")?
+    let a = s.list[0]
+    assert s.len() == 1 && s.title(0) == "Ash" && a.track == 2 && a.sample_rate == 44100 && a.channels == 2 && a.codec is .Mp3
+    assert a.starred == 1735689600000 && a.played == 1735776000000 && a.rating == 5 && a.plays == 3 && a.explicit
+    assert a.track_gain is .Some(g) && g == -3.25f32
+    assert a.album_peak is .Some(k) && k == 0.5f32
+    assert s.get(a.album_artist) == "Various" && s.get(a.album_artist_id) == "p8" && s.get(s.moods(0)[0]) == "Tense"
+    let c = s.credits(0)
+    assert c.len() == 4 && c[2].role is .Producer && c[3].role is .Lyricist && s.get(c[3].name) == "Bo"
+}
+
+priv fn songs_error(body: str) -> Option<Error> {
+    try { let _ = subsonic_songs(body, "similarSongs", "song")?; .None } catch { e => .Some(e) }
+}
+
+test "a refusal inside HTTP 200 is an error with its meaning" {
+    assert songs_error(r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"data not found"}}}"#) is .Some(.NotFound)
+    assert songs_error(r#"{"subsonic-response":{"error":{"message":"no","code":40},"status":"failed"}}"#) is .Some(.SignedOut)
+    assert songs_error(r#"{"subsonic-response":{"status":"failed","error":{"code":50}}}"#) is .Some(.Forbidden)
+    assert songs_error(r#"{"subsonic-response":{"status":"failed","error":{"code":0}}}"#) is .Some(.Refused(0))
+    assert songs_error(r#"{"subsonic-response":{"status":"failed"}}"#) is .Some(.Refused(0))
+}
+
+test "an answer without songs is empty, and a page that is not the answer is an error" {
+    assert songs_error(r#"{"subsonic-response":{"status":"ok"}}"#) is .None
+    assert songs_error(r#"{"subsonic-response":{"status":"ok","similarSongs":{}}}"#) is .None
+    assert songs_error(r#"{"subsonic-response":{"status":"ok","similarSongs":null}}"#) is .None
+    assert songs_error("<html>Sign in to the network</html>") is .Some(.Garbled)
+    assert songs_error("") is .Some(.Garbled)
+    assert songs_error(r#"{"other":1}"#) is .Some(.Garbled)
+    assert songs_error(r#"{"subsonic-response":{"status":"ok","similarSongs":{"song":[{"id":"a""#) is .Some(.Garbled)
+}
+
+priv fn native_is_garbled(body: str) -> bool { try { let _ = songs_of(body)?; false } catch { e => e is .Garbled } }
+
+test "a cut or trailing native list is refused whole" {
+    assert native_is_garbled(r#"[{"id":"a","title":"b"},"#)
+    assert native_is_garbled(r#"[{"id":"a"}] extra"#)
+    assert !native_is_garbled("[]")
+}
+
+test "dates" {
+    assert millis("1970-01-01T00:00:00Z") == 0
+    assert millis("2000-02-29T23:59:59Z") == 951868799000
+    assert millis("2026-12-25T01:02:03.004-05:30") == 1798180323004
+    assert millis("0001-01-01T00:00:00Z") == 0 && millis("") == 0 && millis("yesterday, about noon") == 0 && millis("2024-13-01T00:00:00Z") == 0
+}
+
+test "find knows every song and no other" {
+    let s = songs_of(NATIVE)?
+    assert s.find("s1") is .Some(0) && s.find("s2") is .Some(1) && s.find("s3") is .None && Songs.new().find("s1") is .None
+}
+
+test "merge keeps positions, replaces in place and adds at the end" {
+    let base = songs_of(NATIVE)?
+    let fresh = songs_of(r#"[{"id":"s7","title":"New","album":"Low Tide","genres":[{"name":"Drone"}]},{"id":"s1","title":"Renamed","album":"Low Tide","genres":[{"name":"Ambient"}]}]"#)?
+    let all = Songs.merge(base, [fresh])?
+    assert all.len() == 3 && all.find("s1") is .Some(0) && all.find("s2") is .Some(1) && all.find("s7") is .Some(2)
+    assert all.title(0) == "Renamed" && all.title(1) == "Fen" && all.title(2) == "New"
+    assert all.list[2].album == all.list[1].album && all.get(all.genres(2)[0]) == "Drone" && all.credits(0).len() == 0
+}
+
+test "many songs keep their words through growth" {
+    let body: str = "["
+    for i in 0u64..3000u64 {
+        if i > 0 { body.push(",") }
+        body.push("{\"id\":\"id$i\",\"title\":\"Title $i\",\"album\":\"Album ${i / 10}\"}")
+    }
+    body.push("]")
+    let s = songs_of(body)?
+    let sound = s.len() == 3000
+    for i in 0u64..3000u64 { if s.title(i) != "Title $i" || s.album(i) != "Album ${i / 10}" || !(s.find("id$i") is .Some(at) && at == i) { sound = false } }
+    assert sound
+}
+
+test "timed lyrics win, are shifted by the offset and sorted" {
+    let l = read_lyrics(r#"{"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[
+      {"lang":"xxx","synced":false,"line":[{"value":"la"}]},
+      {"lang":"eng","synced":true,"offset":100,"line":[{"start":50,"value":"one"},{"start":3000,"value":"three"},{"start":2000,"value":"two"}]},
+      {"lang":"deu","synced":true,"line":[{"start":1,"value":"eins"}]}]}}}"#)?
+    assert l.timed && l.language == "eng" && l.lines.len() == 3
+    assert l.lines[0].at == 0 && l.lines[1].at == 1900 && l.lines[1].text == "two" && l.lines[2].at == 2900
+    assert l.line_at(0) is .Some(0) && l.line_at(1899) is .Some(0) && l.line_at(1900) is .Some(1) && l.line_at(99999) is .Some(2)
+}
+
+test "plain lyrics have no current line, and none is not a failure" {
+    let plain = read_lyrics(r#"{"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[{"lang":"xxx","synced":false,"line":[{"value":"la"},{"value":"lo"}]}]}}}"#)?
+    assert !plain.timed && plain.lines.len() == 2 && plain.language == "" && plain.line_at(5) is .None
+    let none = read_lyrics(r#"{"subsonic-response":{"status":"ok","lyricsList":{}}}"#)?
+    assert none.lines.len() == 0
+}
+
+test "a saved queue whose index points past its songs starts at the first" {
+    let q = read_queue(r#"{"subsonic-response":{"status":"ok","playQueueByIndex":{"entry":[{"id":"a"},{"id":"b"}],"currentIndex":1,"position":5000,"changedBy":"Phone","changed":"2025-01-01T00:00:00Z"}}}"#)?
+    assert q.songs.len() == 2 && q.current == 1 && q.position_ms == 5000 && q.changed_by == "Phone" && q.changed == 1735689600000
+    let past = read_queue(r#"{"subsonic-response":{"status":"ok","playQueueByIndex":{"entry":[{"id":"a"}],"currentIndex":4,"position":5000}}}"#)?
+    assert past.current == 0 && past.position_ms == 0
+    let none = read_queue(r#"{"subsonic-response":{"status":"ok"}}"#)?
+    assert none.songs.len() == 0 && none.current == 0
+}
+
+test "albums, artists, playlists and genres in both dialects" {
+    let a = albums_in(r#"[{"id":"a1","name":"Low Tide","albumArtist":"Mira Vale","albumArtistId":"p1","maxYear":2019,"minYear":2018,"songCount":9,"duration":2400.5,"starred":true,"starredAt":null,"importedAt":"2024-01-01T00:00:00Z"}]"#, "", "")?
+    assert a.len() == 1 && a[0].artist == "Mira Vale" && a[0].year == 2019 && a[0].songs == 9 && a[0].duration_ms == 2400500 && a[0].starred == 1 && a[0].changed > 0
+    let b = albums_in(r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"a2","name":"X","artist":"Y","artistId":"p2","year":1999,"isCompilation":true}]}}}"#, "albumList2", "album")?
+    assert b[0].artist_id == "p2" && b[0].year == 1999 && b[0].compilation
+    let p = playlists_in(r#"[{"id":"l1","name":"Mine","ownerName":"me","rules":null,"songCount":3},{"id":"l2","name":"Smart","ownerName":"me","rules":{"all":[]}},{"id":"l3","name":"Theirs","ownerName":"them","public":true}]"#, "", "", "me")?
+    assert !p[0].fixed && !p[0].smart && p[1].fixed && p[1].smart && p[2].fixed && p[2].public && !p[2].smart
+    let g = genres_in(r#"{"subsonic-response":{"status":"ok","genres":{"genre":[{"value":"Folk","songCount":4,"albumCount":2}]}}}"#, "genres", "genre")?
+    assert g[0].name == "Folk" && g[0].songs == 4 && g[0].albums == 2
+    let r = artists_in(r#"[{"id":"p1","name":"Mira Vale","albumCount":2,"songCount":19}]"#, "", "")?
+    assert r[0].name == "Mira Vale" && r[0].albums == 2 && r[0].songs == 19
+}

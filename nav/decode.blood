@@ -1,0 +1,693 @@
+namespace nav
+
+// Reads both of the server's dialects, its own API and OpenSubsonic. A missing, null, unknown or wrongly typed
+// field gives the default; only broken JSON fails.
+
+priv fn is_key(k: [u8], want: str) -> bool { k.eq(want) }
+
+/// A number from a number, a numeric string or a bool. Anything else is 0.
+priv fn num(mut p: std.json.Pull) -> f64 fails { std.json.Bad } {
+    match p.peek_kind()? {
+        .Number => p.read_f64()?,
+        .Str => std.num.parse_f64_bytes(p.read_str_raw()?) ?? 0.0,
+        .Bool => if p.read_bool()? { 1.0 } else { 0.0 },
+        _ => { p.skip_value()?; 0.0 },
+    }
+}
+
+priv fn num_u64(mut p: std.json.Pull) -> u64 fails { std.json.Bad } { num(mut p)?.to_u64() }
+priv fn num_u32(mut p: std.json.Pull) -> u32 fails { std.json.Bad } { num(mut p)?.to_u32() }
+priv fn num_u16(mut p: std.json.Pull) -> u16 fails { std.json.Bad } { num(mut p)?.to_u16() }
+priv fn num_u8(mut p: std.json.Pull) -> u8 fails { std.json.Bad } { num(mut p)?.to_u8() }
+
+/// Seconds, whole or not, as milliseconds.
+priv fn seconds(mut p: std.json.Pull) -> u64 fails { std.json.Bad } { (num(mut p)? * 1000.0 + 0.5).to_u64() }
+
+priv fn gain(mut p: std.json.Pull) -> Option<f32> fails { std.json.Bad } {
+    match p.peek_kind()? {
+        .Number => .Some(p.read_f64()?.to_f32()),
+        _ => { p.skip_value()?; .None },
+    }
+}
+
+priv fn flag(mut p: std.json.Pull) -> bool fails { std.json.Bad } { num(mut p)? != 0.0 }
+
+priv fn text(mut p: std.json.Pull) -> str fails { std.json.Bad } {
+    match p.peek_kind()? {
+        .Str => p.read_str()?,
+        .Number => std.bytes.to_str(p.read_raw()?) ?? "",
+        _ => { p.skip_value()?; "" },
+    }
+}
+
+/// A date as Unix milliseconds. Navidrome writes "never" as the year 1, which is 0 here.
+priv fn date(mut p: std.json.Pull) -> i64 fails { std.json.Bad } {
+    match p.peek_kind()? {
+        .Str => millis(p.read_str_raw()?),
+        .Number => p.read_f64()?.to_i64(),
+        _ => { p.skip_value()?; 0 },
+    }
+}
+
+priv fn digits(s: [u8], from: u64, to: u64) -> Option<i64> {
+    let n: i64 = 0
+    for i in from..to {
+        let c = s[i]
+        if c < '0' || c > '9' { return .None }
+        n = n * 10 + (c - '0').to_i64()
+    }
+    .Some(n)
+}
+
+/// `2025-03-04T05:06:07.89+01:00` to Unix milliseconds. 0 when it is not a date or lies before 1970.
+priv fn millis(s: [u8]) -> i64 {
+    if s.len() < 19 || s[4] != '-' || s[7] != '-' || s[13] != ':' || s[16] != ':' { return 0 }
+    let .Some(year) = digits(s, 0, 4) else { return 0 }
+    let .Some(month) = digits(s, 5, 7) else { return 0 }
+    let .Some(day) = digits(s, 8, 10) else { return 0 }
+    let .Some(hour) = digits(s, 11, 13) else { return 0 }
+    let .Some(minute) = digits(s, 14, 16) else { return 0 }
+    let .Some(second) = digits(s, 17, 19) else { return 0 }
+    if year < 1970 || month < 1 || month > 12 || day < 1 || day > 31 { return 0 }
+    let at: u64 = 19
+    let ms: i64 = 0
+    if at < s.len() && s[at] == '.' {
+        at += 1
+        let scale: i64 = 100
+        while at < s.len() && s[at] >= '0' && s[at] <= '9' {
+            ms += (s[at] - '0').to_i64() * scale
+            scale /= 10
+            at += 1
+        }
+    }
+    let shift: i64 = 0
+    if at + 6 <= s.len() && (s[at] == '+' || s[at] == '-') {
+        let zone = (digits(s, at + 1, at + 3) ?? 0) * 60 + (digits(s, at + 4, at + 6) ?? 0)
+        shift = if s[at] == '+' { zone } else { -zone }
+    }
+    // Days since 1970, counting years from March so a leap day is the last of its year.
+    let y = if month <= 2 { year - 1 } else { year }
+    let m = if month <= 2 { month + 9 } else { month - 3 }
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + day - 719469
+    let out = (((days * 24 + hour) * 60 + minute - shift) * 60 + second) * 1000 + ms
+    if out < 0 { 0 } else { out }
+}
+
+priv fn codec_of(suffix: [u8]) -> Codec {
+    if is_key(suffix, "flac") { return .Flac }
+    if is_key(suffix, "wav") { return .Wav }
+    if is_key(suffix, "mp3") { return .Mp3 }
+    if is_key(suffix, "m4a") || is_key(suffix, "aac") || is_key(suffix, "mp4") { return .Aac }
+    if is_key(suffix, "ogg") || is_key(suffix, "oga") { return .Vorbis }
+    if is_key(suffix, "opus") { return .Opus }
+    .Other
+}
+
+priv fn role_of(k: [u8]) -> Role {
+    match k.len() {
+        2 => if is_key(k, "dj") || is_key(k, "DJ") { return .Dj },
+        5 => if is_key(k, "mixer") { return .Mixer },
+        6 => if is_key(k, "artist") { return .Artist },
+        7 => if is_key(k, "remixer") { return .Remixer },
+        8 => {
+            if is_key(k, "composer") { return .Composer }
+            if is_key(k, "lyricist") { return .Lyricist }
+            if is_key(k, "producer") { return .Producer }
+            if is_key(k, "arranger") { return .Arranger }
+            if is_key(k, "engineer") { return .Engineer }
+            if is_key(k, "director") { return .Director }
+        },
+        9 => {
+            if is_key(k, "performer") { return .Performer }
+            if is_key(k, "conductor") { return .Conductor }
+        },
+        11 => if is_key(k, "albumartist") || is_key(k, "albumArtist") { return .AlbumArtist },
+        _ => {},
+    }
+    .Other
+}
+
+/// Reads songs into one `Maker`, reusing one scratch buffer for escaped strings.
+priv struct SongReader {
+    priv make: Maker
+    priv scratch: std.bytes.Bytes
+}
+
+priv fn SongReader.new(expect: u64) -> SongReader {
+    SongReader { make: new_maker(expect, expect * 160), scratch: std.bytes.Bytes.with_capacity(256) }
+}
+
+priv fn SongReader.word(mut r: SongReader, mut p: std.json.Pull) -> Text fails { std.json.Bad } {
+    match p.peek_kind()? {
+        .Str => {
+            let s: [u8] = p.read_str_bytes(mut r.scratch)?
+            intern(mut r.make, s)
+        },
+        .Number => intern(mut r.make, p.read_raw()?),
+        _ => { p.skip_value()?; Text {} },
+    }
+}
+
+/// A list of songs, one bare song, or null.
+priv fn SongReader.songs(mut r: SongReader, mut p: std.json.Pull) fails { std.json.Bad } {
+    match p.peek_kind()? {
+        .Array => {
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(kind) {
+                if kind is .Object { r.song(mut p)? } else { p.skip_value()? }
+            }
+        },
+        .Object => r.song(mut p)?,
+        _ => p.skip_value()?,
+    }
+}
+
+priv fn SongReader.song(mut r: SongReader, mut p: std.json.Pull) fails { std.json.Bad } {
+    let s = Song {}
+    let people = r.make.people.len().to_u32()
+    let genre = Text {}
+    let entered: i64 = 0
+    // Navidrome keeps the date of a star that was taken away and says so in a bool beside it.
+    let star: Option<bool> = .None
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        let known = true
+        match k.len() {
+            2 => if is_key(k, "id") { s.id = r.word(mut p)? } else { known = false },
+            3 => if is_key(k, "bpm") { s.bpm = num_u16(mut p)? } else { known = false },
+            4 => {
+                if is_key(k, "year") { s.year = num_u16(mut p)? }
+                else if is_key(k, "size") { s.size = num_u64(mut p)? }
+                else if is_key(k, "tags") { r.tags(mut p, mut s)? }
+                else { known = false }
+            },
+            5 => {
+                if is_key(k, "title") { s.title = r.word(mut p)? }
+                else if is_key(k, "album") { s.album = r.word(mut p)? }
+                else if is_key(k, "genre") { genre = r.word(mut p)? }
+                else if is_key(k, "track") { s.track = num_u16(mut p)? }
+                else if is_key(k, "moods") { s.moods = r.labels(mut p)? }
+                else { known = false }
+            },
+            6 => {
+                if is_key(k, "artist") { s.artist = r.word(mut p)? }
+                else if is_key(k, "suffix") { s.codec = if p.peek_kind()? is .Str { codec_of(p.read_str_raw()?) } else { p.skip_value()?; Codec.Other } }
+                else if is_key(k, "genres") { s.genres = r.labels(mut p)? }
+                else if is_key(k, "rating") { s.rating = num_u8(mut p)? }
+                else if is_key(k, "played") { s.played = date(mut p)? }
+                else if is_key(k, "lyrics") { s.has_lyrics = if p.peek_kind()? is .Str { p.read_str_raw()?.len() > 2 } else { p.skip_value()?; false } }
+                else { known = false }
+            },
+            7 => {
+                if is_key(k, "albumId") { s.album_id = r.word(mut p)? }
+                else if is_key(k, "bitRate") { s.kbps = num_u32(mut p)? }
+                else if is_key(k, "missing") { s.missing = flag(mut p)? }
+                else if is_key(k, "addedAt") { s.added = date(mut p)? }
+                else if is_key(k, "created") { s.added = date(mut p)? }
+                else if is_key(k, "artists") { r.people(mut p, Role.Artist)? }
+                else if is_key(k, "starred") {
+                    if p.peek_kind()? is .Bool { star = .Some(p.read_bool()?) } else { s.starred = date(mut p)? }
+                }
+                else { known = false }
+            },
+            8 => {
+                if is_key(k, "artistId") { s.artist_id = r.word(mut p)? }
+                else if is_key(k, "duration") { s.duration_ms = (num(mut p)? * 1000.0 + 0.5).to_u32() }
+                else if is_key(k, "bitDepth") { s.bits = num_u8(mut p)? }
+                else if is_key(k, "channels") { s.channels = num_u8(mut p)? }
+                else if is_key(k, "playDate") { s.played = date(mut p)? }
+                else if is_key(k, "sortName") { s.sort_title = r.word(mut p)? }
+                else { known = false }
+            },
+            9 => {
+                if is_key(k, "playCount") { s.plays = num_u32(mut p)? }
+                else if is_key(k, "starredAt") { s.starred = date(mut p)? }
+                else if is_key(k, "createdAt") { entered = date(mut p)? }
+                else if is_key(k, "updatedAt") { s.updated = date(mut p)? }
+                else { known = false }
+            },
+            10 => {
+                if is_key(k, "discNumber") { s.disc = num_u16(mut p)? }
+                else if is_key(k, "sampleRate") { s.sample_rate = num_u32(mut p)? }
+                else if is_key(k, "orderTitle") { s.sort_title = r.word(mut p)? }
+                else if is_key(k, "userRating") { s.rating = num_u8(mut p)? }
+                else if is_key(k, "replayGain") { read_gains(mut p, mut s)? }
+                else { known = false }
+            },
+            11 => {
+                if is_key(k, "albumArtist") { s.album_artist = r.word(mut p)? }
+                else if is_key(k, "trackNumber") { s.track = num_u16(mut p)? }
+                else if is_key(k, "compilation") { s.compilation = flag(mut p)? }
+                else if is_key(k, "rgAlbumGain") { s.album_gain = gain(mut p)? }
+                else if is_key(k, "rgAlbumPeak") { s.album_peak = gain(mut p)? }
+                else if is_key(k, "rgTrackGain") { s.track_gain = gain(mut p)? }
+                else if is_key(k, "rgTrackPeak") { s.track_peak = gain(mut p)? }
+                else { known = false }
+            },
+            12 => {
+                if is_key(k, "samplingRate") { s.sample_rate = num_u32(mut p)? }
+                else if is_key(k, "channelCount") { s.channels = num_u8(mut p)? }
+                else if is_key(k, "participants") { r.participants(mut p)? }
+                else if is_key(k, "albumArtists") { r.people(mut p, Role.AlbumArtist)? }
+                else if is_key(k, "contributors") { r.contributors(mut p)? }
+                else { known = false }
+            },
+            13 => if is_key(k, "albumArtistId") { s.album_artist_id = r.word(mut p)? } else { known = false },
+            14 => if is_key(k, "explicitStatus") {
+                s.explicit = if p.peek_kind()? is .Str { let v = p.read_str_raw()?; v.len() > 0 && v[0] == 'e' } else { p.skip_value()?; false }
+            } else { known = false },
+            18 => if is_key(k, "displayAlbumArtist") { s.album_artist = r.word(mut p)? } else { known = false },
+            _ => known = false,
+        }
+        if !known { p.skip_value()? }
+    }
+    s.credits = settle_people(mut r.make, people)
+    if s.genres.len == 0 && !genre.is_empty() {
+        let from = r.make.labels.len().to_u32()
+        r.make.labels.push(genre)
+        s.genres = settle_labels(mut r.make, from)
+    }
+    if s.album_artist_id.is_empty() {
+        for i in s.credits.at..s.credits.at + s.credits.len {
+            let c = r.make.people[i.to_u64()]
+            if c.role is .AlbumArtist { s.album_artist_id = c.id; break }
+        }
+    }
+    if s.added == 0 { s.added = entered }
+    if star is .Some(on) { s.starred = if !on { 0 } else if s.starred == 0 { 1 } else { s.starred } }
+    if s.id.is_empty() { return }
+    r.make.list.push(s)
+}
+
+/// `["a", "b"]` or `[{"name": "a"}]`.
+priv fn SongReader.labels(mut r: SongReader, mut p: std.json.Pull) -> Span fails { std.json.Bad } {
+    let from = r.make.labels.len().to_u32()
+    if !(p.peek_kind()? is .Array) { p.skip_value()?; return Span {} }
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(kind) {
+        match kind {
+            .Str => { let t = r.word(mut p)?; if !t.is_empty() { r.make.labels.push(t) } },
+            .Object => {
+                p.enter_object()?
+                while p.next_field_key()? is .Some(k) {
+                    if is_key(k, "name") { let t = r.word(mut p)?; if !t.is_empty() { r.make.labels.push(t) } } else { p.skip_value()? }
+                }
+            },
+            _ => p.skip_value()?,
+        }
+    }
+    settle_labels(mut r.make, from)
+}
+
+priv fn SongReader.tags(mut r: SongReader, mut p: std.json.Pull, mut s: Song) fails { std.json.Bad } {
+    if !(p.peek_kind()? is .Object) { return p.skip_value()? }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if is_key(k, "mood") { s.moods = r.labels(mut p)? }
+        else if is_key(k, "language") {
+            if p.peek_kind()? is .Array {
+                p.enter_array()?
+                while p.next_elem_kind()? is .Some(_) {
+                    let t = r.word(mut p)?
+                    if s.language.is_empty() { s.language = t }
+                }
+            } else { s.language = r.word(mut p)? }
+        }
+        else { p.skip_value()? }
+    }
+}
+
+priv fn SongReader.people(mut r: SongReader, mut p: std.json.Pull, role: Role) fails { std.json.Bad } {
+    if !(p.peek_kind()? is .Array) { return p.skip_value()? }
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(kind) {
+        if kind is .Object { r.person(mut p, role)? } else { p.skip_value()? }
+    }
+}
+
+priv fn SongReader.person(mut r: SongReader, mut p: std.json.Pull, role: Role) fails { std.json.Bad } {
+    let c = Credit { role, id: Text {}, name: Text {} }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if is_key(k, "id") { c.id = r.word(mut p)? }
+        else if is_key(k, "name") { c.name = r.word(mut p)? }
+        else { p.skip_value()? }
+    }
+    if !c.name.is_empty() { r.make.people.push(c) }
+}
+
+priv fn SongReader.participants(mut r: SongReader, mut p: std.json.Pull) fails { std.json.Bad } {
+    if !(p.peek_kind()? is .Object) { return p.skip_value()? }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        let role = role_of(k)
+        r.people(mut p, role)?
+    }
+}
+
+priv fn SongReader.contributors(mut r: SongReader, mut p: std.json.Pull) fails { std.json.Bad } {
+    if !(p.peek_kind()? is .Array) { return p.skip_value()? }
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(kind) {
+        if !(kind is .Object) { p.skip_value()?; continue }
+        let role = Role.Other
+        let from = r.make.people.len()
+        p.enter_object()?
+        while p.next_field_key()? is .Some(k) {
+            let names_role = is_key(k, "role")
+            let names_artist = is_key(k, "artist")
+            let kind = p.peek_kind()?
+            if names_role && kind is .Str { role = role_of(p.read_str_raw()?) }
+            else if names_artist && kind is .Object { r.person(mut p, role)? }
+            else { p.skip_value()? }
+        }
+        for i in from..r.make.people.len() { r.make.people[i].role = role }
+    }
+}
+
+priv fn read_gains(mut p: std.json.Pull, mut s: Song) fails { std.json.Bad } {
+    if !(p.peek_kind()? is .Object) { return p.skip_value()? }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if is_key(k, "trackGain") { s.track_gain = gain(mut p)? }
+        else if is_key(k, "albumGain") { s.album_gain = gain(mut p)? }
+        else if is_key(k, "trackPeak") { s.track_peak = gain(mut p)? }
+        else if is_key(k, "albumPeak") { s.album_peak = gain(mut p)? }
+        else { p.skip_value()? }
+    }
+}
+
+/// The songs of an array the server's own API answers with.
+priv fn songs_of(body: [u8]) -> Songs fails { Error } {
+    // A song is about 1.9 kB of its JSON.
+    let r = SongReader.new(body.len() / 1900 + 1)
+    try {
+        let p = std.json.Pull.new(body)
+        r.songs(mut p)?
+        if !p.at_end() { fail Error.Garbled }
+    } catch {
+        std.json.Bad { .. } => fail Error.Garbled,
+        _ => ?,
+    }
+    let SongReader { make, .. } = move r
+    finish(move make)?
+}
+
+/// Stands `p` on the value of `key` in an OpenSubsonic answer. False when the answer is fine and has no such key.
+/// The server says "failed" inside an HTTP 200, which is raised here.
+priv fn seek(mut p: std.json.Pull, key: str) -> bool fails { Error, std.json.Bad } {
+    if !(p.peek_kind()? is .Object) { fail Error.Garbled }
+    p.enter_object()?
+    let inside = false
+    while !inside {
+        let .Some(k) = p.next_field_key()? else { fail Error.Garbled }
+        inside = is_key(k, "subsonic-response")
+        if !inside { p.skip_value()? }
+    }
+    if !(p.peek_kind()? is .Object) { fail Error.Garbled }
+    p.enter_object()?
+    let ok = false
+    while p.next_field_key()? is .Some(k) {
+        if is_key(k, "status") {
+            let v = p.read_str_raw()?
+            ok = is_key(v, "ok")
+        }
+        else if is_key(k, "error") { read_refusal(mut p)? }
+        else if ok && is_key(k, key) { return true }
+        else { p.skip_value()? }
+    }
+    if !ok { fail Error.Refused(0) }
+    false
+}
+
+priv fn read_refusal(mut p: std.json.Pull) fails { Error, std.json.Bad } {
+    let code: u64 = 0
+    if p.peek_kind()? is .Object {
+        p.enter_object()?
+        while p.next_field_key()? is .Some(k) {
+            if is_key(k, "code") { code = num_u64(mut p)? } else { p.skip_value()? }
+        }
+    }
+    fail code_fault(code)
+}
+
+/// Stands `p` on `key` inside the object it is on. False when the object ends first.
+priv fn step_into(mut p: std.json.Pull, key: str) -> bool fails { std.json.Bad } {
+    if !(p.peek_kind()? is .Object) { p.skip_value()?; return false }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if is_key(k, key) { return true }
+        p.skip_value()?
+    }
+    false
+}
+
+/// The songs at `outer.inner` of an OpenSubsonic answer. None is an empty answer, not a failure.
+priv fn subsonic_songs(body: [u8], outer: str, inner: str) -> Songs fails { Error } {
+    let r = SongReader.new(body.len() / 1100 + 1)
+    try {
+        let p = std.json.Pull.new(body)
+        if seek(mut p, outer)? && step_into(mut p, inner)? { r.songs(mut p)? }
+    } catch {
+        std.json.Bad { .. } => fail Error.Garbled,
+        _ => ?,
+    }
+    let SongReader { make, .. } = move r
+    finish(move make)?
+}
+
+/// Fails when the answer is not a plain "ok".
+priv fn accept(body: [u8]) fails { Error } {
+    try {
+        let p = std.json.Pull.new(body)
+        let _ = seek(mut p, "")?
+    } catch {
+        std.json.Bad { .. } => fail Error.Garbled,
+        _ => ?,
+    }
+}
+
+priv fn read_queue(body: [u8]) -> QueueState fails { Error } {
+    let r = SongReader.new(body.len() / 1100 + 1)
+    let q = QueueState {}
+    let asked: Option<u64> = .None
+    try {
+        let p = std.json.Pull.new(body)
+        if seek(mut p, "playQueueByIndex")? && p.peek_kind()? is .Object {
+            p.enter_object()?
+            while p.next_field_key()? is .Some(k) {
+                if is_key(k, "entry") { r.songs(mut p)? }
+                else if is_key(k, "currentIndex") { asked = .Some(num_u64(mut p)?) }
+                else if is_key(k, "position") { q.position_ms = num_u64(mut p)? }
+                else if is_key(k, "changed") { q.changed = date(mut p)? }
+                else if is_key(k, "changedBy") { q.changed_by = text(mut p)? }
+                else { p.skip_value()? }
+            }
+        }
+    } catch {
+        std.json.Bad { .. } => fail Error.Garbled,
+        _ => ?,
+    }
+    let SongReader { make, .. } = move r
+    q.songs = finish(move make)?
+    // The server drops deleted songs from the list and not from the index.
+    if asked is .Some(i) && i < q.songs.len() { q.current = i } else { q.position_ms = 0 }
+    q
+}
+
+priv fn read_lyrics(body: [u8]) -> Lyrics fails { Error } {
+    let best = Lyrics {}
+    try {
+        let p = std.json.Pull.new(body)
+        if seek(mut p, "lyricsList")? && step_into(mut p, "structuredLyrics")? && p.peek_kind()? is .Array {
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(kind) {
+                if !(kind is .Object) { p.skip_value()?; continue }
+                let l = read_sheet(mut p)?
+                // Timed words win over plain ones, and the first of a kind over later translations.
+                if l.lines.len() > 0 && (best.lines.len() == 0 || (l.timed && !best.timed)) { best = l }
+            }
+        }
+    } catch {
+        std.json.Bad { .. } => fail Error.Garbled,
+        _ => ?,
+    }
+    best
+}
+
+priv fn read_sheet(mut p: std.json.Pull) -> Lyrics fails { std.json.Bad } {
+    let l = Lyrics {}
+    let offset: i64 = 0
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if is_key(k, "synced") { l.timed = flag(mut p)? }
+        else if is_key(k, "lang") { l.language = text(mut p)? }
+        else if is_key(k, "offset") { offset = num(mut p)?.to_i64() }
+        else if is_key(k, "line") && p.peek_kind()? is .Array {
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(kind) {
+                if !(kind is .Object) { p.skip_value()?; continue }
+                let line = Line {}
+                p.enter_object()?
+                while p.next_field_key()? is .Some(f) {
+                    if is_key(f, "start") { line.at = num(mut p)?.to_i64() }
+                    else if is_key(f, "value") { line.text = text(mut p)? }
+                    else { p.skip_value()? }
+                }
+                l.lines.push(line)
+            }
+        }
+        else { p.skip_value()? }
+    }
+    if l.language == "xxx" || l.language == "und" { l.language = "" }
+    if l.timed {
+        // A positive offset shows the words sooner.
+        for line in mut l.lines { line.at = if line.at > offset { line.at - offset } else { 0 } }
+        let ordered = true
+        for i in 1..l.lines.len() { if l.lines[i].at < l.lines[i - 1].at { ordered = false } }
+        if !ordered { l.lines.sort_by { a, b => a.at.cmp(b.at) } }
+    }
+    l
+}
+
+priv fn read_album(mut p: std.json.Pull) -> Album fails { std.json.Bad } {
+    let a = Album {}
+    let star: Option<bool> = .None
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if is_key(k, "id") { a.id = text(mut p)? }
+        else if is_key(k, "name") { a.name = text(mut p)? }
+        else if is_key(k, "albumArtist") || is_key(k, "artist") { a.artist = text(mut p)? }
+        else if is_key(k, "albumArtistId") || is_key(k, "artistId") { a.artist_id = text(mut p)? }
+        else if is_key(k, "genre") { a.genre = text(mut p)? }
+        else if is_key(k, "songCount") { a.songs = num_u32(mut p)? }
+        else if is_key(k, "duration") { a.duration_ms = seconds(mut p)? }
+        else if is_key(k, "playCount") { a.plays = num_u32(mut p)? }
+        else if is_key(k, "maxYear") || is_key(k, "year") { a.year = num_u16(mut p)? }
+        else if is_key(k, "rating") || is_key(k, "userRating") { a.rating = num_u8(mut p)? }
+        else if is_key(k, "compilation") || is_key(k, "isCompilation") { a.compilation = flag(mut p)? }
+        else if is_key(k, "createdAt") || is_key(k, "created") { a.added = date(mut p)? }
+        else if is_key(k, "importedAt") { a.changed = date(mut p)? }
+        else if is_key(k, "playDate") || is_key(k, "played") { a.played = date(mut p)? }
+        else if is_key(k, "starredAt") { a.starred = date(mut p)? }
+        else if is_key(k, "starred") {
+            if p.peek_kind()? is .Bool { star = .Some(p.read_bool()?) } else { a.starred = date(mut p)? }
+        }
+        else { p.skip_value()? }
+    }
+    if star is .Some(on) { a.starred = if !on { 0 } else if a.starred == 0 { 1 } else { a.starred } }
+    a
+}
+
+priv fn read_artist(mut p: std.json.Pull) -> Artist fails { std.json.Bad } {
+    let a = Artist {}
+    let star: Option<bool> = .None
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if is_key(k, "id") { a.id = text(mut p)? }
+        else if is_key(k, "name") { a.name = text(mut p)? }
+        else if is_key(k, "albumCount") { a.albums = num_u32(mut p)? }
+        else if is_key(k, "songCount") { a.songs = num_u32(mut p)? }
+        else if is_key(k, "playCount") { a.plays = num_u32(mut p)? }
+        else if is_key(k, "rating") || is_key(k, "userRating") { a.rating = num_u8(mut p)? }
+        else if is_key(k, "playDate") || is_key(k, "played") { a.played = date(mut p)? }
+        else if is_key(k, "starredAt") { a.starred = date(mut p)? }
+        else if is_key(k, "starred") {
+            if p.peek_kind()? is .Bool { star = .Some(p.read_bool()?) } else { a.starred = date(mut p)? }
+        }
+        else { p.skip_value()? }
+    }
+    if star is .Some(on) { a.starred = if !on { 0 } else if a.starred == 0 { 1 } else { a.starred } }
+    a
+}
+
+priv fn read_playlist(mut p: std.json.Pull) -> Playlist fails { std.json.Bad } {
+    let l = Playlist {}
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if is_key(k, "id") { l.id = text(mut p)? }
+        else if is_key(k, "name") { l.name = text(mut p)? }
+        else if is_key(k, "comment") { l.comment = text(mut p)? }
+        else if is_key(k, "ownerName") || is_key(k, "owner") { l.owner = text(mut p)? }
+        else if is_key(k, "songCount") { l.songs = num_u32(mut p)? }
+        else if is_key(k, "duration") { l.duration_ms = seconds(mut p)? }
+        else if is_key(k, "public") { l.public = flag(mut p)? }
+        else if is_key(k, "readonly") { if flag(mut p)? { l.fixed = true } }
+        else if is_key(k, "rules") {
+            if p.peek_kind()? is .Object { l.smart = true; l.fixed = true }
+            p.skip_value()?
+        }
+        else if is_key(k, "createdAt") || is_key(k, "created") { l.created = date(mut p)? }
+        else if is_key(k, "updatedAt") || is_key(k, "changed") { l.changed = date(mut p)? }
+        else { p.skip_value()? }
+    }
+    l
+}
+
+priv fn read_genre(mut p: std.json.Pull) -> Genre fails { std.json.Bad } {
+    let g = Genre {}
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if is_key(k, "value") || is_key(k, "name") { g.name = text(mut p)? }
+        else if is_key(k, "songCount") { g.songs = num_u32(mut p)? }
+        else if is_key(k, "albumCount") { g.albums = num_u32(mut p)? }
+        else { p.skip_value()? }
+    }
+    g
+}
+
+/// Stands `p` before the first entry of the list at `outer.inner` of an OpenSubsonic answer, or of the
+/// native list that is the whole answer when `outer` is empty. False when there is no list.
+priv fn enter_list(mut p: std.json.Pull, outer: str, inner: str) -> bool fails { Error, std.json.Bad } {
+    if outer != "" && !(seek(mut p, outer)? && step_into(mut p, inner)?) { return false }
+    if !(p.peek_kind()? is .Array) { return false }
+    p.enter_array()?
+    true
+}
+
+/// Moves to the next object of the list. False at its end.
+priv fn next_object(mut p: std.json.Pull) -> bool fails { std.json.Bad } {
+    while p.next_elem_kind()? is .Some(kind) {
+        if kind is .Object { return true }
+        p.skip_value()?
+    }
+    false
+}
+
+priv fn albums_in(body: [u8], outer: str, inner: str) -> Vec<Album> fails { Error } {
+    let out: Vec<Album> = []
+    try {
+        let p = std.json.Pull.new(body)
+        if enter_list(mut p, outer, inner)? { while next_object(mut p)? { out.push(read_album(mut p)?) } }
+    } catch { std.json.Bad { .. } => fail Error.Garbled, _ => ? }
+    out
+}
+
+priv fn artists_in(body: [u8], outer: str, inner: str) -> Vec<Artist> fails { Error } {
+    let out: Vec<Artist> = []
+    try {
+        let p = std.json.Pull.new(body)
+        if enter_list(mut p, outer, inner)? { while next_object(mut p)? { out.push(read_artist(mut p)?) } }
+    } catch { std.json.Bad { .. } => fail Error.Garbled, _ => ? }
+    out
+}
+
+/// `me` is the user's name: another owner's playlist can be played and not edited.
+priv fn playlists_in(body: [u8], outer: str, inner: str, me: str) -> Vec<Playlist> fails { Error } {
+    let out: Vec<Playlist> = []
+    try {
+        let p = std.json.Pull.new(body)
+        if enter_list(mut p, outer, inner)? { while next_object(mut p)? { out.push(read_playlist(mut p)?) } }
+    } catch { std.json.Bad { .. } => fail Error.Garbled, _ => ? }
+    for l in mut out { if l.owner != "" && l.owner != me { l.fixed = true } }
+    out
+}
+
+priv fn genres_in(body: [u8], outer: str, inner: str) -> Vec<Genre> fails { Error } {
+    let out: Vec<Genre> = []
+    try {
+        let p = std.json.Pull.new(body)
+        if enter_list(mut p, outer, inner)? { while next_object(mut p)? { out.push(read_genre(mut p)?) } }
+    } catch { std.json.Bad { .. } => fail Error.Garbled, _ => ? }
+    out
+}

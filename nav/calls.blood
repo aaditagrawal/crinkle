@@ -1,0 +1,238 @@
+namespace nav
+
+/// Songs, albums and artists that came back together.
+pub struct Found {
+    pub songs: Songs = Songs.new()
+    pub albums: Vec<Album> = []
+    pub artists: Vec<Artist> = []
+}
+
+/// The server's album lists.
+@derive(Copy, Eq)
+pub enum Shelf { Newest, Recent, Frequent, Random, Starred, HighestRated, ByName, ByArtist }
+
+priv fn shelf_name(k: Shelf) -> str {
+    match k {
+        .Newest => "newest",
+        .Recent => "recent",
+        .Frequent => "frequent",
+        .Random => "random",
+        .Starred => "starred",
+        .HighestRated => "highest",
+        .ByName => "alphabeticalByName",
+        .ByArtist => "alphabeticalByArtist",
+    }
+}
+
+/// One of the server's album lists. It gives at most 500 at a time.
+pub fn album_shelf(s: Session, shelf: Shelf, count: u64, offset: u64 = 0) -> Vec<Album> needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let q = signed(s)
+    add(mut q, "type", shelf_name(shelf))
+    add_num(mut q, "size", count)
+    add_num(mut q, "offset", offset)
+    albums_in(ask(s, "getAlbumList2", q)?, "albumList2", "album")?
+}
+
+priv fn with_id(s: Session, id: str) -> str {
+    let q = signed(s)
+    add(mut q, "id", id)
+    q
+}
+
+/// An album's songs, in order.
+pub fn album_songs(s: Session, id: str) -> Songs needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    subsonic_songs(ask(s, "getAlbum", with_id(s, id))?, "album", "song")?
+}
+
+/// A playlist's songs in its order. The same song twice is there twice, so `find` gives one of them.
+pub fn playlist_songs(s: Session, id: str) -> Songs needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    subsonic_songs(ask(s, "getPlaylist", with_id(s, id))?, "playlist", "entry")?
+}
+
+pub fn load_genres(s: Session) -> Vec<Genre> needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    genres_in(ask(s, "getGenres", signed(s))?, "genres", "genre")?
+}
+
+/// Everything this user starred.
+pub fn load_starred(s: Session) -> Found needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let body = ask(s, "getStarred2", signed(s))?
+    found_in(body, "starred2")?
+}
+
+/// Search on the server. Zero of a kind leaves it out.
+pub fn search(s: Session, query: str, songs: u64 = 50, albums: u64 = 20, artists: u64 = 20) -> Found needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let q = signed(s)
+    add(mut q, "query", query)
+    add_num(mut q, "songCount", songs)
+    add_num(mut q, "albumCount", albums)
+    add_num(mut q, "artistCount", artists)
+    found_in(ask(s, "search3", q)?, "searchResult3")?
+}
+
+priv fn found_in(body: [u8], outer: str) -> Found fails { Error } {
+    Found {
+        songs: subsonic_songs(body, outer, "song")?,
+        albums: albums_in(body, outer, "album")?,
+        artists: artists_in(body, outer, "artist")?,
+    }
+}
+
+/// Songs like a song, an album, an artist, a playlist or a genre: one id fits all. This is Navidrome's instant mix.
+/// Without a music service on the server it mixes the same artist and genre. Never more than 500.
+pub fn similar_songs(s: Session, id: str, count: u64) -> Songs needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let q = signed(s)
+    add(mut q, "id", id)
+    add_num(mut q, "count", count)
+    subsonic_songs(ask(s, "getSimilarSongs", q)?, "similarSongs", "song")?
+}
+
+/// Songs from artists like this one.
+pub fn similar_artists_songs(s: Session, artist_id: str, count: u64) -> Songs needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let q = signed(s)
+    add(mut q, "id", artist_id)
+    add_num(mut q, "count", count)
+    subsonic_songs(ask(s, "getSimilarSongs2", q)?, "similarSongs2", "song")?
+}
+
+/// An artist's best known songs. Empty unless the server has a music service.
+pub fn top_songs(s: Session, artist_id: str, artist: str, count: u64 = 20) -> Songs needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let q = signed(s)
+    add(mut q, "id", artist_id)
+    add(mut q, "artist", artist)
+    add_num(mut q, "count", count)
+    subsonic_songs(ask(s, "getTopSongs", q)?, "topSongs", "song")?
+}
+
+/// Songs by chance. An empty genre means any, and a zero year means no bound.
+pub fn random_songs(s: Session, count: u64, genre: str = "", from_year: u16 = 0, to_year: u16 = 0) -> Songs needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let q = signed(s)
+    add_num(mut q, "size", count)
+    if genre != "" { add(mut q, "genre", genre) }
+    if from_year > 0 { add_num(mut q, "fromYear", from_year.to_u64()) }
+    if to_year > 0 { add_num(mut q, "toYear", to_year.to_u64()) }
+    subsonic_songs(ask(s, "getRandomSongs", q)?, "randomSongs", "song")?
+}
+
+/// A song's words. No words is an empty `Lyrics`, not a failure.
+pub fn load_lyrics(s: Session, song: str) -> Lyrics needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let q = signed(s)
+    add(mut q, "id", song)
+    read_lyrics(ask(s, "getLyricsBySongId", q)?)?
+}
+
+/// A picture as the server encodes it (WebP, JPEG or PNG), at most `size` pixels on a side, 0 for the original.
+/// Take the id from `Songs.cover`; ids of albums, artists and playlists fit too.
+pub fn load_cover(s: Session, id: str, size: u64) -> Vec<u8> needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let q = signed(s)
+    add(mut q, "id", id)
+    if size > 0 { add_num(mut q, "size", size) }
+    let body = ask(s, "getCoverArt", q)?
+    // A refusal comes as text inside HTTP 200. No picture starts with either character.
+    if body.len() == 0 { fail Error.NotFound }
+    if body[0] == '{' { accept(body)?; fail Error.Garbled }
+    if body[0] == '<' { fail Error.Garbled }
+    body
+}
+
+/// Stars or unstars songs, albums or artists. Repeating it is harmless. The server ignores ids it does not know.
+pub fn set_star(s: Session, ids: [str], on: bool, kind: Kind = .Song) needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    if ids.len() == 0 { return }
+    let q = signed(s)
+    let key = match kind { .Song => "id", .Album => "albumId", .Artist => "artistId" }
+    for id in ids { add(mut q, key, id) }
+    accept(tell(s, if on { "star" } else { "unstar" }, move q, .Always)?)?
+}
+
+@derive(Copy, Eq)
+pub enum Kind { Song, Album, Artist }
+
+/// 1 to 5, or 0 to take the rating away.
+pub fn set_rating(s: Session, id: str, stars: u8) needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let q = signed(s)
+    add(mut q, "id", id)
+    add_num(mut q, "rating", (if stars > 5 { 5 } else { stars }).to_u64())
+    accept(tell(s, "setRating", move q, .Always)?)?
+}
+
+/// Records finished plays with the time each began. Told twice the server counts twice, so this repeats only a request
+/// that surely did not arrive. After `Cut` or `Timeout` ask `has_play` before sending again.
+pub fn send_plays(s: Session, plays: [Play]) needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    if plays.len() == 0 { return }
+    let q = signed(s)
+    q.push("&submission=true")
+    for p in plays {
+        add(mut q, "id", p.song)
+        add_num(mut q, "time", if p.at < 0 { 0 } else { p.at.to_u64() })
+    }
+    accept(tell(s, "scrobble", move q, .Unsent)?)?
+}
+
+@derive(Copy, Eq)
+pub enum Playing { Starting, Playing, Paused, Stopped }
+
+/// Tells the server what is playing now, for "now playing" on other clients. It never counts a play: `send_plays` does.
+pub fn report(s: Session, song: str, state: Playing, position_ms: u64) needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let q = signed(s)
+    q.push("&mediaType=song&ignoreScrobble=true")
+    add(mut q, "mediaId", song)
+    add_num(mut q, "positionMs", position_ms)
+    q.push("&state=")
+    q.push(match state { .Starting => "starting", .Playing => "playing", .Paused => "paused", .Stopped => "stopped" })
+    accept(tell(s, "reportPlayback", move q, .Always)?)?
+}
+
+/// Keeps the queue on the server for the user's other players. No songs clears it.
+pub fn save_queue(s: Session, songs: [str], current: u64, position_ms: u64) needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let q = signed(s)
+    for id in songs { add(mut q, "id", id) }
+    if songs.len() > 0 {
+        add_num(mut q, "currentIndex", if current < songs.len() { current } else { 0 })
+        add_num(mut q, "position", position_ms)
+    }
+    accept(tell(s, "savePlayQueueByIndex", move q, .Always)?)?
+}
+
+pub fn load_queue(s: Session) -> QueueState needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    read_queue(ask(s, "getPlayQueueByIndex", signed(s))?)?
+}
+
+/// Makes a playlist and gives it back. After `Cut` or `Timeout` it may exist: look before trying again.
+pub fn create_playlist(s: Session, name: str, songs: [str]) -> Playlist needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let q = signed(s)
+    add(mut q, "name", name)
+    for id in songs { add(mut q, "songId", id) }
+    read_made(tell(s, "createPlaylist", move q, .Unsent)?)?
+}
+
+priv fn read_made(body: [u8]) -> Playlist fails { Error } {
+    try {
+        let p = std.json.Pull.new(body)
+        if !(seek(mut p, "playlist")? && p.peek_kind()? is .Object) { fail Error.Garbled }
+        read_playlist(mut p)?
+    } catch { std.json.Bad { .. } => fail Error.Garbled, _ => ? }
+}
+
+/// Puts songs at the end of a playlist.
+pub fn add_to_playlist(s: Session, playlist: str, songs: [str]) needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    if songs.len() == 0 { return }
+    let q = signed(s)
+    add(mut q, "playlistId", playlist)
+    for id in songs { add(mut q, "songIdToAdd", id) }
+    accept(tell(s, "updatePlaylist", move q, .Unsent)?)?
+}
+
+/// Takes songs out by their place in `playlist_songs`. All places are meant as they are before the call.
+pub fn remove_from_playlist(s: Session, playlist: str, places: [u64]) needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    if places.len() == 0 { return }
+    let q = signed(s)
+    add(mut q, "playlistId", playlist)
+    for i in places { add_num(mut q, "songIndexToRemove", i) }
+    accept(tell(s, "updatePlaylist", move q, .Unsent)?)?
+}
+
+/// Opens a connection ahead of need, so the next call or song skips about 150 ms of TLS. Cheap and safe to call often.
+/// The server closes idle connections after a while; the pool lets go of its own after 85 seconds.
+pub fn warm(s: Session) needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let r = send(marked(http.ClientRequest.get("${s.server}/ping"), s)?, .Always)?
+    if r.status != 200 { fail status_fault(r.status) }
+}

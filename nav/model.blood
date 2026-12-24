@@ -1,0 +1,410 @@
+namespace nav
+
+/// A piece of the text one `Songs` value owns. Two equal texts in one `Songs` are the same `Text`,
+/// so comparing artists or albums is comparing two numbers.
+@derive(Copy, Eq, Hash, Default)
+pub struct Text {
+    pub at: u32 = 0
+    pub len: u32 = 0
+}
+
+pub fn Text.is_empty(t: Text) -> bool { t.len == 0 }
+
+/// A run of entries in one of the shared lists of a `Songs`.
+@derive(Copy, Eq, Default)
+pub struct Span {
+    pub at: u32 = 0
+    pub len: u32 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum Codec { Other, Flac, Wav, Mp3, Aac, Vorbis, Opus }
+
+@derive(Copy, Eq, Show)
+pub enum Role { Artist, AlbumArtist, Composer, Lyricist, Producer, Remixer, Performer, Arranger, Conductor, Engineer, Mixer, Dj, Director, Other }
+
+/// One person or group on a song.
+@derive(Copy, Eq)
+pub struct Credit {
+    pub role: Role
+    pub id: Text
+    pub name: Text
+}
+
+/// One song. Times are Unix milliseconds and 0 means never or unknown. Texts live in the `Songs` it came from.
+@derive(Copy, Eq)
+pub struct Song {
+    pub id: Text = Text {}
+    pub title: Text = Text {}
+    pub artist: Text = Text {}
+    pub artist_id: Text = Text {}
+    pub album: Text = Text {}
+    pub album_id: Text = Text {}
+    pub album_artist: Text = Text {}
+    pub album_artist_id: Text = Text {}
+    /// The server's sort title: articles dropped, lower case.
+    pub sort_title: Text = Text {}
+    pub language: Text = Text {}
+    pub genres: Span = Span {}
+    pub moods: Span = Span {}
+    pub credits: Span = Span {}
+    pub size: u64 = 0
+    pub added: i64 = 0
+    pub updated: i64 = 0
+    pub played: i64 = 0
+    pub starred: i64 = 0
+    pub duration_ms: u32 = 0
+    pub plays: u32 = 0
+    pub sample_rate: u32 = 0
+    pub kbps: u32 = 0
+    /// Decibels, as tagged. `None` when the file carries no tag.
+    pub track_gain: Option<f32> = .None
+    pub album_gain: Option<f32> = .None
+    pub track_peak: Option<f32> = .None
+    pub album_peak: Option<f32> = .None
+    pub track: u16 = 0
+    pub disc: u16 = 0
+    pub year: u16 = 0
+    pub bpm: u16 = 0
+    pub bits: u8 = 0
+    pub channels: u8 = 0
+    pub rating: u8 = 0
+    pub codec: Codec = Codec.Other
+    /// The file is gone from the server's disk. It can't play.
+    pub missing: bool = false
+    pub compilation: bool = false
+    pub explicit: bool = false
+    /// The server holds embedded lyrics. False still allows lyrics from a file beside the song.
+    pub has_lyrics: bool = false
+}
+
+/// True when the original file is streamed as it is, with byte ranges. Everything else arrives as FLAC made by the server.
+pub fn Song.is_original(s: Song) -> bool { s.codec is .Flac | .Wav }
+
+/// Songs and all the text they use. A batch from one call and the whole library are the same type.
+/// Indexes into `list` stay valid for the life of the value and across `merge`.
+pub struct Songs {
+    pub list: Vec<Song> = []
+    pub labels: Vec<Text> = []
+    pub people: Vec<Credit> = []
+    priv text: str = ""
+    priv index: Vec<u32> = []
+}
+
+pub fn Songs.new() -> Songs { Songs {} }
+pub fn Songs.len(s: Songs) -> u64 { s.list.len() }
+
+/// Bytes on the heap, for the memory report.
+pub fn Songs.bytes(s: Songs) -> u64 {
+    s.list.len() * std.mem.size_of<Song>() + s.labels.len() * 8 + s.people.len() * std.mem.size_of<Credit>() + s.text.len() + s.index.len() * 4
+}
+
+@inline
+pub fn Songs.get(s: Songs, t: Text) -> view str from { s } {
+    let from = t.at.to_u64()
+    let out: view str = s.text[from..from + t.len.to_u64()]
+    out
+}
+
+pub fn Songs.id(s: Songs, i: u64) -> view str from { s } { s.get(s.list[i].id) }
+pub fn Songs.title(s: Songs, i: u64) -> view str from { s } { s.get(s.list[i].title) }
+pub fn Songs.artist(s: Songs, i: u64) -> view str from { s } { s.get(s.list[i].artist) }
+pub fn Songs.album(s: Songs, i: u64) -> view str from { s } { s.get(s.list[i].album) }
+
+/// The id to ask `cover` for. Songs of one album share one, so a list of them costs one picture.
+/// A compilation asks per song, because its files may carry their own.
+pub fn Songs.cover(s: Songs, i: u64) -> view str from { s } {
+    let song = s.list[i]
+    if song.compilation || song.album_id.is_empty() { s.get(song.id) } else { s.get(song.album_id) }
+}
+
+pub fn Songs.genres(s: Songs, i: u64) -> [Text] from { s } { s.labels_in(s.list[i].genres) }
+pub fn Songs.moods(s: Songs, i: u64) -> [Text] from { s } { s.labels_in(s.list[i].moods) }
+priv fn Songs.labels_in(s: Songs, r: Span) -> [Text] from { s } {
+    let from = r.at.to_u64()
+    s.labels.view_of()[from..from + r.len.to_u64()]
+}
+
+/// Everyone on the song. Never empty for a song that names an artist.
+pub fn Songs.credits(s: Songs, i: u64) -> [Credit] from { s } {
+    let r = s.list[i].credits
+    let from = r.at.to_u64()
+    s.people.view_of()[from..from + r.len.to_u64()]
+}
+
+/// The position of a song by its id, in constant time and without allocating.
+pub fn Songs.find(s: Songs, id: str) -> Option<u64> {
+    if s.index.len() == 0 { return .None }
+    let mask = s.index.len() - 1
+    let slot = std.hash.wyhash(id, 0) & mask
+    while s.index[slot] != 0 {
+        let at = s.index[slot].to_u64() - 1
+        if s.id(at) == id { return .Some(at) }
+        slot = (slot + 1) & mask
+    }
+    .None
+}
+
+pub fn Songs.contains(s: Songs, id: str) -> bool { s.find(id) is .Some(_) }
+
+priv fn reindex(mut s: Songs) {
+    let want: u64 = 16
+    while want < s.list.len() * 2 { want *= 2 }
+    let slots: Vec<u32> = std.Vec.filled<u32>(want, 0)
+    let mask = want - 1
+    for i in 0..s.list.len() {
+        let slot = std.hash.wyhash(s.id(i), 0) & mask
+        while slots[slot] != 0 { slot = (slot + 1) & mask }
+        slots[slot] = i.to_u32() + 1
+    }
+    s.index = move slots
+}
+
+/// Joins `base` and later batches into one value with every text stored once. A song already present
+/// is replaced where it stands, so indexes into `base` stay right. New songs go to the end.
+pub fn Songs.merge(base: Songs, batches: [Songs]) -> Songs fails { Error } {
+    let total: u64 = base.list.len()
+    let words: u64 = base.text.len()
+    for b in batches {
+        total += b.list.len()
+        words += b.text.len()
+    }
+    let m = new_maker(total, words)
+    let at: Vec<u32> = std.Vec.filled<u32>(merge_slots(total), 0)
+    copy_into(mut m, mut at, base)
+    for b in batches { copy_into(mut m, mut at, b) }
+    finish(move m)?
+}
+
+priv fn merge_slots(n: u64) -> u64 {
+    let want: u64 = 16
+    while want < n * 2 { want *= 2 }
+    want
+}
+
+priv fn copy_into(mut m: Maker, mut at: Vec<u32>, from: Songs) {
+    let mask = at.len() - 1
+    for i in 0..from.list.len() {
+        let old = from.list[i]
+        let song = Song {
+            id: intern(mut m, from.get(old.id)),
+            title: intern(mut m, from.get(old.title)),
+            artist: intern(mut m, from.get(old.artist)),
+            artist_id: intern(mut m, from.get(old.artist_id)),
+            album: intern(mut m, from.get(old.album)),
+            album_id: intern(mut m, from.get(old.album_id)),
+            album_artist: intern(mut m, from.get(old.album_artist)),
+            album_artist_id: intern(mut m, from.get(old.album_artist_id)),
+            sort_title: intern(mut m, from.get(old.sort_title)),
+            language: intern(mut m, from.get(old.language)),
+            ..old
+        }
+        let g0 = m.labels.len().to_u32()
+        for t in from.genres(i) { m.labels.push(intern(mut m, from.get(t))) }
+        song.genres = settle_labels(mut m, g0)
+        let m0 = m.labels.len().to_u32()
+        for t in from.moods(i) { m.labels.push(intern(mut m, from.get(t))) }
+        song.moods = settle_labels(mut m, m0)
+        let p0 = m.people.len().to_u32()
+        for c in from.credits(i) { m.people.push(Credit { role: c.role, id: intern(mut m, from.get(c.id)), name: intern(mut m, from.get(c.name)) }) }
+        song.credits = settle_people(mut m, p0)
+        // A song's id is stored once in this text, so its position names it.
+        let slot = std.hash.wyhash(from.get(old.id), 0) & mask
+        let done = false
+        while !done {
+            if at[slot] == 0 {
+                m.list.push(song)
+                at[slot] = m.list.len().to_u32()
+                done = true
+            } else if m.list[at[slot].to_u64() - 1].id == song.id {
+                m.list[at[slot].to_u64() - 1] = song
+                done = true
+            } else {
+                slot = (slot + 1) & mask
+            }
+        }
+    }
+}
+
+/// Builds a `Songs`: one growing text, one table of where each word already is.
+priv struct Maker {
+    priv list: Vec<Song> = []
+    priv labels: Vec<Text> = []
+    priv people: Vec<Credit> = []
+    priv text: std.bytes.Bytes
+    priv words: Vec<Text>
+    priv used: u64 = 0
+}
+
+priv fn new_maker(songs: u64, text: u64) -> Maker {
+    let want: u64 = 64
+    while want < songs * 12 { want *= 2 }
+    Maker {
+        list: Vec.with_capacity<Song>(songs),
+        text: std.bytes.Bytes.with_capacity(text),
+        words: std.Vec.filled<Text>(want, Text {}),
+    }
+}
+
+/// Stores a word once and says where it is.
+priv fn intern(mut m: Maker, w: [u8]) -> Text {
+    if w.len() == 0 { return Text {} }
+    if m.used * 4 >= m.words.len() * 3 { grow_words(mut m) }
+    let mask = m.words.len() - 1
+    let slot = std.hash.wyhash(w, 0) & mask
+    while m.words[slot].len != 0 {
+        let t = m.words[slot]
+        if t.len.to_u64() == w.len() && m.text.view_range(t.at.to_u64(), t.at.to_u64() + w.len()).eq(w) { return t }
+        slot = (slot + 1) & mask
+    }
+    let t = Text { at: m.text.len().to_u32(), len: w.len().to_u32() }
+    m.text.push_bytes(w)
+    m.words[slot] = t
+    m.used += 1
+    t
+}
+
+priv fn grow_words(mut m: Maker) {
+    let next: Vec<Text> = std.Vec.filled<Text>(m.words.len() * 2, Text {})
+    let mask = next.len() - 1
+    for t in m.words {
+        if t.len != 0 {
+            let slot = std.hash.wyhash(m.text.view_range(t.at.to_u64(), t.at.to_u64() + t.len.to_u64()), 0) & mask
+            while next[slot].len != 0 { slot = (slot + 1) & mask }
+            next[slot] = t
+        }
+    }
+    m.words = move next
+}
+
+/// Closes the run of labels that began at `from`. A run equal to the last one is shared, which most songs of an album are.
+priv fn settle_labels(mut m: Maker, from: u32) -> Span {
+    let start = from.to_u64()
+    let n = m.labels.len() - start
+    if n == 0 { return Span {} }
+    if start >= n {
+        let same = true
+        for i in 0..n { if m.labels[start - n + i] != m.labels[start + i] { same = false } }
+        if same {
+            m.labels.truncate(start)
+            return Span { at: from - n.to_u32(), len: n.to_u32() }
+        }
+    }
+    Span { at: from, len: n.to_u32() }
+}
+
+priv fn settle_people(mut m: Maker, from: u32) -> Span {
+    let start = from.to_u64()
+    let n = m.people.len() - start
+    if n == 0 { return Span {} }
+    if start >= n {
+        let same = true
+        for i in 0..n { if m.people[start - n + i] != m.people[start + i] { same = false } }
+        if same {
+            m.people.truncate(start)
+            return Span { at: from - n.to_u32(), len: n.to_u32() }
+        }
+    }
+    Span { at: from, len: n.to_u32() }
+}
+
+priv fn finish(move m: Maker) -> Songs fails { Error } {
+    let Maker { list, labels, people, text, .. } = move m
+    let whole: str = try { (move text).into_str()? } catch { std.Malformed { .. } => fail Error.Garbled }
+    let s = Songs { list: move list, labels: move labels, people: move people, text: move whole }
+    reindex(mut s)
+    s
+}
+
+/// An album as the server lists it.
+@derive(Eq)
+pub struct Album {
+    pub id: str = ""
+    pub name: str = ""
+    pub artist: str = ""
+    pub artist_id: str = ""
+    pub genre: str = ""
+    pub songs: u32 = 0
+    pub duration_ms: u64 = 0
+    pub plays: u32 = 0
+    pub year: u16 = 0
+    pub rating: u8 = 0
+    pub compilation: bool = false
+    pub added: i64 = 0
+    pub changed: i64 = 0
+    pub played: i64 = 0
+    pub starred: i64 = 0
+}
+
+@derive(Eq)
+pub struct Artist {
+    pub id: str = ""
+    pub name: str = ""
+    pub albums: u32 = 0
+    pub songs: u32 = 0
+    pub plays: u32 = 0
+    pub rating: u8 = 0
+    pub played: i64 = 0
+    pub starred: i64 = 0
+}
+
+@derive(Eq)
+pub struct Playlist {
+    pub id: str = ""
+    pub name: str = ""
+    pub comment: str = ""
+    pub owner: str = ""
+    pub songs: u32 = 0
+    pub duration_ms: u64 = 0
+    pub public: bool = false
+    /// Its songs can't be edited: a smart playlist, or somebody else's.
+    pub fixed: bool = false
+    /// The server fills it from rules.
+    pub smart: bool = false
+    pub created: i64 = 0
+    pub changed: i64 = 0
+}
+
+@derive(Eq)
+pub struct Genre {
+    pub name: str = ""
+    pub songs: u32 = 0
+    pub albums: u32 = 0
+}
+
+/// One line. `at` is milliseconds from the start of the song, with the file's offset already applied.
+@derive(Eq)
+pub struct Line {
+    pub at: i64 = 0
+    pub text: str = ""
+}
+
+/// `lines` is empty when the song has none.
+@derive(Eq)
+pub struct Lyrics {
+    pub timed: bool = false
+    pub language: str = ""
+    pub lines: Vec<Line> = []
+}
+
+/// The line being sung at `ms`: the last one that has begun. `None` before the first, or without times.
+pub fn Lyrics.line_at(l: Lyrics, ms: i64) -> Option<u64> {
+    if !l.timed || l.lines.len() == 0 || l.lines[0].at > ms { return .None }
+    let lo: u64 = 0
+    let hi = l.lines.len()
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if l.lines[mid].at <= ms { lo = mid } else { hi = mid }
+    }
+    .Some(lo)
+}
+
+/// The queue the server keeps for this user, from any of their players.
+pub struct QueueState {
+    pub songs: Songs = Songs.new()
+    /// Always inside `songs`, or 0 when it is empty.
+    pub current: u64 = 0
+    pub position_ms: u64 = 0
+    pub changed: i64 = 0
+    pub changed_by: str = ""
+}

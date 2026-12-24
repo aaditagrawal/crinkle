@@ -1,0 +1,244 @@
+namespace nav
+
+/// Rows per request. Four at once bring a library of 4000 songs in one round.
+priv const PAGE: u64 = 1000
+
+/// No library is larger. A server that ignores paging would otherwise be asked forever.
+priv const MOST_PAGES: u64 = 2000
+
+priv struct Page { songs: Songs, total: u64, pass: str }
+
+/// Every song the server can play, in one value. Answers come in parallel pages, and any failed page fails the whole.
+/// About a second for 3300 songs over the internet. Falls back to OpenSubsonic when the server's own API refuses the
+/// session, which happens after two days without use.
+pub fn load_songs(mut s: Session) -> Songs needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let first: Vec<Songs> = []
+    let total: u64 = 0
+    let next: u64 = 0
+    // The total is unknown until the first answer, so the first round asks for as much as a common library has.
+    let round = WIDTH
+    while next < round {
+        let from = next
+        let me: view Session = s
+        let pages = std.tasks.for_n_bounded(round - from, WIDTH, { i => song_page(me, from + i) })
+        next = round
+        if next > MOST_PAGES { fail Error.TooLarge }
+        let last_full = false
+        for p in move pages {
+            let page = match move p {
+                .Ok(page) => page,
+                .Err(e) => { if e is .SignedOut { return search_everything(s)? } else { fail e } },
+            }
+            let Page { songs, total: all, pass } = move page
+            if all > total { total = all }
+            renew(mut s, pass)
+            last_full = songs.len() >= PAGE
+            if songs.len() > 0 { first.push(move songs) }
+        }
+        round = (total + PAGE - 1) / PAGE
+        // A proxy may drop the header with the total. Then go on until a page is not full.
+        if total == 0 && last_full { round = next + WIDTH }
+    }
+    Songs.merge(Songs.new(), first)?
+}
+
+priv fn song_page(s: Session, i: u64) -> Result<Page, Error> needs { http.Client, std.tasks.Tasks, std.sys.Random } {
+    try {
+        let a = native(s, "/api/song?missing=false&_sort=id&_order=ASC&_start=${i * PAGE}&_end=${(i + 1) * PAGE}")?
+        .Ok(Page { songs: songs_of(a.body)?, total: a.total, pass: a.pass.clone() })
+    } catch { e => .Err(e) }
+}
+
+/// The library through OpenSubsonic: an empty search matches every song. The server gives no total here.
+priv fn search_everything(s: Session) -> Songs needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let got: Vec<Songs> = []
+    let from: u64 = 0
+    let more = true
+    while more {
+        let start = from
+        let pages = std.tasks.for_n_bounded(WIDTH, WIDTH, { i => search_page(s, start + i * 500) })
+        for p in move pages {
+            let songs = match move p { .Ok(v) => v, .Err(e) => fail e }
+            if songs.len() < 500 { more = false }
+            if songs.len() > 0 { got.push(move songs) }
+        }
+        from += WIDTH * 500
+        if from > MOST_PAGES * PAGE { fail Error.TooLarge }
+    }
+    Songs.merge(Songs.new(), got)?
+}
+
+priv fn search_page(s: Session, offset: u64) -> Result<Songs, Error> needs { http.Client, std.tasks.Tasks, std.sys.Random } {
+    try {
+        let q = signed(s)
+        q.push("&query=&artistCount=0&albumCount=0&songCount=500")
+        add_num(mut q, "songOffset", offset)
+        .Ok(subsonic_songs(ask(s, "search3", q)?, "searchResult3", "song")?)
+    } catch { e => .Err(e) }
+}
+
+/// The songs the server has read again since `since` (Unix ms), newest first. It stops at the first page past `most`: with that many, use `load_songs`. Hand them to `Songs.merge`.
+/// A file that vanished comes too, with `missing` set. Stars and plays don't count as a change here.
+pub fn songs_changed(mut s: Session, since: i64, most: u64 = 2000) -> Songs needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let got: Vec<Songs> = []
+    let from: u64 = 0
+    while from < most {
+        let step: u64 = if from == 0 { 100 } else { 500 }
+        let a = native(s, "/api/song?_sort=updated_at&_order=DESC&_start=$from&_end=${from + step}")?
+        renew(mut s, a.pass)
+        let page = songs_of(a.body)?
+        let n = page.len()
+        let old = n == 0 || page.list[n - 1].updated < since
+        if old { page.list.retain({ x => x.updated >= since }) }
+        got.push(move page)
+        from += step
+        if old || n < step { break }
+    }
+    Songs.merge(Songs.new(), got)?
+}
+
+/// These songs as they are now, in any order. An id the server does not know is left out. At most 100 ids in a call.
+pub fn songs_by_ids(mut s: Session, ids: [str]) -> Songs needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    if ids.len() == 0 { return Songs.new() }
+    if ids.len() > 100 { fail Error.TooLarge }
+    let path: str = "/api/song?_start=0&_end=${ids.len()}"
+    for id in ids { add(mut path, "id", id) }
+    let a = native(s, path)?
+    renew(mut s, a.pass)
+    songs_of(a.body)?
+}
+
+/// The songs this user played last, on any player, newest first, with their play counts.
+pub fn songs_played(mut s: Session, count: u64) -> Songs needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let a = native(s, "/api/song?_sort=play_date&_order=DESC&_start=0&_end=$count")?
+    renew(mut s, a.pass)
+    let page = songs_of(a.body)?
+    page.list.retain({ x => x.played > 0 })
+    reindex(mut page)
+    page
+}
+
+/// The rows of a native list, or empty when the server's own API refuses the session and OpenSubsonic has to do.
+priv fn rows(mut s: Session, path: str) -> Vec<u8> needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let a = try { native(s, path)? } catch { e => if e is .SignedOut { return [] } else { fail e } }
+    renew(mut s, a.pass)
+    a.body
+}
+
+/// All albums, by name.
+pub fn load_albums(mut s: Session) -> Vec<Album> needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let body = rows(mut s, "/api/album?missing=false&_sort=name&_order=ASC")?
+    if body.len() > 0 { return albums_in(body, "", "")? }
+    let all: Vec<Album> = []
+    let more = true
+    while more {
+        let page = album_shelf(s, .ByName, 500, all.len())?
+        more = page.len() == 500
+        all.append_move(move page)
+    }
+    all
+}
+
+/// All artists, by name.
+pub fn load_artists(mut s: Session) -> Vec<Artist> needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let body = rows(mut s, "/api/artist?missing=false&_sort=name&_order=ASC")?
+    if body.len() > 0 { return artists_in(body, "", "")? }
+    let all: Vec<Artist> = []
+    let more = true
+    while more {
+        let q = signed(s)
+        q.push("&query=&songCount=0&albumCount=0&artistCount=500")
+        add_num(mut q, "artistOffset", all.len())
+        let page = artists_in(ask(s, "search3", q)?, "searchResult3", "artist")?
+        more = page.len() == 500
+        all.append_move(move page)
+    }
+    all
+}
+
+/// The playlists this user sees, by name. `smart` is known only through the server's own API.
+pub fn load_playlists(mut s: Session) -> Vec<Playlist> needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let body = rows(mut s, "/api/playlist?_sort=name&_order=ASC")?
+    if body.len() > 0 { return playlists_in(body, "", "", s.user)? }
+    playlists_in(ask(s, "getPlaylists", signed(s))?, "playlists", "playlist", s.user)?
+}
+
+/// What the server's library looked like at one moment. Unequal marks mean "load again".
+@derive(Copy, Eq)
+pub struct Mark {
+    pub scanned: i64 = 0
+    pub songs: u64 = 0
+    pub folders: u64 = 0
+}
+
+/// One small request. `None` while the server is still scanning: ask again later.
+pub fn library_mark(s: Session) -> Option<Mark> needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    read_mark(ask(s, "getScanStatus", signed(s))?)?
+}
+
+priv fn read_mark(body: [u8]) -> Option<Mark> fails { Error } {
+    let m = Mark {}
+    let busy = false
+    try {
+        let p = std.json.Pull.new(body)
+        if !(seek(mut p, "scanStatus")? && p.peek_kind()? is .Object) { fail Error.Garbled }
+        p.enter_object()?
+        while p.next_field_key()? is .Some(k) {
+            if is_key(k, "scanning") { busy = flag(mut p)? }
+            else if is_key(k, "count") { m.songs = num_u64(mut p)? }
+            else if is_key(k, "folderCount") { m.folders = num_u64(mut p)? }
+            else if is_key(k, "lastScan") { m.scanned = date(mut p)? }
+            else { p.skip_value()? }
+        }
+    } catch { std.json.Bad { .. } => fail Error.Garbled, _ => ? }
+    if busy { .None } else { .Some(m) }
+}
+
+/// One play: which song and when it began, in Unix milliseconds.
+@derive(Eq)
+pub struct Play {
+    pub song: str = ""
+    pub at: i64 = 0
+}
+
+/// The user's plays since `since`, newest first, from every player. The server keeps whole seconds.
+pub fn load_plays(mut s: Session, since: i64, most: u64 = 1000) -> Vec<Play> needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let a = native(s, "/api/scrobble?_sort=id&_order=DESC&_start=0&_end=$most")?
+    renew(mut s, a.pass)
+    let out = read_plays(a.body)?
+    out.retain({ p => p.at >= since })
+    out
+}
+
+/// True when the server already holds this play. Ask it before sending a play again whose first try ended `Cut` or `Timeout`:
+/// the server counts a play twice when told twice.
+pub fn has_play(mut s: Session, song: str, at: i64) -> bool needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let plays = load_plays(mut s, at - 1000, 50)?
+    for p in plays { if p.song == song && p.at / 1000 == at / 1000 { return true } }
+    false
+}
+
+priv fn read_plays(body: [u8]) -> Vec<Play> fails { Error } {
+    let out: Vec<Play> = []
+    try {
+        let p = std.json.Pull.new(body)
+        if enter_list(mut p, "", "")? {
+            while next_object(mut p)? {
+                let one = Play {}
+                p.enter_object()?
+                while p.next_field_key()? is .Some(k) {
+                    if is_key(k, "mediaFileId") { one.song = text(mut p)? }
+                    else if is_key(k, "submissionTime") { one.at = moment(mut p)? }
+                    else { p.skip_value()? }
+                }
+                out.push(one)
+            }
+        }
+    } catch { std.json.Bad { .. } => fail Error.Garbled, _ => ? }
+    out
+}
+
+/// Unix seconds or a date.
+priv fn moment(mut p: std.json.Pull) -> i64 fails { std.json.Bad } {
+    if p.peek_kind()? is .Number { p.read_f64()?.to_i64() * 1000 } else { date(mut p)? }
+}

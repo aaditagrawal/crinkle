@@ -1,0 +1,112 @@
+namespace nav
+
+/// What the server says while it is watched.
+@derive(Eq)
+pub enum Change {
+    /// Listening, for the first time or again after a break. Things said meanwhile are lost: compare `library_mark` now.
+    Listening
+    /// A scan ended or the server started anew. Compare `library_mark`.
+    Library
+    /// A scan is running and has seen this many files.
+    Scanning { files: u64 }
+    /// Stars, ratings or plays of these songs changed on another player: see `songs_by_ids`.
+    Songs { ids: Vec<str> }
+    Playlists
+}
+
+/// Follows the server's own event line and calls `tell` for each change, until `Stop.now`. It costs one idle connection and
+/// no polling, and comes back by itself after a break. It fails only for `.Stopped` and `.SignedOut`.
+/// Our own stars and plays are not told back to us.
+pub fn watch(s: Session, tell: Change -> ()) needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let misses: u64 = 0
+    let end = loop {
+        let why = follow_events(s, mut misses, tell)
+        if why is .Stopped | .SignedOut { break why }
+        misses += 1
+        if misses > 6 {
+            try { std.tasks.sleep(std.time.millis(60_000))? } catch { _ => fail Error.Stopped }
+        } else { rest_before(misses, why)? }
+    }
+    fail end
+}
+
+/// One connection, until it ends. Gives the reason.
+priv fn follow_events(s: Session, mut misses: u64, tell: Change -> ()) -> Error needs { http.Client } {
+    let req = try {
+        // The server speaks every 15 seconds, so 40 of silence is a dead line.
+        marked(http.ClientRequest.get("${s.server}/api/events"), s)?.with_header("x-nd-authorization", "Bearer ${s.pass}")?
+            .with_header("accept", "text/event-stream")?.with_header("accept-encoding", "identity")?
+            .with_timeout(http.ClientTimeout { connect_ms: 8_000, headers_ms: 20_000, total_ms: 0, idle_ms: 40_000 })
+    } catch { _ => return Error.SignedOut }
+    let opened = try { http.Client.open(req)? } catch { e => return fault(e) }
+    let (status, headers, body) = (move opened).into_parts()
+    let event_line = (headers.get("content-type") ?? "").starts_with("text/event-stream")
+    if status != 200 || !event_line {
+        (move body).close_quiet()
+        return if status == 200 { Error.Garbled } else { status_fault(status) }
+    }
+    tell(.Listening)
+    let parser = http.SseParser.new()
+    let why: Option<Error> = .None
+    while why is .None {
+        try {
+            let http.ClientBodyChunk { data, done } = http.Client.read_body(mut body, 16384)?
+            if data.len() > 0 { misses = 0 }
+            let at: u64 = 0
+            let more = true
+            while more {
+                let event: Option<http.SseEvent> = try { parser.step(data, mut at)? } catch { http.BadReply { .. } => .None }
+                match event {
+                    .Some(e) => if read_change(e.event, e.data) is .Some(c) { tell(c) },
+                    .None => more = at < data.len(),
+                }
+            }
+            if done { why = .Some(Error.Cut) }
+        } catch { e => why = .Some(fault(e)) }
+    }
+    (move body).close_quiet()
+    why ?? Error.Cut
+}
+
+/// Events this player has no use for give nothing.
+priv fn read_change(name: str, data: str) -> Option<Change> {
+    try {
+        match name {
+            "scanStatus" => {
+                let files: u64 = 0
+                let busy = false
+                let p = std.json.Pull.new(data)
+                p.enter_object()?
+                while p.next_field_key()? is .Some(k) {
+                    if is_key(k, "scanning") { busy = flag(mut p)? }
+                    else if is_key(k, "count") { files = num_u64(mut p)? }
+                    else { p.skip_value()? }
+                }
+                .Some(if busy { Change.Scanning(files) } else { Change.Library })
+            },
+            "refreshResource" => read_refresh(data)?,
+            _ => .None,
+        }
+    } catch { std.json.Bad { .. } => .None }
+}
+
+/// `{"song":["id"],"album":["*"]}`: ids per kind, `*` for all.
+priv fn read_refresh(data: str) -> Option<Change> fails { std.json.Bad } {
+    let ids: Vec<str> = []
+    let all = false
+    let lists = false
+    let p = std.json.Pull.new(data)
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        let songs = is_key(k, "song")
+        if is_key(k, "playlist") { lists = true }
+        if is_key(k, "*") { all = true }
+        if !(p.peek_kind()? is .Array) { p.skip_value()?; continue }
+        p.enter_array()?
+        while p.next_elem_kind()? is .Some(_) {
+            let id = text(mut p)?
+            if songs { if id == "*" { all = true } else { ids.push(id) } }
+        }
+    }
+    if all { .Some(Change.Library) } else if ids.len() > 0 { .Some(Change.Songs(ids)) } else if lists { .Some(Change.Playlists) } else { .None }
+}

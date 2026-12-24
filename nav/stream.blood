@@ -1,0 +1,223 @@
+namespace nav
+
+/// A song on its way. Read it from one thread, and give it to `close` once.
+///
+/// An original (`Song.is_original`) knows its size and heals itself: when the connection breaks it goes on at the same
+/// byte. A song the server converts to FLAC has no size, can't be cut into ranges and does not heal: open it again at a time.
+pub struct Stream {
+    priv body: Option<http.BodyHandle>
+    priv request: http.ClientRequest
+    /// Names this version of the file, so a resume can't glue two versions together.
+    priv version: str
+    priv original: bool
+    priv at: u64
+    priv total: u64
+    priv duration_ms: u32
+    priv misses: u64 = 0
+}
+
+/// The next byte `read` gives, counted from the start of the file.
+pub fn Stream.position(st: Stream) -> u64 { st.at }
+/// Bytes in the whole file. 0 when the server converts it.
+pub fn Stream.size(st: Stream) -> u64 { st.total }
+/// Length of the whole song as the server states it, 0 when it doesn't.
+pub fn Stream.duration_ms(st: Stream) -> u32 { st.duration_ms }
+pub fn Stream.is_original(st: Stream) -> bool { st.original }
+
+/// The most a stream tries in a row without one new byte. About 13 seconds.
+priv const MISSES: u64 = 7
+
+/// Short on the first byte, no limit on the whole, 20 seconds of silence between bytes.
+priv fn stream_patience(first_ms: u64) -> http.ClientTimeout {
+    http.ClientTimeout { connect_ms: 8_000, headers_ms: first_ms, total_ms: 0, idle_ms: 20_000 }
+}
+
+/// Opens the file itself from byte `from`. For FLAC and WAV.
+pub fn open_original(s: Session, song: str, from: u64 = 0) -> Stream needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let q = signed(s)
+    add(mut q, "id", song)
+    q.push("&format=raw")
+    let st = Stream {
+        body: .None, request: stream_request(s, q, 15_000)?, version: "", original: true, at: from, total: 0, duration_ms: 0,
+    }
+    start(move st)?
+}
+
+/// Asks the server for the song as FLAC, from `from_ms` on. For every other format. The answer starts with a new FLAC header,
+/// so its first sample is at `from_ms`. The server has to begin converting first, so give it more time.
+pub fn open_converted(s: Session, song: str, from_ms: u64 = 0) -> Stream needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let q = signed(s)
+    add(mut q, "id", song)
+    q.push("&format=flac")
+    // The server takes whole seconds only.
+    if from_ms >= 1000 { add_num(mut q, "timeOffset", from_ms / 1000) }
+    let st = Stream {
+        body: .None, request: stream_request(s, q, 30_000)?, version: "", original: false, at: 0, total: 0, duration_ms: 0,
+    }
+    start(move st)?
+}
+
+priv fn stream_request(s: Session, q: str, first_ms: u64) -> http.ClientRequest fails { Error } {
+    let req = marked(http.ClientRequest.get("${s.server}/rest/stream?$q"), s)?
+    // Music does not shrink, and a packed body could not be resumed by bytes.
+    let plain = try { (move req).with_header("accept-encoding", "identity")? } catch { _ => fail Error.Garbled }
+    (move plain).with_timeout(stream_patience(first_ms))
+}
+
+priv fn start(move st: Stream) -> Stream needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let tried: u64 = 0
+    loop {
+        let why = connect(mut st)
+        let .Some(e) = why else { return st }
+        tried += 1
+        if tried >= TRIES || !may_repeat(e, .Always) {
+            (move st).close()
+            fail e
+        }
+        let halt: Option<Error> = try { rest_before(tried, e)?; .None } catch { h => .Some(h) }
+        if halt is .Some(h) {
+            (move st).close()
+            fail h
+        }
+    }
+}
+
+/// One request for the bytes from `st.at` on. Gives why it failed, or nothing.
+priv fn connect(mut st: Stream) -> Option<Error> needs { http.Client } {
+    let req = st.request.clone()
+    if st.original {
+        // Always a range, even from 0: the answer then tells the size and that ranges work.
+        let ranged = try {
+            let r = (move req).with_header("range", "bytes=${st.at}-")?
+            if st.version != "" { (move r).with_header("if-range", st.version)? } else { r }
+        } catch { _ => return .Some(Error.Garbled) }
+        req = move ranged
+    }
+    let opened = try { http.Client.open(req)? } catch { e => return .Some(fault(e)) }
+    let (status, headers, body) = (move opened).into_parts()
+    let why = read_head(mut st, status, headers)
+    if why is .Some(e) {
+        // The reason is in the text. Refusals are short.
+        let known = if e is .Garbled { explain(mut body) ?? e } else { e }
+        (move body).close_quiet()
+        return .Some(known)
+    }
+    hold(mut st, move body)
+    .None
+}
+
+priv fn read_head(mut st: Stream, status: u16, h: http.ClientHeaders) -> Option<Error> {
+    if status == 429 || status == 503 { return .Some(Error.Busy(wait_asked(h))) }
+    if status != 200 && status != 206 { return .Some(status_fault(status)) }
+    let kind = h.get("content-type") ?? ""
+    if !(kind.starts_with("audio/") || kind.starts_with("application/ogg") || kind.starts_with("application/octet-stream")) {
+        return .Some(Error.Garbled)
+    }
+    let seconds: f64 = std.num.parse_f64(h.get("x-content-duration") ?? "0") ?? 0.0
+    st.duration_ms = (seconds * 1000.0 + 0.5).to_u32()
+    if !st.original { return .None }
+    let total: u64 = 0
+    if status == 206 {
+        let .Some((from, all)) = read_range(h.get("content-range") ?? "") else { return .Some(Error.Garbled) }
+        if from != st.at { return .Some(Error.Garbled) }
+        total = all
+    } else {
+        // The whole file from its start: right only when that was asked for. Otherwise it changed on the server.
+        if st.at != 0 { return .Some(Error.Garbled) }
+        total = std.num.parse_u64(h.get("content-length") ?? "0") ?? 0
+    }
+    if st.total != 0 && total != st.total { return .Some(Error.Garbled) }
+    st.total = total
+    st.version = h.get("last-modified") ?? ""
+    .None
+}
+
+/// `bytes 100-199/4000` to 100 and 4000.
+priv fn read_range(v: str) -> Option<(u64, u64)> {
+    if !v.starts_with("bytes ") { return .None }
+    let dash: u64 = (try v.find("-")).ok() ?? 0
+    let slash: u64 = (try v.find("/")).ok() ?? 0
+    if dash < 6 || slash < dash { return .None }
+    try { .Some((std.num.parse_u64(v[6..dash])?, std.num.parse_u64(v[slash + 1..])?)) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+}
+
+/// The refusal in a body that should have been audio. Navidrome says it with HTTP 200, for a missing file with code 0.
+priv fn explain(mut body: http.BodyHandle) -> Option<Error> needs { http.Client } {
+    let text: Vec<u8> = []
+    while text.len() < 8192 {
+        let chunk = try { http.Client.read_body(mut body, 8192)? } catch { e => return .Some(fault(e)) }
+        text.append_copy(chunk.data)
+        if chunk.done { break }
+    }
+    if text.len() == 0 || text[0] != '{' { return .None }
+    try { accept(text)?; .None } catch { e => .Some(e) }
+}
+
+/// The next bytes, at most `most`, usually what one network read gave. Empty means the song is complete.
+/// Blocks until something comes. A broken original is reopened inside, which can take up to 13 seconds, and then fails
+/// with what stood in the way. After a failure `position` still says where to go on.
+pub fn Stream.read(mut st: Stream, most: u64 = 65536) -> Vec<u8> needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    loop {
+        if st.original && st.total != 0 && st.at >= st.total { return [] }
+        let why: Option<Error> = if st.body is .None { connect(mut st) } else { .None }
+        if why is .None {
+            match read_once(mut st, most) {
+                .Ok(data) => {
+                    if data.len() > 0 {
+                        st.misses = 0
+                        st.at += data.len()
+                        return data
+                    }
+                    // An original that ends early was cut off, whatever the connection says.
+                    if !st.original || st.total == 0 { return [] }
+                    why = .Some(Error.Cut)
+                },
+                .Err(e) => why = .Some(e),
+            }
+            drop_body(mut st)
+        }
+        let e = why ?? Error.Cut
+        st.misses += 1
+        if !st.original || st.misses >= MISSES || !(may_repeat(e, .Always) || e is .Timeout) { fail e }
+        rest_before(st.misses, e)?
+    }
+}
+
+/// Empty data means the body ended.
+priv fn read_once(mut st: Stream, most: u64) -> Result<Vec<u8>, Error> needs { http.Client } {
+    let .Some(body) = st.body.take() else { return .Err(Error.Cut) }
+    let out: Result<Vec<u8>, Error> = .Ok([])
+    let more = true
+    while more {
+        try {
+            let http.ClientBodyChunk { data, done } = http.Client.read_body(mut body, most)?
+            more = data.len() == 0 && !done
+            out = .Ok(move data)
+        } catch { e => { out = .Err(fault(e)); more = false } }
+    }
+    hold(mut st, move body)
+    out
+}
+
+priv fn hold(mut st: Stream, move body: http.BodyHandle) needs { http.Client } {
+    let before = std.mem.replace(mut st.body, .Some(move body))
+    if move before is .Some(b) { (move b).close_quiet() }
+}
+
+priv fn drop_body(mut st: Stream) needs { http.Client } {
+    if st.body.take() is .Some(b) { (move b).close_quiet() }
+}
+
+/// Goes to another byte of an original. The next `read` starts there. Costs a new request.
+pub fn Stream.seek(mut st: Stream, to: u64) needs { http.Client } {
+    if to == st.at && st.body is .Some(_) { return }
+    drop_body(mut st)
+    st.at = to
+    st.misses = 0
+}
+
+/// Ends it. Closing in the middle of a song gives the connection up, so `warm` is worth a call before the next one.
+pub fn Stream.close(move st: Stream) needs { http.Client } {
+    let Stream { body, .. } = move st
+    if move body is .Some(b) { (move b).close_quiet() }
+}

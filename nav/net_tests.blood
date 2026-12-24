@@ -1,0 +1,315 @@
+namespace nav
+
+/// Answers requests from a list, in order. The last answer stays.
+priv layer Script(move replies: Vec<http.StubReply>): http.Client needs { http.Client, http.ClientStubCtrl } {
+    let left: Mutex<Vec<http.StubReply>> = script_of(move replies)
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        if next_reply(left) is .Some(r) { http.ClientStubCtrl.set_default_reply(.Some(r)) }
+        http.Client.open(req)?
+    }
+    ..
+}
+
+priv fn script_of(move v: Vec<http.StubReply>) -> Mutex<Vec<http.StubReply>> {
+    v.reverse()
+    Mutex.new(move v)
+}
+priv fn next_reply(left: Mutex<Vec<http.StubReply>>) -> Option<http.StubReply> { Mutex.with(left) { v => (try v.pop()).ok() } }
+
+priv fn guest() -> Session {
+    Session { server: "https://music.test", user: "me", salt: "pepper", token: "t0ken", pass: "pass-1", client: "c1" }
+}
+
+priv fn heads(pairs: [(str, str)]) -> http.ClientHeaders fails { http.InvalidHeader } {
+    let h = http.ClientHeaders.new()
+    for p in pairs { h.set(p.0, p.1)? }
+    h
+}
+
+priv fn text_reply(status: u16, body: str) -> http.StubReply { .Ok { status, body: std.bytes.of_str(body) } }
+priv fn rich_reply(status: u16, body: str, pairs: [(str, str)]) -> http.StubReply fails { http.InvalidHeader } {
+    .Ok { status, headers: heads(pairs)?, body: std.bytes.of_str(body) }
+}
+
+priv const OK: str = r#"{"subsonic-response":{"status":"ok"}}"#
+
+test "an address is https unless http is written out" {
+    assert clean_address("music.test")? == "https://music.test"
+    assert clean_address("  HTTPS://Music.Test/Sub/ ")? == "https://music.test/Sub"
+    assert clean_address("http://192.168.1.4:4533")? == "http://192.168.1.4:4533"
+}
+
+priv fn is_bad(address: str) -> bool { try { let _ = clean_address(address)?; false } catch { e => e is .BadAddress } }
+
+test "an address that is no server is refused" {
+    assert is_bad("") && is_bad("https://") && is_bad("ftp://music.test") && is_bad("file:///etc/passwd")
+    assert is_bad("https://me:secret@music.test") && is_bad("music.test?x=1") && is_bad("music .test") && is_bad("a\\b")
+}
+
+priv fn goes(server: str, location: str) -> Result<str, Error> { try { .Ok(follow(server, location, "/auth/login")?) } catch { e => .Err(e) } }
+
+test "a sign-in follows a redirect only to the same host and never down to http" {
+    assert goes("http://music.test", "https://music.test/auth/login") is .Ok(a) && a == "https://music.test"
+    assert goes("https://music.test", "/sub/auth/login") is .Ok(b) && b == "https://music.test/sub"
+    assert goes("https://music.test", "http://music.test/auth/login") is .Err(.Downgrade)
+    assert goes("https://music.test", "https://evil.test/auth/login") is .Err(.Downgrade)
+    assert goes("https://music.test", "https://music.test.evil.test/auth/login") is .Err(.Downgrade)
+    assert goes("https://music.test", "https://music.test/login") is .Err(.Downgrade)
+    assert goes("https://music.test", "") is .Err(.Downgrade)
+    assert goes("https://music.test", "https://music.test/auth/login") is .Err(.Downgrade)
+}
+
+const LOGIN: str = r#"{"id":"u","name":"Me","username":"me","isAdmin":true,"token":"jwt","subsonicSalt":"sa","subsonicToken":"to"}"#
+
+test "sign in gives a session and posts the password once as escaped JSON" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}), Script([text_reply(200, LOGIN)]) } {
+        let s = sign_in("music.test", "me", "a\"b\\c\nd")?
+        assert s.user() == "me" && s.server() == "https://music.test" && s.user_id == "u" && s.client.len() == 24
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1 && sent[0].url == "https://music.test/auth/login"
+        assert sent[0].body is .Bytes(b) && b == std.bytes.of_str("{\"username\":\"me\",\"password\":\"a\\\"b\\\\c\\u000ad\"}")
+    }
+}
+
+priv fn sign_in_error(move replies: Vec<http.StubReply>, address: str) -> (Option<Error>, u64) {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}), Script(move replies) } {
+        let e: Option<Error> = try { let _ = sign_in(address, "me", "secret")?; .None } catch { e => .Some(e) }
+        (e, http.ClientStubCtrl.request_count())
+    }
+}
+
+test "sign in refusals" {
+    let wrong = sign_in_error([text_reply(401, "{}")], "music.test")
+    assert wrong.0 is .Some(.SignedOut) && wrong.1 == 1
+    assert sign_in_error([text_reply(200, "<html>hello</html>")], "music.test").0 is .Some(.Garbled)
+    assert sign_in_error([text_reply(200, "{\"token\":\"x\"}")], "music.test").0 is .Some(.Garbled)
+    // The password went out once at most: a broken connection may have carried it already.
+    let cut = sign_in_error([.Err(.Transport("reset"))], "music.test")
+    assert cut.0 is .Some(.Cut) && cut.1 == 1
+    let away = sign_in_error([rich_reply(302, "", [("location", "http://music.test/auth/login")])?], "music.test")
+    assert away.0 is .Some(.Downgrade) && away.1 == 1
+}
+
+test "a typed http address moves to https before the password is sent" {
+    provide {
+        std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}),
+        Script([rich_reply(301, "", [("location", "https://music.test/ping")])?, text_reply(200, LOGIN)]),
+    } {
+        let s = sign_in("http://music.test", "me", "secret")?
+        let sent = http.ClientStubCtrl.requests()
+        assert s.server() == "https://music.test" && sent.len() == 2
+        assert sent[0].url == "http://music.test/ping" && sent[0].body.is_empty() && sent[1].url == "https://music.test/auth/login"
+    }
+}
+
+priv fn keys_error(move k: Keys) -> Option<Error> {
+    provide { std.sys.Random.Fixed } { try { let _ = Session.from_keys(move k)?; .None } catch { e => .Some(e) } }
+}
+
+test "a session comes back from its keys, and not from broken ones" {
+    provide { std.sys.Random.Fixed } {
+        let s = guest()
+        let t = Session.from_keys(s.keys())?
+        assert t.server == s.server && t.user == s.user && t.salt == s.salt && t.token == s.token && t.pass == s.pass && t.client.len() == 24
+    }
+    let good = guest().keys()
+    assert keys_error(Keys { token: "", ..good.clone() }) is .Some(.SignedOut)
+    assert keys_error(Keys { server: "https://music.test/", ..good.clone() }) is .Some(.BadAddress)
+    assert keys_error(Keys { server: "", ..good }) is .Some(.BadAddress)
+}
+
+priv fn bodies(status: u16, body: str, again: Again) -> (Option<Error>, u64) {
+    outcome([text_reply(status, body)], again)
+}
+
+priv fn outcome(move replies: Vec<http.StubReply>, again: Again) -> (Option<Error>, u64) {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}), Script(move replies) } {
+        let e: Option<Error> = try { accept(tell(guest(), "star", signed(guest()), again)?)?; .None } catch { e => .Some(e) }
+        (e, http.ClientStubCtrl.request_count())
+    }
+}
+
+test "only what is safe is sent again" {
+    let cut_safe = outcome([.Err(.Transport("reset")), text_reply(200, OK)], .Always)
+    assert cut_safe.0 is .None && cut_safe.1 == 2
+    let cut_unsafe = outcome([.Err(.Transport("reset")), text_reply(200, OK)], .Unsent)
+    assert cut_unsafe.0 is .Some(.Cut) && cut_unsafe.1 == 1
+    let unsent = outcome([.Err(.Connect("refused")), text_reply(200, OK)], .Unsent)
+    assert unsent.0 is .None && unsent.1 == 2
+    let broken = outcome([text_reply(502, ""), text_reply(200, OK)], .Unsent)
+    assert broken.0 is .Some(.Status(502)) && broken.1 == 1
+    let silent = outcome([.Err(.Timeout(.Header))], .Always)
+    assert silent.0 is .Some(.Timeout) && silent.1 == 1
+}
+
+test "it gives up after three tries, and at once on what will not change" {
+    let down = outcome([.Err(.Dns { host: "music.test", detail: "none" })], .Always)
+    assert down.0 is .Some(.Offline) && down.1 == 3
+    let forged = outcome([.Err(.Tls { kind: .UnknownCa, detail: "x" })], .Always)
+    assert forged.0 is .Some(.Untrusted) && forged.1 == 1
+    assert bodies(404, "", .Always).0 is .Some(.NotFound) && bodies(403, "", .Always).0 is .Some(.Forbidden)
+    assert bodies(302, "", .Always).0 is .Some(.Downgrade)
+    let refused = bodies(200, r#"{"subsonic-response":{"status":"failed","error":{"code":70}}}"#, .Always)
+    assert refused.0 is .Some(.NotFound) && refused.1 == 1
+}
+
+test "a body shorter than promised is a cut, not garbage" {
+    let short: http.ClientError = .Response { method: .Get, url: "https://music.test/?t=t0ken", status: 200, headers: http.ClientHeaders.new(), body: [], kind: .Malformed("eof") }
+    assert fault(short) is .Cut
+}
+
+test "a busy server is waited for when it asks for little, and reported when it asks for much" {
+    let short = outcome([rich_reply(429, "", [("retry-after", "0")])?, text_reply(200, OK)], .Unsent)
+    assert short.0 is .None && short.1 == 2
+    let long = outcome([rich_reply(429, "", [("retry-after", "120")])?], .Always)
+    assert long.0 is .Some(.Busy(120000)) && long.1 == 1
+}
+
+test "keys travel in the body of a change and an error holds none of them" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}), Script([text_reply(200, OK)]) } {
+        set_star(guest(), ["a b&c", "é"], true)?
+        send_plays(guest(), [Play { song: "x", at: 1700000000123 }, Play { song: "y", at: 1700000300000 }])?
+        remove_from_playlist(guest(), "l1", [0, 3])?
+        save_queue(guest(), ["q1", "q2"], 1, 9000)?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent[0].url == "https://music.test/rest/star"
+        assert sent[0].body is .Text(a) && a == "u=me&t=t0ken&s=pepper&v=1.16.1&c=Chillifries&f=json&id=a+b%26c&id=%C3%A9"
+        assert sent[1].body is .Text(b) && b.ends_with("&submission=true&id=x&time=1700000000123&id=y&time=1700000300000")
+        assert sent[2].body is .Text(c) && c.ends_with("&playlistId=l1&songIndexToRemove=0&songIndexToRemove=3")
+        assert sent[3].body is .Text(d) && d.ends_with("&id=q1&id=q2&currentIndex=1&position=9000")
+        for r in sent { assert !r.url.contains("t0ken") && r.headers.get("content-type") is .Some(k) && k == "application/x-www-form-urlencoded" }
+    }
+    let all = [Error.Offline, Error.Cut, Error.Busy(3), Error.Status(500), Error.Refused(7), Error.SignedOut]
+    for i in 0..all.len() { let e = all[i]; assert !"$e".contains("t0ken") && !"$e".contains("music.test") }
+}
+
+test "nothing to do asks nothing" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}) } {
+        set_star(guest(), [], true)?
+        send_plays(guest(), [])?
+        add_to_playlist(guest(), "l", [])?
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "the library loads in pages, keeps the fresh pass and asks for no more than there is" {
+    provide {
+        std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}),
+        Script([
+            rich_reply(200, r#"[{"id":"a","title":"A"},{"id":"b","title":"B"}]"#, [("x-total-count", "4100"), ("x-nd-authorization", "pass-2")])?,
+            text_reply(200, r#"[{"id":"b","title":"B2"},{"id":"c","title":"C"}]"#), text_reply(200, "[]"), text_reply(200, "[]"),
+            text_reply(200, r#"[{"id":"z","title":"Z"}]"#),
+        ]),
+    } {
+        let s = guest()
+        let songs = load_songs(mut s)?
+        let sent = http.ClientStubCtrl.requests()
+        assert songs.len() == 4 && songs.find("z") is .Some(3) && songs.title(1) == "B2"
+        assert sent.len() == 5 && sent[4].url.ends_with("&_start=4000&_end=5000") && s.pass == "pass-2"
+        assert sent[0].headers.get("x-nd-authorization") is .Some(p) && p == "Bearer pass-1"
+        assert sent[4].headers.get("x-nd-authorization") is .Some(q) && q == "Bearer pass-2"
+    }
+}
+
+test "without a total the pages go on until one is not full" {
+    let full: str = "["
+    for i in 0u64..1000 { if i > 0 { full.push(",") }; full.push("{\"id\":\"n$i\"}") }
+    full.push("]")
+    provide {
+        std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}),
+        Script([text_reply(200, "[]"), text_reply(200, "[]"), text_reply(200, "[]"), text_reply(200, full), text_reply(200, r#"[{"id":"last"}]"#), text_reply(200, "[]")]),
+    } {
+        let s = guest()
+        let songs = load_songs(mut s)?
+        assert songs.len() == 1001 && songs.contains("last") && http.ClientStubCtrl.request_count() == 8
+    }
+}
+
+test "the other calls ask for what they say" {
+    provide {
+        std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}),
+        Script([
+            text_reply(200, OK), text_reply(200, OK), text_reply(200, r#"{"subsonic-response":{"status":"ok","playlist":{"id":"n","name":"New one","songCount":2,"owner":"me"}}}"#),
+            text_reply(200, r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"a"}],"album":[{"id":"b"},{"id":"c"}],"artist":[{"id":"d"}]}}}"#),
+            text_reply(200, "."),
+        ]),
+    } {
+        set_rating(guest(), "x", 9)?
+        report(guest(), "x", .Paused, 1234)?
+        let made = create_playlist(guest(), "New one", ["x", "y"])?
+        let found = search(guest(), "low tide", 5, 6, 7)?
+        warm(guest())?
+        assert made.id == "n" && made.songs == 2 && !made.fixed && found.songs.len() == 1 && found.albums.len() == 2 && found.artists.len() == 1
+        let sent = http.ClientStubCtrl.requests()
+        assert sent[0].body is .Text(a) && a.ends_with("&id=x&rating=5")
+        assert sent[1].body is .Text(b) && b.ends_with("&mediaType=song&ignoreScrobble=true&mediaId=x&positionMs=1234&state=paused")
+        assert sent[2].body is .Text(c) && c.ends_with("&name=New+one&songId=x&songId=y")
+        assert sent[3].url.ends_with("&query=low+tide&songCount=5&albumCount=6&artistCount=7") && sent[4].url == "https://music.test/ping"
+    }
+}
+
+test "an aged pass falls back to OpenSubsonic for the library" {
+    provide {
+        std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}),
+        Script([
+            text_reply(401, ""), text_reply(401, ""), text_reply(401, ""), text_reply(401, ""),
+            text_reply(200, r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"a","title":"A"}]}}}"#), text_reply(200, OK),
+        ]),
+    } {
+        let s = guest()
+        let songs = load_songs(mut s)?
+        assert songs.len() == 1 && songs.title(0) == "A" && http.ClientStubCtrl.requests()[4].url.contains("/rest/search3?")
+    }
+}
+
+test "one broken page fails the whole library" {
+    provide {
+        std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}),
+        Script([text_reply(200, "[]"), text_reply(200, "[{\"id\":"), text_reply(200, "[]")]),
+    } {
+        let s = guest()
+        let e: Option<Error> = try { let _ = load_songs(mut s)?; .None } catch { e => .Some(e) }
+        assert e is .Some(.Garbled)
+    }
+}
+
+test "a cover is a picture or an error" {
+    provide {
+        std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}),
+        Script([text_reply(200, "RIFFxxxx"), text_reply(200, r#"{"subsonic-response":{"status":"failed","error":{"code":70}}}"#), text_reply(200, "")]),
+    } {
+        assert load_cover(guest(), "a1", 300)?.len() == 8
+        let e: Option<Error> = try { let _ = load_cover(guest(), "a1", 0)?; .None } catch { e => .Some(e) }
+        let none: Option<Error> = try { let _ = load_cover(guest(), "a1", 0)?; .None } catch { e => .Some(e) }
+        assert e is .Some(.NotFound) && none is .Some(.NotFound)
+        let sent = http.ClientStubCtrl.requests()
+        assert sent[0].url.ends_with("&id=a1&size=300") && sent[1].url.ends_with("&id=a1")
+    }
+}
+
+test "a play the server already holds is found by its second" {
+    provide {
+        std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}),
+        Script([text_reply(200, r#"[{"id":2,"mediaFileId":"x","submissionTime":1700000000},{"id":1,"mediaFileId":"y","submissionTime":1600000000}]"#)]),
+    } {
+        let s = guest()
+        assert has_play(mut s, "x", 1700000000999)? && !has_play(mut s, "y", 1700000000999)? && !has_play(mut s, "x", 1700000300000)?
+        assert load_plays(mut s, 1650000000000)?.len() == 1
+    }
+}
+
+test "the library mark waits for a scan" {
+    let done = read_mark(r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":false,"count":9,"folderCount":2,"lastScan":"2025-01-01T00:00:00Z"}}}"#)?
+    assert done is .Some(m) && m.songs == 9 && m.folders == 2 && m.scanned == 1735689600000
+    assert read_mark(r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":true,"count":3}}}"#)? is .None
+}
+
+test "server events" {
+    assert read_change("scanStatus", r#"{"scanning":true,"count":12}"#) is .Some(.Scanning(12))
+    assert read_change("scanStatus", r#"{"scanning":false,"count":12}"#) is .Some(.Library)
+    assert read_change("refreshResource", r#"{"*":"*"}"#) is .Some(.Library)
+    assert read_change("refreshResource", r#"{"song":["*"]}"#) is .Some(.Library)
+    assert read_change("refreshResource", r#"{"album":["a"],"song":["s1","s2"]}"#) is .Some(.Songs(ids)) && ids.len() == 2 && ids[1] == "s2"
+    assert read_change("refreshResource", r#"{"playlist":["*"]}"#) is .Some(.Playlists)
+    assert read_change("refreshResource", r#"{"album":["a"]}"#) is .None && read_change("keepAlive", r#"{"ts":1}"#) is .None && read_change("scanStatus", "[") is .None
+}

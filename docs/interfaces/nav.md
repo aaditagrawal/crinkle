@@ -105,7 +105,7 @@ warm(s)  net                                                      // opens a con
   when the file changed on the server (`.Garbled`): start over.
 - A converted song has `size` 0, starts with a new FLAC header, and fails `.Cut` when broken: `open_converted` again at the time played.
 - An error page is never handed out as music. A missing file is `.Refused(0)` here (Navidrome says "internal error" for it): skip and mark the song.
-- `seek` or `close` in mid-song drops the connection. Call `warm` when a song starts, so the next click finds one open (saves about 150 ms).
+- `seek` or `close` in mid-song drops the connection. Call `warm` when a song starts, so the next click finds one open (a new one takes 40 to 110 ms).
 
 ## Stopping
 ```blood

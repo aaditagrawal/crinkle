@@ -1,0 +1,100 @@
+namespace nav
+
+/// Why a call failed. It holds no text, so an address or a token can never travel in it.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// The server was not reached, so it has not seen the request.
+    Offline
+    /// It was reached and then went silent.
+    Timeout
+    /// The connection broke after the request went out. The server may have acted on it.
+    Cut
+    /// The certificate is not valid for this server. Never retried and never ignored.
+    Untrusted
+    /// The address is not usable: not http or https, or no host.
+    BadAddress
+    /// The server tried to move an https address to http, or to another host.
+    Downgrade
+    /// Name, password or saved session refused. Sign in again.
+    SignedOut
+    /// This user may not do that.
+    Forbidden
+    /// The server does not know the id, or the song's file is gone from its disk.
+    NotFound
+    /// Too many requests or transcodes. Zero when the server named no time.
+    Busy { after_ms: u32 }
+    /// An HTTP status with no better meaning.
+    Status { code: u16 }
+    /// The server understood and said no, with its own code.
+    Refused { code: u16 }
+    /// The answer is not what was asked for: broken JSON, or a page where audio should be.
+    Garbled
+    TooLarge
+    /// `Stop.now` was called.
+    Stopped
+}
+
+/// The server can't be used now but probably can later: wait, and play what is on disk.
+pub fn Error.is_outage(e: Error) -> bool {
+    match e {
+        .Offline | .Timeout | .Cut | .Busy(_) => true,
+        .Status(code) => code >= 500,
+        _ => false,
+    }
+}
+
+/// The server has surely not acted on the request, so even a play may be sent again.
+pub fn Error.is_unsent(e: Error) -> bool { e is .Offline | .Untrusted | .BadAddress | .Busy(_) }
+
+/// Asking again gives the same answer. An outbox drops the entry.
+pub fn Error.is_final(e: Error) -> bool { e is .NotFound | .Forbidden | .Refused(_) | .BadAddress | .TooLarge }
+
+/// The fault behind an HTTP client failure. Drops its address, body and detail.
+priv fn fault(e: http.ClientError) -> Error {
+    match e {
+        .Request { kind, .. } => fault_of(kind),
+        .Response { status, kind, .. } => match kind {
+            .BodyTooLarge { .. } => Error.TooLarge,
+            .Status => status_fault(status),
+            // The HTTP layer says this for a body that ends before its length.
+            .Malformed(_) => Error.Cut,
+            _ => Error.Garbled,
+        },
+    }
+}
+
+priv fn fault_of(kind: http.RequestError) -> Error {
+    match kind {
+        .InvalidUrl(_) | .InvalidHeader(_) | .Insecure => Error.BadAddress,
+        .Downgrade(_) | .BadRedirect(_) | .TooManyRedirects(_) => Error.Downgrade,
+        .Connect(_) | .Dns { .. } => Error.Offline,
+        .Tls { kind: tls, .. } => match tls {
+            .BadCert | .UnknownCa | .HostnameMismatch | .Expired => Error.Untrusted,
+            _ => Error.Offline,
+        },
+        .Timeout(phase) => if phase is .Connect { Error.Offline } else { Error.Timeout },
+        .Cancelled => Error.Stopped,
+        .Transport(_) | .BodyRead(_) => Error.Cut,
+    }
+}
+
+priv fn status_fault(status: u16) -> Error {
+    match status {
+        401 => Error.SignedOut,
+        403 => Error.Forbidden,
+        404 | 410 => Error.NotFound,
+        413 => Error.TooLarge,
+        429 => Error.Busy(0),
+        _ => if status >= 300 && status < 400 { Error.Downgrade } else { Error.Status(status) },
+    }
+}
+
+/// OpenSubsonic error codes.
+priv fn code_fault(code: u64) -> Error {
+    match code {
+        40 | 41 | 42 | 43 | 44 => Error.SignedOut,
+        50 => Error.Forbidden,
+        70 => Error.NotFound,
+        _ => Error.Refused(if code > 65535 { 65535 } else { code.to_u16() }),
+    }
+}

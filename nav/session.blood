@@ -1,0 +1,169 @@
+namespace nav
+
+/// Who is signed in where. It holds no password and never prints: a text of it can't be made by accident.
+/// Any thread may use its own clone.
+pub struct Session {
+    /// Scheme, host and any path, without a slash at the end.
+    priv server: str
+    priv user: str
+    priv user_id: str = ""
+    priv salt: str
+    priv token: str
+    /// Opens the server's own API. It ages, and each answer of that API brings a fresh one.
+    priv pass: str
+    /// Tells this player from the user's others, so the server does not echo our own changes back. New in every run.
+    priv client: str
+}
+
+pub fn Session.server(s: Session) -> view str from { s } { s.server }
+pub fn Session.user(s: Session) -> view str from { s } { s.user }
+
+/// What to keep on disk so nobody has to sign in again. Every field but the first three is a secret: mode 0600, no logs.
+pub struct Keys {
+    pub server: str
+    pub user: str
+    pub user_id: str = ""
+    pub salt: str
+    pub token: str
+    pub jwt: str
+}
+
+/// Save it after signing in and when quitting, because the `jwt` is renewed while the app runs.
+pub fn Session.keys(s: Session) -> Keys {
+    Keys { server: s.server.clone(), user: s.user.clone(), user_id: s.user_id.clone(), salt: s.salt.clone(), token: s.token.clone(), jwt: s.pass.clone() }
+}
+
+/// The session behind saved keys. Asks nothing of the server. Fails `.SignedOut` when a key is missing and
+/// `.BadAddress` when the address is not one `sign_in` gives.
+pub fn Session.from_keys(move k: Keys) -> Session needs { std.sys.Random } fails { Error } {
+    let Keys { server, user, user_id, salt, token, jwt } = move k
+    if user == "" || salt == "" || token == "" { fail Error.SignedOut }
+    if clean_address(server)? != server { fail Error.BadAddress }
+    Session { server, user, user_id, salt, token, pass: jwt, client: new_client()? }
+}
+
+priv fn new_client() -> str needs { std.sys.Random } fails { Error } {
+    try { std.text.to_hex(std.sys.Random.bytes(12)?) } catch { std.os.Errno { .. } => fail Error.Offline }
+}
+
+/// The address a person typed as one the client can use. No scheme means https; http only when it is written out.
+pub fn clean_address(typed: str) -> str fails { Error } {
+    let whole: str = typed.trim()
+    let split: Option<u64> = (try whole.find("://")).ok()
+    let scheme: str = if split is .Some(i) { lower(whole[..i]) } else { "https" }
+    let from: u64 = if split is .Some(i) { i + 3 } else { 0 }
+    let rest: str = whole[from..]
+    if scheme != "https" && scheme != "http" { fail Error.BadAddress }
+    // A name, a password or a query in the address is a mistake or a trick.
+    if rest.contains("@") || rest.contains("?") || rest.contains("#") || rest.contains("\\") { fail Error.BadAddress }
+    for b in std.bytes.of_str(rest) { if b <= 32 || b == 127 { fail Error.BadAddress } }
+    while rest.ends_with("/") { rest = rest[..rest.len() - 1] }
+    let slash = rest.find("/") ?? rest.len()
+    let host = lower(rest[..slash])
+    let path: view str = rest[slash..]
+    let url = "$scheme://$host$path"
+    let ok: bool = try { let u = std.url.parse(url)?; u.host != "" } catch { std.Malformed { .. } => false }
+    if host == "" || !ok { fail Error.BadAddress }
+    url
+}
+
+priv fn lower(s: str) -> str from {} {
+    let out: str = ""
+    out.push(std.text.ascii_lower_str(s))
+    out
+}
+
+/// Where a redirect of a sign-in may lead: the same host, never from https to http. Gives the new server address.
+priv fn follow(server: str, location: str, tail: str) -> str fails { Error } {
+    let next: str = try { std.url.resolve("$server$tail", location)?.href() } catch { std.Malformed { .. } => fail Error.Downgrade }
+    if !next.ends_with(tail) { fail Error.Downgrade }
+    let base = clean_address(next[..next.len() - tail.len()])?
+    if server.starts_with("https://") && !base.starts_with("https://") { fail Error.Downgrade }
+    if host_name(server) != host_name(base) || base == server { fail Error.Downgrade }
+    base
+}
+
+/// The host without scheme, port or path.
+priv fn host_name(address: str) -> str {
+    let from = (address.find("://") ?? 0) + 3
+    let rest: view str = address[from..]
+    let host: view str = rest[..rest.find("/") ?? rest.len()]
+    // The colons of an IPv6 address are inside brackets.
+    let at = host.rfind(":") ?? host.len()
+    let end = if host.ends_with("]") { host.len() } else { at }
+    host[..end]
+}
+
+/// Signs in and gives the session to keep. The password is used for one request and wiped.
+/// A typed http address moves to https by itself when the server asks for it, before the password is sent.
+pub fn sign_in(address: str, user: str, password: str) -> Session needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let server = clean_address(address)?
+    if server.starts_with("http://") {
+        let r = send(http.ClientRequest.get("$server/ping"), .Always)?
+        if is_moved(r.status) { server = follow(server, r.header("location") ?? "", "/ping")? }
+    }
+    let hops: u64 = 0
+    loop {
+        let r = send(login_request(server, user, password), .Unsent)?
+        if is_moved(r.status) {
+            hops += 1
+            if hops > 2 { fail Error.Downgrade }
+            server = follow(server, r.header("location") ?? "", "/auth/login")?
+            continue
+        }
+        if r.status != 200 { fail status_fault(r.status) }
+        return read_login(r.body, move server)?
+    }
+}
+
+priv fn is_moved(status: u16) -> bool { status == 301 || status == 302 || status == 307 || status == 308 }
+
+priv fn login_request(server: str, user: str, password: str) -> http.ClientRequest {
+    let body = std.bytes.Bytes.with_capacity(user.len() + password.len() + 64)
+    body.push_str("{\"username\":")
+    push_json_text(mut body, user)
+    body.push_str(",\"password\":")
+    push_json_text(mut body, password)
+    body.push_byte('}')
+    http.ClientRequest { method: http.Method.Post, url: "$server/auth/login", body: http.ClientBody.Bytes(body.into_vec()), timeout: patience() }
+}
+
+priv fn push_json_text(mut out: std.bytes.Bytes, s: str) {
+    let hex: str = "0123456789abcdef"
+    out.push_byte('"')
+    for b in std.bytes.of_str(s) {
+        if b == '"' || b == '\\' {
+            out.push_byte('\\')
+            out.push_byte(b)
+        } else if b < 32 {
+            out.push_str("\\u00")
+            out.push_byte(hex.byte((b >> 4).to_u64()))
+            out.push_byte(hex.byte((b & 15).to_u64()))
+        } else { out.push_byte(b) }
+    }
+    out.push_byte('"')
+}
+
+priv fn read_login(body: [u8], move server: str) -> Session needs { std.sys.Random } fails { Error } {
+    let s = Session { server: move server, user: "", salt: "", token: "", pass: "", client: "" }
+    try {
+        let p = std.json.Pull.new(body)
+        if !(p.peek_kind()? is .Object) { fail Error.Garbled }
+        p.enter_object()?
+        while p.next_field_key()? is .Some(k) {
+            if is_key(k, "username") { s.user = text(mut p)? }
+            else if is_key(k, "subsonicSalt") { s.salt = text(mut p)? }
+            else if is_key(k, "subsonicToken") { s.token = text(mut p)? }
+            else if is_key(k, "token") { s.pass = text(mut p)? }
+            else if is_key(k, "id") { s.user_id = text(mut p)? }
+            else { p.skip_value()? }
+        }
+        s.client = new_client()?
+    } catch {
+        std.json.Bad { .. } => fail Error.Garbled,
+        _ => ?,
+    }
+    // A page that answers 200 to anything is not Navidrome.
+    if s.user == "" || s.token == "" || s.salt == "" { fail Error.Garbled }
+    s
+}

@@ -1,6 +1,0 @@
-namespace nav
-
-/// Placeholder until this package lands.
-pub fn ready() -> bool { true }
-
-test "nav loads" { assert ready() }

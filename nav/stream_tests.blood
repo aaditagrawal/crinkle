@@ -1,0 +1,162 @@
+namespace nav
+
+priv const MODIFIED: str = "Wed, 01 Jan 2025 00:00:00 GMT"
+
+priv fn part(from: u64, total: u64, body: str) -> http.StubReply fails { http.InvalidHeader } {
+    rich_reply(206, body, [("content-type", "audio/flac"), ("content-range", "bytes $from-${total - 1}/$total"), ("last-modified", MODIFIED), ("x-content-duration", "61.5")])?
+}
+
+priv fn part_cut(from: u64, total: u64, body: str) -> http.StubReply fails { http.InvalidHeader } {
+    .BodyErr {
+        status: 206,
+        headers: heads([("content-type", "audio/flac"), ("content-range", "bytes $from-${total - 1}/$total"), ("last-modified", MODIFIED)])?,
+        prefix: std.bytes.of_str(body),
+        kind: .Transport("reset"),
+    }
+}
+
+/// Everything a stream gives, and how it ended.
+priv fn drain(mut st: Stream) -> (str, Option<Error>) needs { http.Client, std.tasks.Tasks, std.sys.Random } {
+    let all: Vec<u8> = []
+    let end: Option<Error> = .None
+    let more = true
+    while more {
+        try {
+            let data = st.read(4)?
+            more = data.len() > 0
+            all.append_move(move data)
+        } catch { e => { end = .Some(e); more = false } }
+    }
+    (all.to_str() ?? "?", end)
+}
+
+test "a broken original goes on at the same byte" {
+    provide {
+        std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}),
+        Script([part_cut(0, 12, "fLaC12")?, .Err(.Connect("no route")), part(6, 12, "345678")?]),
+    } {
+        let st = open_original(guest(), "s1")?
+        assert st.size() == 12 && st.duration_ms() == 0 && st.position() == 0
+        let (all, end) = drain(mut st)
+        assert all == "fLaC12345678" && end is .None && st.position() == 12
+        (move st).close()
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 3 && sent[0].headers.get("range") is .Some(a) && a == "bytes=0-" && sent[0].headers.get("if-range") is .None
+        assert sent[2].headers.get("range") is .Some(b) && b == "bytes=6-" && sent[2].headers.get("if-range") is .Some(m) && m == MODIFIED
+        assert http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+test "an original that ends early without an error is resumed too" {
+    provide {
+        std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}),
+        Script([part(0, 8, "abc")?, part(3, 8, "defgh")?]),
+    } {
+        let st = open_original(guest(), "s1")?
+        let (all, end) = drain(mut st)
+        (move st).close()
+        assert all == "abcdefgh" && end is .None
+    }
+}
+
+test "two versions of a file are never glued together" {
+    provide {
+        std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}),
+        Script([part_cut(0, 12, "fLaC12")?, rich_reply(200, "another file", [("content-type", "audio/flac"), ("content-length", "12")])?]),
+    } {
+        let st = open_original(guest(), "s1")?
+        let (all, end) = drain(mut st)
+        assert all == "fLaC12" && end is .Some(.Garbled) && st.position() == 6
+        (move st).close()
+        assert http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+priv fn open_error(move replies: Vec<http.StubReply>, original: bool) -> (Option<Error>, u64) {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}), Script(move replies) } {
+        let e: Option<Error> = try {
+            let st = if original { open_original(guest(), "s1")? } else { open_converted(guest(), "s1")? }
+            (move st).close()
+            .None
+        } catch { e => .Some(e) }
+        assert http.ClientStubCtrl.open_body_count() == 0
+        (e, http.ClientStubCtrl.request_count())
+    }
+}
+
+test "a refusal sent as 200 is an error, not a song" {
+    let gone = rich_reply(200, r#"{"subsonic-response":{"status":"failed","error":{"code":0,"message":"open /music/x: no such file"}}}"#, [("content-type", "application/json")])?
+    let a = open_error([gone.clone()], true)
+    assert a.0 is .Some(.Refused(0)) && a.1 == 1 && Error.Refused(0).is_final()
+    assert open_error([move gone], false).0 is .Some(.Refused(0))
+    assert open_error([rich_reply(200, "<html>portal</html>", [("content-type", "text/html")])?], true).0 is .Some(.Garbled)
+    assert open_error([rich_reply(200, OK, [("content-type", "application/json")])?], true).0 is .Some(.Garbled)
+    assert open_error([text_reply(404, "")], true).0 is .Some(.NotFound)
+    assert open_error([rich_reply(429, "", [("retry-after", "60")])?], false).0 is .Some(.Busy(60000))
+}
+
+test "a converted song starts at its second, says no size and does not hide a cut" {
+    provide {
+        std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}),
+        Script([.BodyErr { status: 200, headers: heads([("content-type", "audio/flac"), ("x-content-duration", "61.5")])?, prefix: std.bytes.of_str("fLaCxy"), kind: .Transport("reset") }]),
+    } {
+        let st = open_converted(guest(), "s1", 42_900)?
+        assert st.size() == 0 && st.duration_ms() == 61500 && !st.is_original()
+        let (all, end) = drain(mut st)
+        assert all == "fLaCxy" && end is .Some(.Cut)
+        (move st).close()
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1 && sent[0].url.ends_with("&id=s1&format=flac&timeOffset=42") && sent[0].headers.get("range") is .None
+    }
+}
+
+test "seek starts the next read at the byte asked for" {
+    provide {
+        std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}),
+        Script([part(0, 12, "fLaC12345678")?, part(9, 12, "678")?]),
+    } {
+        let st = open_original(guest(), "s1")?
+        let first: Vec<u8> = st.read(4) ?? []
+        st.seek(9)
+        let (all, end) = drain(mut st)
+        (move st).close()
+        assert first.len() == 4 && all == "678" && end is .None
+    }
+}
+
+test "ranges" {
+    assert read_range("bytes 100-199/4000") is .Some((100, 4000))
+    assert read_range("bytes */4000") is .None && read_range("bytes 1-2/*") is .None && read_range("") is .None
+}
+
+test "a stop ends work that has not begun and work under way" {
+    provide { std.tasks.PoolTasks } {
+        let stop = Stop.new()
+        let fine: u64 = stop.run({ => .Ok(7) }) ?? 0
+        let other = stop.share()
+        let took: Result<u64, Error> = scope {
+            let ringer = fork { ring_later(other) }
+            let r: Result<u64, Error> = try { .Ok(stop.run({ => doze() })?) } catch { e => .Err(e) }
+            let _ = std.tasks.Task.join(move ringer)
+            r
+        }
+        let after: Result<u64, Error> = try { .Ok(stop.run({ => doze() })?) } catch { e => .Err(e) }
+        let set = stop.is_set() && other.is_set()
+        (move other).drop()
+        (move stop).drop()
+        assert fine == 7 && took is .Err(.Stopped) && after is .Err(.Stopped) && set
+    }
+}
+
+priv fn ring_later(s: Stop) needs { std.tasks.Tasks } {
+    std.tasks.sleep(std.time.millis(30)) ?? ()
+    s.now()
+}
+
+/// Ten seconds of waiting, the way a retry waits.
+priv fn doze() -> Result<u64, Error> needs { std.tasks.Tasks } {
+    try {
+        std.tasks.sleep(std.time.millis(10_000))?
+        .Ok(1)
+    } catch { _ => .Err(Error.Stopped) }
+}

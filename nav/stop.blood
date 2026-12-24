@@ -1,0 +1,101 @@
+namespace nav
+
+priv struct StopState {
+    set: bool = false
+    /// One bell for each `run` in progress.
+    bells: Vec<Bell> = []
+    next: u64 = 1
+}
+
+priv struct Bell {
+    id: u64
+    source: std.tasks.CancelSource
+}
+
+/// Lets one thread end the network work of another at once, even inside a connect or a read.
+/// Give every handle to `drop` once. `share` makes another handle.
+pub struct Stop { priv state: Shared<Mutex<StopState>> }
+
+pub fn Stop.new() -> Stop { Stop { state: Shared.new_mutex(StopState {}) } }
+pub fn Stop.share(s: Stop) -> Stop { Stop { state: Shared.share(s.state) } }
+
+pub fn Stop.drop(move s: Stop) {
+    let Stop { state } = move s
+    // Every `run` borrows a handle, so no bell is left when the last one goes.
+    Shared.release_mutex_with(move state, clear)
+}
+
+/// Ends the work. The calls inside `run` fail `.Stopped`, and so does all later work under this `Stop`.
+pub fn Stop.now(s: Stop) {
+    Shared.with_mutex(s.state) { st =>
+        st.set = true
+        for b in st.bells { b.source.cancel() }
+    }
+}
+
+pub fn Stop.is_set(s: Stop) -> bool { is_stopped(s.state) }
+
+/// Runs `work` so that `now` on any handle ends the `nav` calls inside it. While it runs, a second thread of the
+/// task pool sleeps beside it to hear the bell. `work` hands its failure back as a value:
+/// `stop.run { => try { .Ok(nav.lyrics(s, id)?) } catch { e => .Err(e) } }`.
+pub fn Stop.run<T: ?Discard + std.Portable>(s: Stop, work: () -> Result<T, Error>) -> T needs { std.tasks.Tasks } fails { Error } {
+    let bell = std.tasks.CancelSource.new()
+    defer bell.close()
+    let id = hang(s.state, bell)
+    defer unhang(s.state, id)
+    let state = Shared.share(s.state)
+    defer Shared.release_mutex_with(move state, clear)
+    let out: Result<T, Error> = scope {
+        let me = std.tasks.scope_token()
+        let ear = fork { listen(state, bell, me) }
+        if is_stopped(state) { me.cancel() }
+        let r = work()
+        // The ear wakes, so the scope can end.
+        bell.cancel()
+        let _ = std.tasks.Task.join(move ear)
+        r
+    }
+    match move out {
+        .Ok(v) => v,
+        .Err(e) => fail e,
+    }
+}
+
+priv fn is_stopped(state: Shared<Mutex<StopState>>) -> bool { Shared.with_mutex(state) { st => st.set } }
+
+priv fn listen(state: Shared<Mutex<StopState>>, bell: std.tasks.CancelSource, me: std.tasks.CancelToken) needs { std.tasks.Tasks } {
+    bell.token().wait()
+    if is_stopped(state) { me.cancel() }
+}
+
+priv fn clear(move st: StopState) {
+    let StopState { bells, .. } = move st
+    for b in move bells { mute(move b) }
+}
+
+priv fn hang(state: Shared<Mutex<StopState>>, bell: std.tasks.CancelSource) -> u64 {
+    Shared.with_mutex(state) { st =>
+        let id = st.next
+        st.next += 1
+        let source = bell.share()
+        if st.set { source.cancel() }
+        st.bells.push(Bell { id, source: move source })
+        id
+    }
+}
+
+priv fn unhang(state: Shared<Mutex<StopState>>, id: u64) {
+    Shared.with_mutex(state) { st =>
+        for i in 0..st.bells.len() {
+            if st.bells[i].id == id {
+                if (try st.bells.swap_remove(i)).ok() is .Some(b) { mute(move b) }
+                break
+            }
+        }
+    }
+}
+
+priv fn mute(move b: Bell) {
+    let Bell { source, .. } = move b
+    source.close()
+}
