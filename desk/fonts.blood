@@ -1,0 +1,257 @@
+/// The bundled typeface, and faces of the system for the scripts it does not draw.
+///
+/// On Linux the window's text engine draws a run with one face. Letters that face lacks come from
+/// DejaVu or Noto Sans, unshaped, and neither has Korean, Japanese or joined-up Devanagari. So a
+/// mixed line is cut into runs ([[next_run]]), and each foreign run is drawn with a face of its
+/// own ([[system_face]]). On macOS the system does all of this, and every line is one run.
+namespace desk
+
+/// Fontconfig: the library the window finds its faces with, so a file added here is found there.
+pub shareable extern service FontSys {
+    @target(os: "linux")
+    fn app_font_add_file(config: u64, @ptr file: [u8]) -> i32 = "FcConfigAppFontAddFile"
+    @target(os: "linux")
+    fn name_parse(name: std.ffi.CStr) -> u64 = "FcNameParse"
+    @target(os: "linux")
+    fn config_substitute(config: u64, pattern: u64, kind: i32) -> i32 = "FcConfigSubstitute"
+    @target(os: "linux")
+    fn default_substitute(pattern: u64) = "FcDefaultSubstitute"
+    @target(os: "linux")
+    fn font_match(config: u64, pattern: u64, mut result: i32) -> u64 = "FcFontMatch"
+    @target(os: "linux")
+    fn get_string(pattern: u64, object: std.ffi.CStr, n: i32, mut value: Option<std.ffi.CStr>) -> i32 = "FcPatternGetString"
+    @target(os: "linux")
+    fn get_char_set(pattern: u64, object: std.ffi.CStr, n: i32, mut value: u64) -> i32 = "FcPatternGetCharSet"
+    @target(os: "linux")
+    fn has_char(set: u64, letter: u32) -> i32 = "FcCharSetHasChar"
+    @target(os: "linux")
+    fn pattern_destroy(pattern: u64) = "FcPatternDestroy"
+}
+
+/// Which face a run of text wants.
+@derive(Copy, Eq, Show)
+pub enum Script {
+    /// The app's own: Latin, Cyrillic, Greek, digits and signs.
+    Own,
+    Arabic,
+    Hebrew,
+    Devanagari,
+    Bengali,
+    Gurmukhi,
+    Gujarati,
+    Tamil,
+    Telugu,
+    Kannada,
+    Malayalam,
+    Sinhala,
+    Thai,
+    Hangul,
+    Japanese,
+    Chinese,
+}
+
+/// Every script but [[Script.Own]], for a table of face slots.
+pub const FOREIGN: [Script; 15] = [
+    .Arabic, .Hebrew, .Devanagari, .Bengali, .Gurmukhi, .Gujarati, .Tamil, .Telugu, .Kannada,
+    .Malayalam, .Sinhala, .Thai, .Hangul, .Japanese, .Chinese,
+]
+
+/// The place of `s` in [[FOREIGN]] plus one; 0 for [[Script.Own]].
+pub fn Script.index(s: Script) -> u8 {
+    match s {
+        .Own => 0,
+        .Arabic => 1,
+        .Hebrew => 2,
+        .Devanagari => 3,
+        .Bengali => 4,
+        .Gurmukhi => 5,
+        .Gujarati => 6,
+        .Tamil => 7,
+        .Telugu => 8,
+        .Kannada => 9,
+        .Malayalam => 10,
+        .Sinhala => 11,
+        .Thai => 12,
+        .Hangul => 13,
+        .Japanese => 14,
+        .Chinese => 15,
+    }
+}
+
+/// Bytes `from..to` of a text, all for one face.
+@derive(Copy, Eq, Show)
+pub struct Run {
+    pub from: u64
+    pub to: u64
+    pub script: Script
+}
+
+/// What one letter says about the face it wants.
+@derive(Copy, Eq)
+priv enum Hint {
+    Is { script: Script },
+    /// A Chinese character: Japanese, Korean and Chinese all use them, drawn a little differently.
+    Han,
+    /// Spaces, joiners and marks go with the letters before them.
+    Any,
+}
+
+priv fn hint(c: u32) -> Hint {
+    if c < 0x300 { return if c == 0x20 || c == 0xa0 { .Any } else { .Is { script: .Own } } }
+    if c < 0x370 { return .Any }
+    if c < 0x590 { return .Is { script: .Own } }
+    let s: Script = if c < 0x600 { .Hebrew }
+        else if c < 0x780 || (c >= 0x8a0 && c < 0x900) { .Arabic }
+        else if c < 0x900 { .Own }
+        else if c < 0x980 { .Devanagari }
+        else if c < 0xa00 { .Bengali }
+        else if c < 0xa80 { .Gurmukhi }
+        else if c < 0xb00 { .Gujarati }
+        else if c < 0xb80 { .Own }
+        else if c < 0xc00 { .Tamil }
+        else if c < 0xc80 { .Telugu }
+        else if c < 0xd00 { .Kannada }
+        else if c < 0xd80 { .Malayalam }
+        else if c < 0xe00 { .Sinhala }
+        else if c < 0xe80 { .Thai }
+        else if c >= 0x1100 && c < 0x1200 { .Hangul }
+        else if c >= 0x1cd0 && c < 0x1d00 { .Devanagari }
+        else if c >= 0x200b && c < 0x200e { return .Any }
+        else if c == 0x3000 { return .Any }
+        else if c >= 0x2e80 && c < 0x3040 { return .Han }
+        else if c >= 0x3040 && c < 0x3100 { .Japanese }
+        else if c >= 0x3100 && c < 0x3130 { .Chinese }
+        else if c >= 0x3130 && c < 0x3190 { .Hangul }
+        else if c >= 0x31f0 && c < 0x3200 { .Japanese }
+        else if c >= 0x3190 && c < 0xa000 { return .Han }
+        else if c >= 0xa8e0 && c < 0xa900 { .Devanagari }
+        else if c >= 0xa960 && c < 0xa980 { .Hangul }
+        else if c >= 0xac00 && c < 0xd800 { .Hangul }
+        else if c >= 0xf900 && c < 0xfb00 { return .Han }
+        else if c >= 0xfb1d && c < 0xfb50 { .Hebrew }
+        else if c >= 0xfb50 && c < 0xfe00 { .Arabic }
+        else if c < 0xfe10 && c >= 0xfe00 { return .Any }
+        else if c >= 0xfe30 && c < 0xfe50 { return .Han }
+        else if c >= 0xfe70 && c < 0xfeff { .Arabic }
+        else if c >= 0xff66 && c < 0xffa0 { .Japanese }
+        else if c >= 0xffa0 && c < 0xffe0 { .Hangul }
+        else if c >= 0xff00 && c < 0xfff0 { return .Han }
+        else if c >= 0x20000 && c < 0x32000 { return .Han }
+        else { .Own }
+    .Is { script: s }
+}
+
+/// Who Chinese characters in `text` belong to: kana or hangul beside them tell. A text of nothing
+/// else counts as Japanese, unless it has letters only Chinese uses.
+priv fn han_of(text: str) -> Script {
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        if hint(d.c) is .Is { script } {
+            if script is .Japanese || script is .Hangul || script is .Chinese { return script }
+        }
+        i += d.len
+    }
+    .Japanese
+}
+
+/// The run that starts at byte `from`, or `.None` at the end. Start at 0 and go on from `run.to`;
+/// a plain Latin title is one run. `from` must be 0 or the `to` of an earlier run. Allocates nothing.
+pub fn next_run(text: str, from: u64) -> Option<Run> {
+    if from >= text.len() { return .None }
+    if std.os.target() is .MacOs { return .Some(Run { from, to: text.len(), script: .Own }) }
+    let script: Option<Script> = .None
+    let han: Option<Script> = .None
+    let i: u64 = from
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        let s: Script = match hint(d.c) {
+            .Any => {
+                i += d.len
+                continue
+            },
+            .Is { script } => script,
+            .Han => {
+                if han is .None { han = .Some(han_of(text)) }
+                han ?? .Japanese
+            },
+        }
+        if script is .Some(now) && now != s { break }
+        script = .Some(s)
+        i += d.len
+    }
+    .Some(Run { from, to: i, script: script ?? .Own })
+}
+
+/// What to ask Fontconfig for, first choice first, and a letter the answer must have.
+priv fn wish(s: Script) -> (std.ffi.CStr, u32) {
+    match s {
+        .Own => (c"sans-serif", 0x61),
+        .Arabic => (c"Noto Sans Arabic,sans-serif:lang=ar", 0x628),
+        .Hebrew => (c"Noto Sans Hebrew,sans-serif:lang=he", 0x5d0),
+        .Devanagari => (c"Noto Sans Devanagari,sans-serif:lang=hi", 0x915),
+        .Bengali => (c"Noto Sans Bengali,sans-serif:lang=bn", 0x995),
+        .Gurmukhi => (c"Noto Sans Gurmukhi,sans-serif:lang=pa", 0xa15),
+        .Gujarati => (c"Noto Sans Gujarati,sans-serif:lang=gu", 0xa95),
+        .Tamil => (c"Noto Sans Tamil,sans-serif:lang=ta", 0xb95),
+        .Telugu => (c"Noto Sans Telugu,sans-serif:lang=te", 0xc15),
+        .Kannada => (c"Noto Sans Kannada,sans-serif:lang=kn", 0xc95),
+        .Malayalam => (c"Noto Sans Malayalam,sans-serif:lang=ml", 0xd15),
+        .Sinhala => (c"Noto Sans Sinhala,sans-serif:lang=si", 0xd9a),
+        .Thai => (c"Noto Sans Thai,sans-serif:lang=th", 0xe01),
+        .Hangul => (c"Noto Sans CJK KR,Noto Sans KR,sans-serif:lang=ko", 0xac00),
+        .Japanese => (c"Noto Sans CJK JP,Noto Sans JP,sans-serif:lang=ja", 0x3042),
+        .Chinese => (c"Noto Sans CJK SC,Noto Sans SC,sans-serif:lang=zh-cn", 0x4e00),
+    }
+}
+
+/// The family that draws `s` on this machine: pass it to `ui.Window.font` with any weight.
+/// `.None` when the machine has none, or needs none. Ask once per script, when it first turns up.
+pub fn system_face(s: Script) -> Option<str> needs { FontSys } {
+    if !(std.os.target() is .Linux) { return .None }
+    let (name, letter) = wish(s)
+    let pattern = FontSys.name_parse(name)
+    if pattern == 0 { return .None }
+    FontSys.config_substitute(0, pattern, 0)
+    FontSys.default_substitute(pattern)
+    let result: i32 = 0
+    let found = FontSys.font_match(0, pattern, mut result)
+    FontSys.pattern_destroy(pattern)
+    if found == 0 { return .None }
+    let family = drawn_by(found, letter)
+    FontSys.pattern_destroy(found)
+    family
+}
+
+/// The family of the font `found`, if it draws `letter`: Fontconfig answers something else rather
+/// than nothing.
+priv fn drawn_by(found: u64, letter: u32) -> Option<str> needs { FontSys } {
+    let set: u64 = 0
+    if FontSys.get_char_set(found, c"charset", 0, mut set) != 0 || FontSys.has_char(set, letter) == 0 { return .None }
+    let family: Option<std.ffi.CStr> = .None
+    if FontSys.get_string(found, c"family", 0, mut family) != 0 { return .None }
+    let .Some(name) = family else { return .None }
+    (try name.to_str()).ok()
+}
+
+/// Makes the font files in `folder` part of this program's fonts, so `ui.Window.font` finds them by
+/// family name and weight. Nothing is installed; no other program sees them. Answers how many
+/// were taken.
+pub fn load_fonts(folder: str) -> u64 needs { FontSys, Panel, std.sys.Fs } {
+    let files = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return 0 }
+    let taken: u64 = 0
+    for f in files {
+        if !f.name.ends_with(".ttf") && !f.name.ends_with(".otf") { continue }
+        if load_font("$folder/${f.name}") { taken += 1 }
+    }
+    taken
+}
+
+priv fn load_font(path: str) -> bool needs { FontSys, Panel } {
+    if std.os.target() is .MacOs { return Panel.load_font(path) }
+    if !(std.os.target() is .Linux) { return false }
+    let z: std.bytes.Bytes = std.bytes.Bytes.with_capacity(path.len() + 1)
+    z.push_str(path)
+    z.push_byte(0)
+    FontSys.app_font_add_file(0, z) != 0
+}

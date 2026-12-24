@@ -1,0 +1,326 @@
+/// The running desk: its thread, its sockets and the one running copy, against a bus and guests
+/// played by the test itself.
+namespace desk
+
+priv const SOON: u64 = 4_000_000_000
+
+/// Tests touch no real panel.
+priv layer NoPanel: Panel {
+    fn start(_fd: i32) -> Option<Watch> { .None }
+    fn show(_n: NowPlaying, _bits: u32) {}
+    fn end(_w: Watch) {}
+    fn load_font(_path: str) -> bool { false }
+}
+
+/// A folder with a short name: a socket's path has room for 107 bytes, and the test runner's own
+/// folders are often longer.
+priv fn short_dir(name: str) -> std.r#test.TempDir needs { std.sys.Fs } fails { std.sys.IoError } { std.r#test.TempDir.new_in("/tmp", name)? }
+
+/// Options that touch nothing outside `dir`.
+priv fn alone(dir: str) -> Options {
+    Options { session_bus: .None, system_bus: .None, folder: .Some(dir.clone()) }
+}
+
+priv fn alone_with(dir: str, note: str) -> Options {
+    Options { note: note.clone(), session_bus: .None, system_bus: .None, folder: .Some(dir.clone()) }
+}
+
+/// The running copy, or `.None` and nothing left open.
+priv fn first(o: Options) -> Option<Desk> needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, Panel } fails { std.sys.IoError } {
+    let s = start(o)?
+    match move s {
+        .First { desk } => .Some(move desk),
+        .Second => .None,
+    }
+}
+
+/// Whether a launch now finds the place taken.
+priv fn turned_away(o: Options) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, Panel } fails { std.sys.IoError } {
+    let d = first(o)?
+    if move d is .Some(desk) {
+        desk.close()
+        return false
+    }
+    true
+}
+
+/// Waits until `fd` can be read; the test fails when nobody writes.
+priv fn soon(fd: i32) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
+    let p = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut p) ?? ()
+    std.sys.Poll.register(mut p, fd, WAKE, std.sys.Interest.of(.Readable))?
+    let ready: Vec<std.sys.PollEvent> = []
+    std.sys.Poll.wait(mut p, mut ready, .Some(SOON))? > 0
+}
+
+/// The next event, waited for.
+priv fn next_soon(d: Desk) -> Option<Event> needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    if d.next() is .Some(e) { return .Some(e) }
+    if !soon(d.wake_fd())? { return .None }
+    d.next()
+}
+
+test "every event survives the socket" {
+    let all: Vec<Event> = [
+        .PlayPause, .Play, .Pause, .Stop, .Next, .Previous, .SeekTo { ms: 123_456 }, .SeekBy { ms: -5000 },
+        .SetVolume { level: 0.25 }, .SetShuffle { on: true }, .SetShuffle { on: false }, .SetRepeat { mode: .Off },
+        .SetRepeat { mode: .Track }, .SetRepeat { mode: .Queue }, .Raise { note: "" }, .Raise { note: "play ü" }, .Quit, .Sleep, .Wake,
+    ]
+    for e in all {
+        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+        pack(mut b, e)
+        assert unpack(b) is .Some(back) && back == e
+    }
+    assert unpack(b"short") is .None
+    let unknown: std.bytes.Bytes = std.bytes.Bytes.new()
+    unknown.push_u32_le(99)
+    unknown.push_u32_le(0)
+    unknown.push_u64_le(0)
+    assert unpack(unknown) is .None
+}
+
+/// What the running copy hears when `o` starts beside it.
+priv fn heard_beside(d: Desk, o: Options) -> Option<Event> needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, std.sys.Clock, std.tasks.Tasks, Sys, Panel } fails { std.sys.IoError } {
+    scope {
+        let job = fork { d.serve() }
+        let away = try turned_away(o)
+        let e = try next_soon(d)
+        d.stop()
+        job.join_ok()
+        assert away?
+        e?
+    }
+}
+
+test "a second launch leaves its note with the first and goes" {
+    provide { NoPanel, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Unix.Live, std.sys.Clock.Live, std.tasks.PoolTasks, Sys } {
+        let t = short_dir("cf-one")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        // A note too long is cut between characters, not refused.
+        let long = "a${"ü".repeat(NOTE_MAX)}"
+        let cases: Vec<(str, u64)> = [("search ü", 9), ("", 0), (long, NOTE_MAX - 1)]
+        for (sent, kept) in cases {
+            // The place is free again each time the copy before has closed.
+            let d = first(alone(t.path()))?
+            let .Some(desk) = move d else { assert false; return }
+            defer desk.close()
+            let e = try heard_beside(desk, alone_with(t.path(), sent))
+            assert e? is .Some(.Raise { note }) && note.len() == kept && sent.starts_with(note)
+        }
+    }
+}
+
+test "a crash leaves nothing in the way, and a bad folder stops nobody" {
+    provide { NoPanel, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Unix.Live, std.sys.Clock.Live, std.tasks.PoolTasks, Sys } {
+        let t = short_dir("cf-crash")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        // What a killed copy leaves: a lock file nobody holds and a socket nobody listens on.
+        std.sys.Fs.write("${t.path()}/chillifries.lock", b"")?
+        let dead = std.sys.Unix.listen("${t.path()}/chillifries.sock", 1)?
+        std.sys.Net.close_quiet(move dead)
+        assert !turned_away(alone(t.path()))?
+        assert !std.sys.Fs.exists("${t.path()}/chillifries.sock")?
+        assert !turned_away(alone("${t.path()}/nowhere"))?
+    }
+}
+
+test "strangers at the door bring no event and do not keep others out" {
+    provide { NoPanel, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Unix.Live, std.sys.Clock.Live, std.tasks.PoolTasks, Sys } {
+        let t = short_dir("cf-door")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let d = first(alone(t.path()))?
+        let .Some(desk) = move d else { assert false; return }
+        defer desk.close()
+        let door = "${t.path()}/chillifries.sock"
+        // One leaves at once, one claims an enormous note, one says half a note and stays.
+        let a = std.sys.Unix.connect(door)?
+        std.sys.Net.close_quiet(move a)
+        let b = std.sys.Unix.connect(door)?
+        defer std.sys.Net.close_quiet(move b)
+        std.sys.Net.send(b, b"\xff\xff\xff\xff")?
+        let c = std.sys.Unix.connect(door)?
+        defer std.sys.Net.close_quiet(move c)
+        std.sys.Net.send(c, b"\x08\x00\x00\x00half")?
+        let e = try heard_beside(desk, alone_with(t.path(), "hello"))
+        assert e? is .Some(.Raise { note }) && note == "hello"
+    }
+}
+
+test "events wait for a slow reader and arrive whole" {
+    provide { NoPanel, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Unix.Live, std.sys.Clock.Live } {
+        let d = first(alone("/nowhere"))?
+        let .Some(desk) = move d else { assert false; return }
+        defer desk.close()
+        assert desk.next() is .None
+        let whole: std.bytes.Bytes = std.bytes.Bytes.new()
+        pack(mut whole, .Raise { note: "abcdef" })
+        pack(mut whole, .Next)
+        // One byte at a time: nothing comes out until an event is complete, and nothing is lost.
+        let seen: Vec<Event> = []
+        for i in 0..whole.len() {
+            std.sys.Net.send(desk.outbox, whole.view_of()[i..i + 1])?
+            if desk.next() is .Some(e) { seen.push(e) }
+        }
+        assert seen.len() == 2 && seen[0] is .Raise { note } && note == "abcdef" && seen[1] is .Next
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn publish_again(d: Desk, mut n: NowPlaying) needs { std.sys.Clock, Panel } {
+    for _ in 0u64..1000 { d.publish(n) }
+}
+
+test "publishing what the desktop knows already allocates nothing and marks nothing" {
+    provide { NoPanel, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Unix.Live, std.sys.Clock.Live } {
+        let d = first(alone("/nowhere"))?
+        let .Some(desk) = move d else { assert false; return }
+        defer desk.close()
+        let n = song()
+        n.status = .Paused
+        desk.publish(n)
+        let told = desk.slot.with_mutex { mut s => std.mem.replace(mut s.dirty, 0) }
+        publish_again(desk, mut n)
+        let quiet = desk.slot.with_mutex { mut s => s.dirty }
+        n.volume = 0.1
+        desk.publish(n)
+        let after = desk.slot.with_mutex { mut s => s.dirty }
+        assert told & META != 0 && told & STATUS != 0
+        assert quiet == 0
+        assert after == VOLUME
+    }
+}
+
+// ---- a bus played by the test ----
+
+/// The bus's end of a connection, and what has arrived on it.
+priv linear struct Side {
+    fd: std.os.Fd
+    got: std.bytes.Bytes
+}
+
+/// Waits for the desk to dial.
+priv fn Side.of(listener: std.os.Fd) -> Side needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    assert soon(listener.borrow().raw_fd())?
+    Side { fd: std.sys.Net.accept(listener)?, got: std.bytes.Bytes.new() }
+}
+
+priv fn Side.more(mut s: Side) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    assert soon(s.fd.borrow().raw_fd())?
+    assert std.sys.Net.recv_upto(s.fd, mut s.got, 65_536)? > 0
+}
+
+/// The next line of the sign-in.
+priv fn Side.line(mut s: Side) -> str needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    loop {
+        let end = std.bytes.find_byte(s.got, 0, s.got.len(), '\n')
+        if end < s.got.len() {
+            let text = std.bytes.to_str(s.got.view_of()[..end]) ?? ""
+            let whole: str = text.clone()
+            s.got.consume(end + 1)
+            return whole
+        }
+        s.more()?
+    }
+}
+
+/// The next message.
+priv fn Side.message(mut s: Side) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError, Bad } {
+    loop {
+        if frame_len(s.got)? is .Some(n) && n <= s.got.len() {
+            let m: std.bytes.Bytes = std.bytes.Bytes.new()
+            m.push_bytes(s.got.view_of()[..n])
+            s.got.consume(n)
+            return m
+        }
+        s.more()?
+    }
+}
+
+/// Answers `to` with one string or, when `text` is empty, the number 1.
+priv fn Side.reply(s: Side, to: std.bytes.Bytes, text: str) needs { std.sys.Net } fails { std.sys.IoError, Bad } {
+    let m: std.bytes.Bytes = std.bytes.Bytes.new()
+    begin(mut m, RETURN, 9, if text == "" { "u" } else { "s" }, reply_to: read_head(to)?.serial)
+    if text == "" { put_u32(mut m, 1) } else { put_str(mut m, text) }
+    finish(mut m)
+    std.sys.Net.send(s.fd, m)?
+}
+
+/// Sees a desk through its sign-in until it has its name.
+priv fn Side.welcome(mut s: Side) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError, Bad } {
+    assert s.line()?.contains("AUTH EXTERNAL")
+    std.sys.Net.send(s.fd, b"OK 0123456789abcdef\r\n")?
+    assert s.line()? == "BEGIN\r"
+    let hello = s.message()?
+    assert read_head(hello)?.member.is(hello, "Hello")
+    s.reply(hello, ":1.7")?
+    let name = s.message()?
+    let h = read_head(name)?
+    assert h.member.is(name, "RequestName")
+    let r = h.reader()
+    assert r.str(name)?.is(name, "org.mpris.MediaPlayer2.chillifries")
+    s.reply(name, "")?
+}
+
+priv fn Side.end(move s: Side) needs { std.sys.Net } {
+    let Side { fd, .. } = move s
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// One evening on the bus: a media key, a change of song, a lost bus and its return.
+priv fn evening(d: Desk, listener: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, Panel } fails { std.sys.IoError } {
+    let s = Side.of(listener)?
+    let first: Option<()> = try evening_one(d, mut s)
+    s.end()
+    assert first is .Some(_)
+    // The bus is gone. The player does not notice, and is back when the bus is.
+    d.publish(NowPlaying {})
+    let again = Side.of(listener)?
+    let second: Option<()> = try again.welcome()
+    again.end()
+    assert second is .Some(_)
+}
+
+priv fn evening_one(d: Desk, mut s: Side) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, Panel } fails { std.sys.IoError, Bad } {
+    s.welcome()?
+    d.publish(song())
+    let first = s.message()?
+    assert read_head(first)?.member.is(first, "PropertiesChanged")
+    // The song starts at ten seconds, which nobody could have guessed.
+    let where = s.message()?
+    assert read_head(where)?.member.is(where, "Seeked")
+    let m = call("PlayPause", "org.mpris.MediaPlayer2.Player", "")
+    finish(mut m)
+    std.sys.Net.send(s.fd, m)?
+    let answer = s.message()?
+    assert read_head(answer)?.reply_serial == 41
+    assert next_soon(d)? is .Some(.PlayPause)
+    let n = song()
+    n.position_ms = 90_000
+    n.volume = 0.9
+    d.publish(n)
+    let told = s.message()?
+    let h = read_head(told)?
+    assert h.kind == SIGNAL && h.member.is(told, "PropertiesChanged")
+    let told = s.message()?
+    assert read_head(told)?.member.is(told, "Seeked")
+}
+
+test "keys, news, a lost bus and its return" {
+    provide { NoPanel, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Unix.Live, std.sys.Clock.Live, std.tasks.PoolTasks, Sys } {
+        let t = short_dir("cf-bus")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let listener = std.sys.Unix.listen("${t.path()}/bus", 4)?
+        defer std.sys.Net.close_quiet(move listener)
+        let d = first(Options { session_bus: .At { address: "unix:path=${t.path()}/bus" }, system_bus: .At { address: "unix:path=${t.path()}/none" }, folder: .Some(t.path().clone()) })?
+        let .Some(desk) = move d else { assert false; return }
+        defer desk.close()
+        let went = scope {
+            let job = fork { desk.serve() }
+            let r = try evening(desk, listener)
+            desk.stop()
+            job.join_ok()
+            r
+        }
+        went?
+    }
+}

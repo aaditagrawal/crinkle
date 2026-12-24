@@ -1,0 +1,163 @@
+namespace desk
+
+/// A Ping as `dbus-send` writes it on a big-endian machine: written out by hand from the
+/// specification, so the reader is checked against something the writer did not make.
+priv fn big_endian_ping() -> std.bytes.Bytes {
+    let m: std.bytes.Bytes = std.bytes.Bytes.new()
+    m.push_bytes(b"B\x01\x00\x01\x00\x00\x00\x08\x00\x00\x01\x02\x00\x00\x00\x35")
+    m.push_bytes(b"\x01\x01o\x00\x00\x00\x00\x02/a\x00\x00\x00\x00\x00\x00")
+    m.push_bytes(b"\x03\x01s\x00\x00\x00\x00\x04Ping\x00\x00\x00\x00")
+    m.push_bytes(b"\x08\x01g\x00\x02us\x00")
+    // Padding to 8, then the body: a u32 and the length of a text that is empty would be 9 bytes.
+    m
+}
+
+test "reads a big-endian header written by hand" {
+    let m = big_endian_ping()
+    // The field array is 16 + 16 + 8 bytes.
+    m.put_u32_be(12, 40)
+    m.put_u32_be(4, 9)
+    m.push_u32_be(7)
+    m.push_u32_be(0)
+    m.push_byte(0)
+    let h = read_head(m)?
+    assert h.kind == CALL && h.big && h.serial == 0x102
+    assert h.path.is(m, "/a") && h.member.is(m, "Ping") && h.signature.is(m, "us")
+    let r = h.reader()
+    assert r.u32(m)? == 7
+    assert r.str(m)?.len == 0
+    assert r.at == r.end
+}
+
+priv fn sample() -> std.bytes.Bytes {
+    let m: std.bytes.Bytes = std.bytes.Bytes.new()
+    begin(mut m, SIGNAL, 9, "sa{sv}as", path: "/x/y", interface: "a.b", member: "Go", dest: ":1.7")
+    put_str(mut m, "a.b.C")
+    let all = open(mut m, 8)
+    pad(mut m, 8)
+    put_str(mut m, "Volume")
+    put_sig(mut m, "d")
+    put_f64(mut m, 0.25)
+    pad(mut m, 8)
+    put_str(mut m, "Where")
+    put_sig(mut m, "x")
+    put_i64(mut m, -5)
+    close(mut m, all)
+    let none = open(mut m, 4)
+    close(mut m, none)
+    finish(mut m)
+    m
+}
+
+test "what the writer writes, the reader reads" {
+    let m = sample()
+    assert frame_len(m)? == .Some(m.len())
+    let h = read_head(m)?
+    assert h.kind == SIGNAL && h.serial == 9 && h.interface.is(m, "a.b")
+    let r = h.reader()
+    assert r.str(m)?.is(m, "a.b.C")
+    let n = r.u32(m)?.to_u64()
+    r.pad(m, 8)?
+    let stop = r.at + n
+    assert r.str(m)?.is(m, "Volume")
+    assert r.signature(m)?.is(m, "d")
+    assert r.f64(m)? == 0.25
+    r.pad(m, 8)?
+    assert r.str(m)?.is(m, "Where")
+    assert r.signature(m)?.is(m, "x")
+    assert r.i64(m)? == -5
+    assert r.at == stop
+    assert r.u32(m)? == 0
+    assert r.at == r.end
+}
+
+test "skipping walks every type and lands on the end" {
+    let m = sample()
+    let h = read_head(m)?
+    let sig = h.signature.text(m)
+    assert sig == "sa{sv}as"
+    let r = h.reader()
+    r.skip_one(m, Span { at: h.signature.at, len: 1 })?
+    r.skip_one(m, Span { at: h.signature.at + 1, len: 5 })?
+    r.skip_one(m, Span { at: h.signature.at + 6, len: 2 })?
+    assert r.at == r.end
+}
+
+priv fn refuses(m: [u8]) -> bool {
+    try { let _ = read_head(m)?; false } catch { Bad => true }
+}
+
+test "broken messages are refused" {
+    let m = sample()
+    assert !refuses(m)
+    assert refuses(m.view_of()[..m.len() - 1])
+    let bad = sample()
+    bad.set(0, 'x')
+    assert refuses(bad)
+    let version = sample()
+    version.set(3, 2)
+    assert refuses(version)
+    let serial = sample()
+    serial.put_u32_le(8, 0)
+    assert refuses(serial)
+    let huge = sample()
+    huge.put_u32_le(12, 0xffff_fff0)
+    assert refuses(huge)
+    let body = sample()
+    body.put_u32_le(4, 0xffff_ffff)
+    assert refuses(body)
+}
+
+test "text with a NUL ends there, so nothing is smuggled past a reader" {
+    let m: std.bytes.Bytes = std.bytes.Bytes.new()
+    begin(mut m, SIGNAL, 1, "s", path: "/", interface: "a.b", member: "M")
+    put_str(mut m, "ab\0cd")
+    finish(mut m)
+    let h = read_head(m)?
+    let r = h.reader()
+    assert r.str(m)?.is(m, "ab")
+    assert r.at == r.end
+}
+
+test "a value nested past the limit is refused, not followed" {
+    let sig: str = ""
+    for _ in 0..200 { sig.push("a") }
+    sig.push("y")
+    let m: std.bytes.Bytes = std.bytes.Bytes.new()
+    m.push_str(sig)
+    for _ in 0..64 { m.push_byte(0) }
+    let r = Reader { at: sig.len(), end: m.len() }
+    let refused = try { r.skip_one(m, Span { at: 0, len: sig.len() })?; false } catch { Bad => true }
+    assert refused
+}
+
+/// Every parser over one message: any answer will do, a trap will not.
+priv fn swallow(m: [u8]) -> u64 {
+    let seen: u64 = 0
+    if (try frame_len(m)) is .Ok(_) { seen += 1 }
+    if (try read_head(m)) is .Ok(h) {
+        seen += 1
+        let r = h.reader()
+        if (try r.skip_one(m, h.signature)) is .Ok(_) { seen += 1 }
+    }
+    seen
+}
+
+test "fuzz: flipped, cut and random bytes never trap a reader" (seed: u64) {
+    let rng = std.rand.seeded(seed + 1)
+    let good: u64 = 0
+    for _ in 0..4000 {
+        let m = sample()
+        let flips = rng.below(6)
+        for _ in 0..flips { m.set(rng.below(m.len()), rng.below(256).to_u8()) }
+        if rng.below(4) == 0 { m.truncate(rng.below(m.len() + 1)) }
+        good += swallow(m)
+    }
+    for _ in 0..4000 {
+        let m: std.bytes.Bytes = std.bytes.Bytes.new()
+        m.push_bytes(b"l\x01\x00\x01")
+        for _ in 0..rng.below(120) { m.push_byte(rng.below(256).to_u8()) }
+        good += swallow(m)
+    }
+    assert good > 0
+}

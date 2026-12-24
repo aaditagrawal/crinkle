@@ -1,0 +1,333 @@
+/// The Mac's side: the Now Playing panel, media keys and sleep, through Apple's own classes.
+///
+/// Everything here runs on the UI thread. Media keys arrive on whatever thread the system picks,
+/// so their handlers hold nothing but the number of a descriptor and write one event into it.
+namespace desk
+
+/// An Objective-C object nobody here owns.
+@derive(Copy)
+@repr(transparent)
+pub struct Obj { priv raw: u64 }
+
+@target(os: "macos")
+pub extern service MediaSys {
+    @objc_class("MPNowPlayingInfoCenter")
+    fn info_centers() -> objc.ObjcClass
+    @objc("defaultCenter")
+    fn default_center(c: objc.ObjcClass) -> Obj
+    @objc("nowPlayingInfo")
+    fn info(c: Obj) -> Option<Obj>
+    @objc("setNowPlayingInfo:")
+    fn set_info(c: Obj, info: Option<Obj>)
+    @objc("setPlaybackState:")
+    fn set_state(c: Obj, state: u64)
+
+    @objc_class("MPRemoteCommandCenter")
+    fn command_centers() -> objc.ObjcClass
+    @objc("sharedCommandCenter")
+    fn shared_commands(c: objc.ObjcClass) -> Obj
+    @objc("playCommand")
+    fn play_command(c: Obj) -> Obj
+    @objc("pauseCommand")
+    fn pause_command(c: Obj) -> Obj
+    @objc("stopCommand")
+    fn stop_command(c: Obj) -> Obj
+    @objc("togglePlayPauseCommand")
+    fn toggle_command(c: Obj) -> Obj
+    @objc("nextTrackCommand")
+    fn next_command(c: Obj) -> Obj
+    @objc("previousTrackCommand")
+    fn previous_command(c: Obj) -> Obj
+    @objc("changePlaybackPositionCommand")
+    fn position_command(c: Obj) -> Obj
+    @objc("setEnabled:")
+    fn set_enabled(c: Obj, on: bool)
+    @objc("addTargetWithHandler:")
+    fn add_target(c: Obj, handler: objc.ObjcBlock<fn(Obj) -> i64>) -> Obj
+    @objc("removeTarget:")
+    fn remove_target(c: Obj, target: Option<Obj>)
+    @objc("positionTime")
+    fn position_time(event: Obj) -> f64
+    @objc_block("repeatable")
+    fn command_handler(f: (Obj) -> i64) -> objc.ObjcBlock<fn(Obj) -> i64>
+
+    @objc_class("NSMutableDictionary")
+    fn dictionaries() -> objc.ObjcClass
+    @objc("dictionary")
+    fn dictionary(c: objc.ObjcClass) -> Obj
+    @objc("dictionaryWithDictionary:")
+    fn dictionary_from(c: objc.ObjcClass, other: Obj) -> Obj
+    @objc("setObject:forKey:")
+    fn put(d: Obj, value: Obj, key: Obj)
+    @objc_class("NSNumber")
+    fn numbers() -> objc.ObjcClass
+    @objc("numberWithDouble:")
+    fn number(c: objc.ObjcClass, v: f64) -> Obj
+    @objc_class("NSString")
+    fn strings() -> objc.ObjcClass
+    @objc("initWithBytes:length:encoding:")
+    fn string_from(s: Obj, @ptr bytes: [u8], length: u64, encoding: u64) -> Option<Obj>
+    @objc("alloc")
+    fn alloc(c: objc.ObjcClass) -> Obj
+    fn autorelease(o: Obj) -> Obj = "objc_autorelease"
+    fn retain(o: Obj) -> Obj = "objc_retain"
+    fn release(o: Obj) = "objc_release"
+
+    @objc_class("NSURL")
+    fn urls() -> objc.ObjcClass
+    @objc("fileURLWithPath:")
+    fn file_url(c: objc.ObjcClass, path: Obj) -> Obj
+    fn register_fonts(url: Obj, scope: u32, error: Option<Obj>) -> bool = "CTFontManagerRegisterFontsForURL"
+
+    @objc_class("NSImage")
+    fn images() -> objc.ObjcClass
+    @objc("initByReferencingFile:")
+    fn image_from(i: Obj, path: Obj) -> Option<Obj>
+    @objc_class("MPMediaItemArtwork")
+    fn artworks() -> objc.ObjcClass
+    @objc("initWithBoundsSize:requestHandler:")
+    fn artwork_from(a: Obj, bounds: objc.CgSize, draw: objc.ObjcBlock<fn(objc.CgSize) -> Obj>) -> Obj
+    @objc_block("repeatable")
+    fn artwork_handler(f: (objc.CgSize) -> Obj) -> objc.ObjcBlock<fn(objc.CgSize) -> Obj>
+    fn tie(owner: Obj, key: u64, value: Obj, policy: u64) = "objc_setAssociatedObject"
+
+    @objc_class("NSWorkspace")
+    fn workspaces() -> objc.ObjcClass
+    @objc("sharedWorkspace")
+    fn shared_workspace(c: objc.ObjcClass) -> Obj
+    @objc("notificationCenter")
+    fn notices(w: Obj) -> Obj
+    @objc("addObserverForName:object:queue:usingBlock:")
+    fn observe(c: Obj, name: Obj, object: Option<Obj>, queue: Option<Obj>, handler: objc.ObjcBlock<fn(Obj) -> ()>) -> Obj
+    @objc("removeObserver:")
+    fn unobserve(c: Obj, observer: Obj)
+    @objc_block("repeatable")
+    fn notice_handler(f: (Obj) -> ()) -> objc.ObjcBlock<fn(Obj) -> ()>
+
+    @c_symbol("MPMediaItemPropertyTitle")
+    fn key_title() -> std.ffi.Ptr<Obj>
+    @c_symbol("MPMediaItemPropertyArtist")
+    fn key_artist() -> std.ffi.Ptr<Obj>
+    @c_symbol("MPMediaItemPropertyAlbumTitle")
+    fn key_album() -> std.ffi.Ptr<Obj>
+    @c_symbol("MPMediaItemPropertyAlbumArtist")
+    fn key_album_artist() -> std.ffi.Ptr<Obj>
+    @c_symbol("MPMediaItemPropertyAlbumTrackNumber")
+    fn key_track() -> std.ffi.Ptr<Obj>
+    @c_symbol("MPMediaItemPropertyDiscNumber")
+    fn key_disc() -> std.ffi.Ptr<Obj>
+    @c_symbol("MPMediaItemPropertyPlaybackDuration")
+    fn key_length() -> std.ffi.Ptr<Obj>
+    @c_symbol("MPMediaItemPropertyArtwork")
+    fn key_artwork() -> std.ffi.Ptr<Obj>
+    @c_symbol("MPNowPlayingInfoPropertyElapsedPlaybackTime")
+    fn key_elapsed() -> std.ffi.Ptr<Obj>
+    @c_symbol("MPNowPlayingInfoPropertyPlaybackRate")
+    fn key_rate() -> std.ffi.Ptr<Obj>
+    @c_symbol("NSWorkspaceWillSleepNotification")
+    fn will_sleep() -> std.ffi.Ptr<Obj>
+    @c_symbol("NSWorkspaceDidWakeNotification")
+    fn did_wake() -> std.ffi.Ptr<Obj>
+
+    /// Writes the 16 bytes of one event into the desk's own socket pair.
+    fn write(fd: i32, bytes: [u8]) -> i64 = "write"
+    /// Copies the object a constant of Apple's names out of the variable that holds it.
+    fn load(mut to: Obj, from: std.ffi.Ptr<Obj>, size: u64) = "memcpy"
+}
+
+/// The observers of sleep and waking, kept to take them back.
+@derive(Copy)
+pub struct Watch {
+    priv sleep: Obj
+    priv wake: Obj
+}
+
+/// The system's own media panel. Only the Mac has one that programs fill in by calling it; on
+/// Linux the bus does this work and every call here does nothing.
+pub service Panel {
+    /// Asks for media keys and sleep, which arrive as events in `fd`.
+    fn start(fd: i32) -> Option<Watch>
+    fn show(n: NowPlaying, bits: u32)
+    fn end(w: Watch)
+    /// Gives one font file to this program alone.
+    fn load_font(path: str) -> bool
+}
+
+pub layer Panel.Live: Panel needs { MediaSys, objc.BlockRuntime, objc.AutoreleasePool } {
+    fn start(fd: i32) -> Option<Watch> {
+        if !(std.os.target() is .MacOs) { return .None }
+        .Some(mac_start(fd))
+    }
+    fn show(n: NowPlaying, bits: u32) {
+        if std.os.target() is .MacOs { mac_publish(n, bits) }
+    }
+    fn end(w: Watch) { if std.os.target() is .MacOs { mac_end(w) } }
+    fn load_font(path: str) -> bool { std.os.target() is .MacOs && mac_load_font(path) }
+}
+
+/// Everything from here that `main` has to provide, next to `std.sys.Host` and
+/// `std.tasks.PoolTasks`.
+pub bundle Host = {
+    Sys, FontSys, MediaSys, objc.BlockSys, objc.DarwinBlockRuntime, objc.Runtime, objc.DarwinAutoreleasePool, Panel.Live
+}
+
+/// `MPRemoteCommandHandlerStatusSuccess` and `...CommandFailed`.
+priv const DONE: i64 = 0
+priv const FAILED: i64 = 200
+/// `NSUTF8StringEncoding`.
+priv const UTF8: u64 = 4
+/// `OBJC_ASSOCIATION_RETAIN`.
+priv const KEEP: u64 = 0x301
+/// Any number that is not used twice: the name the picture is tied to its artwork by.
+priv const PICTURE: u64 = 0xc1
+/// `MPNowPlayingPlaybackState`.
+priv const STATE_PLAYING: u64 = 1
+priv const STATE_PAUSED: u64 = 2
+priv const STATE_STOPPED: u64 = 3
+/// `kCTFontManagerScopeProcess`.
+priv const THIS_PROCESS: u32 = 1
+
+/// Sends one event without text from any thread.
+priv fn mac_press(fd: i32, kind: u32, value: u64) -> i64 needs { MediaSys } {
+    let b: [u8; 16] = [0; 16]
+    for i in 0u64..4 { b[i] = ((kind >> (8 * i.to_u32())) & 0xff).to_u8() }
+    for i in 0u64..8 { b[8 + i] = ((value >> (8 * i)) & 0xff).to_u8() }
+    if MediaSys.write(fd, b[..]) == 16 { DONE } else { FAILED }
+}
+
+priv fn mac_listen(command: Obj, fd: i32, kind: u32) needs { MediaSys, objc.BlockRuntime } {
+    let b = MediaSys.command_handler() { _event => mac_press(fd, kind, 0) }
+    let _ = MediaSys.add_target(command, b)
+    objc.block_release(move b)
+}
+
+/// Asks for media keys and sleep; events go into `fd`.
+priv fn mac_start(fd: i32) -> Watch needs { MediaSys, objc.BlockRuntime, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        let c = MediaSys.shared_commands(MediaSys.command_centers())
+        mac_listen(MediaSys.toggle_command(c), fd, KIND_PLAY_PAUSE)
+        mac_listen(MediaSys.play_command(c), fd, KIND_PLAY)
+        mac_listen(MediaSys.pause_command(c), fd, KIND_PAUSE)
+        mac_listen(MediaSys.stop_command(c), fd, KIND_STOP)
+        mac_listen(MediaSys.next_command(c), fd, KIND_NEXT)
+        mac_listen(MediaSys.previous_command(c), fd, KIND_PREVIOUS)
+        let seek = MediaSys.command_handler() { event =>
+            let s = MediaSys.position_time(event)
+            mac_press(fd, KIND_SEEK_TO, if s > 0.0 { (s * 1000.0).to_u64() } else { 0 })
+        }
+        let _ = MediaSys.add_target(MediaSys.position_command(c), seek)
+        objc.block_release(move seek)
+        let notices = MediaSys.notices(MediaSys.shared_workspace(MediaSys.workspaces()))
+        let sleep = MediaSys.notice_handler() { _note => { let _ = mac_press(fd, KIND_SLEEP, 0) } }
+        let wake = MediaSys.notice_handler() { _note => { let _ = mac_press(fd, KIND_WAKE, 0) } }
+        let w = Watch {
+            sleep: MediaSys.retain(MediaSys.observe(notices, mac_name(MediaSys.will_sleep()), .None, .None, sleep))
+            wake: MediaSys.retain(MediaSys.observe(notices, mac_name(MediaSys.did_wake()), .None, .None, wake))
+        }
+        objc.block_release(move sleep)
+        objc.block_release(move wake)
+        w
+    }
+}
+
+/// Takes every handler back, so nothing writes into the closed descriptor.
+priv fn mac_end(w: Watch) needs { MediaSys, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        let c = MediaSys.shared_commands(MediaSys.command_centers())
+        for command in [
+            MediaSys.toggle_command(c), MediaSys.play_command(c), MediaSys.pause_command(c), MediaSys.stop_command(c),
+            MediaSys.next_command(c), MediaSys.previous_command(c), MediaSys.position_command(c),
+        ] { MediaSys.remove_target(command, .None) }
+        let notices = MediaSys.notices(MediaSys.shared_workspace(MediaSys.workspaces()))
+        MediaSys.unobserve(notices, w.sleep)
+        MediaSys.unobserve(notices, w.wake)
+        MediaSys.release(w.sleep)
+        MediaSys.release(w.wake)
+        let info = MediaSys.default_center(MediaSys.info_centers())
+        MediaSys.set_info(info, .None)
+        MediaSys.set_state(info, STATE_STOPPED)
+    }
+}
+
+/// The string behind one of Apple's constants.
+priv fn mac_name(constant: std.ffi.Ptr<Obj>) -> Obj needs { MediaSys } {
+    let o = Obj { raw: 0 }
+    MediaSys.load(mut o, constant, 8)
+    o
+}
+
+/// `s` as an `NSString` the pool frees.
+priv fn mac_string(s: str) -> Obj needs { MediaSys } {
+    let made = MediaSys.string_from(MediaSys.alloc(MediaSys.strings()), s, s.len(), UTF8)
+    if made is .Some(o) { return MediaSys.autorelease(o) }
+    // Never for a Blood string, which is always UTF-8.
+    MediaSys.autorelease(MediaSys.alloc(MediaSys.strings()))
+}
+
+priv fn mac_put_text(d: Obj, key: std.ffi.Ptr<Obj>, s: str) needs { MediaSys } {
+    if !s.is_empty() { MediaSys.put(d, mac_string(s), mac_name(key)) }
+}
+
+priv fn mac_put_number(d: Obj, key: std.ffi.Ptr<Obj>, v: f64) needs { MediaSys } {
+    MediaSys.put(d, MediaSys.number(MediaSys.numbers(), v), mac_name(key))
+}
+
+/// The cover as the panel wants it: an object that hands out the picture when asked, from any
+/// thread. The file is read when the panel first draws it.
+priv fn mac_put_cover(d: Obj, path: str) needs { MediaSys, objc.BlockRuntime } {
+    if path.is_empty() { return }
+    let .Some(picture) = MediaSys.image_from(MediaSys.alloc(MediaSys.images()), mac_string(path)) else { return }
+    let draw = MediaSys.artwork_handler() { _size => picture }
+    let art = MediaSys.artwork_from(MediaSys.alloc(MediaSys.artworks()), objc.CgSize.new(600.0, 600.0), draw)
+    objc.block_release(move draw)
+    // The picture lives exactly as long as the artwork whose block hands it out.
+    MediaSys.tie(art, PICTURE, picture, KEEP)
+    MediaSys.release(picture)
+    MediaSys.put(d, art, mac_name(MediaSys.key_artwork()))
+    MediaSys.release(art)
+}
+
+/// Shows `n` in the Now Playing panel. `bits` says what changed since the last time.
+priv fn mac_publish(n: NowPlaying, bits: u32) needs { MediaSys, objc.BlockRuntime, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        let c = MediaSys.shared_commands(MediaSys.command_centers())
+        if bits & (CAN_PLAY | CAN_NEXT | CAN_PREVIOUS | CAN_SEEK) != 0 {
+            MediaSys.set_enabled(MediaSys.toggle_command(c), n.can_play)
+            MediaSys.set_enabled(MediaSys.play_command(c), n.can_play)
+            MediaSys.set_enabled(MediaSys.pause_command(c), n.can_play)
+            MediaSys.set_enabled(MediaSys.next_command(c), n.can_next)
+            MediaSys.set_enabled(MediaSys.previous_command(c), n.can_previous)
+            MediaSys.set_enabled(MediaSys.position_command(c), n.can_seek)
+        }
+        // The panel runs its own clock; volume, shuffle and repeat have no place in it.
+        if bits & (META | STATUS | JUMP) == 0 { return }
+        let center = MediaSys.default_center(MediaSys.info_centers())
+        if n.id.is_empty() {
+            MediaSys.set_info(center, .None)
+            MediaSys.set_state(center, STATE_STOPPED)
+            return
+        }
+        let old: Option<Obj> = if bits & META != 0 { .None } else { MediaSys.info(center) }
+        let d = if old is .Some(o) { MediaSys.dictionary_from(MediaSys.dictionaries(), o) } else {
+            let d = MediaSys.dictionary(MediaSys.dictionaries())
+            mac_put_text(d, MediaSys.key_title(), n.title)
+            mac_put_text(d, MediaSys.key_artist(), n.artist)
+            mac_put_text(d, MediaSys.key_album(), n.album)
+            mac_put_text(d, MediaSys.key_album_artist(), n.album_artist)
+            if n.track > 0 { mac_put_number(d, MediaSys.key_track(), n.track.to_f64()) }
+            if n.disc > 0 { mac_put_number(d, MediaSys.key_disc(), n.disc.to_f64()) }
+            if n.length_ms > 0 { mac_put_number(d, MediaSys.key_length(), n.length_ms.to_f64() / 1000.0) }
+            mac_put_cover(d, n.art_path)
+            d
+        }
+        mac_put_number(d, MediaSys.key_elapsed(), n.position_ms.to_f64() / 1000.0)
+        mac_put_number(d, MediaSys.key_rate(), if n.status is .Playing { 1.0 } else { 0.0 })
+        MediaSys.set_info(center, .Some(d))
+        MediaSys.set_state(center, match n.status { .Playing => STATE_PLAYING, .Paused => STATE_PAUSED, .Stopped => STATE_STOPPED })
+    }
+}
+
+/// Gives one font file to this program alone.
+priv fn mac_load_font(path: str) -> bool needs { MediaSys, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() { MediaSys.register_fonts(MediaSys.file_url(MediaSys.urls(), mac_string(path)), THIS_PROCESS, .None) }
+}

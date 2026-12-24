@@ -1,3 +1,36 @@
+/// `desk`: where Chillifries meets the desktop. Media keys and panels, sleep, one running copy,
+/// and the bundled typeface. A program that uses it provides `desk.Host`, and lists
+/// `desk` and `objc` in its `deps` with `allow_ffi: true`.
 Package {
     name: "desk"
+    caps: [.Net, .Fs, .Env, .Clock, .Scheduler]
+    deps: [Dep { name: "objc", source: .Blood, allow_ffi: true }]
+    ffi: Ffi {
+        symbols: [
+            "socket", "connect", "getuid", "getpid",
+            "FcConfigAppFontAddFile", "FcNameParse", "FcConfigSubstitute", "FcDefaultSubstitute", "FcFontMatch",
+            "FcPatternGetString", "FcPatternGetCharSet", "FcCharSetHasChar", "FcPatternDestroy",
+            "MPNowPlayingInfoCenter", "defaultCenter", "nowPlayingInfo", "setNowPlayingInfo:", "setPlaybackState:",
+            "MPRemoteCommandCenter", "sharedCommandCenter", "playCommand", "pauseCommand", "stopCommand",
+            "togglePlayPauseCommand", "nextTrackCommand", "previousTrackCommand", "changePlaybackPositionCommand",
+            "setEnabled:", "addTargetWithHandler:", "removeTarget:", "positionTime", "NSMutableDictionary", "dictionary",
+            "dictionaryWithDictionary:", "setObject:forKey:", "NSNumber", "numberWithDouble:", "NSString",
+            "initWithBytes:length:encoding:", "alloc", "NSURL", "fileURLWithPath:",
+            "CTFontManagerRegisterFontsForURL", "NSImage", "initByReferencingFile:", "MPMediaItemArtwork",
+            "initWithBoundsSize:requestHandler:", "NSWorkspace", "sharedWorkspace", "notificationCenter",
+            "addObserverForName:object:queue:usingBlock:", "removeObserver:", "MPMediaItemPropertyTitle",
+            "MPMediaItemPropertyArtist", "MPMediaItemPropertyAlbumTitle", "MPMediaItemPropertyAlbumArtist",
+            "MPMediaItemPropertyAlbumTrackNumber", "MPMediaItemPropertyDiscNumber",
+            "MPMediaItemPropertyPlaybackDuration", "MPMediaItemPropertyArtwork",
+            "MPNowPlayingInfoPropertyElapsedPlaybackTime", "MPNowPlayingInfoPropertyPlaybackRate",
+            "NSWorkspaceWillSleepNotification", "NSWorkspaceDidWakeNotification", "objc_autorelease", "objc_retain",
+            "objc_release", "objc_setAssociatedObject", "write", "memcpy", "_Block_copy",
+        ]
+        linux: Link { libs: ["fontconfig"] }
+        macos: Link { frameworks: ["Foundation", "AppKit", "MediaPlayer", "CoreText"] }
+    }
+    batches: [
+        Batch { name: "desk", include: ["desk/*.blood"], exclude: ["desk/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["desk/*_tests.blood"] }
+    ]
 }

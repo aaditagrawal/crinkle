@@ -1,0 +1,404 @@
+namespace desk
+
+priv fn me() -> Identity { Identity { name: "Chillifries", entry: "chillifries" } }
+
+/// An invented song.
+priv fn song() -> NowPlaying {
+    NowPlaying {
+        id: "a-1", title: "Paper Boats", artist: "Nobody Real", album: "Test Tide", art_path: "/tmp/a b/ü.jpg"
+        track: 3, length_ms: 200_000, position_ms: 10_000, status: .Playing, volume: 0.5
+        can_play: true, can_next: true, can_previous: true, can_seek: true
+    }
+}
+
+/// A message in its own buffer, body still to write.
+priv fn call(member: str, interface: str, sig: str, path: str = "/org/mpris/MediaPlayer2") -> std.bytes.Bytes {
+    let m: std.bytes.Bytes = std.bytes.Bytes.new()
+    begin(mut m, CALL, 41, sig, path: path.clone(), interface: interface.clone(), member: member.clone())
+    m
+}
+
+struct Got {
+    out: std.bytes.Bytes
+    events: Vec<Event>
+}
+
+priv fn ask(move m: std.bytes.Bytes, n: NowPlaying) -> Got fails { Bad } {
+    finish(mut m)
+    let g = Got { out: std.bytes.Bytes.new(), events: [] }
+    answer(mut g.out, 5, m, read_head(m)?, me(), n, 10_000_000, mut g.events)
+    let h = read_head(g.out)?
+    assert h.reply_serial == 41 && h.serial == 5
+    // Whatever is in the body must match the signature that announces it.
+    if h.signature.len > 0 {
+        let r = h.reader()
+        let sig = h.signature
+        r.skip_one(g.out, sig)?
+        assert r.at == r.end
+    }
+    g
+}
+
+priv fn failed(g: Got) -> str fails { Bad } { read_head(g.out)?.error.text(g.out) }
+
+/// A command without arguments and the events it makes.
+priv fn press(member: str, n: NowPlaying) -> Vec<Event> fails { Bad } {
+    let g = ask(call(member, "org.mpris.MediaPlayer2.Player", ""), n)?
+    assert failed(g)?.is_empty()
+    g.events
+}
+
+test "every player command becomes its event" {
+    let n = song()
+    assert press("PlayPause", n)? == [.PlayPause]
+    assert press("Play", n)? == [.Play]
+    assert press("Pause", n)? == [.Pause]
+    assert press("Stop", n)? == [.Stop]
+    assert press("Next", n)? == [.Next]
+    assert press("Previous", n)? == [.Previous]
+    let raise = ask(call("Raise", "org.mpris.MediaPlayer2", ""), n)?
+    assert raise.events == [.Raise { note: "" }]
+    let quit = ask(call("Quit", "", ""), n)?
+    assert quit.events == [.Quit]
+}
+
+test "commands the player cannot follow do nothing" {
+    let n = NowPlaying {}
+    for c in ["PlayPause", "Play", "Pause", "Stop", "Next", "Previous"] { assert press(c, n)?.is_empty() }
+}
+
+priv fn seek(by_us: i64) -> Vec<Event> fails { Bad } {
+    let m = call("Seek", "org.mpris.MediaPlayer2.Player", "x")
+    put_i64(mut m, by_us)
+    ask(move m, song())?.events
+}
+
+test "seeking by an offset stays inside the song" {
+    assert seek(5_000_000)? == [.SeekBy { ms: 5000 }]
+    assert seek(-5_000_000)? == [.SeekBy { ms: -5000 }]
+    assert seek(-11_000_000)? == [.SeekTo { ms: 0 }]
+    assert seek(500_000_000)? == [.Next]
+    assert seek(std.i64.MIN)? == [.SeekTo { ms: 0 }]
+    assert seek(std.i64.MAX)? == [.Next]
+}
+
+priv fn set_position(path: str, to_us: i64) -> Vec<Event> fails { Bad } {
+    let m = call("SetPosition", "org.mpris.MediaPlayer2.Player", "ox")
+    put_str(mut m, path)
+    put_i64(mut m, to_us)
+    ask(move m, song())?.events
+}
+
+test "SetPosition only moves the song it names" {
+    let here = track_path("a-1")
+    assert here == "/org/chillifries/song/a_2d1"
+    assert set_position(here, 60_000_000)? == [.SeekTo { ms: 60_000 }]
+    assert set_position(here, -1)?.is_empty()
+    assert set_position(here, 201_000_000)?.is_empty()
+    assert set_position(track_path("b"), 60_000_000)?.is_empty()
+}
+
+priv fn setting(name: str, sig: str, v: f64, on: bool, text: str) -> Got fails { Bad } {
+    let m = call("Set", "org.freedesktop.DBus.Properties", "ssv")
+    put_str(mut m, "org.mpris.MediaPlayer2.Player")
+    put_str(mut m, name)
+    put_sig(mut m, sig)
+    match sig {
+        "d" => put_f64(mut m, v),
+        "b" => put_flag(mut m, on),
+        _ => put_str(mut m, text),
+    }
+    ask(move m, song())?
+}
+
+test "writable properties become events, clamped" {
+    assert setting("Volume", "d", 0.3, false, "")?.events == [.SetVolume { level: 0.3 }]
+    assert setting("Volume", "d", -2.0, false, "")?.events == [.SetVolume { level: 0.0 }]
+    assert setting("Volume", "d", 9.0, false, "")?.events == [.SetVolume { level: 1.0 }]
+    assert setting("Shuffle", "b", 0.0, true, "")?.events == [.SetShuffle { on: true }]
+    assert setting("LoopStatus", "s", 0.0, false, "Playlist")?.events == [.SetRepeat { mode: .Queue }]
+    assert setting("Rate", "d", 1.0, false, "")?.events.is_empty()
+    assert setting("Rate", "d", 0.0, false, "")?.events == [.Pause]
+}
+
+test "bad settings are refused and make no event" {
+    let nan = setting("Volume", "d", 0.0 / 0.0, false, "")?
+    assert nan.events.is_empty() && failed(nan)? == "org.freedesktop.DBus.Error.InvalidArgs"
+    let kind = setting("Volume", "s", 0.0, false, "loud")?
+    assert kind.events.is_empty() && failed(kind)? == "org.freedesktop.DBus.Error.InvalidArgs"
+    let mode = setting("LoopStatus", "s", 0.0, false, "Sideways")?
+    assert mode.events.is_empty() && failed(mode)? == "org.freedesktop.DBus.Error.InvalidArgs"
+    let fixed = setting("CanSeek", "b", 0.0, false, "")?
+    assert fixed.events.is_empty() && failed(fixed)? == "org.freedesktop.DBus.Error.PropertyReadOnly"
+    let none = setting("Colour", "s", 0.0, false, "")?
+    assert failed(none)? == "org.freedesktop.DBus.Error.UnknownProperty"
+}
+
+test "a stranger gets a named error, never silence" {
+    let n = song()
+    assert failed(ask(call("Dance", "org.mpris.MediaPlayer2.Player", ""), n)?)? == "org.freedesktop.DBus.Error.UnknownMethod"
+    assert failed(ask(call("Play", "org.other.Thing", ""), n)?)? == "org.freedesktop.DBus.Error.UnknownInterface"
+    assert failed(ask(call("Play", "", "", "/elsewhere"), n)?)? == "org.freedesktop.DBus.Error.UnknownObject"
+    assert failed(ask(call("OpenUri", "org.mpris.MediaPlayer2.Player", ""), n)?)? == "org.freedesktop.DBus.Error.NotSupported"
+    assert failed(ask(call("Seek", "org.mpris.MediaPlayer2.Player", ""), n)?)? == "org.freedesktop.DBus.Error.InvalidArgs"
+}
+
+test "a caller that wants no answer gets none" {
+    let m: std.bytes.Bytes = std.bytes.Bytes.new()
+    begin(mut m, CALL, 8, "", path: "/org/mpris/MediaPlayer2", member: "Play", flags: NO_REPLY)
+    finish(mut m)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let events: Vec<Event> = []
+    answer(mut out, 5, m, read_head(m)?, me(), song(), 0, mut events)
+    assert out.is_empty() && events == [.Play]
+}
+
+priv fn holds(m: std.bytes.Bytes, text: str) -> bool { std.bytes.rfind(m, text) is .Some(_) }
+
+test "the song is described in full, and an empty player only says so" {
+    let m = call("GetAll", "org.freedesktop.DBus.Properties", "s")
+    put_str(mut m, "org.mpris.MediaPlayer2.Player")
+    let full = ask(move m, song())?.out
+    for t in ["Paper Boats", "Nobody Real", "Test Tide", "file:///tmp/a%20b/%c3%bc.jpg", "/org/chillifries/song/a_2d1", "Playing"] {
+        assert holds(full, t)
+    }
+    let e = call("GetAll", "org.freedesktop.DBus.Properties", "s")
+    put_str(mut e, "org.mpris.MediaPlayer2.Player")
+    let empty = ask(move e, NowPlaying {})?.out
+    assert holds(empty, "/org/mpris/MediaPlayer2/TrackList/NoTrack") && holds(empty, "Stopped")
+    assert !holds(empty, "xesam:title")
+}
+
+test "changes names what differs, and time passing is not a change" {
+    let a = song()
+    let b = song()
+    assert changes(a, b, 0) == 0
+    b.position_ms = 15_000
+    assert changes(a, b, 5_000_000_000) == 0
+    assert changes(a, b, 0) == JUMP
+    b.volume = 0.6
+    b.status = .Paused
+    assert changes(a, b, 5_000_000_000) == VOLUME | STATUS
+    let next = song()
+    next.id = "a-2"
+    next.position_ms = 0
+    assert changes(a, next, 5_000_000_000) == META
+    // A song resumed in its middle: panels would start it at zero.
+    next.position_ms = 90_000
+    assert changes(a, next, 5_000_000_000) == META | JUMP
+}
+
+test "position runs only while playing and stops at the end" {
+    let n = song()
+    assert position_after(n, 1_000_000_000) == 11_000
+    assert position_after(n, 999_000_000_000) == 200_000
+    n.status = .Paused
+    assert position_after(n, 1_000_000_000) == 10_000
+}
+
+// ---- the talk with the bus ----
+
+/// Reads the next message `p` wants to send and marks it sent.
+priv fn sent(mut p: Peer) -> std.bytes.Bytes fails { Bad } {
+    let len = frame_len(p.pending())? ?? 0
+    assert len > 0
+    let m: std.bytes.Bytes = std.bytes.Bytes.new()
+    m.push_bytes(p.pending()[..len])
+    p.wrote(len)
+    m
+}
+
+/// The bus answers the call in `m` with one text.
+priv fn returns(m: std.bytes.Bytes, text: str) -> std.bytes.Bytes fails { Bad } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    begin(mut out, RETURN, 77, "s", reply_to: read_head(m)?.serial, dest: ":1.4")
+    put_str(mut out, text)
+    finish(mut out)
+    out
+}
+
+priv fn connected(role: Role) -> Peer fails { Bad } {
+    let p = Peer.new(role, 1000, 4242, me())
+    assert p.pending().eq("\0AUTH EXTERNAL 31303030\r\n")
+    p.wrote(p.pending().len())
+    let ev: Vec<Event> = []
+    p.feed("OK 1234dea", NowPlaying {}, 0, mut ev)
+    assert p.step() is .Auth
+    p.feed("dbeef\r\n", NowPlaying {}, 0, mut ev)
+    assert p.step() is .Hello
+    assert p.pending().starts_with("BEGIN\r\n")
+    p.wrote(7)
+    let hello = sent(mut p)?
+    assert read_head(hello)?.member.is(hello, "Hello")
+    p.feed(returns(hello, ":1.4")?, NowPlaying {}, 0, mut ev)
+    assert p.step() is .Up
+    p
+}
+
+test "signs in, asks for its name, and lives beside a namesake" {
+    let p = connected(.Session)?
+    let first = sent(mut p)?
+    assert holds(first, "org.mpris.MediaPlayer2.chillifries") && holds(first, "RequestName")
+    let taken: std.bytes.Bytes = std.bytes.Bytes.new()
+    begin(mut taken, RETURN, 78, "u", reply_to: read_head(first)?.serial)
+    put_u32(mut taken, 3)
+    finish(mut taken)
+    let ev: Vec<Event> = []
+    p.feed(taken, NowPlaying {}, 0, mut ev)
+    assert holds(sent(mut p)?, "org.mpris.MediaPlayer2.chillifries.instance4242")
+}
+
+test "a bus that says no is left alone" {
+    let p = Peer.new(.Session, 1000, 1, me())
+    let ev: Vec<Event> = []
+    p.feed("REJECTED EXTERNAL\r\n", NowPlaying {}, 0, mut ev)
+    assert p.step() is .Broken
+    p.feed("anything", NowPlaying {}, 0, mut ev)
+    p.tell(ALL, song(), 0)
+    assert ev.is_empty()
+}
+
+test "messages arrive in any pieces, and an oversized one is passed over" {
+    let p = connected(.Session)?
+    let ev: Vec<Event> = []
+    let play = call("Play", "org.mpris.MediaPlayer2.Player", "")
+    finish(mut play)
+    for i in 0..play.len() { p.feed(play.view_of()[i..i + 1], song(), 0, mut ev) }
+    assert ev == [.Play]
+    let big = call("Play", "org.mpris.MediaPlayer2.Player", "s")
+    let blob: str = ""
+    for _ in 0..90_000 { blob.push("x") }
+    put_str(mut big, blob)
+    finish(mut big)
+    big.push_bytes(play)
+    let at: u64 = 0
+    while at < big.len() {
+        let to = std.num.min(at + 7000, big.len())
+        p.feed(big.view_of()[at..to], song(), 0, mut ev)
+        at = to
+    }
+    assert ev == [.Play, .Play]
+    assert p.step() is .Up
+}
+
+priv fn sleep_signal(sender: str, on: bool) -> std.bytes.Bytes {
+    let m: std.bytes.Bytes = std.bytes.Bytes.new()
+    // `sender` is field 7, which only a bus writes: take the destination's place and renumber it.
+    begin(mut m, SIGNAL, 5, "b", path: "/org/freedesktop/login1", interface: "org.freedesktop.login1.Manager", member: "PrepareForSleep", dest: sender.clone())
+    put_flag(mut m, on)
+    finish(mut m)
+    as_sender(mut m)
+    m
+}
+
+priv fn as_sender(mut m: std.bytes.Bytes) {
+    for i in 16..m.len() - 4 {
+        if i % 8 == 0 && m.byte(i) == 6 && m.byte(i + 1) == 1 && m.byte(i + 2) == 's' {
+            m.set(i, 7)
+            return
+        }
+    }
+}
+
+test "sleep and wake come only from logind, also after it restarts" {
+    let p = connected(.System)?
+    assert holds(sent(mut p)?, "NameOwnerChanged") && holds(sent(mut p)?, "PrepareForSleep")
+    let who = sent(mut p)?
+    let ev: Vec<Event> = []
+    let none = NowPlaying {}
+    p.feed(sleep_signal(":1.9", true), none, 0, mut ev)
+    assert ev.is_empty()
+    p.feed(returns(who, ":1.9")?, none, 0, mut ev)
+    p.feed(sleep_signal(":1.66", true), none, 0, mut ev)
+    assert ev.is_empty()
+    p.feed(sleep_signal(":1.9", true), none, 0, mut ev)
+    p.feed(sleep_signal(":1.9", false), none, 0, mut ev)
+    assert ev == [.Sleep, .Wake]
+    let moved: std.bytes.Bytes = std.bytes.Bytes.new()
+    begin(mut moved, SIGNAL, 6, "sss", path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus", member: "NameOwnerChanged", dest: "org.freedesktop.DBus")
+    put_str(mut moved, "org.freedesktop.login1")
+    put_str(mut moved, ":1.9")
+    put_str(mut moved, ":1.12")
+    finish(mut moved)
+    as_sender(mut moved)
+    p.feed(moved, none, 0, mut ev)
+    p.feed(sleep_signal(":1.9", true), none, 0, mut ev)
+    p.feed(sleep_signal(":1.12", true), none, 0, mut ev)
+    assert ev == [.Sleep, .Wake, .Sleep]
+}
+
+test "tell writes one signal for properties and one for a jump" {
+    let p = connected(.Session)?
+    let _ = sent(mut p)?
+    p.tell(VOLUME | JUMP, song(), 3_000_000)
+    let props = sent(mut p)?
+    assert holds(props, "PropertiesChanged") && holds(props, "Volume") && !holds(props, "Metadata")
+    let seeked = sent(mut p)?
+    let h = read_head(seeked)?
+    assert h.member.is(seeked, "Seeked")
+    let r = h.reader()
+    assert r.i64(seeked)? == 3_000_000
+    assert p.pending().is_empty()
+    p.tell(0, song(), 0)
+    assert p.pending().is_empty()
+}
+
+test "a bus that stops reading is given up, not queued for without end" {
+    let p = connected(.Session)?
+    for _ in 0..100_000 { p.tell(ALL, song(), 0) }
+    assert p.step() is .Broken
+    assert p.pending().len() < 1_100_000
+}
+
+test "bus addresses" {
+    assert socket_path("unix:path=/run/user/1000/bus") == .Some("/run/user/1000/bus")
+    assert socket_path("tcp:host=x;unix:guid=1,path=/a%20b") == .Some("/a b")
+    assert socket_path("unix:abstract=/tmp/x,guid=2") == .Some("@/tmp/x")
+    assert socket_path("unix:path=/a%2") == .None
+    assert socket_path("unix:path=/a%zz") == .None
+    assert socket_path("unix:path=") == .None
+    assert socket_path("") == .None
+    assert socket_path("autolaunch:") == .None
+}
+
+test "fuzz: a mad bus never traps the talk" (seed: u64) {
+    let rng = std.rand.seeded(seed + 100)
+    let ev: Vec<Event> = []
+    let survived: u64 = 0
+    for _ in 0..400 {
+        let p = connected(if rng.below(2) == 0 { .Session } else { .System })?
+        for _ in 0..8 {
+            let m = match rng.below(4) {
+                0 => sleep_signal(":1.9", true),
+                1 => {
+                    let c = call("Set", "org.freedesktop.DBus.Properties", "ssv")
+                    put_str(mut c, "org.mpris.MediaPlayer2.Player")
+                    put_str(mut c, "Volume")
+                    put_sig(mut c, "d")
+                    put_f64(mut c, 0.5)
+                    finish(mut c)
+                    c
+                },
+                2 => {
+                    let c = call("SetPosition", "org.mpris.MediaPlayer2.Player", "ox")
+                    put_str(mut c, "/a")
+                    put_i64(mut c, rng.next().to_i64())
+                    finish(mut c)
+                    c
+                },
+                _ => {
+                    let c = call("Seek", "org.mpris.MediaPlayer2.Player", "x")
+                    put_i64(mut c, rng.next().to_i64())
+                    finish(mut c)
+                    c
+                },
+            }
+            for _ in 0..rng.below(4) { m.set(rng.below(m.len()), rng.below(256).to_u8()) }
+            let cut = rng.below(m.len())
+            p.feed(m.view_of()[..cut], song(), 1_000_000, mut ev)
+            if rng.below(5) > 0 { p.feed(m.view_of()[cut..], song(), 1_000_000, mut ev) }
+        }
+        if p.step() is .Up { survived += 1 }
+    }
+    assert survived > 0 && !ev.is_empty()
+}

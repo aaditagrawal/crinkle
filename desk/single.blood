@@ -1,0 +1,107 @@
+/// One running copy. A lock file decides who it is, so a crash leaves nothing to clean up; a unix
+/// socket beside it carries one short note from a second launch to the first.
+namespace desk
+
+/// The place of the running copy.
+priv linear struct Place {
+    lock: Option<std.os.Fd> = .None
+    listener: Option<std.os.Fd> = .None
+    socket: str = ""
+}
+
+/// How long a second launch waits for the first to say it heard.
+priv const ANSWER_NS: u64 = 1_500_000_000
+/// A first copy holds the lock a moment before it listens: ask again this often.
+priv const TRIES: u64 = 50
+
+/// The user's private runtime folder.
+priv fn folder(o: Options) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if o.folder is .Some(dir) { return .Some(dir.clone()) }
+    if std.os.target() is .MacOs {
+        let .Some(home) = std.sys.Env.var("HOME") else { return .None }
+        return made("$home/Library/Caches/${o.entry}")
+    }
+    // Set by the login, on a memory disk only this user can enter.
+    if std.sys.Env.var("XDG_RUNTIME_DIR") is .Some(dir) && dir.starts_with("/") { return .Some(dir) }
+    if std.sys.Env.var("XDG_CACHE_HOME") is .Some(dir) && dir.starts_with("/") { return made("$dir/${o.entry}") }
+    let .Some(home) = std.sys.Env.var("HOME") else { return .None }
+    made("$home/.cache/${o.entry}")
+}
+
+priv fn made(dir: str) -> Option<str> needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => return .None }
+    .Some(dir.clone())
+}
+
+/// Takes the lock, or passes the note to who has it and answers `.None`. When the folder cannot be used, this copy
+/// simply runs: a player that starts twice beats one that does not start.
+priv fn claim(o: Options) -> Option<Place> needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix } {
+    let .Some(dir) = folder(o) else { return .Some(Place {}) }
+    let lock = std.sys.Fs.open("$dir/${o.entry}.lock", .ReadWriteCreateNoFollow) catch { std.sys.IoError { .. } => return .Some(Place {}) }
+    let socket = "$dir/${o.entry}.sock"
+    match try std.sys.Fs.lock(lock, .ExclusiveNonBlocking) {
+        .Ok(_) => (),
+        .Err(e) => {
+            std.sys.Fs.close_quiet(move lock)
+            if !(e.kind is .WouldBlock) { return .Some(Place {}) }
+            pass_note(socket, o.note)
+            return .None
+        },
+    }
+    // The lock is ours, so a socket still here belongs to a copy that is gone.
+    std.sys.Fs.remove(socket) ?? ()
+    let listener: Option<std.os.Fd> = try { .Some(listen(socket)?) } catch { std.sys.IoError { .. } => .None }
+    .Some(Place { lock: .Some(move lock), listener: move listener, socket })
+}
+
+priv fn listen(socket: str) -> std.os.Fd needs { std.sys.Net, std.sys.Unix } fails { std.sys.IoError } {
+    let fd = std.sys.Unix.listen_with_mode(socket, 8, 0o600)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    fd
+}
+
+/// Tells the running copy to show itself. A copy that is stopped or just leaving does not answer;
+/// this launch leaves all the same, because the lock says somebody has the place.
+priv fn pass_note(socket: str, note: str) needs { std.sys.Net, std.sys.Poll, std.sys.Unix } {
+    for _ in 0..TRIES {
+        let dialed: Option<std.os.Fd> = try { .Some(std.sys.Unix.connect(socket)?) } catch { std.sys.IoError { .. } => .None }
+        if move dialed is .Some(fd) {
+            say(fd, note) ?? ()
+            std.sys.Net.close_quiet(move fd)
+            return
+        }
+        pause(20_000_000)
+    }
+}
+
+/// Waits without a clock: an empty poll that times out.
+priv fn pause(ns: u64) needs { std.sys.Poll } {
+    let ready: Vec<std.sys.PollEvent> = []
+    let p = std.sys.Poll.open() catch { std.sys.IoError { .. } => return }
+    let _ = std.sys.Poll.wait(mut p, mut ready, .Some(ns)) ?? 0
+    std.sys.Poll.close(mut p) ?? ()
+}
+
+priv fn say(fd: std.os.Fd, note: str) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let m: std.bytes.Bytes = std.bytes.Bytes.new()
+    let n = note.floor_char_boundary(std.num.min(note.len(), NOTE_MAX))
+    m.push_u32_le(n.to_u32())
+    m.push_str_range(note, 0, n)
+    std.sys.Net.send(fd, m)?
+    let p = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut p) ?? ()
+    std.sys.Poll.register_fd(mut p, fd.borrow(), GUEST, std.sys.Interest.of(.Readable))?
+    let ready: Vec<std.sys.PollEvent> = []
+    // One byte back, or the end of the line: either way the note was read.
+    let _ = std.sys.Poll.wait(mut p, mut ready, .Some(ANSWER_NS))?
+}
+
+/// A second launch in the middle of its note.
+priv fn guest_note(b: [u8]) -> Option<Option<str>> {
+    if b.len() < 4 { return .None }
+    let n = std.bytes.load_u32_le(b, 0).to_u64()
+    if n > NOTE_MAX { return .Some(.None) }
+    if b.len() < 4 + n { return .None }
+    .Some((try std.bytes.to_str(b[4..4 + n])).ok())
+}

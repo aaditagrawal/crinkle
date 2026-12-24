@@ -1,0 +1,461 @@
+/// MPRIS2 answers: a call comes in as bytes, a reply goes out as bytes, wishes come out as events.
+/// Nothing here touches a socket or a clock.
+namespace desk
+
+priv const PATH: str = "/org/mpris/MediaPlayer2"
+priv const ROOT: str = "org.mpris.MediaPlayer2"
+priv const PLAYER: str = "org.mpris.MediaPlayer2.Player"
+priv const PROPS: str = "org.freedesktop.DBus.Properties"
+priv const PEER: str = "org.freedesktop.DBus.Peer"
+priv const INTROSPECT: str = "org.freedesktop.DBus.Introspectable"
+
+/// Who this player says it is.
+pub struct Identity {
+    /// Shown to people.
+    pub name: str
+    /// The desktop file's name without `.desktop`, which gives panels the icon.
+    pub entry: str
+}
+
+priv const ROOT_PROPS: [str; 7] = [
+    "CanQuit", "CanRaise", "HasTrackList", "Identity", "DesktopEntry", "SupportedUriSchemes", "SupportedMimeTypes",
+]
+priv const PLAYER_PROPS: [str; 15] = [
+    "PlaybackStatus", "LoopStatus", "Rate", "Shuffle", "Metadata", "Volume", "Position", "MinimumRate",
+    "MaximumRate", "CanGoNext", "CanGoPrevious", "CanPlay", "CanPause", "CanSeek", "CanControl",
+]
+
+/// The properties each change group covers.
+priv const GROUPS: [(u32, str); 10] = [
+    (META, "Metadata"), (STATUS, "PlaybackStatus"), (VOLUME, "Volume"), (SHUFFLE, "Shuffle"),
+    (REPEAT, "LoopStatus"), (CAN_NEXT, "CanGoNext"), (CAN_PREVIOUS, "CanGoPrevious"),
+    (CAN_PLAY, "CanPlay"), (CAN_PLAY, "CanPause"), (CAN_SEEK, "CanSeek"),
+]
+
+priv const XML_HEAD: str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node>
+"#
+priv const XML_BODY: str = r#" <interface name="org.freedesktop.DBus.Introspectable">
+  <method name="Introspect"><arg name="xml" type="s" direction="out"/></method>
+ </interface>
+ <interface name="org.freedesktop.DBus.Peer">
+  <method name="Ping"/>
+ </interface>
+ <interface name="org.freedesktop.DBus.Properties">
+  <method name="Get"><arg name="interface" type="s" direction="in"/><arg name="property" type="s" direction="in"/><arg name="value" type="v" direction="out"/></method>
+  <method name="GetAll"><arg name="interface" type="s" direction="in"/><arg name="properties" type="a{sv}" direction="out"/></method>
+  <method name="Set"><arg name="interface" type="s" direction="in"/><arg name="property" type="s" direction="in"/><arg name="value" type="v" direction="in"/></method>
+  <signal name="PropertiesChanged"><arg name="interface" type="s"/><arg name="changed" type="a{sv}"/><arg name="invalidated" type="as"/></signal>
+ </interface>
+ <interface name="org.mpris.MediaPlayer2">
+  <method name="Raise"/>
+  <method name="Quit"/>
+  <property name="CanQuit" type="b" access="read"/>
+  <property name="CanRaise" type="b" access="read"/>
+  <property name="HasTrackList" type="b" access="read"/>
+  <property name="Identity" type="s" access="read"/>
+  <property name="DesktopEntry" type="s" access="read"/>
+  <property name="SupportedUriSchemes" type="as" access="read"/>
+  <property name="SupportedMimeTypes" type="as" access="read"/>
+ </interface>
+ <interface name="org.mpris.MediaPlayer2.Player">
+  <method name="Next"/>
+  <method name="Previous"/>
+  <method name="Pause"/>
+  <method name="PlayPause"/>
+  <method name="Stop"/>
+  <method name="Play"/>
+  <method name="Seek"><arg name="Offset" type="x" direction="in"/></method>
+  <method name="SetPosition"><arg name="TrackId" type="o" direction="in"/><arg name="Position" type="x" direction="in"/></method>
+  <method name="OpenUri"><arg name="Uri" type="s" direction="in"/></method>
+  <signal name="Seeked"><arg name="Position" type="x"/></signal>
+  <property name="PlaybackStatus" type="s" access="read"/>
+  <property name="LoopStatus" type="s" access="readwrite"/>
+  <property name="Rate" type="d" access="readwrite"/>
+  <property name="Shuffle" type="b" access="readwrite"/>
+  <property name="Metadata" type="a{sv}" access="read"/>
+  <property name="Volume" type="d" access="readwrite"/>
+  <property name="Position" type="x" access="read"><annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="false"/></property>
+  <property name="MinimumRate" type="d" access="read"/>
+  <property name="MaximumRate" type="d" access="read"/>
+  <property name="CanGoNext" type="b" access="read"/>
+  <property name="CanGoPrevious" type="b" access="read"/>
+  <property name="CanPlay" type="b" access="read"/>
+  <property name="CanPause" type="b" access="read"/>
+  <property name="CanSeek" type="b" access="read"/>
+  <property name="CanControl" type="b" access="read"><annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="false"/></property>
+ </interface>
+</node>
+"#
+
+priv const HEX: [u8; 16] = b"0123456789abcdef"
+
+/// The object path a song goes by. An object path holds only letters, digits and `_`, so every
+/// other byte of the id is written `_xx`, and two ids never share a path.
+pub fn track_path(id: str) -> str {
+    if id.is_empty() { return "/org/mpris/MediaPlayer2/TrackList/NoTrack" }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(24 + id.len())
+    out.push_str("/org/chillifries/song/")
+    for i in 0..id.len() { push_escaped(mut out, id.byte(i), '_') }
+    out.to_str() ?? ""
+}
+
+/// `file://` and the path, escaped.
+pub fn file_url(path: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16 + path.len())
+    out.push_str("file://")
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if c == '/' || c == '-' || c == '.' || c == '_' || c == '~' { out.push_byte(c) } else { push_escaped(mut out, c, '%') }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn push_escaped(mut out: std.bytes.Bytes, c: u8, mark: u8) {
+    if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+        out.push_byte(c)
+    } else {
+        out.push_byte(mark)
+        out.push_byte(HEX[(c >> 4).to_u64()])
+        out.push_byte(HEX[(c & 15).to_u64()])
+    }
+}
+
+priv fn var_str(mut m: std.bytes.Bytes, v: str) {
+    put_sig(mut m, "s")
+    put_str(mut m, v)
+}
+
+priv fn var_flag(mut m: std.bytes.Bytes, v: bool) {
+    put_sig(mut m, "b")
+    put_flag(mut m, v)
+}
+
+priv fn var_f64(mut m: std.bytes.Bytes, v: f64) {
+    put_sig(mut m, "d")
+    put_f64(mut m, v)
+}
+
+/// The key of one `{sv}` entry; its variant follows.
+priv fn key(mut m: std.bytes.Bytes, name: str) {
+    pad(mut m, 8)
+    put_str(mut m, name)
+}
+
+priv fn put_meta(mut m: std.bytes.Bytes, n: NowPlaying) {
+    put_sig(mut m, "a{sv}")
+    let all = open(mut m, 8)
+    key(mut m, "mpris:trackid")
+    put_sig(mut m, "o")
+    put_str(mut m, track_path(n.id))
+    if !n.id.is_empty() {
+        if n.length_ms > 0 {
+            key(mut m, "mpris:length")
+            put_sig(mut m, "x")
+            put_i64(mut m, (n.length_ms * 1000).to_i64())
+        }
+        if !n.art_path.is_empty() {
+            key(mut m, "mpris:artUrl")
+            var_str(mut m, file_url(n.art_path))
+        }
+        key(mut m, "xesam:title")
+        var_str(mut m, n.title)
+        put_names(mut m, "xesam:artist", n.artist)
+        put_names(mut m, "xesam:albumArtist", n.album_artist)
+        if !n.album.is_empty() {
+            key(mut m, "xesam:album")
+            var_str(mut m, n.album)
+        }
+        put_number(mut m, "xesam:trackNumber", n.track)
+        put_number(mut m, "xesam:discNumber", n.disc)
+    }
+    close(mut m, all)
+}
+
+priv fn put_names(mut m: std.bytes.Bytes, name: str, v: str) {
+    if v.is_empty() { return }
+    key(mut m, name)
+    put_sig(mut m, "as")
+    let list = open(mut m, 4)
+    put_str(mut m, v)
+    close(mut m, list)
+}
+
+priv fn put_number(mut m: std.bytes.Bytes, name: str, v: u32) {
+    if v == 0 { return }
+    key(mut m, name)
+    put_sig(mut m, "i")
+    put_u32(mut m, v & 0x7fff_ffff)
+}
+
+/// The value of property `name` as a variant. `name` comes from the two tables above.
+priv fn put_value(mut m: std.bytes.Bytes, name: str, who: Identity, n: NowPlaying, at_us: i64) {
+    match name {
+        "Identity" => var_str(mut m, who.name),
+        "DesktopEntry" => var_str(mut m, who.entry),
+        "SupportedUriSchemes" | "SupportedMimeTypes" => {
+            put_sig(mut m, "as")
+            let none = open(mut m, 4)
+            close(mut m, none)
+        },
+        "HasTrackList" => var_flag(mut m, false),
+        "PlaybackStatus" => var_str(mut m, match n.status { .Playing => "Playing", .Paused => "Paused", .Stopped => "Stopped" }),
+        "LoopStatus" => var_str(mut m, match n.repeat { .Off => "None", .Track => "Track", .Queue => "Playlist" }),
+        "Rate" | "MinimumRate" | "MaximumRate" => var_f64(mut m, 1.0),
+        "Shuffle" => var_flag(mut m, n.shuffle),
+        "Metadata" => put_meta(mut m, n),
+        "Volume" => var_f64(mut m, n.volume),
+        "Position" => {
+            put_sig(mut m, "x")
+            put_i64(mut m, at_us)
+        },
+        "CanGoNext" => var_flag(mut m, n.can_next),
+        "CanGoPrevious" => var_flag(mut m, n.can_previous),
+        "CanPlay" | "CanPause" => var_flag(mut m, n.can_play),
+        "CanSeek" => var_flag(mut m, n.can_seek),
+        // CanQuit, CanRaise, CanControl.
+        _ => var_flag(mut m, true),
+    }
+}
+
+/// The PropertiesChanged signal for the groups in `bits`, into `m`.
+pub fn write_changed(mut m: std.bytes.Bytes, serial: u32, bits: u32, who: Identity, n: NowPlaying) {
+    begin(mut m, SIGNAL, serial, "sa{sv}as", path: PATH, interface: PROPS, member: "PropertiesChanged", flags: NO_REPLY)
+    put_str(mut m, PLAYER)
+    let all = open(mut m, 8)
+    for g in GROUPS {
+        if bits & g.0 != 0 {
+            key(mut m, g.1)
+            put_value(mut m, g.1, who, n, 0)
+        }
+    }
+    close(mut m, all)
+    let gone = open(mut m, 4)
+    close(mut m, gone)
+    finish(mut m)
+}
+
+/// The Seeked signal, into `m`.
+pub fn write_seeked(mut m: std.bytes.Bytes, serial: u32, at_us: i64) {
+    begin(mut m, SIGNAL, serial, "x", path: PATH, interface: PLAYER, member: "Seeked", flags: NO_REPLY)
+    put_i64(mut m, at_us)
+    finish(mut m)
+}
+
+/// Whom an answer goes to.
+priv struct Reply {
+    serial: u32
+    to: u32
+    dest: str
+}
+
+priv fn Reply.begin(r: Reply, mut m: std.bytes.Bytes, signature: str) {
+    begin(mut m, RETURN, r.serial, signature, reply_to: r.to, dest: r.dest.clone(), flags: NO_REPLY)
+}
+
+/// How a call ended.
+@derive(Copy, Eq, Show)
+priv enum Said {
+    /// The answer is written, or an empty one will do.
+    Written,
+    Empty,
+    NoObject,
+    NoInterface,
+    NoMethod,
+    NoProperty,
+    ReadOnly,
+    BadArgs,
+    NotSupported,
+}
+
+priv fn error_name(s: Said) -> str {
+    match s {
+        .NoObject => "org.freedesktop.DBus.Error.UnknownObject",
+        .NoInterface => "org.freedesktop.DBus.Error.UnknownInterface",
+        .NoProperty => "org.freedesktop.DBus.Error.UnknownProperty",
+        .ReadOnly => "org.freedesktop.DBus.Error.PropertyReadOnly",
+        .BadArgs => "org.freedesktop.DBus.Error.InvalidArgs",
+        .NotSupported => "org.freedesktop.DBus.Error.NotSupported",
+        _ => "org.freedesktop.DBus.Error.UnknownMethod",
+    }
+}
+
+/// Answers the call `buf` (header `h`) into `m` and adds what it asks for to `events`. Leaves `m`
+/// empty when the caller wants no answer. `at_us` is where the song is now.
+pub fn answer(mut m: std.bytes.Bytes, serial: u32, buf: [u8], h: Head, who: Identity, n: NowPlaying, at_us: i64, mut events: Vec<Event>) {
+    m.clear()
+    let reply = Reply { serial, to: h.serial, dest: h.sender.text(buf) }
+    let said = try { serve(mut m, reply, buf, h, who, n, at_us, mut events)? } catch { Bad => .BadArgs }
+    if h.flags & NO_REPLY != 0 {
+        m.clear()
+        return
+    }
+    match said {
+        .Written => (),
+        .Empty => reply.begin(mut m, ""),
+        _ => {
+            let name = error_name(said)
+            begin(mut m, ERROR, serial, "s", reply_to: h.serial, dest: reply.dest.clone(), error: name, flags: NO_REPLY)
+            put_str(mut m, error_name(said))
+        },
+    }
+    finish(mut m)
+}
+
+/// Whether `h` calls `member`, on `interface` or without naming one.
+priv fn calls(buf: [u8], h: Head, interface: str, member: str) -> bool {
+    h.member.is(buf, member) && (h.interface.len == 0 || h.interface.is(buf, interface))
+}
+
+priv fn known(buf: [u8], s: Span, names: [str]) -> Option<u64> {
+    for i in 0..names.len() {
+        if s.is(buf, names[i]) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn serve(mut m: std.bytes.Bytes, reply: Reply, buf: [u8], h: Head, who: Identity, n: NowPlaying, at_us: i64, mut events: Vec<Event>) -> Said fails { Bad } {
+    let r = h.reader()
+    if calls(buf, h, PEER, "Ping") { return .Empty }
+    let here = h.path.is(buf, PATH)
+    if calls(buf, h, INTROSPECT, "Introspect") {
+        let child = if h.path.is(buf, "/") { "org" } else if h.path.is(buf, "/org") { "mpris" } else if h.path.is(buf, "/org/mpris") { "MediaPlayer2" } else { "" }
+        if !here && child.is_empty() { return .NoObject }
+        reply.begin(mut m, "s")
+        put_str(mut m, if here { "$XML_HEAD$XML_BODY" } else { "$XML_HEAD <node name=\"$child\"/>\n</node>\n" })
+        return .Written
+    }
+    if !here { return .NoObject }
+    if h.interface.is(buf, PROPS) || (h.interface.len == 0 && (h.member.is(buf, "Get") || h.member.is(buf, "GetAll") || h.member.is(buf, "Set"))) {
+        return serve_props(mut m, reply, buf, h, who, n, at_us, mut events)?
+    }
+    if calls(buf, h, ROOT, "Raise") {
+        events.push(.Raise { note: "" })
+        return .Empty
+    }
+    if calls(buf, h, ROOT, "Quit") {
+        events.push(.Quit)
+        return .Empty
+    }
+    if h.interface.is(buf, ROOT) { return .NoMethod }
+    if h.interface.len > 0 && !h.interface.is(buf, PLAYER) { return .NoInterface }
+    // A command the player cannot follow now has no effect, as the specification asks.
+    if h.member.is(buf, "Next") {
+        if n.can_next { events.push(.Next) }
+    } else if h.member.is(buf, "Previous") {
+        if n.can_previous { events.push(.Previous) }
+    } else if h.member.is(buf, "PlayPause") {
+        if n.can_play { events.push(.PlayPause) }
+    } else if h.member.is(buf, "Play") {
+        if n.can_play { events.push(.Play) }
+    } else if h.member.is(buf, "Pause") {
+        if n.can_play { events.push(.Pause) }
+    } else if h.member.is(buf, "Stop") {
+        if n.can_play { events.push(.Stop) }
+    } else if h.member.is(buf, "Seek") {
+        if !h.signature.is(buf, "x") { return .BadArgs }
+        seek_by(r.i64(buf)?, n, at_us, mut events)
+    } else if h.member.is(buf, "SetPosition") {
+        if !h.signature.is(buf, "ox") { return .BadArgs }
+        let song = r.str(buf)?
+        let to = r.i64(buf)?
+        // A path of another song is a late click on something that is gone.
+        if n.can_seek && !n.id.is_empty() && song.is(buf, track_path(n.id)) && to >= 0 && to.to_u64() / 1000 <= n.length_ms {
+            events.push(.SeekTo { ms: to.to_u64() / 1000 })
+        }
+    } else if h.member.is(buf, "OpenUri") {
+        return .NotSupported
+    } else {
+        return .NoMethod
+    }
+    .Empty
+}
+
+/// Further than any song is long, and far from where adding to a position could overflow.
+priv const FAR_US: i64 = 1_000_000_000_000_000
+
+priv fn seek_by(by_us: i64, n: NowPlaying, at_us: i64, mut events: Vec<Event>) {
+    if !n.can_seek { return }
+    let by = std.num.clamp(by_us, -FAR_US, FAR_US)
+    let to = at_us + by
+    if to < 0 {
+        events.push(.SeekTo { ms: 0 })
+    } else if n.length_ms > 0 && to > (n.length_ms * 1000).to_i64() {
+        // Past the end acts like Next.
+        if n.can_next { events.push(.Next) }
+    } else {
+        events.push(.SeekBy { ms: by / 1000 })
+    }
+}
+
+priv fn serve_props(mut m: std.bytes.Bytes, reply: Reply, buf: [u8], h: Head, who: Identity, n: NowPlaying, at_us: i64, mut events: Vec<Event>) -> Said fails { Bad } {
+    let r = h.reader()
+    let get = h.member.is(buf, "Get")
+    let set = h.member.is(buf, "Set")
+    if !get && !set && !h.member.is(buf, "GetAll") { return .NoMethod }
+    if !h.signature.is(buf, if get { "ss" } else if set { "ssv" } else { "s" }) { return .BadArgs }
+    let on = r.str(buf)?
+    let player = on.is(buf, PLAYER)
+    if !player && !on.is(buf, ROOT) {
+        // The standard interfaces are there and have no properties.
+        if !get && !set && (on.len == 0 || on.is(buf, PROPS) || on.is(buf, PEER) || on.is(buf, INTROSPECT)) {
+            reply.begin(mut m, "a{sv}")
+            let all = open(mut m, 8)
+            if on.len == 0 {
+                put_all(mut m, ROOT_PROPS, who, n, at_us)
+                put_all(mut m, PLAYER_PROPS, who, n, at_us)
+            }
+            close(mut m, all)
+            return .Written
+        }
+        return .NoInterface
+    }
+    let names: view [str] = if player { PLAYER_PROPS[..] } else { ROOT_PROPS[..] }
+    if !get && !set {
+        reply.begin(mut m, "a{sv}")
+        let all = open(mut m, 8)
+        put_all(mut m, names, who, n, at_us)
+        close(mut m, all)
+        return .Written
+    }
+    let .Some(i) = known(buf, r.str(buf)?, names) else { return .NoProperty }
+    if get {
+        reply.begin(mut m, "v")
+        put_value(mut m, names[i], who, n, at_us)
+        return .Written
+    }
+    if !player { return .ReadOnly }
+    let sig = r.signature(buf)?
+    match names[i] {
+        "Volume" => {
+            if !sig.is(buf, "d") { return .BadArgs }
+            let v = r.f64(buf)?
+            if v.is_nan() { return .BadArgs }
+            events.push(.SetVolume { level: std.num.clamp(v, 0.0, 1.0) })
+        },
+        "Shuffle" => {
+            if !sig.is(buf, "b") { return .BadArgs }
+            events.push(.SetShuffle { on: r.flag(buf)? })
+        },
+        "LoopStatus" => {
+            if !sig.is(buf, "s") { return .BadArgs }
+            let v = r.str(buf)?
+            let mode: Repeat = if v.is(buf, "None") { .Off } else if v.is(buf, "Track") { .Track } else if v.is(buf, "Playlist") { .Queue } else { return .BadArgs }
+            events.push(.SetRepeat { mode })
+        },
+        "Rate" => {
+            if !sig.is(buf, "d") { return .BadArgs }
+            // There is one speed. The specification reads a rate of 0 as Pause.
+            if r.f64(buf)? == 0.0 && n.can_play { events.push(.Pause) }
+        },
+        _ => return .ReadOnly,
+    }
+    .Empty
+}
+
+priv fn put_all(mut m: std.bytes.Bytes, names: [str], who: Identity, n: NowPlaying, at_us: i64) {
+    for name in names {
+        key(mut m, name)
+        put_value(mut m, name, who, n, at_us)
+    }
+}

@@ -1,6 +1,288 @@
+/// Where Chillifries meets the desktop: one [[Desk]] for media keys, media panels, sleep and the
+/// single running copy. One thread waits on its sockets and wakes for nothing else; the app
+/// publishes what is playing and takes events when [[Desk.wake_fd]] turns readable.
 namespace desk
 
-/// Placeholder until this package lands.
-pub fn ready() -> bool { true }
+/// Which message bus to use.
+@derive(Eq, Show)
+pub enum Bus {
+    /// The one the environment names.
+    Default,
+    /// No bus at all.
+    None,
+    /// A D-Bus address, such as `unix:path=/tmp/bus`.
+    At { address: str },
+}
 
-test "desk loads" { assert ready() }
+/// How to start.
+pub struct Options {
+    /// Shown to people.
+    pub name: str = "Chillifries"
+    /// The desktop file's name without `.desktop`, and the end of the bus name. Letters, digits,
+    /// `-` and `_`.
+    pub entry: str = "chillifries"
+    /// Passed to the running copy when there is one, at most [[NOTE_MAX]] bytes.
+    pub note: str = ""
+    pub session_bus: Bus = .Default
+    pub system_bus: Bus = .Default
+    /// Where the socket of the running copy lives. `.None`: the user's private runtime folder.
+    pub folder: Option<str> = .None
+}
+
+/// The longest note one launch can pass to another.
+pub const NOTE_MAX: u64 = 4096
+
+/// The one value between the app and the desktop. Every call borrows it, so the UI thread and the
+/// thread in [[Desk.serve]] use it at the same time; [[Desk.close]] ends it.
+///
+/// It owns descriptors, so the compiler asks for that `close`. It is not marked `linear`, because a
+/// `linear struct` cannot be lent to a `fork`.
+pub struct Desk {
+    priv slot: Shared<Mutex<Slot>>
+    priv waker: std.sys.Waker
+    /// Taken by the one call of `serve`.
+    priv poller: Shared<Mutex<Option<std.sys.Poller>>>
+    /// Events travel through a socket pair, so the end the UI reads doubles as its wake-up.
+    priv inbox: std.os.Fd
+    priv outbox: std.os.Fd
+    /// The start of an event whose end has not arrived. Only a reader that let the socket fill up
+    /// sees one.
+    priv partial: Shared<Mutex<std.bytes.Bytes>>
+    priv listener: Option<std.os.Fd>
+    /// Held as long as this is the running copy.
+    priv lock: Option<std.os.Fd>
+    priv socket: str
+    priv session: Option<str>
+    priv system: Option<str>
+    priv name: str
+    priv entry: str
+    /// The Mac's observers of sleep.
+    priv watch: Option<Watch>
+}
+
+pub enum Start {
+    /// This is the running copy.
+    First { desk: Desk },
+    /// Another copy runs. It has the note and shows its window: leave now.
+    Second,
+}
+
+/// What the UI thread writes and the desk thread reads.
+priv struct Slot {
+    now: NowPlaying = NowPlaying {}
+    /// When `now.position_ms` was true.
+    at_ns: u64 = 0
+    /// Changes not yet told to the bus.
+    dirty: u32 = 0
+    closing: bool = false
+}
+
+priv const WAKE: std.sys.Token = std.sys.Token { raw: 0 }
+priv const LISTENER: std.sys.Token = std.sys.Token { raw: 1 }
+priv const GUEST: std.sys.Token = std.sys.Token { raw: 2 }
+priv const SESSION: std.sys.Token = std.sys.Token { raw: 3 }
+priv const SYSTEM: std.sys.Token = std.sys.Token { raw: 4 }
+
+/// Takes the place of the running copy, or hands `o.note` to the one that has it. Everything the
+/// desktop lacks is simply not there afterwards: only a machine out of descriptors fails.
+pub fn start(o: Options) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, Panel } fails { std.sys.IoError } {
+    let found = claim(o)
+    let .Some(place) = move found else { return .Second }
+    let Place { lock, listener, socket } = move place
+    errdefer drop_fd(move lock)
+    errdefer drop_fd(move listener)
+    let poller = std.sys.Poll.open()?
+    errdefer drop_poller(move poller)
+    let waker = poller.waker(WAKE)?
+    errdefer waker.release()
+    let (inbox, outbox) = std.sys.Unix.pair_nonblocking()?
+    let watch = Panel.start(outbox.borrow().raw_fd())
+    .First(Desk {
+        slot: Shared.new_mutex(Slot {})
+        waker: move waker
+        poller: Shared.new_mutex(Option.Some(move poller))
+        inbox: move inbox
+        outbox: move outbox
+        partial: Shared.new_mutex(std.bytes.Bytes.with_capacity(EVENT_HEAD))
+        listener: move listener
+        lock: move lock
+        socket: move socket
+        session: session_address(o.session_bus)
+        system: system_address(o.system_bus)
+        name: o.name.clone()
+        entry: o.entry.clone()
+        watch
+    })
+}
+
+priv fn drop_fd(move fd: Option<std.os.Fd>) needs { std.sys.Net } {
+    if move fd is .Some(open) { std.sys.Net.close_quiet(move open) }
+}
+
+priv fn drop_poller(move p: std.sys.Poller) needs { std.sys.Poll } { std.sys.Poll.close(mut p) ?? () }
+
+priv fn session_address(bus: Bus) -> Option<str> needs { std.sys.Env } {
+    if !(std.os.target() is .Linux) { return .None }
+    match bus {
+        .None => .None,
+        .At { address } => socket_path(address),
+        .Default => {
+            if std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") is .Some(a) && socket_path(a) is .Some(path) { return .Some(path) }
+            let .Some(dir) = std.sys.Env.var("XDG_RUNTIME_DIR") else { return .None }
+            .Some("$dir/bus")
+        },
+    }
+}
+
+priv fn system_address(bus: Bus) -> Option<str> needs { std.sys.Env } {
+    if !(std.os.target() is .Linux) { return .None }
+    match bus {
+        .None => .None,
+        .At { address } => socket_path(address),
+        .Default => {
+            if std.sys.Env.var("DBUS_SYSTEM_BUS_ADDRESS") is .Some(a) && socket_path(a) is .Some(path) { return .Some(path) }
+            .Some("/run/dbus/system_bus_socket")
+        },
+    }
+}
+
+/// Tells the desktop what is playing. Call it from the UI thread whenever something may have
+/// changed, every frame if that is easiest: when nothing did, it compares and returns, without a
+/// system call or an allocation. The position moving on as the song plays is not a change.
+pub fn Desk.publish(d: Desk, now: NowPlaying) needs { std.sys.Clock, Panel } {
+    let t = std.sys.Clock.now()
+    let bits = d.slot.with_mutex { mut s =>
+        let later = t.saturating_sub(s.at_ns)
+        let bits = changes(s.now, now, later)
+        copy_over(mut s.now, now, bits)
+        s.at_ns = t
+        s.dirty |= bits
+        bits
+    }
+    if bits == 0 { return }
+    Panel.show(now, bits)
+    // Not under the lock: the thread this wakes takes it first thing.
+    d.waker.wake()
+}
+
+/// A descriptor that is readable while events wait. Give it to `Shell.fd`.
+pub fn Desk.wake_fd(d: Desk) -> i32 { d.inbox.borrow().raw_fd() }
+
+/// The next event, or `.None`. Never waits. After a wake, take events until it says `.None`.
+pub fn Desk.next(d: Desk) -> Option<Event> needs { std.sys.Net } {
+    d.partial.with_mutex { mut b =>
+        if !filled(d.inbox, mut b, EVENT_HEAD) { return .None }
+        if !filled(d.inbox, mut b, EVENT_HEAD + std.bytes.load_u32_le(b, 4).to_u64()) { return .None }
+        let e = unpack(b)
+        b.clear()
+        e
+    }
+}
+
+/// Reads until `b` holds `want` bytes, and never past them. False when they are not there yet.
+priv fn filled(fd: std.os.Fd, mut b: std.bytes.Bytes, want: u64) -> bool needs { std.sys.Net } {
+    while b.len() < want {
+        let got = std.sys.Net.recv_upto(fd, mut b, want - b.len()) catch { std.sys.IoError { .. } => return false }
+        if got == 0 { return false }
+    }
+    true
+}
+
+/// Ends [[Desk.serve]], so the scope its thread runs in can finish.
+pub fn Desk.stop(d: Desk) {
+    d.slot.with_mutex { mut s => s.closing = true }
+    d.waker.wake()
+}
+
+/// Gives everything back. Call it after `serve` has returned.
+pub fn Desk.close(move d: Desk) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, Panel } {
+    let Desk { slot, waker, poller, inbox, outbox, partial, listener, lock, socket, watch, .. } = move d
+    if watch is .Some(w) { Panel.end(w) }
+    waker.release()
+    let left = poller.with_mutex { mut p => std.mem.replace(mut p, .None) }
+    if move left is .Some(p) { drop_poller(move p) }
+    poller.release_mutex()
+    slot.release_mutex()
+    partial.release_mutex()
+    std.sys.Net.close_quiet(move inbox)
+    std.sys.Net.close_quiet(move outbox)
+    // While the lock is still ours, so no newer copy's socket goes.
+    if listener is .Some(_) { std.sys.Fs.remove(socket) ?? () }
+    drop_fd(move listener)
+    drop_fd(move lock)
+}
+
+// ---- events on the socket pair ----
+
+/// Kind, length of the text that follows, one number.
+priv const EVENT_HEAD: u64 = 16
+
+priv const KIND_PLAY_PAUSE: u32 = 1
+priv const KIND_PLAY: u32 = 2
+priv const KIND_PAUSE: u32 = 3
+priv const KIND_STOP: u32 = 4
+priv const KIND_NEXT: u32 = 5
+priv const KIND_PREVIOUS: u32 = 6
+priv const KIND_SEEK_TO: u32 = 7
+priv const KIND_SEEK_BY: u32 = 8
+priv const KIND_VOLUME: u32 = 9
+priv const KIND_SHUFFLE: u32 = 10
+priv const KIND_REPEAT: u32 = 11
+priv const KIND_RAISE: u32 = 12
+priv const KIND_QUIT: u32 = 13
+priv const KIND_SLEEP: u32 = 14
+priv const KIND_WAKE: u32 = 15
+
+/// `e` as bytes at the end of `out`.
+pub fn pack(mut out: std.bytes.Bytes, e: Event) {
+    let (kind, value): (u32, u64) = match e {
+        .PlayPause => (KIND_PLAY_PAUSE, 0),
+        .Play => (KIND_PLAY, 0),
+        .Pause => (KIND_PAUSE, 0),
+        .Stop => (KIND_STOP, 0),
+        .Next => (KIND_NEXT, 0),
+        .Previous => (KIND_PREVIOUS, 0),
+        .SeekTo { ms } => (KIND_SEEK_TO, ms),
+        .SeekBy { ms } => (KIND_SEEK_BY, ms.to_u64()),
+        .SetVolume { level } => (KIND_VOLUME, level.to_bits()),
+        .SetShuffle { on } => (KIND_SHUFFLE, if on { 1 } else { 0 }),
+        .SetRepeat { mode } => (KIND_REPEAT, match mode { .Off => 0, .Track => 1, .Queue => 2 }),
+        .Raise { .. } => (KIND_RAISE, 0),
+        .Quit => (KIND_QUIT, 0),
+        .Sleep => (KIND_SLEEP, 0),
+        .Wake => (KIND_WAKE, 0),
+    }
+    out.push_u32_le(kind)
+    if e is .Raise { note } {
+        out.push_u32_le(note.len().to_u32())
+        out.push_u64_le(0)
+        out.push_str(note)
+    } else {
+        out.push_u32_le(0)
+        out.push_u64_le(value)
+    }
+}
+
+/// The event `b` holds.
+pub fn unpack(b: [u8]) -> Option<Event> {
+    if b.len() < EVENT_HEAD { return .None }
+    let v = std.bytes.load_u64_le(b, 8)
+    match std.bytes.load_u32_le(b, 0) {
+        KIND_PLAY_PAUSE => .Some(.PlayPause),
+        KIND_PLAY => .Some(.Play),
+        KIND_PAUSE => .Some(.Pause),
+        KIND_STOP => .Some(.Stop),
+        KIND_NEXT => .Some(.Next),
+        KIND_PREVIOUS => .Some(.Previous),
+        KIND_SEEK_TO => .Some(.SeekTo { ms: v }),
+        KIND_SEEK_BY => .Some(.SeekBy { ms: v.to_i64() }),
+        KIND_VOLUME => .Some(.SetVolume { level: std.f64.from_bits(v) }),
+        KIND_SHUFFLE => .Some(.SetShuffle { on: v != 0 }),
+        KIND_REPEAT => .Some(.SetRepeat { mode: if v == 1 { .Track } else if v == 2 { .Queue } else { .Off } }),
+        KIND_RAISE => .Some(.Raise { note: std.bytes.to_str(b[EVENT_HEAD..]) ?? "" }),
+        KIND_QUIT => .Some(.Quit),
+        KIND_SLEEP => .Some(.Sleep),
+        KIND_WAKE => .Some(.Wake),
+        _ => .None,
+    }
+}

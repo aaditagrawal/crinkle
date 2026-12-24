@@ -1,0 +1,135 @@
+namespace desk
+
+/// `text` cut into runs, written as `text|Script` pieces.
+priv fn cut(text: str) -> Vec<(str, Script)> {
+    let out: Vec<(str, Script)> = []
+    let at: u64 = 0
+    while next_run(text, at) is .Some(r) {
+        assert r.from == at && r.to > r.from
+        out.push((text[r.from..r.to].clone(), r.script))
+        at = r.to
+    }
+    assert at == text.len()
+    out
+}
+
+test "a line is cut where the script changes and nowhere else" {
+    if std.os.target() is .MacOs { return }
+    let plain = cut("Déjà vu — Тест (2024) Ωmega")
+    assert plain.len() == 1 && plain[0].1 is .Own
+    assert cut("").len() == 0
+    // Joiners, vowel signs and spaces stay with their letters, so shaping still sees whole words.
+    let hindi = cut("काग़ज़ की नाव (Live)")
+    assert hindi.len() == 2 && hindi[0].0 == "काग़ज़ की नाव " && hindi[0].1 is .Devanagari && hindi[1] == ("(Live)", .Own)
+    let korean = cut("Boat 종이배")
+    assert korean.len() == 2 && korean[0] == ("Boat ", .Own) && korean[1] == ("종이배", .Hangul)
+    // A space at the start goes with what follows.
+    let lead = cut("  종이")
+    assert lead.len() == 1 && lead[0].1 is .Hangul
+}
+
+test "Chinese characters are drawn the way their neighbours are" {
+    if std.os.target() is .MacOs { return }
+    let japanese = cut("紙の船")
+    assert japanese.len() == 1 && japanese[0].1 is .Japanese
+    let korean = cut("紙 종이")
+    assert korean.len() == 1 && korean[0].1 is .Hangul
+    let chinese = cut("紙ㄅ")
+    assert chinese.len() == 1 && chinese[0].1 is .Chinese
+    let alone = cut("紙船")
+    assert alone.len() == 1 && alone[0].1 is .Japanese
+}
+
+test "FOREIGN and index agree" {
+    for i in 0..FOREIGN.len() { assert FOREIGN[i].index().to_u64() == i + 1 }
+    assert Script.Own.index() == 0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn walk(text: str) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    while next_run(text, at) is .Some(r) {
+        at = r.to
+        n += 1
+    }
+    n
+}
+
+test "cutting a line allocates nothing" { assert walk("Boat 종이배 紙の船 काग़ज़") >= 1 }
+
+test "fuzz: any text is cut into runs that cover it" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let text = ""
+    for _ in 0u64..200 {
+        let c: u32 = match rng.below(6) {
+            0 => rng.below(0x80).to_u32(),
+            1 => 0x900 + rng.below(0x480).to_u32(),
+            2 => 0x3000 + rng.below(0x200).to_u32(),
+            3 => 0xac00 + rng.below(0x2000).to_u32(),
+            4 => 0xf900 + rng.below(0x700).to_u32(),
+            _ => 0x10000 + rng.below(0x20000).to_u32(),
+        }
+        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+        b.push_scalar(c)
+        text.push(b.to_str()?)
+    }
+    let whole = ""
+    for (part, _) in cut(text) { whole.push(part) }
+    assert whole == text
+}
+
+/// The project's bundled fonts; tests run in the workspace's folder.
+priv const BUNDLED: str = "app/assets/fonts"
+
+/// Which family and file Fontconfig answers for a pattern.
+priv fn answer_for(name: std.ffi.CStr) -> (str, str) needs { FontSys } {
+    let pattern = FontSys.name_parse(name)
+    FontSys.config_substitute(0, pattern, 0)
+    FontSys.default_substitute(pattern)
+    let result: i32 = 0
+    let found = FontSys.font_match(0, pattern, mut result)
+    FontSys.pattern_destroy(pattern)
+    let family: Option<std.ffi.CStr> = .None
+    let file: Option<std.ffi.CStr> = .None
+    let _ = FontSys.get_string(found, c"family", 0, mut family)
+    let _ = FontSys.get_string(found, c"file", 0, mut file)
+    let a: str = if family is .Some(f) { f.to_str() ?? "" } else { "" }
+    let b: str = if file is .Some(f) { f.to_str() ?? "" } else { "" }
+    FontSys.pattern_destroy(found)
+    (a, b)
+}
+
+test "bundled fonts answer to their names at every weight" {
+    if !(std.os.target() is .Linux) { return }
+    provide { NoPanel, std.sys.SystemFs, FontSys } {
+        assert load_fonts("/nowhere") == 0
+        assert load_fonts(BUNDLED) == 6
+        for (ask, file) in [
+            (c"Geist:weight=50", "Geist-Light.ttf"), (c"Geist:weight=80", "Geist-Regular.ttf"), (c"Geist:weight=100", "Geist-Medium.ttf"),
+            (c"Geist:weight=180", "Geist-SemiBold.ttf"), (c"Geist:weight=200", "Geist-Bold.ttf"), (c"Geist Mono:weight=80", "GeistMono-Regular.ttf"),
+        ] {
+            let (_, got) = answer_for(ask)
+            assert got.ends_with(file)
+        }
+    }
+}
+
+test "a face is only named when it has the letters" {
+    if !(std.os.target() is .Linux) { return }
+    provide { NoPanel, std.sys.SystemFs, FontSys } {
+        assert load_fonts(BUNDLED) == 6
+        let result: i32 = 0
+        let ours = FontSys.name_parse(c"Geist")
+        FontSys.config_substitute(0, ours, 0)
+        FontSys.default_substitute(ours)
+        let found = FontSys.font_match(0, ours, mut result)
+        FontSys.pattern_destroy(ours)
+        let latin = drawn_by(found, 0x61)
+        let hangul = drawn_by(found, 0xac00)
+        let hindi = drawn_by(found, 0x915)
+        FontSys.pattern_destroy(found)
+        assert latin == .Some("Geist") && hangul is .None && hindi is .None
+        assert system_face(.Own) is .Some(_)
+    }
+}

@@ -1,0 +1,287 @@
+/// The desk thread: it sleeps in one wait over the buses, the door for a second launch and the
+/// app's wake-ups, and holds no lock while it does anything slow.
+namespace desk
+
+/// The C calls the bus connection makes itself: `std` dials only sockets that have a path.
+pub shareable extern service Sys {
+    @target(os: "linux")
+    fn socket(family: i32, kind: i32, protocol: i32) -> i32 fails { std.os.Errno } = "socket"
+    @target(os: "linux")
+    fn connect(fd: i32, addr: UnixAddress, len: u32) -> i32 fails { std.os.Errno } = "connect"
+    fn getuid() -> u32 = "getuid"
+    fn getpid() -> i32 = "getpid"
+}
+
+/// `struct sockaddr_un`.
+@repr(C)
+pub struct UnixAddress {
+    priv bytes: [u8; 110]
+}
+
+/// `SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC`.
+priv const STREAM: i32 = 0x80801
+
+/// Connects to a bus socket; `@` starts the name of an abstract one.
+priv fn dial(path: str) -> std.os.Fd needs { Sys, std.sys.Net } fails { std.os.Errno } {
+    if !(std.os.target() is .Linux) || path.is_empty() || path.len() > 107 { fail std.os.Errno { code: std.os.EINVAL } }
+    let a = UnixAddress { bytes: [0; 110] }
+    a.bytes[0] = 1
+    for i in 0..path.len() { a.bytes[2 + i] = path.byte(i) }
+    if path.byte(0) == '@' { a.bytes[2] = 0 }
+    let len = if path.byte(0) == '@' { 2 + path.len() } else { 3 + path.len() }
+    let raw = Sys.socket(1, STREAM, 0)?
+    let fd = std.os.from_raw(raw)
+    match try Sys.connect(raw, a, len.to_u32()) {
+        .Ok(_) => fd,
+        .Err(e) => {
+            std.sys.Net.close_quiet(move fd)
+            fail e
+        },
+    }
+}
+
+/// One bus: its address, the socket when there is one, and the talk on it.
+priv linear struct Line {
+    role: Role
+    token: std.sys.Token
+    path: str
+    fd: Option<std.os.Fd> = .None
+    peer: Peer
+    /// The socket was full: we asked to be told when it has room.
+    blocked: bool = false
+    tries: u64 = 0
+    /// When to dial again; [[NEVER]] while connected.
+    dial_at: u64 = 0
+}
+
+priv const NEVER: u64 = std.u64.MAX
+priv const SECOND: u64 = 1_000_000_000
+/// A lost bus is tried again after these waits, then only when the app has something to say.
+priv const WAITS: [u64; 3] = [SECOND, 5 * SECOND, 30 * SECOND]
+priv const READ_MAX: u64 = 65_536
+/// How long a second launch may take over its note.
+priv const GUEST_NS: u64 = 2_000_000_000
+/// Events the app has not taken yet; when it hangs, further ones are dropped.
+priv const MAIL_MAX: u64 = 65_536
+
+priv fn Line.new(role: Role, move path: Option<str>, who: Identity) -> Line {
+    let token = if role is .Session { SESSION } else { SYSTEM }
+    let at = if path is .Some(_) { 0 } else { NEVER }
+    Line { role, token, path: path ?? "", peer: Peer.new(role, 0, 0, copy_of(who)), dial_at: at }
+}
+
+priv fn copy_of(who: Identity) -> Identity { Identity { name: who.name.clone(), entry: who.entry.clone() } }
+
+/// Dials, and leaves the line either connected or with a time to try again.
+priv fn Line.dial(mut l: Line, mut p: std.sys.Poller, who: Identity) needs { Sys, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    l.peer = Peer.new(l.role, Sys.getuid(), Sys.getpid().to_u32(), copy_of(who))
+    let got: Option<std.os.Fd> = try { .Some(dial(l.path)?) } catch { std.os.Errno { .. } => .None }
+    let ok = if got is .Some(fd) {
+        (try std.sys.Poll.register_fd(mut p, fd.borrow(), l.token, std.sys.Interest.of(.Readable))).is_ok()
+    } else { false }
+    l.blocked = false
+    if ok {
+        let old = std.mem.replace(mut l.fd, move got)
+        drop_fd(move old)
+        l.dial_at = NEVER
+        l.flush(mut p)
+    } else {
+        drop_fd(move got)
+        l.lost()
+    }
+}
+
+/// Says when to dial next.
+priv fn Line.lost(mut l: Line) needs { std.sys.Clock } {
+    if l.peer.step() is .Up { l.tries = 0 }
+    l.dial_at = if l.tries < WAITS.len() { std.sys.Clock.now() + WAITS[l.tries] } else { NEVER }
+    l.tries += 1
+}
+
+priv fn Line.hang_up(mut l: Line, mut p: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let old = std.mem.replace(mut l.fd, .None)
+    if old is .Some(fd) { std.sys.Poll.deregister_fd(mut p, fd.borrow()) ?? () }
+    drop_fd(move old)
+    l.lost()
+}
+
+/// Writes what waits, as far as the socket takes it.
+priv fn Line.flush(mut l: Line, mut p: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if l.fd is .None { return }
+    let dead = l.peer.step() is .Broken
+    while !dead && l.peer.pending().len() > 0 {
+        let sent = try l.write_some()
+        match sent {
+            .Ok(n) => l.peer.wrote(n),
+            .Err(e) => {
+                if e.kind is .WouldBlock { break }
+                dead = true
+            },
+        }
+    }
+    if dead {
+        l.hang_up(mut p)
+        return
+    }
+    let full = l.peer.pending().len() > 0
+    if full != l.blocked {
+        l.blocked = full
+        let want = std.sys.Interest.of(.Readable)
+        if l.fd is .Some(fd) {
+            std.sys.Poll.modify_fd(mut p, fd.borrow(), l.token, if full { want.with(.Writable) } else { want }) ?? ()
+        }
+    }
+}
+
+priv fn Line.write_some(l: Line) -> u64 needs { std.sys.Net } fails { std.sys.IoError } {
+    if l.fd is .Some(fd) { std.sys.Net.send_vectored2(fd, l.peer.pending(), b"")? } else { 0 }
+}
+
+/// Reads what came and answers it.
+priv fn Line.read(mut l: Line, mut p: std.sys.Poller, mut buf: std.bytes.Bytes, n: NowPlaying, at_us: i64, mut events: Vec<Event>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    buf.clear()
+    let got: Result<u64, std.sys.IoError> = if l.fd is .Some(fd) { try std.sys.Net.recv_upto(fd, mut buf, READ_MAX) } else { return }
+    match got {
+        .Ok(0) => l.hang_up(mut p),
+        .Ok(_) => {
+            l.peer.feed(buf, n, at_us, mut events)
+            l.flush(mut p)
+        },
+        .Err(e) => if !(e.kind is .WouldBlock) { l.hang_up(mut p) },
+    }
+}
+
+priv fn Line.end(move l: Line) needs { std.sys.Net } {
+    let Line { fd, .. } = move l
+    drop_fd(move fd)
+}
+
+/// Where a second launch leaves its note: one guest at a time, the next waits in the queue.
+priv linear struct Door {
+    guest: Option<std.os.Fd> = .None
+    note: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// When a guest who says nothing is shown out.
+    until: u64 = NEVER
+}
+
+priv fn Door.open(mut o: Door, mut p: std.sys.Poller, d: Desk) needs { std.sys.Poll } {
+    if d.listener is .Some(fd) { std.sys.Poll.register_fd(mut p, fd.borrow(), LISTENER, std.sys.Interest.of(.Readable)) ?? () }
+    o.until = NEVER
+}
+
+priv fn Door.admit(mut o: Door, mut p: std.sys.Poller, d: Desk) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let .Some(door) = d.listener else { return }
+    let came: Option<std.os.Fd> = try { .Some(std.sys.Net.accept_nonblocking(door)?) } catch { std.sys.IoError { .. } => .None }
+    if came is .Some(g) {
+        std.sys.Poll.register_fd(mut p, g.borrow(), GUEST, std.sys.Interest.of(.Readable)) ?? ()
+        std.sys.Poll.deregister_fd(mut p, door.borrow()) ?? ()
+        o.until = std.sys.Clock.now() + GUEST_NS
+        o.note.clear()
+    }
+    let old = std.mem.replace(mut o.guest, move came)
+    drop_fd(move old)
+}
+
+priv fn Door.hear(mut o: Door, mut p: std.sys.Poller, d: Desk, mut events: Vec<Event>) needs { std.sys.Net, std.sys.Poll } {
+    let done = if o.guest is .Some(g) {
+        let gone = try { std.sys.Net.recv_upto(g, mut o.note, NOTE_MAX)? == 0 } catch { std.sys.IoError { kind, .. } => !(kind is .WouldBlock) }
+        let whole = guest_note(o.note)
+        if whole is .Some(.Some(text)) {
+            events.push(.Raise { note: text.clone() })
+            std.sys.Net.send(g, b"\x01") ?? ()
+        }
+        gone || whole is .Some(_)
+    } else { false }
+    if done { o.turn_away(mut p, d) }
+}
+
+/// Sees the guest out and opens the door for the next.
+priv fn Door.turn_away(mut o: Door, mut p: std.sys.Poller, d: Desk) needs { std.sys.Net, std.sys.Poll } {
+    let old = std.mem.replace(mut o.guest, .None)
+    if old is .Some(g) { std.sys.Poll.deregister_fd(mut p, g.borrow()) ?? () }
+    drop_fd(move old)
+    o.open(mut p, d)
+}
+
+priv fn Door.end(move o: Door) needs { std.sys.Net } {
+    let Door { guest, .. } = move o
+    drop_fd(move guest)
+}
+
+/// Sends the events to the app's end. Whole events only: what the socket did not take stays in
+/// `mail` for the next turn.
+priv fn post(d: Desk, mut events: Vec<Event>, mut mail: std.bytes.Bytes) needs { std.sys.Net } {
+    for e in events { if mail.len() < MAIL_MAX { pack(mut mail, e) } }
+    events.clear()
+    while !mail.is_empty() {
+        let n = std.sys.Net.send_vectored2(d.outbox, mail, b"") catch { std.sys.IoError { .. } => return }
+        mail.consume(n)
+    }
+}
+
+/// Where the song is now, by the app's last word.
+priv fn where_now(d: Desk) -> i64 needs { std.sys.Clock } {
+    let t = std.sys.Clock.now()
+    d.slot.with_mutex { mut s => (position_after(s.now, t.saturating_sub(s.at_ns)) * 1000).to_i64() }
+}
+
+/// Runs the desk until [[Desk.stop]]. It blocks: give it a task of its own.
+///
+/// ```blood
+/// scope {
+///     let job = fork { d.serve() }
+///     // the window's loop, with `d.publish(..)` and `d.next()`
+///     d.stop()
+///     job.join_ok()
+/// }
+/// d.close()
+/// ```
+pub fn Desk.serve(d: Desk) needs { Sys, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let taken = d.poller.with_mutex { mut p => std.mem.replace(mut p, .None) }
+    let .Some(p) = move taken else { return }
+    let who = Identity { name: d.name.clone(), entry: d.entry.clone() }
+    let session = Line.new(.Session, d.session.clone(), who)
+    let system = Line.new(.System, d.system.clone(), who)
+    let now = NowPlaying {}
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(16)
+    let events: Vec<Event> = Vec.with_capacity(16)
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(READ_MAX)
+    let mail: std.bytes.Bytes = std.bytes.Bytes.new()
+    let door = Door {}
+    door.open(mut p, d)
+    loop {
+        // First what the app said, so nobody on the bus is told something older.
+        let (bits, closing) = d.slot.with_mutex { mut s =>
+            let bits = s.dirty
+            s.dirty = 0
+            if bits != 0 { copy_over(mut now, s.now, bits) }
+            (bits, s.closing)
+        }
+        if closing { break }
+        if bits != 0 {
+            session.peer.tell(bits, now, where_now(d))
+            session.flush(mut p)
+        }
+        let t = std.sys.Clock.now()
+        if session.fd is .None && !session.path.is_empty() && (t >= session.dial_at || (bits != 0 && session.dial_at == NEVER)) { session.dial(mut p, who) }
+        if system.fd is .None && t >= system.dial_at { system.dial(mut p, who) }
+        if t >= door.until { door.turn_away(mut p, d) }
+        let until = std.num.min(std.num.min(session.dial_at, system.dial_at), door.until)
+        let limit: Option<u64> = if until == NEVER { .None } else { .Some(until.saturating_sub(std.sys.Clock.now())) }
+        let _ = std.sys.Poll.wait(mut p, mut ready, limit) catch { std.sys.IoError { .. } => break }
+        for r in ready {
+            match r.token.raw {
+                1 => door.admit(mut p, d),
+                2 => door.hear(mut p, d, mut events),
+                3 => session.read(mut p, mut buf, now, where_now(d), mut events),
+                4 => system.read(mut p, mut buf, now, 0, mut events),
+                _ => (),
+            }
+        }
+        post(d, mut events, mut mail)
+    }
+    door.end()
+    session.end()
+    system.end()
+    drop_poller(move p)
+}

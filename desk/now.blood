@@ -1,0 +1,138 @@
+/// What the app tells the desktop, and what the desktop tells the app.
+namespace desk
+
+@derive(Copy, Eq, Show)
+pub enum Status { Stopped, Paused, Playing }
+
+@derive(Copy, Eq, Show)
+pub enum Repeat { Off, Track, Queue }
+
+/// What is playing now. Keep one in the app's state, edit it in place and hand it to
+/// [[Desk.publish]] as often as you like.
+@derive(Eq, Show)
+pub struct NowPlaying {
+    /// The song's own id; a new id is a new track to the desktop. Empty: nothing is loaded.
+    pub id: str = ""
+    pub title: str = ""
+    pub artist: str = ""
+    pub album: str = ""
+    pub album_artist: str = ""
+    /// Absolute path of a cover file on disk. Never a server URL: every program of the user reads
+    /// this, and cover URLs carry the sign-in token.
+    pub art_path: str = ""
+    pub track: u32 = 0
+    pub disc: u32 = 0
+    pub length_ms: u64 = 0
+    /// Where the song is at the moment of the `publish` call.
+    pub position_ms: u64 = 0
+    pub status: Status = .Stopped
+    /// 0 to 1.
+    pub volume: f64 = 1.0
+    pub shuffle: bool = false
+    pub repeat: Repeat = .Off
+    pub can_play: bool = false
+    pub can_next: bool = false
+    pub can_previous: bool = false
+    pub can_seek: bool = false
+}
+
+/// Something the desktop asked for. Every one is a wish: the app acts, then publishes.
+@derive(Eq, Show)
+pub enum Event {
+    PlayPause,
+    Play,
+    Pause,
+    Stop,
+    Next,
+    Previous,
+    SeekTo { ms: u64 },
+    SeekBy { ms: i64 },
+    /// 0 to 1.
+    SetVolume { level: f64 },
+    SetShuffle { on: bool },
+    SetRepeat { mode: Repeat },
+    /// Show the window. `note` is what a second launch passed on, or empty.
+    Raise { note: str },
+    Quit,
+    /// The machine is about to sleep: pause and save now.
+    Sleep,
+    Wake,
+}
+
+/// Groups of properties that change together, as bits.
+pub const META: u32 = 1
+pub const STATUS: u32 = 2
+pub const VOLUME: u32 = 4
+pub const SHUFFLE: u32 = 8
+pub const REPEAT: u32 = 16
+pub const CAN_NEXT: u32 = 32
+pub const CAN_PREVIOUS: u32 = 64
+pub const CAN_PLAY: u32 = 128
+pub const CAN_SEEK: u32 = 256
+/// Not a property: the position jumped.
+pub const JUMP: u32 = 512
+/// Every property group.
+pub const ALL: u32 = 511
+
+/// Which groups differ between `a` and `b`. The position is not among them.
+pub fn diff(a: NowPlaying, b: NowPlaying) -> u32 {
+    let bits: u32 = 0
+    if a.id != b.id || a.length_ms != b.length_ms || a.title != b.title || a.artist != b.artist
+        || a.album != b.album || a.album_artist != b.album_artist || a.art_path != b.art_path
+        || a.track != b.track || a.disc != b.disc { bits |= META }
+    if a.status != b.status { bits |= STATUS }
+    if a.volume != b.volume { bits |= VOLUME }
+    if a.shuffle != b.shuffle { bits |= SHUFFLE }
+    if a.repeat != b.repeat { bits |= REPEAT }
+    if a.can_next != b.can_next { bits |= CAN_NEXT }
+    if a.can_previous != b.can_previous { bits |= CAN_PREVIOUS }
+    if a.can_play != b.can_play { bits |= CAN_PLAY }
+    if a.can_seek != b.can_seek { bits |= CAN_SEEK }
+    bits
+}
+
+priv fn copy_text(mut to: str, from: str) {
+    to.clear()
+    to.push(from)
+}
+
+/// Copies `from` over `to`, reusing the room `to` has; texts only when `bits` says they changed.
+pub fn copy_over(mut to: NowPlaying, from: NowPlaying, bits: u32) {
+    if bits & META != 0 {
+        copy_text(mut to.id, from.id)
+        copy_text(mut to.title, from.title)
+        copy_text(mut to.artist, from.artist)
+        copy_text(mut to.album, from.album)
+        copy_text(mut to.album_artist, from.album_artist)
+        copy_text(mut to.art_path, from.art_path)
+        to.track = from.track
+        to.disc = from.disc
+        to.length_ms = from.length_ms
+    }
+    to.position_ms = from.position_ms
+    to.status = from.status
+    to.volume = from.volume
+    to.shuffle = from.shuffle
+    to.repeat = from.repeat
+    to.can_play = from.can_play
+    to.can_next = from.can_next
+    to.can_previous = from.can_previous
+    to.can_seek = from.can_seek
+}
+
+/// Where a song stands `later_ns` after it was at `n.position_ms`.
+pub fn position_after(n: NowPlaying, later_ns: u64) -> u64 {
+    let at = if n.status is .Playing { n.position_ms + later_ns / 1_000_000 } else { n.position_ms }
+    if n.length_ms > 0 && at > n.length_ms { n.length_ms } else { at }
+}
+
+/// A position further than this from where the desktop thinks the song is counts as a seek.
+priv const JUMP_MS: u64 = 300
+
+/// What the desktop has to be told when `old`, published `later_ns` ago, becomes `new`.
+pub fn changes(old: NowPlaying, new: NowPlaying, later_ns: u64) -> u32 {
+    let bits = diff(old, new)
+    let expected = if old.id != new.id { 0 } else { position_after(old, later_ns) }
+    let off = if new.position_ms > expected { new.position_ms - expected } else { expected - new.position_ms }
+    if off > JUMP_MS { bits | JUMP } else { bits }
+}

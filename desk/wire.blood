@@ -1,0 +1,382 @@
+/// The D-Bus wire format, both ways, over plain byte buffers: no sockets, no allocation once the
+/// buffer is warm. A message is written whole into its own `Bytes` (alignment counts from byte 0)
+/// and read in place through spans, so nothing a peer sends is copied before it is checked.
+namespace desk
+
+/// The bytes are not a well-formed D-Bus message.
+@derive(Copy, Eq, Show)
+pub struct Bad {}
+
+pub const CALL: u8 = 1
+pub const RETURN: u8 = 2
+pub const ERROR: u8 = 3
+pub const SIGNAL: u8 = 4
+
+/// Header flag: the caller does not want an answer.
+pub const NO_REPLY: u8 = 1
+
+/// The fixed part of a header and the length of its field array.
+pub const HEAD_MIN: u64 = 16
+/// The protocol's limits on one array and one message.
+priv const ARRAY_MAX: u64 = 67_108_864
+priv const MESSAGE_MAX: u64 = 134_217_728
+/// The protocol allows 32 arrays in 32 structs; a value nested deeper is refused.
+priv const NEST_MAX: u64 = 64
+
+/// A piece of the buffer being read.
+@derive(Copy, Eq, Show)
+pub struct Span {
+    pub at: u64 = 0
+    pub len: u64 = 0
+}
+
+/// The bytes `s` covers.
+pub fn Span.of(s: Span, buf: [u8]) -> [u8] from { buf } { buf[s.at..s.at + s.len] }
+
+/// Whether `s` covers exactly `text`.
+pub fn Span.is(s: Span, buf: [u8], text: str) -> bool { s.len == text.len() && s.of(buf).eq(text) }
+
+/// The text `s` covers, copied. Every string a [[Reader]] answers is already checked UTF-8.
+pub fn Span.text(s: Span, buf: [u8]) -> str { std.bytes.to_str(s.of(buf)) ?? "" }
+
+/// A place in a message, the end of what may be read, and the sender's byte order.
+@derive(Copy)
+pub struct Reader {
+    pub at: u64
+    pub end: u64
+    pub big: bool = false
+}
+
+/// Everything a header says. Fields the sender left out are empty spans and zero.
+pub struct Head {
+    pub kind: u8 = 0
+    pub flags: u8 = 0
+    pub big: bool = false
+    pub serial: u32 = 0
+    pub reply_serial: u32 = 0
+    pub path: Span = Span {}
+    pub interface: Span = Span {}
+    pub member: Span = Span {}
+    pub error: Span = Span {}
+    pub sender: Span = Span {}
+    pub signature: Span = Span {}
+    pub body: Span = Span {}
+}
+
+priv fn up(at: u64, to: u64) -> u64 { (at + to - 1) & ~(to - 1) }
+
+priv fn word(buf: [u8], at: u64, big: bool) -> u32 {
+    if big { std.bytes.load_u32_be(buf, at) } else { std.bytes.load_u32_le(buf, at) }
+}
+
+/// The length of the message that starts `buf`, or `.None` until its first 16 bytes are there.
+pub fn frame_len(buf: [u8]) -> Option<u64> fails { Bad } {
+    if buf.len() < HEAD_MIN { return .None }
+    let big = if buf[0] == 'l' { false } else if buf[0] == 'B' { true } else { fail Bad {} }
+    if buf[1] == 0 || buf[3] != 1 { fail Bad {} }
+    let fields = word(buf, 12, big).to_u64()
+    let body = word(buf, 4, big).to_u64()
+    if fields > ARRAY_MAX || body > MESSAGE_MAX { fail Bad {} }
+    let total = up(HEAD_MIN + fields, 8) + body
+    if total > MESSAGE_MAX { fail Bad {} }
+    .Some(total)
+}
+
+/// Reads the header of the whole message `buf`.
+pub fn read_head(buf: [u8]) -> Head fails { Bad } {
+    let .Some(total) = frame_len(buf)? else { fail Bad {} }
+    if total != buf.len() { fail Bad {} }
+    let big = buf[0] == 'B'
+    let h = Head { kind: buf[1], flags: buf[2], big, serial: word(buf, 8, big) }
+    if h.serial == 0 { fail Bad {} }
+    let body_len = word(buf, 4, big).to_u64()
+    h.body = Span { at: total - body_len, len: body_len }
+    let r = Reader { at: HEAD_MIN, end: HEAD_MIN + word(buf, 12, big).to_u64(), big }
+    while r.at < r.end {
+        r.pad(buf, 8)?
+        let code = r.byte(buf)?
+        let sig = r.signature(buf)?
+        match code {
+            1 => h.path = r.path_as(buf, sig, "o")?,
+            2 => h.interface = r.path_as(buf, sig, "s")?,
+            3 => h.member = r.path_as(buf, sig, "s")?,
+            4 => h.error = r.path_as(buf, sig, "s")?,
+            5 => {
+                if !sig.is(buf, "u") { fail Bad {} }
+                h.reply_serial = r.u32(buf)?
+            },
+            7 => h.sender = r.path_as(buf, sig, "s")?,
+            8 => {
+                if !sig.is(buf, "g") { fail Bad {} }
+                h.signature = r.signature(buf)?
+            },
+            _ => r.skip_one(buf, sig)?,
+        }
+    }
+    let whole = match h.kind {
+        CALL => h.path.len > 0 && h.member.len > 0,
+        SIGNAL => h.path.len > 0 && h.member.len > 0 && h.interface.len > 0,
+        RETURN => h.reply_serial != 0,
+        ERROR => h.reply_serial != 0 && h.error.len > 0,
+        _ => true,
+    }
+    if !whole || (body_len > 0 && h.signature.len == 0) { fail Bad {} }
+    h
+}
+
+/// A reader over the body `h` describes.
+pub fn Head.reader(h: Head) -> Reader {
+    Reader { at: h.body.at, end: h.body.at + h.body.len, big: h.big }
+}
+
+/// Moves to the next multiple of `to`; the bytes passed over must be zero.
+pub fn Reader.pad(mut r: Reader, buf: [u8], to: u64) fails { Bad } {
+    let next = up(r.at, to)
+    if next > r.end { fail Bad {} }
+    while r.at < next {
+        if buf[r.at] != 0 { fail Bad {} }
+        r.at += 1
+    }
+}
+
+priv fn Reader.take(mut r: Reader, buf: [u8], n: u64) -> u64 fails { Bad } {
+    r.pad(buf, n)?
+    if r.end - r.at < n { fail Bad {} }
+    let at = r.at
+    r.at += n
+    at
+}
+
+pub fn Reader.byte(mut r: Reader, buf: [u8]) -> u8 fails { Bad } {
+    let at = r.take(buf, 1)?
+    buf[at]
+}
+
+pub fn Reader.u32(mut r: Reader, buf: [u8]) -> u32 fails { Bad } {
+    let at = r.take(buf, 4)?
+    word(buf, at, r.big)
+}
+
+pub fn Reader.u64(mut r: Reader, buf: [u8]) -> u64 fails { Bad } {
+    let at = r.take(buf, 8)?
+    if r.big { std.bytes.load_u64_be(buf, at) } else { std.bytes.load_u64_le(buf, at) }
+}
+
+pub fn Reader.i64(mut r: Reader, buf: [u8]) -> i64 fails { Bad } { r.u64(buf)?.to_i64() }
+
+pub fn Reader.f64(mut r: Reader, buf: [u8]) -> f64 fails { Bad } { std.f64.from_bits(r.u64(buf)?) }
+
+/// A `b`: any word but 0 and 1 is refused.
+pub fn Reader.flag(mut r: Reader, buf: [u8]) -> bool fails { Bad } {
+    let n = r.u32(buf)?
+    if n > 1 { fail Bad {} }
+    n == 1
+}
+
+priv fn Reader.run(mut r: Reader, buf: [u8], n: u64) -> Span fails { Bad } {
+    // The run and the NUL after it.
+    if r.end - r.at <= n || buf[r.at + n] != 0 { fail Bad {} }
+    let s = Span { at: r.at, len: n }
+    r.at += n + 1
+    if std.bytes.count_byte(s.of(buf), 0) != 0 { fail Bad {} }
+    s
+}
+
+/// An `s` or an `o`: UTF-8 with no NUL inside.
+pub fn Reader.str(mut r: Reader, buf: [u8]) -> Span fails { Bad } {
+    let n = r.u32(buf)?.to_u64()
+    let s = r.run(buf, n)?
+    if !std.bytes.is_valid_utf8(s.of(buf)) { fail Bad {} }
+    s
+}
+
+/// A `g`, also what opens a variant.
+pub fn Reader.signature(mut r: Reader, buf: [u8]) -> Span fails { Bad } {
+    let n = r.byte(buf)?.to_u64()
+    r.run(buf, n)?
+}
+
+priv fn Reader.path_as(mut r: Reader, buf: [u8], sig: Span, want: str) -> Span fails { Bad } {
+    if !sig.is(buf, want) { fail Bad {} }
+    r.str(buf)?
+}
+
+/// Where the single complete type at `buf[at]` ends, inside `end`.
+priv fn type_end(buf: [u8], at: u64, end: u64, depth: u64) -> u64 fails { Bad } {
+    if at >= end || depth > NEST_MAX { fail Bad {} }
+    match buf[at] {
+        'y' | 'b' | 'n' | 'q' | 'i' | 'u' | 'x' | 't' | 'd' | 's' | 'o' | 'g' | 'v' | 'h' => at + 1,
+        'a' => type_end(buf, at + 1, end, depth + 1)?,
+        '(' | '{' => {
+            let close: u8 = if buf[at] == '(' { ')' } else { '}' }
+            let p = at + 1
+            let members: u64 = 0
+            while p < end && buf[p] != close {
+                p = type_end(buf, p, end, depth + 1)?
+                members += 1
+            }
+            if p >= end || members == 0 || (close == '}' && members != 2) { fail Bad {} }
+            p + 1
+        },
+        _ => fail Bad {},
+    }
+}
+
+priv fn align_of(c: u8) -> u64 {
+    match c {
+        'y' | 'g' | 'v' => 1,
+        'n' | 'q' => 2,
+        'x' | 't' | 'd' | '(' | '{' => 8,
+        _ => 4,
+    }
+}
+
+/// Passes over one value of the one complete type `sig` spells.
+pub fn Reader.skip_one(mut r: Reader, buf: [u8], sig: Span) fails { Bad } {
+    let end = sig.at + sig.len
+    if type_end(buf, sig.at, end, 0)? != end { fail Bad {} }
+    r.skip(buf, sig.at, end, 0)?
+}
+
+priv fn Reader.skip(mut r: Reader, buf: [u8], sig: u64, sig_end: u64, depth: u64) fails { Bad } {
+    if depth > NEST_MAX { fail Bad {} }
+    match buf[sig] {
+        's' | 'o' => { let _ = r.str(buf)? },
+        'g' => { let _ = r.signature(buf)? },
+        'v' => {
+            let inner = r.signature(buf)?
+            let end = inner.at + inner.len
+            if type_end(buf, inner.at, end, depth)? != end { fail Bad {} }
+            r.skip(buf, inner.at, end, depth + 1)?
+        },
+        'a' => {
+            let n = r.u32(buf)?.to_u64()
+            r.pad(buf, align_of(buf[sig + 1]))?
+            if n > ARRAY_MAX || r.end - r.at < n { fail Bad {} }
+            let stop = r.at + n
+            let one = Reader { at: r.at, end: stop, big: r.big }
+            while one.at < stop { one.skip(buf, sig + 1, sig_end, depth + 1)? }
+            r.at = stop
+        },
+        '(' | '{' => {
+            r.pad(buf, 8)?
+            let p = sig + 1
+            while p < sig_end && buf[p] != ')' && buf[p] != '}' {
+                r.skip(buf, p, sig_end, depth + 1)?
+                p = type_end(buf, p, sig_end, 0)?
+            }
+        },
+        c => { let _ = r.take(buf, align_of(c))? },
+    }
+}
+
+// ---- writing ----
+
+/// Zero bytes up to the next multiple of `to`.
+pub fn pad(mut m: std.bytes.Bytes, to: u64) {
+    while m.len() % to != 0 { m.push_byte(0) }
+}
+
+pub fn put_u32(mut m: std.bytes.Bytes, v: u32) {
+    pad(mut m, 4)
+    m.push_u32_le(v)
+}
+
+pub fn put_i64(mut m: std.bytes.Bytes, v: i64) {
+    pad(mut m, 8)
+    m.push_u64_le(v.to_u64())
+}
+
+pub fn put_f64(mut m: std.bytes.Bytes, v: f64) {
+    pad(mut m, 8)
+    m.push_u64_le(v.to_bits())
+}
+
+pub fn put_flag(mut m: std.bytes.Bytes, v: bool) { put_u32(mut m, if v { 1 } else { 0 }) }
+
+/// An `s` or an `o`. D-Bus strings cannot hold NUL, so the text ends at one.
+pub fn put_str(mut m: std.bytes.Bytes, s: [u8]) {
+    let n = std.bytes.find_byte(s, 0, s.len(), 0)
+    put_u32(mut m, n.to_u32())
+    m.push_bytes(s[..n])
+    m.push_byte(0)
+}
+
+pub fn put_sig(mut m: std.bytes.Bytes, s: str) {
+    m.push_byte(s.len().to_u8())
+    m.push_str(s)
+    m.push_byte(0)
+}
+
+/// An array being written: where its length goes and where its first element starts.
+@derive(Copy)
+pub struct Open {
+    at: u64
+    from: u64
+}
+
+/// Starts an array whose elements align to `align`; end it with [[close]].
+pub fn open(mut m: std.bytes.Bytes, align: u64) -> Open {
+    put_u32(mut m, 0)
+    let at = m.len() - 4
+    pad(mut m, align)
+    Open { at, from: m.len() }
+}
+
+pub fn close(mut m: std.bytes.Bytes, o: Open) { m.put_u32_le(o.at, (m.len() - o.from).to_u32()) }
+
+priv fn put_field(mut m: std.bytes.Bytes, code: u8, sig: str, v: [u8]) {
+    if v.len() == 0 { return }
+    pad(mut m, 8)
+    m.push_byte(code)
+    put_sig(mut m, sig)
+    put_str(mut m, v)
+}
+
+/// The parts of a header that not every message has. Empty ones are left out.
+pub struct Parts {
+    pub reply_to: u32 = 0
+    pub dest: str = ""
+    pub path: str = ""
+    pub interface: str = ""
+    pub member: str = ""
+    pub error: str = ""
+    pub flags: u8 = 0
+}
+
+/// Clears `m` and writes the header; the body follows, then [[finish]].
+pub fn begin(mut m: std.bytes.Bytes, kind: u8, serial: u32, signature: str, has: Parts) {
+    m.clear()
+    m.push_byte('l')
+    m.push_byte(kind)
+    m.push_byte(has.flags)
+    m.push_byte(1)
+    m.push_u32_le(0)
+    m.push_u32_le(serial)
+    let fields = open(mut m, 8)
+    put_field(mut m, 1, "o", has.path)
+    put_field(mut m, 2, "s", has.interface)
+    put_field(mut m, 3, "s", has.member)
+    put_field(mut m, 4, "s", has.error)
+    if has.reply_to != 0 {
+        pad(mut m, 8)
+        m.push_byte(5)
+        put_sig(mut m, "u")
+        put_u32(mut m, has.reply_to)
+    }
+    put_field(mut m, 6, "s", has.dest)
+    if signature.len() > 0 {
+        pad(mut m, 8)
+        m.push_byte(8)
+        put_sig(mut m, "g")
+        put_sig(mut m, signature)
+    }
+    close(mut m, fields)
+    pad(mut m, 8)
+}
+
+/// Fills in the body length of the message in `m`.
+pub fn finish(mut m: std.bytes.Bytes) {
+    let head = up(HEAD_MIN + std.bytes.load_u32_le(m, 12).to_u64(), 8)
+    m.put_u32_le(4, (m.len() - head).to_u32())
+}
