@@ -1,0 +1,274 @@
+/// The queue: what plays, what was heard before it and what comes. A plain value; every change is a function on it and
+/// can be undone. It knows nothing of audio: the caller plays `current` when it changed.
+namespace taste
+
+/// Songs in a row and the place that plays. Songs asked for by hand wait right behind the one that plays, before the
+/// rest of the album or shuffle.
+pub struct Queue {
+    pub songs: Vec<u32>
+    /// A number for each place that stays with it when things move: the same song can be in a queue twice, and a list
+    /// on screen has to tell the two apart.
+    pub keys: Vec<u32>
+    /// The place that plays. Equal to the length when all was heard, and in an empty queue.
+    pub at: u64
+    /// How many places after `at` were asked for by hand.
+    pub asked: u64
+    next_key: u32
+    past: Vec<Edit>
+}
+
+/// How many changes can be undone.
+priv const MEMORY: u64 = 50
+
+priv struct Edit {
+    /// Where the queue changed: `was` stood there before, `now` songs stand there after.
+    from: u64
+    was: Vec<u32>
+    was_keys: Vec<u32>
+    now: u64
+    /// Whether everything behind belonged to the change: a whole new queue, or a new rest of it.
+    open: bool
+    at: u64
+    asked: u64
+    /// The place that played afterwards, to see whether it is still the same one.
+    playing: u32
+    /// Where the song that played was, in ms, for a change that ended it.
+    position: u64
+}
+
+/// What the player has to do after `undo`.
+@derive(Copy, Eq, Show)
+pub enum Undone {
+    /// There was nothing to undo.
+    Nothing
+    /// The list changed, what plays stays.
+    Same
+    /// Another song plays now; go on from this place in it.
+    Changed { position: u64 }
+}
+
+pub fn Queue.new() -> Queue { Queue { songs: [], keys: [], at: 0, asked: 0, next_key: 1, past: [] } }
+
+/// A queue as it was saved. `at` past the end counts as "all was heard".
+pub fn Queue.restore(songs: [u32], at: u64) -> Queue {
+    let q = Queue.new()
+    q.put(0, songs)
+    q.at = std.num.min(at, songs.len())
+    q
+}
+
+pub fn Queue.len(q: Queue) -> u64 { q.songs.len() }
+
+/// The song that plays, or `NONE`.
+pub fn Queue.current(q: Queue) -> u32 { if q.at < q.songs.len() { q.songs[q.at] } else { NONE } }
+
+/// The songs still to come.
+pub fn Queue.ahead(q: Queue) -> [u32] { q.songs.view_of()[std.num.min(q.at + 1, q.songs.len())..] }
+
+/// What was heard, and the song that plays: what a radio goes on from.
+pub fn Queue.behind(q: Queue) -> [u32] { q.songs.view_of()[..std.num.min(q.at + 1, q.songs.len())] }
+
+/// Replaces the queue with `songs` and plays the one at `at`. `position` is how far the song that played was, in ms:
+/// `undo` gives it back.
+pub fn Queue.play_now(mut q: Queue, songs: [u32], at: u64, position: u64) {
+    if songs.is_empty() { return }
+    q.change(0, q.songs.len(), songs, std.num.min(at, songs.len() - 1), 0, position)
+}
+
+/// Puts songs right behind the one that plays, before anything else that was asked for.
+pub fn Queue.play_next(mut q: Queue, songs: [u32]) {
+    let to = std.num.min(q.at + 1, q.songs.len())
+    q.change(to, 0, songs, q.at, q.asked + q.waiting(songs.len()), 0)
+}
+
+/// Puts songs behind everything that was asked for, before the rest of what plays.
+pub fn Queue.add(mut q: Queue, songs: [u32]) {
+    let to = std.num.min(q.at + 1 + q.asked, q.songs.len())
+    q.change(to, 0, songs, q.at, q.asked + q.waiting(songs.len()), 0)
+}
+
+/// How many of `n` songs that are put in will wait: where nothing plays, the first of them plays.
+priv fn Queue.waiting(q: Queue, n: u64) -> u64 { if q.at < q.songs.len() || n == 0 { n } else { n - 1 } }
+
+/// Lengthens the queue at its end, as a radio does. Not something to undo.
+pub fn Queue.extend(mut q: Queue, songs: [u32]) { q.put(q.songs.len(), songs) }
+
+/// Moves the place `from` to where `to` is now. What plays goes on playing, wherever it lands.
+pub fn Queue.move_to(mut q: Queue, from: u64, to: u64) {
+    if from >= q.songs.len() || to >= q.songs.len() || from == to { return }
+    let lo = std.num.min(from, to)
+    let hi = std.num.max(from, to)
+    let songs: Vec<u32> = []
+    let keys: Vec<u32> = []
+    for i in lo..=hi {
+        if from > to && i == lo {
+            songs.push(q.songs[from])
+            keys.push(q.keys[from])
+        }
+        if i != from {
+            songs.push(q.songs[i])
+            keys.push(q.keys[i])
+        }
+        if from < to && i == hi {
+            songs.push(q.songs[from])
+            keys.push(q.keys[from])
+        }
+    }
+    let at = if q.at == from { to } else if from < q.at && to >= q.at { q.at - 1 } else if from > q.at && to <= q.at { q.at + 1 } else { q.at }
+    // Dragged into what was asked for it is asked for, dragged out of it no longer.
+    let end = q.at + q.asked
+    let was_asked = from > q.at && from <= end
+    let asked = if q.at == from || end == q.at { 0 } else {
+        let left = q.asked - (if was_asked { 1 } else { 0 })
+        if to > at && to <= at + left { left + 1 } else if was_asked && to == at + left + 1 { left + 1 } else { left }
+    }
+    q.change(lo, hi + 1 - lo, songs, at, asked, 0)
+    for i in lo..=hi { q.keys[i] = keys[i - lo] }
+    q.mark()
+}
+
+/// Takes `count` places out from `from` on. When the one that plays goes, the next one behind it plays: the caller
+/// compares `current` or its key before and after. `position` as in `play_now`.
+pub fn Queue.remove(mut q: Queue, from: u64, count: u64, position: u64) {
+    if from >= q.songs.len() || count == 0 { return }
+    let n = std.num.min(count, q.songs.len() - from)
+    let end = from + n
+    let asked: u64 = 0
+    // Those asked for that stay.
+    for i in q.at + 1..std.num.min(q.at + 1 + q.asked, q.songs.len()) { if i < from || i >= end { asked += 1 } }
+    let hit = q.at >= from && q.at < end
+    let at = if q.at < from { q.at } else if q.at >= end { q.at - n } else { from }
+    // The next one plays now and no longer waits.
+    if hit && asked > 0 { asked -= 1 }
+    q.change(from, n, [], at, asked, if hit { position } else { 0 })
+}
+
+/// Empties what is still to come.
+pub fn Queue.clear_ahead(mut q: Queue) {
+    let from = std.num.min(q.at + 1, q.songs.len())
+    q.remove(from, q.songs.len() - from, 0)
+}
+
+/// Puts other songs in place of all that is to come: the same ones shuffled, or in order again.
+pub fn Queue.replace_ahead(mut q: Queue, songs: [u32]) {
+    let from = std.num.min(q.at + 1, q.songs.len())
+    q.change(from, q.songs.len() - from, songs, q.at, 0, 0)
+}
+
+/// On to the next song. False when that was the last: then nothing plays, and `extend` followed by `current` goes on.
+pub fn Queue.next(mut q: Queue) -> bool {
+    if q.at >= q.songs.len() { return false }
+    q.at += 1
+    if q.asked > 0 { q.asked -= 1 }
+    q.at < q.songs.len()
+}
+
+/// Back to the song before. False at the first one.
+pub fn Queue.back(mut q: Queue) -> bool {
+    if q.at == 0 || q.songs.is_empty() { return false }
+    q.at -= 1
+    // What was asked for still comes before the rest.
+    if q.asked > 0 { q.asked += 1 }
+    true
+}
+
+/// Plays the place `to`.
+pub fn Queue.jump(mut q: Queue, to: u64) -> bool {
+    if to >= q.songs.len() { return false }
+    let end = q.at + q.asked
+    q.at = to
+    q.asked = if end > to && q.asked > 0 { end - to } else { 0 }
+    true
+}
+
+/// The place with this key.
+pub fn Queue.place_of(q: Queue, key: u32) -> Option<u64> { q.keys.find_index { k => k == key } }
+
+pub fn Queue.can_undo(q: Queue) -> bool { !q.past.is_empty() }
+
+/// Takes back the last change of the list. The music goes on: only when the change had started what plays now does the
+/// song it had ended come back, at the place it was left. Songs that came by `extend` go with a queue that is given up
+/// and stay otherwise.
+pub fn Queue.undo(mut q: Queue) -> Undone {
+    let .Some(e) = q.past.try_pop() else { return .Nothing }
+    let playing = q.current_key()
+    let changed = if e.open { q.songs.len() } else { std.num.min(e.from + e.now, q.songs.len()) }
+    // Songs that came with the change and were heard since stay where they are, up to the one that plays.
+    let heard = e.from > e.at && q.at >= e.from && q.at < changed
+    let from = if heard { q.at + 1 } else { e.from }
+    let songs: Vec<u32> = []
+    let keys: Vec<u32> = []
+    for i in 0..e.was.len() {
+        let again = false
+        if heard { for k in e.from..from { if q.songs[k] == e.was[i] { again = true } } }
+        if !again {
+            songs.push(e.was[i])
+            keys.push(e.was_keys[i])
+        }
+    }
+    for i in changed..q.songs.len() {
+        songs.push(q.songs[i])
+        keys.push(q.keys[i])
+    }
+    q.songs.truncate(from)
+    q.keys.truncate(from)
+    q.songs.append_copy(songs)
+    q.keys.append_copy(keys)
+    if heard {
+        // Of what had been asked for before, only what the change was put in front of is still ahead.
+        q.asked = if e.from <= e.at + e.asked { e.asked } else { 0 }
+    } else if playing != e.playing && q.place_of(playing) is .Some(i) {
+        q.at = i
+        q.asked = if e.at + e.asked > i { e.at + e.asked - i } else { 0 }
+    } else {
+        q.at = std.num.min(e.at, q.songs.len())
+        q.asked = e.asked
+    }
+    q.asked = std.num.min(q.asked, q.songs.len() - std.num.min(q.at + 1, q.songs.len()))
+    if q.current_key() == playing { .Same } else { .Changed { position: e.position } }
+}
+
+/// The key of the place that plays, 0 for none.
+pub fn Queue.current_key(q: Queue) -> u32 { if q.at < q.keys.len() { q.keys[q.at] } else { 0 } }
+
+/// Puts `songs` in place of `count` others and remembers how it was.
+priv fn Queue.change(mut q: Queue, from: u64, count: u64, songs: [u32], at: u64, asked: u64, position: u64) {
+    if count == 0 && songs.is_empty() { return }
+    let e = Edit { from, was: [], was_keys: [], now: songs.len(), open: count > 0 && from + count == q.songs.len(), at: q.at, asked: q.asked, playing: 0, position }
+    for i in from..from + count {
+        e.was.push(q.songs[i])
+        e.was_keys.push(q.keys[i])
+    }
+    let tail: Vec<u32> = []
+    let tail_keys: Vec<u32> = []
+    for i in from + count..q.songs.len() {
+        tail.push(q.songs[i])
+        tail_keys.push(q.keys[i])
+    }
+    q.songs.truncate(from)
+    q.keys.truncate(from)
+    q.put(from, songs)
+    q.songs.append_copy(tail)
+    q.keys.append_copy(tail_keys)
+    q.at = at
+    q.asked = asked
+    if q.past.len() == MEMORY { q.past.drop_front(1) }
+    q.past.push(e)
+    q.mark()
+}
+
+/// Notes what plays after the last change.
+priv fn Queue.mark(mut q: Queue) {
+    let key = q.current_key()
+    let last = q.past.len() - 1
+    q.past[last].playing = key
+}
+
+/// Pushes songs with new keys; `from` is the length.
+priv fn Queue.put(mut q: Queue, from: u64, songs: [u32]) requires from == q.songs.len() {
+    for s in songs {
+        q.songs.push(s)
+        q.keys.push(q.next_key)
+        q.next_key += 1
+    }
+}

@@ -1,0 +1,80 @@
+namespace taste
+
+priv fn plain(s: view str) -> str {
+    let out = ""
+    for c in folded(s) { out.push_scalar(c.to_u32()) }
+    out
+}
+
+test "case, marks and signs fold away" {
+    assert plain("Beyoncé") == "beyonce"
+    assert plain("BEYONCÉ") == "beyonce"
+    assert plain("  Sigur  Rós – Ágætis byrjun ") == "sigur ros agaetis byrjun"
+    assert plain("Straße/Øde Łódź") == "strasse ode lodz"
+    assert plain("Don’t Stop 'Til") == "dont stop til"
+    assert plain("AC/DC") == "ac dc"
+    assert plain("R.E.M.") == "rem"
+    assert plain("Mr. Blue Sky") == "mr blue sky"
+    assert plain("Simon & Garfunkel") == "simon and garfunkel"
+    assert plain("P!nk") == "pink"
+    assert plain("Help!") == "help"
+    assert plain("Ke$$ha A$$AP") == "kesha asap"
+    assert plain("$100 Bills") == "100 bills"
+    assert plain("Нёбо Ёж") == "небо еж"
+    assert plain("Έλλη") == "ελλη"
+    assert plain("Đường về") == "duong ve"
+}
+
+test "a name of signs alone is kept" {
+    assert plain("÷") == "÷"
+    assert plain("!!!") == "! ! !"
+    assert plain("") == ""
+    assert plain("   ") == ""
+}
+
+test "decomposed text folds like composed text" {
+    assert folded("Beyonce\u{301}") == folded("Beyoncé")
+    assert folded("क\u{93C}लम") == folded("\u{958}लम")
+}
+
+test "hindi keeps its vowels and loses its dots" {
+    assert folded("तुम") != folded("तम")
+    assert plain("तुम ही हो") == "तुम ही हो"
+    assert folded("चाँद") == folded("चांद")
+    assert folded("फ़िर") == folded("फिर")
+    assert folded("क्या").len() == 4
+}
+
+test "a hangul syllable being typed is the start of the finished one" {
+    let whole = folded("한국")
+    for part in ["ㅎ", "하", "한", "한ㄱ", "한구", "한국"] {
+        let typed = folded(part)
+        assert typed.len() <= whole.len()
+        assert typed.view_of() == whole.view_of()[0..typed.len()]
+    }
+    assert folded("과").view_of()[0..2] == folded("고").view_of()
+    assert folded("값").len() == 4
+}
+
+test "kana and wide letters" {
+    assert folded("カラオケ") == folded("からおけ")
+    assert folded("ＡＢＣ１") == folded("abc1")
+}
+
+priv fn tune(s: view str) -> u64 {
+    let out: Vec<u16> = []
+    tune_into(mut out, s)
+    hash_of(out)
+}
+
+test "versions of one tune are one tune" {
+    assert tune("Hello (From \"The Film\") - Remastered 2011") == tune("hello")
+    assert tune("Hello [Live]") == tune("HELLO!")
+    assert tune("Hello – Live") == tune("Hello")
+    assert tune("(Everything I Do) I Do It") == tune("I Do It")
+    assert tune("Hello") != tune("Hello There")
+    assert tune("Jay-Z") != tune("Jay")
+    assert tune("(Untitled)") == tune("Untitled")
+    assert tune("(Untitled)") != tune("(Other)")
+    assert tune("Broken (bracket") == tune("broken")
+}

@@ -1,0 +1,355 @@
+/// The listener at one moment: what was heard, thrown away and starred, and what follows from it for every song.
+namespace taste
+
+/// How a song came to play. Letting something run says less than choosing it.
+@derive(Copy, Eq)
+pub enum Start {
+    Tap
+    Shuffle
+    Mix
+    Autoplay
+    /// A play the server knows and this app doesn't.
+    Server
+}
+
+@derive(Copy, Eq)
+pub enum What {
+    Play
+    /// "Not this": sinks for weeks.
+    Away
+    /// "More of this".
+    Closer
+}
+
+/// One line of the app's own log.
+@derive(Copy)
+pub struct Moment {
+    pub song: u32
+    pub at: i64
+    pub what: What = What.Play
+    pub how: Start = Start.Tap
+    /// Share of the song that was heard, 0 to 1. A play below a quarter is a skip and counts against the song.
+    pub heard: f32 = 1.0
+}
+
+/// The clock, as an argument. `offset` is the local time zone in ms (east is positive).
+@derive(Copy)
+pub struct Now {
+    pub ms: i64
+    pub offset: i64 = 0
+}
+
+/// Everything known about the listener. The first three run along the songs; one that is too short (or empty) counts
+/// as zero from there on.
+pub struct Heard {
+    pub plays: Vec<u32> = []
+    pub last_at: Vec<i64> = []
+    pub starred: Vec<u8> = []
+    /// The app's log and the server's, oldest first: see `merge_log`.
+    pub log: Vec<Moment> = []
+    pub lists: Vec<Playlist> = []
+}
+
+@derive(Copy, Eq)
+pub enum Ring {
+    Loved
+    Known
+    New
+    Never
+}
+
+// The five shelves behind the four rings. "Forgotten" is something known.
+pub const LOVED: u8 = 0
+pub const KNOWN: u8 = 1
+pub const FORGOTTEN: u8 = 2
+pub const FRESH: u8 = 3
+pub const NEVER: u8 = 4
+
+/// Half-life of "I'm into this at the moment".
+priv const HEAT: i64 = 604800000
+/// Half-life of a song that was sent away or drawn near.
+priv const GRUDGE: i64 = 3888000000
+/// A song this long in the library is no longer new.
+priv const NEW_FOR: i64 = 3888000000
+/// Not heard for so long, a known song is forgotten.
+priv const FORGET: i64 = 31536000000
+/// Above this a song was thrown away.
+pub const SOUR: f32 = 0.5
+
+/// The library and the listener, with all that is worked out ahead. Read-only to every question below, so one of them
+/// can be shared by threads; `think` makes it fit new plays.
+pub struct World {
+    pub lib: Library
+    pub tog: Together
+    pub now: Now
+    pub plays: Vec<f32>
+    pub last_at: Vec<i64>
+    pub star: Vec<u8>
+    pub away: Vec<f32>
+    pub closer: Vec<f32>
+    /// The wish to hear each song now, in log-odds: 1 more is 2.7 times as likely.
+    pub want: Vec<f32>
+    /// `LOVED` to `NEVER` for each song.
+    pub shelf: Vec<u8>
+    /// Songs a shuffle of each ring may draw from: row `ring_row(r)`.
+    pub rings: Packed
+    /// All plays that count, oldest first.
+    pub played: Vec<Play>
+    /// When each song was last dealt by a shuffle or a mix, 0 for never. Kept by the app across days: see `spend`.
+    pub dealt_at: Vec<i64>
+    /// 1 for a song that can't play: missing on the server, or offline. No shuffle or radio brings it.
+    pub barred: Vec<u8>
+}
+
+/// A library nobody has listened to yet.
+pub fn World.new(move lib: Library, now: Now) -> World {
+    let n = lib.len()
+    let w = World {
+        lib,
+        tog: Together { of: Packed.new(), pull: [], when: [] },
+        now,
+        plays: [],
+        last_at: [],
+        star: [],
+        away: [],
+        closer: [],
+        want: [],
+        shelf: [],
+        rings: Packed.new(),
+        played: [],
+        dealt_at: Vec.filled(n, 0),
+        barred: Vec.filled(n, 0)
+    }
+    w.think(Heard {}, now)
+    w
+}
+
+/// Works everything out anew: after a few plays, or when the answers are an hour old. About a millisecond for 3 400
+/// songs. `dealt_at` and `barred` stay.
+pub fn World.think(mut w: World, h: Heard, now: Now) {
+    let n = w.lib.len()
+    w.now = now
+    w.plays = Vec.from_fn(n) { i => if i < h.plays.len() { h.plays[i].to_f32() } else { 0.0 } }
+    w.last_at = Vec.from_fn(n) { i => if i < h.last_at.len() { h.last_at[i] } else { 0 } }
+    w.star = Vec.from_fn(n) { i => if i < h.starred.len() && h.starred[i] != 0 { 1 } else { 0 } }
+    w.away = Vec.filled(n, 0.0)
+    w.closer = Vec.filled(n, 0.0)
+    w.played = all_plays(n, h, now)
+    w.tog = together(n, w.played, h.lists)
+    let heat = Heat {
+        album: Vec.filled(w.lib.albums(), 0.0),
+        artist: Vec.filled(w.lib.people(), 0.0),
+        kind: Vec.filled(w.lib.by_kind.rows(), 0.0),
+        sum: 0.0
+    }
+    let in_log: Vec<u8> = Vec.filled(n, 0)
+    // On a server that doesn't count plays the log is the count.
+    let own: Vec<f32> = Vec.filled(n, 0.0)
+    for m in h.log {
+        let i = m.song.to_u64()
+        if i >= n || m.at > now.ms { continue }
+        let fade = half(now.ms - m.at, GRUDGE)
+        match m.what {
+            .Away => w.away[i] += fade,
+            .Closer => w.closer[i] += fade,
+            .Play => if m.heard < 0.25 { w.away[i] += 0.5 * fade } else {
+                in_log[i] = 1
+                if m.at > w.last_at[i] { w.last_at[i] = m.at }
+                let c = chosen(m.how)
+                if m.heard >= 0.5 {
+                    own[i] += c
+                    // The server counted this play in full.
+                    w.plays[i] = std.f32.max(0.0, w.plays[i] + c - 1.0)
+                }
+                warm(mut heat, w.lib, m.song, c * m.heard * half(now.ms - m.at, HEAT))
+            }
+        }
+    }
+    let love: Vec<f32> = Vec.with_capacity(n)
+    let mean: f32 = 0.0
+    for i in 0..n {
+        w.plays[i] = std.f32.max(w.plays[i], own[i])
+        let l = (1.0 + w.plays[i]).ln()
+        love.push(l)
+        mean += l / n.to_f32()
+        if w.last_at[i] > 0 && in_log[i] == 0 { warm(mut heat, w.lib, i.to_u32(), half(now.ms - w.last_at[i], HEAT)) }
+    }
+    // Average love for an artist's songs, drawn towards the library's average.
+    let artist_love = Vec.from_fn(w.lib.people()) { a =>
+        let s = 4.0 * mean
+        let songs = w.lib.by_artist.row(a.to_u32())
+        for i in songs { s += love[i.to_u64()] }
+        s / (songs.len().to_f32() + 4.0) - mean
+    }
+    w.want = Vec.from_fn(n) { i => wish(w, love[i], artist_love, heat, i) }
+    let december = month_of(now) == 12
+    w.shelf = Vec.from_fn(n) { i => shelf_of(w, i) }
+    w.rings = Packed.new()
+    for r in 0..4 {
+        for i in 0..n {
+            if ring_of(w.shelf[i]) == r && !w.is_odd(i.to_u32()) && w.away[i] <= SOUR && !out_of_place(w, i.to_u32(), 0, december) {
+                w.rings.to.push(i.to_u32())
+            }
+        }
+        w.rings.close()
+    }
+}
+
+priv struct Heat {
+    album: Vec<f32>
+    artist: Vec<f32>
+    kind: Vec<f32>
+    sum: f32
+}
+
+priv fn warm(mut h: Heat, lib: Library, song: u32, x: f32) {
+    if x < 0.0001 { return }
+    let i = song.to_u64()
+    h.sum += x
+    h.kind[lib.kind[i].to_u64()] += x
+    if lib.loose[i] == 0 { h.album[lib.album[i].to_u64()] += x }
+    for a in lib.artists.row(song) { h.artist[a.to_u64()] += x }
+}
+
+/// 1 now, a half after `life`.
+priv fn half(age: i64, life: i64) -> f32 { std.f64.exp2(- age.to_f64() / life.to_f64()).to_f32() }
+
+priv fn chosen(how: Start) -> f32 {
+    match how { .Server | .Tap => 1.0, .Mix => 0.8, .Shuffle => 0.6, .Autoplay => 0.4 }
+}
+
+/// The wish to hear a song now, before anything is said about what plays.
+priv fn wish(w: World, love: f32, artist_love: Vec<f32>, heat: Heat, i: u64) -> f32 {
+    let lib: view Library = w.lib
+    let artist: f32 = 0.0
+    let hot: f32 = 0.0
+    let first = true
+    for a in lib.artists.row(i.to_u32()) {
+        let k = a.to_u64()
+        if first || artist_love[k] > artist { artist = artist_love[k] }
+        first = false
+        if heat.artist[k] > hot { hot = heat.artist[k] }
+    }
+    let kind = lib.kind[i]
+    let share = lib.by_kind.size(kind).to_f32() / lib.len().to_f32()
+    let tongue: f32 = if heat.sum > 0.0 { ((heat.kind[kind.to_u64()] + 0.5 * share) / (heat.sum + 0.5) / share).ln() } else { 0.0 }
+    let age = w.now.ms - lib.added_at[i]
+    let fresh: f32 = if w.plays[i] == 0.0 && lib.added_at[i] > 0 { half(if age > 0 { age } else { 0 }, 30 * DAY) } else { 0.0 }
+    let since = w.now.ms - w.last_at[i]
+    let just: f32 = if w.last_at[i] > 0 && since < DAY { std.f64.exp(- since.to_f64() / (3 * HOUR).to_f64()).to_f32() } else { 0.0 }
+    let away = std.f32.min(2.0, w.away[i])
+    let closer = std.f32.min(2.0, w.closer[i])
+    0.6 * love + 0.25 * artist + 0.35 * (1.0 + hot).ln() + 0.3 * (1.0 + heat.album[lib.album[i].to_u64()]).ln() + 0.4 * tongue
+        + 1.2 * w.star[i].to_f32() + 1.2 * fresh - 2.5 * just + 0.8 * closer - 2.0 * away
+}
+
+priv fn shelf_of(w: World, i: u64) -> u8 {
+    let dear = w.star[i] == 1 || w.closer[i] > 0.3
+    let plays = w.plays[i]
+    if plays < 0.4 {
+        return if dear { LOVED } else if w.lib.added_at[i] > w.now.ms - NEW_FOR { FRESH } else { NEVER }
+    }
+    if plays >= 3.0 && w.now.ms - w.last_at[i] > FORGET { return FORGOTTEN }
+    if plays >= 4.0 || dear { LOVED } else { KNOWN }
+}
+
+/// Which row of `rings` a shelf shows up in.
+@inline
+priv fn ring_of(shelf: u8) -> u64 {
+    match shelf { 0 => 0, 1 | 2 => 1, 3 => 2, _ => 3 }
+}
+
+pub fn ring_row(r: Ring) -> u32 {
+    match r { .Loved => 0, .Known => 1, .New => 2, .Never => 3 }
+}
+
+/// The songs of a ring that a shuffle may draw from.
+pub fn World.ring(w: World, r: Ring) -> [u32] { w.rings.row(ring_row(r)) }
+
+/// The ring a song is in.
+pub fn World.ring_of(w: World, song: u32) -> Ring {
+    match ring_of(w.shelf[song.to_u64()]) { 0 => .Loved, 1 => .Known, 2 => .New, _ => .Never }
+}
+
+/// Jingles, dialogue and DJ sets. An unknown length is no reason.
+@inline
+pub fn World.is_odd(w: World, song: u32) -> bool {
+    let s = w.lib.seconds[song.to_u64()]
+    s > 0 && (s < SHORT || s > LONG)
+}
+
+/// Nobody asked for this one. A comedy song that is loved is no accident, and December has its carols.
+priv fn out_of_place(w: World, song: u32, welcome: u8, december: bool) -> bool {
+    let x = w.lib.apart[song.to_u64()] & (15 - welcome) & 7
+    if x == 0 { return false }
+    if x == HOLIDAY { return !december }
+    x != COMEDY || w.shelf[song.to_u64()] != LOVED
+}
+
+/// The month at the listener's place, 1 to 12.
+pub fn month_of(now: Now) -> u8 {
+    let days = floor_div(now.ms + now.offset, DAY)
+    std.time.civil_from_days(days).month
+}
+
+priv fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if a % b < 0 { q - 1 } else { q }
+}
+
+/// The log's plays and, for the time before there was a log, the last play of each song.
+priv fn all_plays(n: u64, h: Heard, now: Now) -> Vec<Play> {
+    let out: Vec<Play> = []
+    let latest: Vec<i64> = Vec.filled(n, 0)
+    for m in h.log {
+        if m.what == What.Play && m.heard >= 0.25 && m.song.to_u64() < n && m.at <= now.ms {
+            out.push(Play { song: m.song, at: m.at })
+            latest[m.song.to_u64()] = m.at
+        }
+    }
+    for i in 0..(if h.last_at.len() < n { h.last_at.len() } else { n }) {
+        let at = h.last_at[i]
+        // The server's clock and ours, and its whole seconds, may disagree by a little.
+        if at > 0 && at <= now.ms && at - latest[i] > MINUTE { out.push(Play { song: i.to_u32(), at }) }
+    }
+    out.sort_by { a, b => a.at.cmp(b.at) }
+    out
+}
+
+/// The app's log together with the server's, oldest first, without the plays the app itself sent there and without
+/// those that were sent twice: the same song within a minute is one play.
+pub fn merge_log(own: [Moment], server: [Play]) -> Vec<Moment> {
+    let out: Vec<Moment> = Vec.with_capacity(own.len() + server.len())
+    for m in own { out.push(m) }
+    for p in server { out.push(Moment { song: p.song, at: p.at, how: Start.Server }) }
+    // By song, then time; in a tie the app's own line first, since it knows more.
+    out.sort_by { a, b => a.song.cmp(b.song).then(a.at.cmp(b.at)).then(sent(a).cmp(sent(b))) }
+    let keep: Vec<bool> = Vec.filled(out.len(), true)
+    for k in 0..out.len() {
+        if sent(out[k]) == 0 { continue }
+        let j = k
+        while j > 0 && out[j - 1].song == out[k].song && out[k].at - out[j - 1].at < MINUTE {
+            j -= 1
+            if out[j].what == What.Play && keep[j] { keep[k] = false }
+        }
+        j = k + 1
+        while j < out.len() && out[j].song == out[k].song && out[j].at - out[k].at < MINUTE {
+            if out[j].what == What.Play && sent(out[j]) == 0 { keep[k] = false }
+            j += 1
+        }
+    }
+    let all: Vec<Moment> = Vec.with_capacity(out.len())
+    for k in 0..out.len() { if keep[k] { all.push(out[k]) } }
+    all.sort_by { a, b => a.at.cmp(b.at) }
+    all
+}
+
+priv fn sent(m: Moment) -> u8 { if m.how == Start.Server { 1 } else { 0 } }
+
+/// Remembers that these songs were dealt, so that the next shuffle brings others.
+pub fn World.spend(mut w: World, songs: [u32], at: i64) {
+    for s in songs { w.dealt_at[s.to_u64()] = at }
+}
+
+/// Marks a song that can't play, or one that can again.
+pub fn World.bar(mut w: World, song: u32, barred: bool) { w.barred[song.to_u64()] = if barred { 1 } else { 0 } }

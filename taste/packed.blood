@@ -1,0 +1,145 @@
+/// The two shapes everything in a library is kept in: lists of numbers and lists of names, each in one block.
+namespace taste
+
+/// Lists of numbers. Row `r` is `to[at[r]..at[r + 1]]`. A row is filled by pushing to `to` and finished by `close`.
+pub struct Packed {
+    pub at: Vec<u32>
+    pub to: Vec<u32>
+}
+
+pub fn Packed.new() -> Packed { Packed { at: [0], to: [] } }
+
+/// Pushes to the open row what isn't in it yet: a file can name the same person or genre twice.
+pub fn Packed.add(mut p: Packed, x: u32) {
+    for k in p.at[p.rows()].to_u64()..p.to.len() { if p.to[k] == x { return } }
+    p.to.push(x)
+}
+
+pub fn Packed.close(mut p: Packed) { p.at.push(p.to.len().to_u32()) }
+
+pub fn Packed.rows(p: Packed) -> u64 { p.at.len() - 1 }
+
+/// Where row `r` starts in `to`.
+@inline
+pub fn Packed.from(p: Packed, r: u32) -> u64 { p.at[r.to_u64()].to_u64() }
+
+/// Where row `r` ends in `to`.
+@inline
+pub fn Packed.until(p: Packed, r: u32) -> u64 { p.at[r.to_u64() + 1].to_u64() }
+
+@inline
+pub fn Packed.size(p: Packed, r: u32) -> u64 { p.until(r) - p.from(r) }
+
+@inline
+pub fn Packed.row(p: Packed, r: u32) -> [u32] { p.to.view_of()[p.from(r)..p.until(r)] }
+
+/// The first number of a row, or `NONE`.
+@inline
+pub fn Packed.first(p: Packed, r: u32) -> u32 {
+    let k = p.from(r)
+    if k < p.until(r) { p.to[k] } else { NONE }
+}
+
+pub fn Packed.has(p: Packed, r: u32, x: u32) -> bool {
+    for y in p.row(r) { if y == x { return true } }
+    false
+}
+
+/// Do rows `a` and `b` share a number (songs an artist, for one)?
+pub fn Packed.meet(p: Packed, a: u32, b: u32) -> bool {
+    let theirs = p.row(b)
+    for x in p.row(a) {
+        for y in theirs { if x == y { return true } }
+    }
+    false
+}
+
+/// Turns "songs to things" into "things to songs", for `things` things. Songs come out in rising order.
+pub fn Packed.invert(p: Packed, things: u64) -> Packed {
+    let at: Vec<u32> = Vec.filled(things + 1, 0)
+    for t in p.to { at[t.to_u64() + 1] += 1 }
+    for t in 0..things { at[t + 1] += at[t] }
+    let next = at.clone()
+    let to: Vec<u32> = Vec.filled(p.to.len(), 0)
+    for r in 0..p.rows() {
+        for t in p.row(r.to_u32()) {
+            let k = t.to_u64()
+            to[next[k].to_u64()] = r.to_u32()
+            next[k] += 1
+        }
+    }
+    Packed { at, to }
+}
+
+/// "No such thing", wherever a number stands for one.
+pub const NONE: u32 = 0xFFFFFFFF
+
+/// Names, each a slice of one text.
+pub struct Names {
+    text: str
+    at: Vec<u32>
+}
+
+pub fn Names.new() -> Names { Names { text: "", at: [0] } }
+
+pub fn Names.push(mut n: Names, name: view str) {
+    n.text.push(name)
+    n.at.push(n.text.len().to_u32())
+}
+
+pub fn Names.len(n: Names) -> u64 { n.at.len() - 1 }
+
+@inline
+pub fn Names.get(n: Names, i: u32) -> view str {
+    n.text[n.at[i.to_u64()].to_u64()..n.at[i.to_u64() + 1].to_u64()]
+}
+
+/// Names that are also looked up: the server's ids of artists and albums, the words of genres.
+pub struct Keys {
+    pub names: Names
+    order: Vec<u32>
+}
+
+/// Finds a key among the sorted ones, in about `log2(n)` comparisons and without allocating.
+pub fn Keys.find(k: Keys, key: view str) -> Option<u32> {
+    let lo: u64 = 0
+    let hi = k.order.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let i = k.order[mid]
+        match k.names.get(i).cmp(key) {
+            .Less => lo = mid + 1,
+            .Greater => hi = mid,
+            .Equal => return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn Keys.len(k: Keys) -> u64 { k.order.len() }
+
+@inline
+pub fn Keys.get(k: Keys, i: u32) -> view str { k.names.get(i) }
+
+/// Numbers names in the order they first come.
+priv struct Interner {
+    names: Names
+    known: Map<str, u32>
+}
+
+priv fn interner() -> Interner { Interner { names: Names.new(), known: Map.new() } }
+
+/// The number of a name, and whether it is new.
+priv fn intern(mut n: Interner, name: view str) -> (u32, bool) {
+    if n.known.lookup_str(name) is .Some(i) { return (i, false) }
+    let i = n.names.len().to_u32()
+    n.names.push(name)
+    n.known.insert(name.to_owned(), i)
+    (i, true)
+}
+
+priv fn into_keys(move n: Interner) -> Keys {
+    let order = Vec.from_fn(n.names.len()) { i => i.to_u32() }
+    order.sort_by { a, b => n.names.get(a).cmp(n.names.get(b)) }
+    Keys { names: n.names, order }
+}

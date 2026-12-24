@@ -1,0 +1,287 @@
+namespace taste
+
+priv fn sorted(v: Vec<u32>) -> Vec<u32> {
+    let out = v.clone()
+    out.sort()
+    out
+}
+
+priv fn as_vec(xs: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for x in xs { out.push(x) }
+    out
+}
+
+/// Neighbours that share an artist.
+priv fn pairs_in(lib: Library, line: Vec<u32>) -> u64 {
+    let k: u64 = 0
+    for i in 1..line.len() { if lib.artists.meet(line[i - 1], line[i]) { k += 1 } }
+    k
+}
+
+/// The fewest such neighbours any order of the songs has: every order is tried.
+priv fn fewest(lib: Library, mut songs: Vec<u32>, k: u64, so_far: u64, best: u64) -> u64 {
+    if so_far >= best { return best }
+    if k == songs.len() { return so_far }
+    let found = best
+    for i in k..songs.len() {
+        songs.swap(k, i)
+        let bad: u64 = if k > 0 && lib.artists.meet(songs[k - 1], songs[k]) { 1 } else { 0 }
+        found = fewest(lib, mut songs, k + 1, so_far + bad, found)
+        songs.swap(k, i)
+    }
+    found
+}
+
+test "every song once, whatever is shuffled" (seed: u64) {
+    let n: u64 = 700
+    let w = World.new(real_library(n, seed), Now { ms: JUNE })
+    w.think(some_listening(n, seed, JUNE), Now { ms: JUNE })
+    let sources: Vec<Source> = [
+        .Everything, .Ring(.Loved), .Ring(.Never), .Artist(0), .Album(3), .Label(0), .Label(9), .Language(1),
+        .Songs([5, 9, 5, 100, 101, 102, 5])
+    ]
+    for s in sources {
+        let all = w.shuffle(s, Deal { count: ALL, seed }, [])
+        assert sorted(all) == sorted(w.songs_of(s))
+    }
+}
+
+test "asked for fewer, it is the start, and the seed decides" (seed: u64) {
+    let n: u64 = 500
+    let w = World.new(real_library(n, 3), Now { ms: JUNE })
+    let a = w.shuffle(.Everything, Deal { seed }, [])
+    assert a.len() == 40 && a == w.shuffle(.Everything, Deal { seed }, [])
+    assert a != w.shuffle(.Everything, Deal { seed: seed + 100 }, [])
+    let few: Vec<u32> = [1, 2, 3]
+    assert w.shuffle(.Songs(few.clone()), Deal { seed, count: 40 }, []).len() == 3
+    assert w.shuffle(.Songs(few), Deal { seed, count: 0 }, []).is_empty()
+    assert w.shuffle(.Songs([]), Deal { seed }, []).is_empty()
+}
+
+test "no artist twice in a row in a whole library" (seed: u64) {
+    let n: u64 = 900
+    let w = World.new(real_library(n, seed + 20), Now { ms: JUNE })
+    w.think(some_listening(n, seed, JUNE), Now { ms: JUNE })
+    let all = w.shuffle(.Everything, Deal { count: ALL, seed }, [])
+    assert pairs_in(w.lib, all) == 0
+}
+
+test "an artist returns only when that can't be helped" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    for round in 0..60 {
+        let casts: Vec<Vec<u32>> = []
+        for _ in 0..3 + r.below(5) {
+            let cast: Vec<u32> = [r.below(4).to_u32()]
+            if r.below(3) == 0 { cast.push(4 + r.below(3).to_u32()) }
+            if r.below(4) == 0 { cast.push(r.below(4).to_u32()) }
+            casts.push(cast)
+        }
+        let w = World.new(cast_library(casts), Now { ms: JUNE })
+        let songs = w.songs_of(.Everything)
+        let line = w.shuffle(.Songs(songs.clone()), Deal { count: ALL, seed: round }, [])
+        let least = fewest(w.lib, mut songs, 0, 0, 99)
+        // An artist on every song is nobody's fault.
+        assert pairs_in(w.lib, line) == least || owners_of(w.lib, line).len() > 0
+    }
+}
+
+test "one artist with most of a list is spread as far as it goes" (seed: u64) {
+    for mine in [10u64, 20, 21, 25, 32] {
+        let casts: Vec<Vec<u32>> = []
+        for i in 0..40 { casts.push(if i < mine { [0] } else { [i.to_u32()] }) }
+        let w = World.new(cast_library(casts), Now { ms: JUNE })
+        let line = w.shuffle(.Songs(w.songs_of(.Everything)), Deal { count: ALL, seed }, [])
+        let others = 40 - mine
+        assert pairs_in(w.lib, line) == (if mine > others + 1 { mine - others - 1 } else { 0 })
+    }
+}
+
+test "albums of one artist are spread over the whole" (seed: u64) {
+    // Six albums of ten songs.
+    let w = World.new(plain_library(60, 1, 6), Now { ms: JUNE })
+    let line = w.shuffle(.Artist(0), Deal { count: ALL, seed }, [])
+    for i in 1..60 { assert w.lib.album[line[i].to_u64()] != w.lib.album[line[i - 1].to_u64()] }
+    // Every fifth of the list has some of every album: evenly it would be two.
+    for part in 0..5 {
+        let has: Vec<u32> = Vec.filled(6, 0)
+        for i in part * 12..part * 12 + 12 { has[w.lib.album[line[i].to_u64()].to_u64()] += 1 }
+        for x in has { assert x >= 1 && x <= 4 }
+    }
+}
+
+test "songs heard or dealt lately are held back, songs thrown away come last" (seed: u64) {
+    let n: u64 = 300
+    let w = World.new(plain_library(n, 60, 100), Now { ms: JUNE })
+    let log: Vec<Moment> = []
+    for i in 0..10 { log.push(Moment { song: i.to_u32() * 7, at: JUNE - HOUR * (i.to_i64() + 1) }) }
+    log.push(Moment { song: 200, at: JUNE - DAY, what: What.Away })
+    w.think(Heard { log }, Now { ms: JUNE })
+    let dealt: Vec<u32> = [1, 2, 3, 4, 5, 6, 8, 9, 10, 11]
+    w.spend(dealt, JUNE - DAY)
+    let line = w.shuffle(.Everything, Deal { count: ALL, seed }, [])
+    assert line[n - 1] == 200
+    // The few fair songs that stand between two of one artist at the end came from before it.
+    for i in 0..n - 26 { assert w.dealt_at[line[i].to_u64()] == 0 && w.last_at[line[i].to_u64()] == 0 }
+    // A list that is played whole has them in its second half.
+    let list: Vec<u32> = []
+    for i in 0..40 { list.push(i.to_u32()) }
+    let whole = w.shuffle(.Songs(list), Deal { count: ALL, seed }, [])
+    for i in 0..10 { assert w.dealt_at[whole[i].to_u64()] == 0 && w.last_at[whole[i].to_u64()] == 0 }
+}
+
+test "jokes, talk, jingles and carols stand apart" (seed: u64) {
+    let n: u64 = 800
+    let w = World.new(real_library(n, seed + 40), Now { ms: JUNE })
+    let hand = w.shuffle(.Everything, Deal { count: 200, seed }, [])
+    let last_toy: u64 = 0
+    let toys: u64 = 0
+    for k in 0..hand.len() {
+        let i = hand[k].to_u64()
+        assert w.lib.apart[i] & (SPOKEN | COMEDY | HOLIDAY) == 0 && w.lib.seconds[i] >= SHORT
+        if w.lib.apart[i] & TOY != 0 {
+            if toys > 0 { assert k - last_toy + 3 >= TOY_GAP }
+            last_toy = k
+            toys += 1
+        }
+    }
+    assert toys >= 5 && toys <= 9
+    // Asked for, they are welcome.
+    let comedy = w.lib.genre("Comedy") ?? NONE
+    let jokes = w.shuffle(.Label(comedy), Deal { count: 5, seed }, [])
+    for s in jokes { assert w.lib.apart[s.to_u64()] & COMEDY != 0 }
+}
+
+test "carols are in place in december" (seed: u64) {
+    let b = Builder.new()
+    for i in 0..200 {
+        let title = "Song $i"
+        b.song(Row { seconds: 200, ..Row.of(title) })
+        b.artist(title, title)
+        if i < 60 { b.genre("Holiday") }
+    }
+    let lib = Builder.finish(move b)
+    let summer = World.new(move lib, Now { ms: JUNE })
+    for s in summer.shuffle(.Everything, Deal { seed }, []) { assert s >= 60 }
+    let xmas = Now { ms: JUNE + 180 * DAY }
+    summer.think(Heard {}, xmas)
+    let carols: u64 = 0
+    for s in summer.shuffle(.Everything, Deal { seed }, []) { if s < 60 { carols += 1 } }
+    assert carols >= 3
+}
+
+test "it opens with what it was told to and leads on from what plays" (seed: u64) {
+    let w = World.new(plain_library(100, 5, 20), Now { ms: JUNE })
+    let line = w.shuffle(.Everything, Deal { count: ALL, seed, open: 42 }, [])
+    assert line[0] == 42 && line.len() == 100 && pairs_in(w.lib, line) == 0
+    let list: Vec<u32> = [1, 2, 3, 4, 6, 7]
+    let led = w.shuffle(.Songs(list), Deal { seed, from: 11 }, [])
+    assert led.len() == 6 && !w.lib.artists.meet(led[0], 11)
+    let after = w.shuffle(.Everything, Deal { count: ALL, seed, from: 11 }, [30, 31, 32])
+    assert after.len() == 96 && !holds(after, 11) && !holds(after, 31)
+}
+
+test "songs that can't play stay out" {
+    let w = World.new(plain_library(30, 5, 10), Now { ms: JUNE })
+    w.bar(4, true)
+    w.bar(5, true)
+    w.bar(5, false)
+    let line = w.shuffle(.Everything, Deal { count: ALL }, [])
+    assert line.len() == 29 && !holds(line, 4) && holds(line, 5)
+}
+
+test "versions of a tune come once before they come again" (seed: u64) {
+    let b = Builder.new()
+    for i in 0..60 {
+        let title = "Song ${i % 40}"
+        let who = "Artist $i"
+        b.song(Row { seconds: 200, ..Row.of(title) })
+        b.artist(who, who)
+    }
+    let w = World.new(Builder.finish(move b), Now { ms: JUNE })
+    let line = w.shuffle(.Everything, Deal { count: ALL, seed }, [])
+    assert line.len() == 60
+    for i in 0..40 { for j in 0..i { assert w.lib.tune[line[i].to_u64()] != w.lib.tune[line[j].to_u64()] } }
+}
+
+test "each ring comes in its share" {
+    // 100 loved, 100 known, 100 forgotten, 100 new and 600 never heard.
+    let b = Builder.new()
+    for i in 0..1000 {
+        let title = "Song $i"
+        b.song(Row { seconds: 200, added_at: if i >= 300 && i < 400 { JUNE - 5 * DAY } else { JUNE - 800 * DAY }, ..Row.of(title) })
+        b.artist(title, title)
+    }
+    let w = World.new(Builder.finish(move b), Now { ms: JUNE })
+    let h = Heard { plays: Vec.filled(300, 1), last_at: Vec.filled(300, JUNE - 400 * DAY) }
+    for i in 0..100 { h.plays[i] = 6 }
+    for i in 0..200 { h.last_at[i] = JUNE - 30 * DAY }
+    for i in 200..300 { h.plays[i] = 5 }
+    w.think(h, Now { ms: JUNE })
+    for wander in [0.0f32, 0.3, 1.0] {
+        let count: Vec<u64> = Vec.filled(5, 0)
+        for seed in 0..50 { for s in w.shuffle(.Everything, Deal { seed, wander }, []) { count[w.shelf[s.to_u64()].to_u64()] += 1 } }
+        for s in 0..5 { assert (count[s].to_f32() / 2000.0 - share_at(wander, s)).abs() < 0.04 }
+    }
+}
+
+/// With nobody loved more than another and all else alike, a shuffle has no favourites: every song is in the first
+/// tenth, the second tenth and so on equally often. Chi-square over songs and tenths; the bound is five standard
+/// deviations over what pure chance gives.
+priv fn is_fair(w: World, of: Source, rounds: u64) -> bool {
+    let n = w.songs_of(of).len()
+    let seen: Vec<u32> = Vec.filled(n * 10, 0)
+    for seed in 0..rounds {
+        let line = w.shuffle(of, Deal { count: ALL, seed }, [])
+        for k in 0..n { seen[line[k].to_u64() * 10 + k * 10 / n] += 1 }
+    }
+    let expected = rounds.to_f64() / 10.0
+    let chi: f64 = 0.0
+    for x in seen {
+        let d = x.to_f64() - expected
+        chi += d * d / expected
+    }
+    let free = ((n - 1) * 9).to_f64()
+    chi < free + 5.0 * (2.0 * free).sqrt()
+}
+
+test "the shuffle has no favourites" {
+    let alone = World.new(plain_library(60, 60, 60), Now { ms: JUNE })
+    assert is_fair(alone, .Everything, 2000)
+    assert is_fair(alone, .Songs(alone.songs_of(.Everything)), 2000)
+}
+
+test "even spreading has no favourites either" {
+    let few = World.new(plain_library(60, 12, 20), Now { ms: JUNE })
+    assert is_fair(few, .Everything, 2000)
+    assert is_fair(few, .Songs(few.songs_of(.Everything)), 2000)
+}
+
+test "loved songs of a list come sooner, but not always" {
+    let w = World.new(plain_library(40, 40, 40), Now { ms: JUNE })
+    w.think(Heard { plays: [20], last_at: [JUNE - 90 * DAY], starred: [1] }, Now { ms: JUNE })
+    let sum: u64 = 0
+    let late: u64 = 0
+    for seed in 0..400 {
+        let line = w.shuffle(.Songs(w.songs_of(.Everything)), Deal { count: ALL, seed }, [])
+        let at = line.find_index { s => s == 0 } ?? 99
+        sum += at
+        if at >= 20 { late += 1 }
+    }
+    assert sum / 400 < 16 && sum / 400 > 5 && late > 20
+}
+
+test "a few loved songs come more often, not every time" {
+    let n: u64 = 3000
+    let w = World.new(plain_library(n, 600, 900), Now { ms: JUNE })
+    let h = Heard { plays: Vec.filled(n, 0), last_at: Vec.filled(n, 0) }
+    for i in 0..5 {
+        h.plays[i * 500 + 7] = 9
+        h.last_at[i * 500 + 7] = JUNE - 30 * DAY
+    }
+    w.think(h, Now { ms: JUNE })
+    let times: Vec<u32> = Vec.filled(n, 0)
+    for seed in 0..200 { for x in w.shuffle(.Everything, Deal { seed }, []) { times[x.to_u64()] += 1 } }
+    // By chance alone a song would come in 2.7 of these.
+    for i in 0..5 { assert times[i * 500 + 7] > 15 && times[i * 500 + 7] < 90 }
+}

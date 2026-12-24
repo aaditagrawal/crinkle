@@ -1,0 +1,646 @@
+/// The one shuffle. A shuffle is an order of all the songs it is given; asked for fewer, it is the start of that order.
+///
+/// It is made in three moves. *Draw*: every song gets a time to appear, by chance and by how much it is wanted, with
+/// the songs of an artist and of each album laid evenly over the whole. *Walk*: the next song is picked again and again
+/// from the few dozen whose time has come, so that no artist returns too soon, languages come in runs, neighbours have
+/// something in common, and loved, known and new songs come in their shares. *Mend*: neighbours by one artist that are
+/// left at the end are parted wherever that can be done at all.
+namespace taste
+
+/// Funny once: at most one toy in so many songs.
+pub const TOY_GAP: u64 = 24
+
+pub enum Source {
+    Everything
+    Ring(Ring)
+    Artist(u32)
+    Album(u32)
+    /// A genre or a mood.
+    Label(u32)
+    /// The songs sung in a language, by `lib.kind`.
+    Language(u32)
+    /// These songs, all of them: a playlist, some albums, a queue.
+    Songs(Vec<u32>)
+}
+
+@derive(Copy)
+pub struct Deal {
+    /// How many songs. `ALL` for every one.
+    pub count: u64 = 40
+    /// The same seed deals the same songs while nothing was heard or dealt.
+    pub seed: u64 = 0
+    /// 0 stays close to what is loved, 1 goes far out. Only for shuffles that choose (not for `Songs` and the like).
+    pub wander: f32 = 0.3
+    /// The song that plays now, or `NONE`: what follows leads on from it, and a shuffle that chooses won't bring it.
+    pub from: u32 = NONE
+    /// The song to open with, or `NONE`.
+    pub open: u32 = NONE
+}
+
+pub const ALL: u64 = 0xFFFFFFFF
+
+/// The songs a source holds that can play now, in their own order.
+pub fn World.songs_of(w: World, of: Source) -> Vec<u32> {
+    let out: Vec<u32> = []
+    match of {
+        .Everything => for i in 0..w.lib.len() { out.push(i.to_u32()) }
+        .Ring(r) => push_all(mut out, w.ring(r))
+        .Artist(a) => push_all(mut out, w.lib.by_artist.row(a))
+        .Album(a) => push_all(mut out, w.lib.by_album.row(a))
+        .Label(l) => push_all(mut out, w.lib.by_label.row(l))
+        .Language(k) => push_all(mut out, w.lib.by_kind.row(k))
+        .Songs(s) => push_all(mut out, s)
+    }
+    out.retain { i => w.barred[i.to_u64()] == 0 }
+    out
+}
+
+priv fn push_all(mut out: Vec<u32>, songs: [u32]) { for s in songs { out.push(s) } }
+
+/// Shuffles a source. Artists, albums and given songs are played whole: nothing sinks because it is a jingle or a
+/// joke. From everything, a ring, a label or a language the shuffle chooses: what was dealt or heard lately comes
+/// after the rest, then what was thrown away, jingles and hour-long sets, and last what nobody asked for (talk, jokes,
+/// carols out of season). `behind` is what was heard or queued before, oldest first: a shuffle that chooses brings
+/// none of it again.
+pub fn World.shuffle(w: World, of: Source, d: Deal, behind: [u32]) -> Vec<u32> {
+    let whole = match of { .Artist(_) | .Album(_) | .Songs(_) => true, _ => false }
+    let songs = w.songs_of(of)
+    walk(w, w.want, songs, about(w.lib, songs), if whole { .Whole } else { .Chosen }, d, behind)
+}
+
+/// Share of each shelf at wander 0, 0.5 and 1.
+priv const SHARES: [[f32; 5]; 3] = [
+    [0.45, 0.25, 0.25, 0.05, 0.0],
+    [0.25, 0.2, 0.2, 0.15, 0.2],
+    [0.05, 0.1, 0.1, 0.25, 0.5]
+]
+/// A shelf that runs dry is stood in for by these, in this order.
+priv const INSTEAD: [[u8; 4]; 5] = [[2, 1, 3, 4], [2, 0, 3, 4], [0, 1, 4, 3], [4, 1, 2, 0], [3, 1, 2, 0]]
+
+/// The share of a shelf at a wander from 0 to 1.
+pub fn share_at(wander: f32, shelf: u64) -> f32 {
+    let x = wander.clamp(0.0, 1.0) * 2.0
+    let k: u64 = if x < 1.0 { 0 } else { 1 }
+    SHARES[k][shelf] + (SHARES[k + 1][shelf] - SHARES[k][shelf]) * (x - k.to_f32())
+}
+
+/// A song stands in for its shelf in at most a quarter of the hands dealt, or this many times as often as chance would
+/// have it: five loved songs can't be a third of every shuffle.
+priv const FAVOUR: f32 = 2.5
+
+/// The share each shelf gets, by how many songs it has to give. What small ones can't fill goes to all by their size.
+priv fn shares_for(wander: f32, songs: [u64; 5]) -> [f32; 5] {
+    let all: u64 = 0
+    for k in songs { all += k }
+    let out: [f32; 5] = [0.0; 5]
+    let sum: f32 = 0.0
+    let each = std.f32.max(0.25 / HAND.to_f32(), FAVOUR / std.num.max(all, 1).to_f32())
+    for s in 0..5 {
+        out[s] = share_at(wander, s)
+        if all > 0 { out[s] = std.f32.min(out[s], songs[s].to_f32() * each) }
+        sum += out[s]
+    }
+    if all > 0 { for s in 0..5 { out[s] += (1.0 - sum) * songs[s].to_f32() / all.to_f32() } }
+    out
+}
+
+/// What most of these songs have in common that others are kept out for: with a carol in hand, carols are welcome.
+priv fn about(lib: Library, songs: [u32]) -> u8 {
+    let count: [u64; 4] = [0, 0, 0, 0]
+    for s in songs {
+        let x = lib.apart[s.to_u64()]
+        if x != 0 { for b in 0..4 { count[b] += ((x >> b.to_u8()) & 1).to_u64() } }
+    }
+    let mask: u8 = 0
+    for b in 0..4 { if count[b] > 0 && count[b] * 2 >= songs.len() { mask |= 1u8 << b.to_u8() } }
+    mask
+}
+
+// Why a song has to wait, the least reason first.
+priv const FAIR: u8 = 0
+priv const RESTING: u8 = 1
+priv const SOURED: u8 = 2
+priv const ODD: u8 = 3
+priv const MISPLACED: u8 = 4
+priv const AGAIN: u8 = 5
+
+/// How long ago a song was dealt or heard as a share of the rest it should have; 1 when it is rested.
+priv fn rested(w: World, i: u64) -> f32 {
+    // A loved song may return sooner.
+    let rest = if w.shelf[i] == LOVED { 2 * DAY } else { 7 * DAY }
+    let dealt: f32 = if w.dealt_at[i] > 0 { (w.now.ms - w.dealt_at[i]).to_f32() / rest.to_f32() } else { 1.0 }
+    let heard: f32 = if w.last_at[i] > 0 { (w.now.ms - w.last_at[i]).to_f32() / (12 * HOUR).to_f32() } else { 1.0 }
+    std.f32.min(dealt, heard).clamp(0.0, 1.0)
+}
+
+/// One song in the draw.
+@derive(Copy)
+priv struct Card {
+    song: u32
+    /// Which queue it waits in: a shelf, or `TOYS`.
+    queue: u8
+    tier: u8
+    /// How much more likely than others it is to come early.
+    weight: f32
+    /// Its time to appear.
+    t: f32
+}
+
+priv const TOYS: u64 = 5
+priv const QUEUES: u64 = 6
+
+/// Draws a number that is likelier small for a larger weight. Songs taken in the order of these numbers come as if
+/// drawn one by one in proportion to their weights.
+@inline
+priv fn arrival(p: f64, weight: f32) -> f32 { ((0.0 - (1.0 - p * 0.9999999).ln()) / weight.to_f64()).to_f32() }
+
+/// Sorting is done on single numbers: a group in the top bits, a time in the middle, the card's place in the lowest.
+@derive(Copy)
+priv struct Bits {
+    place: u64
+    group: u64
+}
+
+priv fn bits_for(n: u64) -> Bits {
+    let place = 64 - n.leading_zeros()
+    Bits { place, group: 48 - place }
+}
+
+/// Gives every card its time. The songs of one artist share the line out: the first comes at a random place in the
+/// first part, the second in the second part, and so on, and in the same way the albums within the artist. Each song by
+/// itself still lands anywhere with the same chance.
+priv fn draw(lib: Library, mut cards: Vec<Card>, mut r: std.rand.Rng) {
+    let people = lib.people()
+    let bits = bits_for(cards.len())
+    let who: Vec<u64> = Vec.with_capacity(cards.len())
+    let keys: Vec<u64> = Vec.with_capacity(cards.len())
+    for i in 0..cards.len() {
+        let c = cards[i]
+        let lead = lib.artists.first(c.song)
+        // Alone when nobody is named. Songs that wait for different reasons are not spread together.
+        let one = if lead == NONE { people + c.song.to_u64() } else { lead.to_u64() } + (c.tier.to_u64() << 40) + (c.queue.to_u64() << 48)
+        who.push(one)
+        // An arrival is at most 16 over the weight; the order within the album is all that counts.
+        let p = std.f64.exp(0.0 - arrival(r.unit(), c.weight).to_f64())
+        keys.push(key_of(bits, mixed(one, lib.album[c.song.to_u64()].to_u64()), (1.0 - p).to_f32(), i))
+    }
+    spread(bits, mut keys, mut cards, mut r)
+    for key in mut keys {
+        let i = key & ((1u64 << bits.place) - 1)
+        key = key_of(bits, mixed(who[i], 0), cards[i].t, i)
+    }
+    spread(bits, mut keys, mut cards, mut r)
+    for c in mut cards { c.t = arrival(c.t.to_f64(), c.weight) }
+}
+
+@inline
+priv fn by_time(a: f32, b: f32) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+/// Any number that is the same for the same two and hardly ever for others. Two groups that do share one are only
+/// spread as if they were one.
+@inline
+@overflow(wrap)
+priv fn mixed(a: u64, b: u64) -> u64 { std.rand.splitmix_mix(a * 11400714819323198485 + b + 1) }
+
+/// `t` from 0 to 1.
+@inline
+priv fn key_of(bits: Bits, group: u64, t: f32, place: u64) -> u64 {
+    ((group >> (64 - bits.group)) << (64 - bits.group)) | (std.num.min((t * 65536.0).to_u64(), 65535) << bits.place) | place
+}
+
+/// Sorts the keys and gives card `j` of a group of `k` a random time in part `j` of `k` equal parts of 0 to 1.
+priv fn spread(bits: Bits, mut keys: Vec<u64>, mut cards: Vec<Card>, mut r: std.rand.Rng) {
+    keys.sort_u64()
+    let low = 64 - bits.group
+    let place = (1u64 << bits.place) - 1
+    let i: u64 = 0
+    while i < keys.len() {
+        let end = i + 1
+        while end < keys.len() && keys[i] >> low == keys[end] >> low { end += 1 }
+        let k = (end - i).to_f64()
+        for j in i..end { cards[keys[j] & place].t = (((j - i).to_f64() + r.unit()) / k).to_f32() }
+        i = end
+    }
+}
+
+/// The cards by their time, or first by queue and by reason to wait.
+priv fn in_order(cards: Vec<Card>, queues: bool) -> Vec<u32> {
+    // The bits of numbers from 0 up sort as the numbers do.
+    let keys = Vec.from_fn(cards.len()) { i =>
+        (if queues { (cards[i].queue.to_u64() << 61) | (cards[i].tier.to_u64() << 58) } else { 0 }) | (cards[i].t.to_bits().to_u64() << 26) | i
+    }
+    keys.sort_u64()
+    Vec.from_fn(keys.len()) { k => (keys[k] & 0x3FFFFFF).to_u32() }
+}
+
+/// Where everything was last, for all that looks back. Places count from 1; 0 is never.
+priv struct Trail {
+    line: Vec<u32>
+    artist: Vec<u32>
+    credit: Vec<u32>
+    album: Vec<u32>
+    tune: Vec<u32>
+    /// Songs of each artist and album still to come.
+    artist_left: Vec<u32>
+    album_left: Vec<u32>
+    left: u32
+    /// Songs of each artist and album among the last `HAND`.
+    artist_near: Vec<u16>
+    album_near: Vec<u16>
+    /// How many in a row share an artist, or an album, with the last.
+    run: u32
+    album_run: u32
+}
+
+/// About as many songs as anyone hears in one go.
+priv const HAND: u64 = 40
+
+priv fn follow(mut t: Trail, lib: Library, song: u32) {
+    let prev = if t.line.is_empty() { NONE } else { t.line[t.line.len() - 1] }
+    t.run = if prev != NONE && lib.artists.meet(prev, song) { t.run + 1 } else { 1 }
+    t.album_run = if prev != NONE && lib.album[prev.to_u64()] == lib.album[song.to_u64()] { t.album_run + 1 } else { 1 }
+    t.line.push(song)
+    let at = t.line.len().to_u32()
+    for a in lib.artists.row(song) {
+        t.artist[a.to_u64()] = at
+        t.artist_near[a.to_u64()] += 1
+    }
+    for c in lib.credits.row(song) { t.credit[c.to_u64()] = at }
+    let album = lib.album[song.to_u64()].to_u64()
+    t.album[album] = at
+    t.album_near[album] += 1
+    t.tune[lib.tune[song.to_u64()].to_u64()] = at
+    if t.line.len() > HAND {
+        let gone = t.line[t.line.len() - 1 - HAND]
+        for a in lib.artists.row(gone) { t.artist_near[a.to_u64()] -= 1 }
+        t.album_near[lib.album[gone.to_u64()].to_u64()] -= 1
+    }
+}
+
+/// Outweighs everything else the walk looks at.
+priv const NO: f32 = 40.0
+
+/// What it costs to bring a song whose artist (or album) has `mine` of the `rest` songs still to come and was last heard
+/// `gap` songs ago, 0 for never. `price` is what an even closer return costs at most. Two in a row only happen where the
+/// others are too few to stand between them, and then the runs are kept equally long.
+@inline
+priv fn too_soon(mine: u32, rest: u32, gap: u32, run: u32, far: u32, price: f32) -> f32 {
+    let others = rest - mine
+    if gap == 1 { return if run * others < mine { - NO } else { NO } }
+    // More of them than of all others: every place without one makes a pair later.
+    if mine > others { return - NO }
+    if gap == 0 || gap > far { return 0.0 }
+    // Who fills much of the list may return sooner.
+    let due = (1.25 - gap.to_f32() * mine.to_f32() / rest.to_f32()).clamp(0.0, 1.0)
+    (price * 3.0 / gap.to_f32() + price) * due
+}
+
+/// The price of hearing an artist, an album, a composer or a tune again so soon.
+priv fn soon(t: Trail, lib: Library, song: u32, whole: bool) -> f32 {
+    let at = t.line.len().to_u32() + 1
+    let x: f32 = 0.0
+    for a in lib.artists.row(song) {
+        let k = a.to_u64()
+        let last = t.artist[k]
+        let mine = t.artist_left[k]
+        if last > 0 || mine * 2 > t.left {
+            let c = too_soon(mine, t.left, if last > 0 { at - last } else { 0 }, t.run, 6, 4.0)
+            if c > x || c < 0.0 { x = c }
+        }
+        if !whole && t.artist_near[k].to_f32() >= 5.0 + 60.0 * mine.to_f32() / t.left.to_f32() { x += 3.0 }
+    }
+    let i = song.to_u64()
+    if lib.loose[i] == 0 {
+        let k = lib.album[i].to_u64()
+        let last = t.album[k]
+        let mine = t.album_left[k]
+        if last > 0 || mine * 2 > t.left {
+            x += 0.6 * too_soon(mine, t.left, if last > 0 { at - last } else { 0 }, t.album_run, 8, 5.0)
+        }
+        if !whole && t.album_near[k].to_f32() >= 2.0 + 60.0 * mine.to_f32() / t.left.to_f32() { x += 3.0 }
+    }
+    for c in lib.credits.row(song) {
+        let last = t.credit[c.to_u64()]
+        if last > 0 && at - last <= 3 {
+            x += 4.0 / (at - last).to_f32()
+            break
+        }
+    }
+    let last = t.tune[lib.tune[i].to_u64()]
+    if last > 0 && at - last <= 20 { x += 10.0 }
+    x
+}
+
+/// Wishes are told apart from minus this to this.
+priv const WISH: f32 = 6.0
+
+/// How far the walk looks down one queue.
+priv const AHEAD: u64 = 48
+priv const AHEAD_EACH: u64 = 14
+priv const AHEAD_NEAR: u64 = 20
+
+@derive(Copy, Eq)
+priv enum Manner {
+    /// Every song of a list: nothing sinks because of what it is.
+    Whole
+    /// From many: each shelf in its share.
+    Chosen
+    /// As chosen, but by the wish alone.
+    Near
+}
+
+/// The shuffle itself. `want` may be another wish than the world's, as in a radio; `welcome` are the bits of
+/// `Library.apart` that are no reason to keep a song out.
+priv fn walk(w: World, want: [f32], songs: Vec<u32>, welcome: u8, how: Manner, d: Deal, behind: [u32]) -> Vec<u32> {
+    let whole = how == Manner.Whole
+    let shelves = how == Manner.Chosen
+    let lib: view Library = w.lib
+    let r = std.rand.seeded(d.seed)
+    let n = lib.len()
+    let toy_welcome = welcome & TOY != 0
+    let december = month_of(w.now) == 12
+    let calm: f32 = 1.0 - 0.8 * d.wander.clamp(0.0, 1.0)
+    let trail = Trail {
+        line: Vec.with_capacity(songs.len() + 64),
+        artist: Vec.filled(lib.people(), 0),
+        credit: Vec.filled(lib.people(), 0),
+        album: Vec.filled(lib.albums(), 0),
+        tune: Vec.filled(n, 0),
+        artist_left: Vec.filled(lib.people(), 0),
+        album_left: Vec.filled(lib.albums(), 0),
+        left: 0,
+        artist_near: Vec.filled(lib.people(), 0),
+        album_near: Vec.filled(lib.albums(), 0),
+        run: 0,
+        album_run: 0
+    }
+    // What came before stands in the line, as far back as anything looks.
+    for k in (if behind.len() > HAND { behind.len() - HAND } else { 0 })..behind.len() { follow(mut trail, lib, behind[k]) }
+    if d.from != NONE && (behind.is_empty() || behind[behind.len() - 1] != d.from) { follow(mut trail, lib, d.from) }
+    let start = trail.line.len()
+    // A shuffle that chooses brings each tune once, and none that was just there.
+    let used: Vec<bool> = if whole { [] } else { Vec.filled(n, false) }
+    if !whole {
+        for b in behind { used[lib.tune[b.to_u64()].to_u64()] = true }
+        if d.from != NONE { used[lib.tune[d.from.to_u64()].to_u64()] = true }
+    }
+    let cards: Vec<Card> = Vec.with_capacity(songs.len())
+    let toys: u64 = 0
+    let on_shelf: [u64; 5] = [0; 5]
+    let opened = d.open == NONE
+    let past: Vec<bool> = if whole { [] } else { Vec.filled(n, false) }
+    if !whole {
+        for b in behind { past[b.to_u64()] = true }
+        if d.from != NONE { past[d.from.to_u64()] = true }
+    }
+    for s in songs {
+        let i = s.to_u64()
+        if s == d.open && !opened {
+            opened = true
+            continue
+        }
+        if !whole && past[i] { continue }
+        let tier = waits(w, s)
+        if !whole {
+            if w.is_odd(s) { tier = ODD }
+            if out_of_place(w, s, welcome, december) { tier = MISPLACED }
+        }
+        let toy = lib.apart[i] & TOY != 0 && !toy_welcome && tier < SOURED
+        if toy { toys += 1 } else if tier == FAIR { on_shelf[w.shelf[i].to_u64()] += 1 }
+        let wish = want[i].clamp(0.0 - WISH, WISH)
+        let weight = if whole { (0.3 * wish.clamp(-4.0, 4.0)).exp() } else if tier == RESTING { (calm * wish + 5.0 * rested(w, i)).exp() } else { (calm * wish).exp() }
+        cards.push(Card { song: s, queue: if toy { TOYS.to_u8() } else if shelves { w.shelf[i] } else { 0 }, tier: if whole { 0 } else { tier }, weight, t: 0.0 })
+    }
+    draw(lib, mut cards, mut r)
+    if whole { hold_back(w, mut cards) }
+    let order = in_order(cards, true)
+    for c in cards {
+        for a in lib.artists.row(c.song) { trail.artist_left[a.to_u64()] += 1 }
+        trail.album_left[lib.album[c.song.to_u64()].to_u64()] += 1
+    }
+    trail.left = cards.len().to_u32()
+    let total = cards.len() + (if d.open == NONE { 0 } else { 1 })
+    if total > d.count { total = d.count }
+
+    let q = Queues { start: Vec.filled(QUEUES, 0), given: Vec.filled(QUEUES, 0), head: Vec.filled(QUEUES, 0), end: Vec.filled(QUEUES, 0), windows: Vec.from_fn(QUEUES) { _ => [] }, later: [] }
+    for k in 0..QUEUES {
+        q.head[k] = order.view_of().partition_point { c => cards[c.to_u64()].queue.to_u64() < k }
+        q.start[k] = q.head[k]
+        q.end[k] = order.view_of().partition_point { c => cards[c.to_u64()].queue.to_u64() <= k }
+    }
+    let reach = if whole {
+        // On a short list a wide view would undo the draw.
+        std.num.clamp(cards.len() / 4, 8, AHEAD)
+    } else if shelves { AHEAD_EACH } else { AHEAD_NEAR }
+    let shares = shares_for(d.wander, on_shelf)
+    let goal: [f32; 6] = [0.0; 6]
+    let owed: [f32; 6] = [0.0; 6]
+    // A toy at a random place of the first stretch, then one a stretch; a list full of toys spreads them evenly.
+    let toy_share: f32 = if toys == 0 { 0.0 } else { toys.to_f32() / cards.len().to_f32() }
+    if !whole && toy_share > 1.0 / TOY_GAP.to_f32() { toy_share = 1.0 / TOY_GAP.to_f32() }
+    owed[TOYS] = r.unit_f32()
+    for back in 1..=TOY_GAP {
+        if back <= start && lib.apart[trail.line[start - back].to_u64()] & TOY != 0 {
+            owed[TOYS] = std.f32.min(owed[TOYS], (back - 1).to_f32() * toy_share)
+            break
+        }
+    }
+    let luck = gumbels()
+    let tier = FAIR
+    if d.open != NONE && total > 0 {
+        follow(mut trail, lib, d.open)
+        if !whole { used[lib.tune[d.open.to_u64()].to_u64()] = true }
+    }
+    while trail.line.len() - start < total {
+        fill(mut q, order, cards, lib, used, whole, tier, reach)
+        let waiting = false
+        for k in 0..TOYS { if !q.windows[k].is_empty() { waiting = true } }
+        let toys_only = false
+        if !waiting {
+            let next = next_tier(q, order, cards)
+            if next <= RESTING || (q.windows[TOYS].is_empty() && next < AGAIN) {
+                tier = next
+                continue
+            }
+            if q.windows[TOYS].is_empty() {
+                // Nothing is left but second versions of what was there.
+                bring_back(mut q, mut order)
+                used = Vec.filled(n, false)
+                tier = AGAIN
+                continue
+            }
+            toys_only = true
+        }
+        // Each shelf is owed its share, and the share of the shelves that it stands in for.
+        if !shelves { goal[0] = 1.0 } else {
+            goal = [0.0; 6]
+            for s in 0..TOYS {
+                let share = shares[s]
+                if !q.windows[s].is_empty() { goal[s] += share } else {
+                    for o in INSTEAD[s] {
+                        if !q.windows[o.to_u64()].is_empty() {
+                            goal[o.to_u64()] += share
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        let first = trail.line.len() == start
+        let settle = shelves && first && d.wander < 0.8
+        for s in 0..TOYS { owed[s] += goal[s] }
+        owed[TOYS] = std.f32.min(1.0, owed[TOYS] + toy_share)
+        let prev = if trail.line.is_empty() { NONE } else { trail.line[trail.line.len() - 1] }
+        let best_queue: u64 = 0
+        let best_at: u64 = 0
+        let top: f32 = -1.0e9
+        for s in 0..QUEUES {
+            if s == TOYS && !toys_only && owed[TOYS] < 1.0 { continue }
+            let base: f32 = if s == TOYS { 2.0 } else { 0.0 - 4.0 * std.f32.max(0.0, 0.5 - owed[s]) - (if settle && s > 2 { 6.0 } else { 0.0 }) }
+            let window: view Vec<u32> = q.windows[s]
+            let dice: u64 = 0
+            for k in 0..window.len() {
+                let song = cards[order[window[k].to_u64()].to_u64()].song
+                if k % 8 == 0 { dice = r.next() }
+                // Early costs a little, and who has waited too long is let in.
+                let early = (window[k].to_i64() - (q.start[s] + q.given[s]).to_i64()).to_f32()
+                let x = base - early / reach.to_f32() + luck[dice & 255]
+                dice = dice >> 8
+                if prev != NONE {
+                    x += std.f32.min(1.0, 0.25 * related(lib, w.tog, prev, song))
+                    if lib.kind[prev.to_u64()] == lib.kind[song.to_u64()] { x += 0.8 }
+                }
+                x -= soon(trail, lib, song, whole)
+                if x > top {
+                    top = x
+                    best_queue = s
+                    best_at = k
+                }
+            }
+        }
+        let c = cards[order[take_at(mut q.windows[best_queue], best_at).to_u64()].to_u64()]
+        q.given[best_queue] += 1
+        if owed[best_queue] > -2.0 { owed[best_queue] -= 1.0 }
+        if !whole { used[lib.tune[c.song.to_u64()].to_u64()] = true }
+        for a in lib.artists.row(c.song) { trail.artist_left[a.to_u64()] -= 1 }
+        trail.album_left[lib.album[c.song.to_u64()].to_u64()] -= 1
+        trail.left -= 1
+        follow(mut trail, lib, c.song)
+    }
+    let out: Vec<u32> = Vec.with_capacity(total)
+    let before = if start > 0 { trail.line[start - 1] } else { NONE }
+    for k in start..trail.line.len() { out.push(trail.line[k]) }
+    let tiers: Vec<u8> = Vec.filled(n, 0)
+    if !whole { for c in cards { tiers[c.song.to_u64()] = c.tier } }
+    mend(lib, mut out, before, if d.open == NONE { 0 } else { 1 }, tiers)
+    out
+}
+
+/// On a list that is played whole, what was heard or dealt lately comes in its second half, as far as there is enough
+/// else for the first, the longest rested before the others; what was thrown away comes in its last quarter.
+priv fn hold_back(w: World, mut cards: Vec<Card>) {
+    let order = in_order(cards, false)
+    let n = cards.len().to_f32()
+    let fair: u64 = 0
+    for c in cards { if waits(w, c.song) == FAIR { fair += 1 } }
+    let half = cards.len() / 2
+    let rank: u64 = 0
+    for k in 0..order.len() {
+        let c = order[k].to_u64()
+        let i = cards[c].song
+        let p = k.to_f32() / n
+        cards[c].t = match waits(w, i) {
+            SOURED => 0.75 + 0.25 * p,
+            RESTING => 0.5 + 0.25 * p + 0.25 * (1.0 - rested(w, i.to_u64())),
+            _ => {
+                let q = rank
+                rank += 1
+                if q < half { q.to_f32() / n } else { 0.5 + 0.5 * (q - half).to_f32() / (fair - half).to_f32() }
+            }
+        }
+    }
+}
+
+/// Why a song has to wait wherever it is played.
+priv fn waits(w: World, song: u32) -> u8 {
+    let i = song.to_u64()
+    if w.away[i] > SOUR { SOURED } else if rested(w, i) < 1.0 { RESTING } else { FAIR }
+}
+
+/// The cards of each queue lie together in the order, from `head` to `end`; the next few of each are in its window.
+priv struct Queues {
+    start: Vec<u64>
+    head: Vec<u64>
+    end: Vec<u64>
+    /// Places in the order.
+    windows: Vec<Vec<u32>>
+    /// How many each queue has given. A song whose place is behind that is overdue.
+    given: Vec<u64>
+    /// Other versions of tunes that were there already.
+    later: Vec<u32>
+}
+
+priv fn fill(mut q: Queues, order: Vec<u32>, cards: Vec<Card>, lib: Library, used: Vec<bool>, whole: bool, tier: u8, reach: u64) {
+    for s in 0..QUEUES {
+        // Versions of a tune can stand in a window together: the first one that is taken shuts the others out.
+        if !whole {
+            let k: u64 = 0
+            while k < q.windows[s].len() {
+                let c = q.windows[s][k]
+                if used[lib.tune[cards[order[c.to_u64()].to_u64()].song.to_u64()].to_u64()] {
+                    q.later.push(order[take_at(mut q.windows[s], k).to_u64()])
+                    q.given[s] += 1
+                } else {
+                    k += 1
+                }
+            }
+        }
+        while q.windows[s].len() < reach && q.head[s] < q.end[s] {
+            let k = order[q.head[s]]
+            let c = cards[k.to_u64()]
+            if c.tier > tier && s != TOYS && tier != AGAIN { break }
+            if !whole && used[lib.tune[c.song.to_u64()].to_u64()] {
+                q.later.push(k)
+                q.given[s] += 1
+            } else {
+                q.windows[s].push(q.head[s].to_u32())
+            }
+            q.head[s] += 1
+        }
+    }
+}
+
+/// Takes one out and keeps the others in their order.
+priv fn take_at(mut v: Vec<u32>, at: u64) -> u32 {
+    let x = v[at]
+    for k in at + 1..v.len() { v[k - 1] = v[k] }
+    v.truncate(v.len() - 1)
+    x
+}
+
+/// The least reason to wait among what still waits, `AGAIN` when nothing does.
+priv fn next_tier(q: Queues, order: Vec<u32>, cards: Vec<Card>) -> u8 {
+    let t = AGAIN
+    for s in 0..TOYS {
+        if q.head[s] == q.end[s] { continue }
+        let x = cards[order[q.head[s]].to_u64()].tier
+        if x < t { t = x }
+    }
+    t
+}
+
+/// Lets the second versions wait in the first queue, where nothing else is left.
+priv fn bring_back(mut q: Queues, mut order: Vec<u32>) {
+    q.head[0] = order.len()
+    q.start[0] = order.len()
+    q.given[0] = 0
+    for c in q.later { order.push(c) }
+    q.later.clear()
+    q.end[0] = order.len()
+}
+
+/// A little chance for each look at a song, ready made: 0.35 times a Gumbel number, so that taking the best draws in
+/// proportion to exp(score / 0.35).
+priv fn gumbels() -> Vec<f32> {
+    Vec.from_fn(256) { i => 0.0 - 0.35 * (0.0 - ((i.to_f32() + 0.5) / 256.0).ln()).ln() }
+}

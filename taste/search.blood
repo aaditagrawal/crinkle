@@ -1,0 +1,281 @@
+/// Search as you type, over titles, artists, albums and playlists.
+namespace taste
+
+pub struct Search {
+    /// Titles, then artists, then albums.
+    names: Index
+    lists: Index
+    songs: u32
+    people: u32
+    /// The albums each artist leads a song of.
+    albums_of: Packed
+    faces: Vec<Face>
+}
+
+/// What can be told of a name without reading it.
+@derive(Copy)
+priv struct Face {
+    /// What being heard, starred, large and short is worth.
+    worth: f32
+    first: u16
+    letters: u16
+}
+
+@derive(Copy)
+pub struct Hit {
+    /// A song, an artist, an album or a playlist, by the list it is in.
+    pub id: u32
+    /// Comparable between the four lists of one answer. About 100 for a word that was typed in full.
+    pub score: f32
+}
+
+/// The answers and all that is needed to find them. Keep one and pass it again: once warm nothing is allocated.
+pub struct Finder {
+    pub songs: Vec<Hit>
+    pub artists: Vec<Hit>
+    pub albums: Vec<Hit>
+    pub lists: Vec<Hit>
+    typed: Vec<u16>
+    whole: Vec<u16>
+    tally: Tally
+    list_tally: Tally
+    levels: Levels
+    list_levels: Levels
+}
+
+/// How a name did over all typed words.
+@derive(Copy)
+priv struct Did {
+    round: u32
+    sum: u16
+    /// By how much it answers the word at hand.
+    now: u16
+    /// How many of the words it answers.
+    count: u8
+    word: u8
+}
+
+priv struct Tally {
+    did: Vec<Did>
+    round: u32
+    /// The most words any name answers.
+    most: u8
+    touched: Vec<u32>
+}
+
+/// More words than this are not looked at.
+priv const WORDS: u64 = 8
+
+/// Reads the names of a library: 1.5 ms for 3 400 songs, 50 ms for 100 000.
+pub fn Search.new(lib: Library) -> Search {
+    let b = IndexBuilder.new()
+    for i in 0..lib.len() { b.push(lib.title(i.to_u32())) }
+    for p in 0..lib.people() { b.push(lib.person(p.to_u32())) }
+    for a in 0..lib.albums() { b.push(lib.album_name(a.to_u32())) }
+    let names = IndexBuilder.finish(move b)
+    let faces = Vec.from_fn(names.len()) { i =>
+        let have = whole(names, i.to_u32())
+        Face { worth: short(names, i.to_u32()), first: if have.is_empty() { 0 } else { have[0] }, letters: std.num.min(have.len(), 0xFFFF).to_u16() }
+    }
+    let albums_of = Packed.new()
+    for p in 0..lib.people() {
+        for song in lib.by_artist.row(p.to_u32()) {
+            if lib.artists.first(song) == p.to_u32() { albums_of.add(lib.album[song.to_u64()]) }
+        }
+        albums_of.close()
+    }
+    Search { albums_of, names, lists: IndexBuilder.new().finish(), songs: lib.len().to_u32(), people: lib.people().to_u32(), faces }
+}
+
+/// Takes the names of the playlists, in place of those it had.
+pub fn Search.set_lists(mut s: Search, names: Names) {
+    let b = IndexBuilder.new()
+    for i in 0..names.len() { b.push(names.get(i.to_u32())) }
+    s.lists = IndexBuilder.finish(move b)
+}
+
+/// Learns what is popular with the listener. Call it after `World.think`.
+pub fn Search.weigh(mut s: Search, w: World) {
+    for i in 0..w.lib.len() {
+        s.faces[i].worth = short(s.names, i.to_u32()) + std.f32.min(20.0, 7.0 * (1.0 + w.plays[i]).ln()) + 4.0 * w.star[i].to_f32()
+    }
+    for p in 0..w.lib.people() {
+        let i = s.songs + p.to_u32()
+        s.faces[i.to_u64()].worth = short(s.names, i) + weight_of(w, w.lib.by_artist.row(p.to_u32()))
+    }
+    for a in 0..w.lib.albums() {
+        let i = s.songs + s.people + a.to_u32()
+        s.faces[i.to_u64()].worth = short(s.names, i) + weight_of(w, w.lib.by_album.row(a.to_u32()))
+    }
+}
+
+priv fn weight_of(w: World, songs: [u32]) -> f32 {
+    let plays: f32 = 0.0
+    for i in songs { plays += w.plays[i.to_u64()] + 3.0 * w.star[i.to_u64()].to_f32() }
+    std.f32.min(20.0, 4.0 * (1.0 + plays).ln() + 2.0 * (1.0 + songs.len().to_f32()).ln())
+}
+
+pub fn Finder.new() -> Finder {
+    Finder {
+        songs: [],
+        artists: [],
+        albums: [],
+        lists: [],
+        typed: [],
+        whole: [],
+        tally: tally(0),
+        list_tally: tally(0),
+        levels: levels(0),
+        list_levels: levels(0)
+    }
+}
+
+priv fn tally(names: u64) -> Tally {
+    Tally { did: Vec.filled(names, Did { round: 0, sum: 0, now: 0, count: 0, word: 0 }), round: 0, most: 0, touched: Vec.with_capacity(names) }
+}
+
+/// Looks for `query` and leaves up to `limit` of each kind in `f`, the best first. All words have to be answered, by a
+/// name itself or, for a song, by its artists and album too ("artist title" finds the title), and for an album by its
+/// artists. When nothing answers all of several words, what answers all but one is given. The search has to be made
+/// from this `lib`.
+pub fn Search.find(s: Search, lib: Library, mut f: Finder, query: view str, limit: u64) {
+    f.songs.clear()
+    f.artists.clear()
+    f.albums.clear()
+    f.lists.clear()
+    f.typed.clear()
+    fold_into(mut f.typed, query)
+    f.whole.clear()
+    for c in f.typed { if c != SPACE { f.whole.push(c) } }
+    if f.typed.is_empty() || limit == 0 { return }
+    if f.levels.state.len() != s.names.len() {
+        f.levels = levels(s.names.len())
+        f.tally = tally(s.names.len())
+    }
+    if f.list_levels.state.len() != s.lists.len() {
+        f.list_levels = levels(s.lists.len())
+        f.list_tally = tally(s.lists.len())
+    }
+    begin(mut f.tally)
+    begin(mut f.list_tally)
+    let from: u64 = 0
+    let words: u64 = 0
+    while from < f.typed.len() && words < WORDS {
+        let end = from
+        while end < f.typed.len() && f.typed[end] != SPACE { end += 1 }
+        let typed = f.typed.view_of()[from..end]
+        words += 1
+        answer(s.names, mut f.levels, typed)
+        for name in f.levels.touched { pass_on(s, lib, mut f.tally, name, level_of(f.levels, name), words.to_u8()) }
+        answer(s.lists, mut f.list_levels, typed)
+        for name in f.list_levels.touched { give(mut f.list_tally, name, level_of(f.list_levels, name), words.to_u8()) }
+        from = end + 1
+    }
+    let most = std.num.max(f.tally.most, f.list_tally.most)
+    if most == 0 || most.to_u64() + 1 < words { return }
+    let artists_end = s.songs + s.people
+    let letters = f.whole.len()
+    let floor: [f32; 3] = [-1.0; 3]
+    for name in f.tally.touched {
+        let i = name.to_u64()
+        let d = f.tally.did[i]
+        if d.count < most { continue }
+        let kind: u64 = if name < s.songs { 0 } else if name < artists_end { 1 } else { 2 }
+        let face = s.faces[i]
+        let score = d.sum.to_f32() / words.to_f32() + face.worth
+        // The name itself is only read when that can bring it onto the list.
+        if face.letters.to_u64() >= letters && face.first == f.whole[0] {
+            let more = if face.letters.to_u64() == letters { SAME } else { BEGINS }
+            if score + more >= floor[kind] && whole(s.names, name)[..letters] == f.whole.view_of() { score += more }
+        }
+        floor[kind] = match kind {
+            0 => keep(mut f.songs, name, score, limit),
+            1 => keep(mut f.artists, name - s.songs, score, limit),
+            _ => keep(mut f.albums, name - artists_end, score, limit)
+        }
+    }
+    for name in f.list_tally.touched {
+        let d = f.list_tally.did[name.to_u64()]
+        if d.count == most { keep(mut f.lists, name, d.sum.to_f32() / words.to_f32() + short(s.lists, name) + likeness_of(whole(s.lists, name), f.whole), limit) }
+    }
+}
+
+priv fn begin(mut t: Tally) {
+    if t.round == 0xFFFFFFFF {
+        for d in mut t.did { d.round = 0 }
+        t.round = 0
+    }
+    t.round += 1
+    t.most = 0
+    t.touched.clear()
+}
+
+/// Counts a word a name answers, once, by its best answer.
+@inline
+priv fn give(mut t: Tally, name: u32, level: u16, word: u8) {
+    let i = name.to_u64()
+    let d = t.did[i]
+    // Who missed two words already can't come up any more.
+    if d.round != t.round {
+        if word > 2 { return }
+        d = Did { round: t.round, sum: level, now: level, count: 1, word }
+        t.touched.push(name)
+        if t.most == 0 { t.most = 1 }
+    } else if d.word != word {
+        if d.count + 2 < word { return }
+        d = Did { round: d.round, sum: d.sum + level, now: level, count: d.count + 1, word }
+        if d.count > t.most { t.most = d.count }
+    } else if level > d.now {
+        d.sum += level - d.now
+        d.now = level
+    } else { return }
+    t.did[i] = d
+}
+
+/// What an artist's name answers his songs and albums answer too, for less, and so do the songs of an album.
+priv fn pass_on(s: Search, lib: Library, mut t: Tally, name: u32, level: u16, word: u8) {
+    give(mut t, name, level, word)
+    if name < s.songs { return }
+    let who = name - s.songs
+    if who < s.people {
+        // An album is by who leads its songs.
+        let by = level * 4 / 5
+        for song in lib.by_artist.row(who) { give(mut t, song, by, word) }
+        for album in s.albums_of.row(who) { give(mut t, s.songs + s.people + album, by, word) }
+    } else {
+        for song in lib.by_album.row(who - s.people) { give(mut t, song, level * 3 / 5, word) }
+    }
+}
+
+/// What it is worth that a name is just what was typed, or begins with it.
+priv const SAME: f32 = 30.0
+priv const BEGINS: f32 = 12.0
+
+priv fn likeness_of(have: [u16], typed: [u16]) -> f32 {
+    if have.len() < typed.len() || have[..typed.len()] != typed { 0.0 } else if have.len() == typed.len() { SAME } else { BEGINS }
+}
+
+/// What it is worth that a name has few words.
+@inline
+priv fn short(x: Index, name: u32) -> f32 { 6.0 / std.num.max(x.word_count[name.to_u64()], 1).to_f32() }
+
+/// Keeps the best `limit`, the best first; among equals the one that comes first. Answers the score to beat.
+priv fn keep(mut v: Vec<Hit>, id: u32, score: f32, limit: u64) -> f32 {
+    let n = v.len()
+    if n == limit {
+        if !before(id, score, v[n - 1]) { return v[n - 1].score }
+    } else {
+        v.push(Hit { id, score })
+        n += 1
+    }
+    let p = n - 1
+    while p > 0 && before(id, score, v[p - 1]) {
+        v[p] = v[p - 1]
+        p -= 1
+    }
+    v[p] = Hit { id, score }
+    if n == limit { v[n - 1].score } else { -1.0 }
+}
+
+@inline
+priv fn before(id: u32, score: f32, h: Hit) -> bool { score > h.score || (score == h.score && id < h.id) }

@@ -1,0 +1,308 @@
+/// An index of names: which of them hold a word that is, begins with, contains or nearly is what was typed.
+namespace taste
+
+pub struct Index {
+    /// All words, once each, in the order of their letters: word `w` is `letters_of_words[word_at[w]..word_at[w + 1]]`.
+    word_at: Vec<u32>
+    words: Vec<u16>
+    /// Which letters a word has, folded into 64 bits: what lacks too many of those typed is no near miss.
+    masks: Vec<u64>
+    /// The names that hold each word, as `name * 2`, plus 1 where it is their first.
+    posts_at: Vec<u32>
+    posts: Vec<u32>
+    /// Every name in full without its spaces, one after the other, and some room behind.
+    name_at: Vec<u32>
+    letters: Vec<u16>
+    /// A bit for each letter that starts a word.
+    begins: Vec<u64>
+    word_count: Vec<u8>
+}
+
+/// Letters behind the last name, so that sixteen can be read at once anywhere.
+priv const ROOM: u64 = 32
+
+/// Gathers names for an index.
+pub struct IndexBuilder {
+    known: Map<u64, u32>
+    word_at: Vec<u32>
+    words: Vec<u16>
+    /// Word and post for each word of each name.
+    seen_word: Vec<u32>
+    seen_post: Vec<u32>
+    name_at: Vec<u32>
+    letters: Vec<u16>
+    begins: Vec<u64>
+    word_count: Vec<u8>
+    text: Vec<u16>
+}
+
+pub fn IndexBuilder.new() -> IndexBuilder {
+    IndexBuilder {
+        known: Map.new(),
+        word_at: [0],
+        words: [],
+        seen_word: [],
+        seen_post: [],
+        name_at: [0],
+        letters: [],
+        begins: [],
+        word_count: [],
+        text: []
+    }
+}
+
+/// Adds the next name.
+pub fn IndexBuilder.push(mut b: IndexBuilder, name: view str) {
+    b.text.clear()
+    fold_into(mut b.text, name)
+    let i = b.name_at.len().to_u32() - 1
+    let from: u64 = 0
+    let count: u64 = 0
+    while from < b.text.len() {
+        let end = from
+        while end < b.text.len() && b.text[end] != SPACE { end += 1 }
+        let word = b.text.view_of()[from..end]
+        let h = hash_of(word)
+        let id = b.known.get_cloned(h) ?? NONE
+        if id == NONE {
+            id = b.word_at.len().to_u32() - 1
+            b.known.insert(h, id)
+            for c in word { b.words.push(c) }
+            b.word_at.push(b.words.len().to_u32())
+        }
+        b.seen_word.push(id)
+        b.seen_post.push(i * 2 + (if count == 0 { 1 } else { 0 }))
+        let at = b.letters.len()
+        while b.begins.len() * 64 < at + word.len() + 1 { b.begins.push(0) }
+        b.begins[at / 64] |= 1u64 << (at % 64)
+        for c in word { b.letters.push(c) }
+        count += 1
+        from = end + 1
+    }
+    b.name_at.push(b.letters.len().to_u32())
+    b.word_count.push(std.num.min(count, 255).to_u8())
+}
+
+pub fn IndexBuilder.finish(move b: IndexBuilder) -> Index {
+    let count = b.word_at.len() - 1
+    let order: Vec<u32> = Vec.from_fn(count) { i => i.to_u32() }
+    let raw = b.words.view_of()
+    order.sort_unstable_by { x, y =>
+        raw[b.word_at[x.to_u64()].to_u64()..b.word_at[x.to_u64() + 1].to_u64()].cmp(raw[b.word_at[y.to_u64()].to_u64()..b.word_at[y.to_u64() + 1].to_u64()])
+    }
+    let rank: Vec<u32> = Vec.filled(count, 0)
+    let word_at: Vec<u32> = Vec.with_capacity(count + 1)
+    let words: Vec<u16> = Vec.with_capacity(b.words.len())
+    let masks: Vec<u64> = Vec.with_capacity(count)
+    word_at.push(0)
+    for k in 0..count {
+        let w = order[k].to_u64()
+        rank[w] = k.to_u32()
+        for i in b.word_at[w].to_u64()..b.word_at[w + 1].to_u64() { words.push(b.words[i]) }
+        masks.push(mask_of(words.view_of()[word_at[k].to_u64()..]))
+        word_at.push(words.len().to_u32())
+    }
+    let posts_at: Vec<u32> = Vec.filled(count + 1, 0)
+    for w in b.seen_word { posts_at[rank[w.to_u64()].to_u64() + 1] += 1 }
+    for k in 0..count { posts_at[k + 1] += posts_at[k] }
+    let next = posts_at.clone()
+    let posts: Vec<u32> = Vec.filled(b.seen_post.len(), 0)
+    for i in 0..b.seen_word.len() {
+        let k = rank[b.seen_word[i].to_u64()].to_u64()
+        posts[next[k].to_u64()] = b.seen_post[i]
+        next[k] += 1
+    }
+    let letters = b.letters
+    for _ in 0..ROOM { letters.push(0) }
+    Index { word_at, words, masks, posts_at, posts, name_at: b.name_at, letters, begins: b.begins, word_count: b.word_count }
+}
+
+pub fn Index.len(x: Index) -> u64 { x.word_count.len() }
+
+/// The letters of a name without its spaces.
+@inline
+priv fn whole(x: Index, name: u32) -> [u16] {
+    x.letters.view_of()[x.name_at[name.to_u64()].to_u64()..x.name_at[name.to_u64() + 1].to_u64()]
+}
+
+@inline
+priv fn word(x: Index, w: u64) -> [u16] { x.words.view_of()[x.word_at[w].to_u64()..x.word_at[w + 1].to_u64()] }
+
+@inline
+priv fn mask_of(w: [u16]) -> u64 {
+    let m: u64 = 0
+    for c in w { m |= 1u64 << (c.to_u64() & 63) }
+    m
+}
+
+/// How well names answer one word that was typed.
+priv struct Levels {
+    /// For each name the round it last answered in, and in the lowest eight bits how well.
+    state: Vec<u32>
+    round: u32
+    /// The names that answer at all.
+    touched: Vec<u32>
+    /// For near misses: where each letter stands in what was typed.
+    places: Vec<u64>
+}
+
+// What an answer is worth. A word that begins with what was typed is worth more the more of it was typed.
+priv const EXACT: u16 = 100
+priv const PREFIX: u16 = 62
+priv const PREFIX_SPAN: u64 = 28
+priv const FIRST: u16 = 6
+priv const JOINED: u16 = 60
+priv const JOINED_WHOLE: u16 = 88
+priv const INSIDE: u16 = 40
+priv const NEAR: u16 = 50
+priv const NEARER: u16 = 14
+
+priv fn levels(names: u64) -> Levels {
+    Levels { state: Vec.filled(names, 0), round: 0, touched: Vec.with_capacity(names), places: Vec.filled(65536, 0) }
+}
+
+@inline
+priv fn level_of(l: Levels, name: u32) -> u16 { (l.state[name.to_u64()] & 255).to_u16() }
+
+@inline
+priv fn raise(mut l: Levels, name: u32, level: u16) {
+    let i = name.to_u64()
+    let now = l.round << 8
+    let was = l.state[i]
+    if was < now { l.touched.push(name) }
+    let new = now | level.to_u32()
+    if new > was { l.state[i] = new }
+}
+
+/// Finds every name that answers one typed word.
+priv fn answer(x: Index, mut l: Levels, typed: [u16]) {
+    if l.round == 0xFFFFFF {
+        for state in mut l.state { state = 0 }
+        l.round = 0
+    }
+    l.round += 1
+    l.touched.clear()
+    let m = typed.len()
+    let count = x.masks.len()
+    if m == 0 || count == 0 { return }
+
+    // All words that begin with it lie together.
+    let lo = first_not_below(x, typed)
+    let w = lo
+    while w < count {
+        let have = word(x, w)
+        if have.len() < m || have[..m] != typed { break }
+        let level = if have.len() == m { EXACT } else { PREFIX + (PREFIX_SPAN * m / have.len()).to_u16() }
+        for k in x.posts_at[w].to_u64()..x.posts_at[w + 1].to_u64() {
+            let p = x.posts[k]
+            raise(mut l, p >> 1, level + (p & 1).to_u16() * FIRST)
+        }
+        w += 1
+    }
+    if m >= least_inside(typed[0]) { inside(x, mut l, typed) }
+    // Near misses only where hardly anything answers: "star" doesn't mean "stay".
+    let slips: u64 = if m < 4 || m > 63 { 0 } else if m < 8 { 1 } else { 2 }
+    if slips > 0 && l.touched.len() < 4 { near(x, mut l, typed, slips) }
+}
+
+/// How much of a word has to be typed before it is looked for inside others. A sign of Chinese is a word; three letters
+/// of Korean may be one syllable.
+priv fn least_inside(c: u16) -> u64 {
+    if c >= 0x3131 && c <= 0x3163 { 4 } else if c >= 0x2E80 { 1 } else { 3 }
+}
+
+/// The first word that doesn't come before `typed`.
+priv fn first_not_below(x: Index, typed: [u16]) -> u64 {
+    let lo: u64 = 0
+    let hi = x.masks.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if word(x, mid).cmp(typed) is .Less { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// Looks through all names without their spaces, sixteen letters at a time. It finds what stands inside a word, and
+/// words that were typed as one.
+priv fn inside(x: Index, mut l: Levels, typed: [u16]) {
+    let m = typed.len()
+    let text = x.letters.view_of()
+    let end = text.len() - ROOM
+    let first = std.simd.u16x16.splat(typed[0])
+    let last = std.simd.u16x16.splat(typed[m - 1])
+    // Where the last letter would leave the text there is nothing to find.
+    if m > end { return }
+    let stop = end - m + 1
+    let name: u64 = 0
+    let i: u64 = 0
+    while i < stop {
+        let hits: u32 = 0
+        // Past the room behind the text, one at a time: only a long word near the very end.
+        if i + m - 1 + 16 <= text.len() {
+            hits = ((std.simd.u16x16.load_slice(text, i) == first) & (std.simd.u16x16.load_slice(text, i + m - 1) == last)).bitmask()
+        } else {
+            for k in 0..16 { if i + k < stop && text[i + k] == typed[0] && text[i + k + m - 1] == typed[m - 1] { hits |= 1u32 << k.to_u32() } }
+        }
+        while hits != 0 {
+            let at = i + hits.trailing_zeros().to_u64()
+            hits &= hits - 1
+            if at >= stop || text[at..at + m] != typed { continue }
+            while x.name_at[name + 1].to_u64() <= at { name += 1 }
+            if at + m > x.name_at[name + 1].to_u64() { continue }
+            let starts = (x.begins[at / 64] >> (at % 64)) & 1 == 1
+            let level = if !starts { INSIDE } else if at == x.name_at[name].to_u64() && at + m == x.name_at[name + 1].to_u64() { JOINED_WHOLE } else { JOINED }
+            raise(mut l, name.to_u32(), level)
+        }
+        i += 16
+    }
+}
+
+/// Words that begin with nearly what was typed: up to `slips` letters wrong, missing, too many, or swapped with the
+/// next. Myers' bit-parallel distance with Hyyrö's step for swaps, taken at the best end of the word.
+priv fn near(x: Index, mut l: Levels, typed: [u16], slips: u64) {
+    let m = typed.len()
+    let mask = mask_of(typed)
+    for i in 0..m { l.places[typed[i].to_u64()] |= 1u64 << i }
+    let allowed = slips.to_u32()
+    for w in 0..x.masks.len() {
+        if (mask & (x.masks[w] ^ 0xFFFFFFFFFFFFFFFF)).popcount() > allowed { continue }
+        let have = word(x, w)
+        if have.len() + slips < m { continue }
+        let d = distance(l.places, m, have, slips)
+        if d == 0 || d > slips { continue }
+        let level = NEAR - (d.to_u16() - 1) * NEARER + (if have.len() <= m + 1 { FIRST } else { 0 })
+        for k in x.posts_at[w].to_u64()..x.posts_at[w + 1].to_u64() { raise(mut l, x.posts[k] >> 1, level) }
+    }
+    for c in typed { l.places[c.to_u64()] = 0 }
+}
+
+/// The fewest slips between what was typed (`m` letters, by their places) and any beginning of `have`; more than
+/// `slips` is answered as `slips + 1`.
+@overflow(wrap)
+priv fn distance(places: Vec<u64>, m: u64, have: [u16], slips: u64) -> u64 {
+    let top = 1u64 << (m - 1)
+    let vp: u64 = 0xFFFFFFFFFFFFFFFF
+    let vn: u64 = 0
+    let d0: u64 = 0
+    let before: u64 = 0
+    let score = m
+    let best = m
+    let n = std.num.min(have.len(), m + slips)
+    for j in 0..n {
+        let eq = places[have[j].to_u64()]
+        let swapped = (((d0 ^ 0xFFFFFFFFFFFFFFFF) & eq) << 1) & before
+        d0 = (((eq & vp) + vp) ^ vp) | eq | vn | swapped
+        let hp = vn | ((d0 | vp) ^ 0xFFFFFFFFFFFFFFFF)
+        let hn = d0 & vp
+        if hp & top != 0 { score += 1 }
+        if hn & top != 0 { score -= 1 }
+        // Typing starts where the word starts.
+        let up = (hp << 1) | 1
+        let down = hn << 1
+        vp = down | ((d0 | up) ^ 0xFFFFFFFFFFFFFFFF)
+        vn = up & d0
+        before = eq
+        if score < best { best = score }
+    }
+    if best > slips { slips + 1 } else { best }
+}

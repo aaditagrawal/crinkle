@@ -1,0 +1,176 @@
+namespace taste
+
+priv fn queue_at(n: u32, at: u64) -> Queue {
+    let songs: Vec<u32> = []
+    for i in 0..n { songs.push(i) }
+    Queue.restore(songs, at)
+}
+
+test "play next, add and the rest keep their order" {
+    let q = queue_at(4, 1)
+    q.add([10])
+    q.add([11, 12])
+    q.play_next([20])
+    assert q.songs == [0u32, 1, 20, 10, 11, 12, 2, 3] && q.current() == 1 && q.asked == 4
+    assert q.next() && q.current() == 20
+    q.add([13])
+    assert q.songs == [0u32, 1, 20, 10, 11, 12, 13, 2, 3]
+    assert q.ahead().len() == 6 && q.behind().len() == 3
+    for _ in 0..4 { assert q.next() }
+    assert q.asked == 0 && q.current() == 13
+    q.add([30])
+    assert q.songs[7] == 30 && q.songs[8] == 2
+}
+
+test "the end of a queue, and going on from it" {
+    let q = queue_at(2, 1)
+    assert !q.next() && q.current() == NONE && !q.next() && q.ahead().is_empty() && q.behind().len() == 2
+    q.extend([7, 8])
+    assert q.current() == 7 && q.next() && q.back() && q.current() == 7
+    let e = Queue.new()
+    assert e.current() == NONE && !e.next() && !e.back() && e.undo() == .Nothing && !e.jump(0)
+    e.add([5, 6])
+    assert e.current() == 5 && e.asked == 1
+    e.remove(0, 9, 0)
+    assert e.len() == 0 && e.at == 0
+}
+
+test "playing something else can be taken back, place and all" {
+    let q = queue_at(5, 2)
+    q.play_next([9])
+    q.play_now([40, 41, 42], 1, 61000)
+    assert q.current() == 41 && q.len() == 3 && q.asked == 0
+    // The radio had already lengthened it, and the music went on.
+    q.extend([50, 51])
+    assert q.next()
+    assert q.undo() == .Changed { position: 61000 }
+    assert q.songs == [0u32, 1, 2, 9, 3, 4] && q.current() == 2 && q.asked == 1
+    assert q.undo() == .Same && q.songs == [0u32, 1, 2, 3, 4] && q.asked == 0
+    assert q.undo() == .Nothing
+    q.play_now([], 0, 5)
+    assert q.len() == 5 && !q.can_undo()
+}
+
+test "taking out what plays goes on with the next, and undo brings it back" {
+    let q = queue_at(4, 1)
+    q.add([10])
+    q.remove(1, 1, 3000)
+    assert q.current() == 10 && q.asked == 0 && q.songs == [0u32, 10, 2, 3]
+    assert q.undo() == .Changed { position: 3000 } && q.current() == 1 && q.asked == 1
+    // When the music has moved on since, it isn't torn back.
+    q.remove(1, 1, 3000)
+    assert q.next() && q.current() == 2
+    assert q.undo() == .Same && q.current() == 2 && q.songs == [0u32, 1, 10, 2, 3]
+    // The last one.
+    let last = queue_at(3, 2)
+    last.remove(2, 5, 100)
+    assert last.current() == NONE && last.undo() == .Changed { position: 100 } && last.current() == 2
+}
+
+test "undo spares what was heard meanwhile" {
+    let q = queue_at(5, 0)
+    q.play_next([10, 11, 12])
+    assert q.next() && q.next() && q.current() == 11
+    assert q.undo() == .Same && q.songs == [0u32, 10, 11, 1, 2, 3, 4] && q.current() == 11 && q.asked == 0
+    let s = queue_at(5, 0)
+    s.replace_ahead([4, 2, 1, 3])
+    assert s.next() && s.next() && s.current() == 2
+    assert s.undo() == .Same && s.songs == [0u32, 4, 2, 1, 3] && s.current() == 2
+}
+
+test "moving keeps the music and says what is asked for" {
+    let q = queue_at(6, 2)
+    q.move_to(5, 0)
+    assert q.songs == [5u32, 0, 1, 2, 3, 4] && q.current() == 2 && q.at == 3
+    q.move_to(3, 5)
+    assert q.songs == [5u32, 0, 1, 3, 4, 2] && q.current() == 2
+    q.move_to(9, 0)
+    q.move_to(0, 0)
+    assert q.undo() == .Same && q.undo() == .Same && q.songs == [0u32, 1, 2, 3, 4, 5] && q.at == 2 && !q.can_undo()
+    q.add([10, 11])
+    // From the rest in between the two, then one of them out of the group.
+    q.move_to(6, 4)
+    assert q.songs == [0u32, 1, 2, 10, 4, 11, 3, 5] && q.asked == 3
+    q.move_to(3, 7)
+    assert q.asked == 2 && q.songs == [0u32, 1, 2, 4, 11, 3, 5, 10]
+}
+
+test "clearing and jumping" {
+    let q = queue_at(6, 1)
+    q.add([10])
+    assert q.jump(4) && q.current() == 3 && q.asked == 0
+    assert q.jump(0) && !q.jump(99)
+    q.clear_ahead()
+    assert q.songs == [0u32] && q.undo() == .Same && q.len() == 7
+    let k = q.keys[3]
+    q.move_to(3, 5)
+    assert q.place_of(k) == .Some(5) && q.place_of(999) == .None
+}
+
+/// Any changes, checked against the plainest way to say what each should do, and all taken back again.
+test "any changes keep the queue sound and undo to where they started" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    for _ in 0..200 {
+        let n = r.below(8)
+        let q = queue_at(n.to_u32(), r.below(n + 1))
+        let start = q.songs.clone()
+        let start_at = q.at
+        for step in 0..12 {
+            let was = q.songs.clone()
+            let playing = q.current()
+            let key = q.current_key()
+            let len = q.len()
+            let fresh: Vec<u32> = []
+            for k in 0..r.below(4) { fresh.push((100 + step * 10 + k).to_u32()) }
+            match r.below(6) {
+                0 => {
+                    q.add(fresh)
+                    assert q.len() == len + fresh.len()
+                    if key != 0 { assert q.current_key() == key }
+                }
+                1 => {
+                    q.play_next(fresh)
+                    if key != 0 && fresh.len() > 0 { assert q.songs[q.at + 1] == fresh[0] && q.current_key() == key }
+                }
+                2 => {
+                    let from = r.below(len + 1)
+                    let to = r.below(len + 1)
+                    q.move_to(from, to)
+                    if from < len && to < len {
+                        assert q.songs[to] == was[from] && q.current_key() == key
+                        was.remove(from)?
+                        was.insert(to, q.songs[to])?
+                    }
+                    assert q.songs == was
+                }
+                3 => {
+                    let from = r.below(len + 1)
+                    let count = r.below(4)
+                    q.remove(from, count, 1)
+                    let want: Vec<u32> = []
+                    for i in 0..len { if i < from || i >= from + count { want.push(was[i]) } }
+                    assert q.songs == want
+                    if key != 0 && q.place_of(key) is .Some(i) { assert q.at == i }
+                }
+                4 => q.replace_ahead(fresh)
+                _ => {
+                    q.play_now(fresh, r.below(5), 1)
+                    if fresh.len() > 0 { assert q.songs == fresh } else { assert q.current() == playing }
+                }
+            }
+            assert q.keys.len() == q.len() && q.at <= q.len()
+            assert q.asked == 0 || q.at + q.asked < q.len()
+            for i in 0..q.len() { for j in 0..i { assert q.keys[i] != q.keys[j] } }
+        }
+        while q.can_undo() { q.undo() }
+        assert q.songs == start && q.at == start_at && q.asked == 0
+    }
+}
+
+test "only so many changes are kept" {
+    let q = queue_at(3, 0)
+    for _ in 0..200 { q.add([1]) }
+    let undone: u64 = 0
+    while q.undo() != .Nothing { undone += 1 }
+    assert undone == 50 && q.len() == 153
+}

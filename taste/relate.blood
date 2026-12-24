@@ -1,0 +1,110 @@
+/// How much two songs belong together, from what is written about them and from how they were heard.
+namespace taste
+
+// How much each part counts, in log-odds of being the next song.
+priv const BY_TOGETHER: f32 = 4.0
+priv const BY_ALBUM: f32 = 4.0
+priv const BY_ARTIST: f32 = 2.0
+priv const BY_CREDIT: f32 = 1.0
+priv const BY_YEARS: f32 = 0.8
+priv const BY_GENRE: f32 = 1.5
+priv const BY_MOOD: f32 = 0.6
+priv const BY_KIND: f32 = 0.5
+
+/// One person with many songs says less: 1 up to 4 songs, then falling.
+@inline
+priv fn fame(songs: u64) -> f32 { if songs <= 4 { 1.0 } else { (4.0 / songs.to_f32()).sqrt() } }
+
+/// Whoever plays an artist means him, however much there is of him; a busy composer says nothing.
+/// 0 for strangers, about 2 for "goes well", 5 and more within an album.
+pub fn related(lib: Library, tog: Together, a: u32, b: u32) -> f32 {
+    if a == b { return 0.0 }
+    let i = a.to_u64()
+    let j = b.to_u64()
+    let t = BY_TOGETHER * tog.between(a, b)
+    if lib.album[i] == lib.album[j] {
+        t += BY_ALBUM * (if lib.loose[i] == 1 { 0.3 } else { 1.0 }) * fame(lib.by_album.size(lib.album[i]))
+    }
+    let same = shared(lib.artists, lib.by_artist, a, b)
+    t += if same > 0.0 { BY_ARTIST * std.f32.max(same, 0.4) } else { BY_CREDIT * shared(lib.credits, lib.by_credit, a, b) }
+    if lib.year[i] > 0 && lib.year[j] > 0 {
+        let gap = lib.year[i].to_i32() - lib.year[j].to_i32()
+        t += BY_YEARS * near_years(if gap < 0 { - gap } else { gap })
+    }
+    t += likeness(lib, a, b)
+    if lib.kind[i] == lib.kind[j] { t += BY_KIND }
+    t
+}
+
+/// What two songs share of their genres and moods.
+@inline
+priv fn likeness(lib: Library, a: u32, b: u32) -> f32 {
+    BY_GENRE * tie(lib.rare, lib.genres_of(a), lib.genres_of(b)) + BY_MOOD * tie(lib.rare, lib.moods_of(a), lib.moods_of(b))
+}
+
+/// The most telling person two songs share, 0 when there is none.
+@inline
+priv fn shared(of: Packed, by: Packed, a: u32, b: u32) -> f32 {
+    let best: f32 = 0.0
+    let theirs = of.row(b)
+    for x in of.row(a) {
+        for y in theirs {
+            if x == y {
+                let f = fame(by.size(x))
+                if f > best { best = f }
+            }
+        }
+    }
+    best
+}
+
+// exp(-years / 4)
+priv const FADE: [f32; 16] = [1.0, 0.7788, 0.6065, 0.4724, 0.3679, 0.2865, 0.2231, 0.1738, 0.1353, 0.1054, 0.0821, 0.0639, 0.0498, 0.0388, 0.0302, 0.0235]
+
+@inline
+priv fn near_years(gap: i32) -> f32 { if gap < 16 { FADE[gap.to_u64()] } else { 0.0 } }
+
+/// The first genre says what a song is, the others what it also is.
+priv const PLACE: [f32; 5] = [1.0, 0.6, 0.4, 0.3, 0.2]
+
+@inline
+priv fn place_of(k: u64) -> f32 { PLACE[if k < 4 { k } else { 4 }] }
+
+/// What two lists of labels share: a rare one says more than a common one.
+@inline
+priv fn tie(rare: Vec<f32>, a: [u32], b: [u32]) -> f32 {
+    let t: f32 = 0.0
+    for x in 0..a.len() {
+        for y in 0..b.len() {
+            if a[x] == b[y] { t += place_of(x) * place_of(y) * rare[a[x].to_u64()] }
+        }
+    }
+    if t > 1.0 { 1.0 } else { t }
+}
+
+/// Keeps the `k` best of a stream, the best first.
+pub struct Best {
+    pub songs: Vec<u32>
+    scores: Vec<f32>
+    k: u64
+}
+
+pub fn Best.of(k: u64) -> Best { Best { songs: Vec.with_capacity(k), scores: Vec.with_capacity(k), k } }
+
+pub fn Best.offer(mut b: Best, song: u32, score: f32) {
+    let n = b.songs.len()
+    if b.k == 0 || (n == b.k && score <= b.scores[n - 1]) { return }
+    if n < b.k {
+        b.songs.push(song)
+        b.scores.push(score)
+        n += 1
+    }
+    let p = n - 1
+    while p > 0 && b.scores[p - 1] < score {
+        b.songs[p] = b.songs[p - 1]
+        b.scores[p] = b.scores[p - 1]
+        p -= 1
+    }
+    b.songs[p] = song
+    b.scores[p] = score
+}

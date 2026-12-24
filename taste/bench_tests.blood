@@ -1,0 +1,87 @@
+/// `blood bench taste/`: made-up libraries of 3 400 and 100 000 songs.
+namespace taste
+
+priv fn world_of(n: u64) -> World {
+    let w = World.new(real_library(n, 1), Now { ms: JUNE })
+    w.think(some_listening(n, 1, JUNE), Now { ms: JUNE })
+    w
+}
+
+priv fn bench_shuffle(mut b: std.perf.Bencher, n: u64, count: u64) -> u64 {
+    let w = world_of(n)
+    let sum: u64 = 0
+    while b.step() { sum += w.shuffle(.Everything, Deal { count, seed: sum }, []).len() }
+    sum
+}
+
+pub fn bench_shuffle_40_of_3400(mut b: std.perf.Bencher) -> u64 { bench_shuffle(mut b, 3400, 40) }
+pub fn bench_shuffle_all_3400(mut b: std.perf.Bencher) -> u64 { bench_shuffle(mut b, 3400, ALL) }
+pub fn bench_shuffle_40_of_100k(mut b: std.perf.Bencher) -> u64 { bench_shuffle(mut b, 100000, 40) }
+pub fn bench_shuffle_all_100k(mut b: std.perf.Bencher) -> u64 { bench_shuffle(mut b, 100000, ALL) }
+
+pub fn bench_library_3400(mut b: std.perf.Bencher) -> u64 {
+    let sum: u64 = 0
+    while b.step() { sum += real_library(3400, 1).len() }
+    sum
+}
+
+pub fn bench_library_100k(mut b: std.perf.Bencher) -> u64 {
+    let sum: u64 = 0
+    while b.step() { sum += real_library(100000, 1).len() }
+    sum
+}
+
+priv fn bench_think(mut b: std.perf.Bencher, n: u64) -> u64 {
+    let w = world_of(n)
+    let h = some_listening(n, 1, JUNE)
+    while b.step() { w.think(h, Now { ms: JUNE }) }
+    w.want.len()
+}
+
+pub fn bench_think_3400(mut b: std.perf.Bencher) -> u64 { bench_think(mut b, 3400) }
+pub fn bench_think_100k(mut b: std.perf.Bencher) -> u64 { bench_think(mut b, 100000) }
+
+/// Goes on after three songs, a skip and an answer from the server.
+priv fn bench_radio(mut b: std.perf.Bencher, n: u64) -> u64 {
+    let w = world_of(n)
+    let similar = Vec.from_fn(40) { i => (i * 71).to_u32() }
+    let sum: u64 = 0
+    while b.step() { sum += w.radio(Session { queue: [5, 900, 1700], skipped: [33], similar: similar.clone() }, 25, sum).len() }
+    sum
+}
+
+pub fn bench_radio_3400(mut b: std.perf.Bencher) -> u64 { bench_radio(mut b, 3400) }
+pub fn bench_radio_100k(mut b: std.perf.Bencher) -> u64 { bench_radio(mut b, 100000) }
+
+/// One keystroke. One letter and a last word of a name that very many share are the dearest.
+priv fn bench_search(mut b: std.perf.Bencher, n: u64, typed: view str) -> u64 {
+    let w = world_of(n)
+    let s = Search.new(w.lib)
+    s.weigh(w)
+    let f = Finder.new()
+    let sum: u64 = 0
+    while b.step() {
+        s.find(w.lib, mut f, typed, 50)
+        sum += f.songs.len()
+    }
+    sum
+}
+
+pub fn bench_search_letter_3400(mut b: std.perf.Bencher) -> u64 { bench_search(mut b, 3400, "s") }
+pub fn bench_search_word_3400(mut b: std.perf.Bencher) -> u64 { bench_search(mut b, 3400, "amber") }
+pub fn bench_search_typo_3400(mut b: std.perf.Bencher) -> u64 { bench_search(mut b, 3400, "satelite") }
+pub fn bench_search_words_3400(mut b: std.perf.Bencher) -> u64 { bench_search(mut b, 3400, "velvet lantern band") }
+pub fn bench_search_letter_100k(mut b: std.perf.Bencher) -> u64 { bench_search(mut b, 100000, "s") }
+pub fn bench_search_word_100k(mut b: std.perf.Bencher) -> u64 { bench_search(mut b, 100000, "amber") }
+pub fn bench_search_typo_100k(mut b: std.perf.Bencher) -> u64 { bench_search(mut b, 100000, "satelite") }
+pub fn bench_search_words_100k(mut b: std.perf.Bencher) -> u64 { bench_search(mut b, 100000, "velvet lantern band") }
+
+priv fn bench_index(mut b: std.perf.Bencher, n: u64) -> u64 {
+    let lib = real_library(n, 1)
+    let sum: u32 = 0
+    while b.step() { sum = Search.new(lib).songs }
+    sum.to_u64()
+}
+
+pub fn bench_index_3400(mut b: std.perf.Bencher) -> u64 { bench_index(mut b, 3400) }
+pub fn bench_index_100k(mut b: std.perf.Bencher) -> u64 { bench_index(mut b, 100000) }

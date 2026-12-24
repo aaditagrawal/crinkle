@@ -1,0 +1,289 @@
+/// The last look at an order: neighbours by one artist, of one album or of one tune are parted wherever that can be done.
+namespace taste
+
+priv const SAME_ARTIST: i32 = 100
+priv const SAME_TUNE: i32 = 50
+priv const SAME_ALBUM: i32 = 10
+
+/// What it is wrong for two songs to stand side by side. `owners` are artists that are on every song: no fault of any
+/// two of them. `NONE` stands for the end of the line.
+priv fn clash(lib: Library, owners: Vec<u32>, a: u32, b: u32) -> i32 {
+    if a == NONE || b == NONE { return 0 }
+    let i = a.to_u64()
+    let j = b.to_u64()
+    let x: i32 = 0
+    if shares(lib.artists, owners, a, b) { x += SAME_ARTIST }
+    if lib.tune[i] == lib.tune[j] { x += SAME_TUNE }
+    if lib.album[i] == lib.album[j] && lib.loose[i] == 0 { x += SAME_ALBUM }
+    x
+}
+
+@inline
+priv fn shares(p: Packed, owners: Vec<u32>, a: u32, b: u32) -> bool {
+    let theirs = p.row(b)
+    for x in p.row(a) {
+        for y in theirs { if x == y && !owners.contains(x) { return true } }
+    }
+    false
+}
+
+/// The artists that all songs share.
+priv fn owners_of(lib: Library, songs: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if songs.len() < 2 { return out }
+    for a in lib.artists.row(songs[0]) {
+        if songs.all({ s => lib.artists.has(s, a) }) { out.push(a) }
+    }
+    out
+}
+
+/// The sum of all clashes along a line.
+priv fn clashes(lib: Library, owners: Vec<u32>, before: u32, line: Vec<u32>) -> i32 {
+    let sum: i32 = 0
+    let prev = before
+    for s in line {
+        sum += clash(lib, owners, prev, s)
+        prev = s
+    }
+    sum
+}
+
+priv struct Mender {
+    owners: Vec<u32>
+    before: u32
+    /// The first place that may change.
+    fixed: u64
+    /// Looks that are left. A long list by few artists has more clashes than can be tried out.
+    looks: u64
+}
+
+@inline
+priv fn at(m: Mender, line: Vec<u32>, i: u64) -> u32 {
+    if i == 0 { m.before } else if i <= line.len() { line[i - 1] } else { NONE }
+}
+
+/// Parts neighbours that clash, by moving one song or turning a stretch around, the nearest way first. Songs that have
+/// to wait (`tiers`) are only brought forward when nothing else helps.
+priv fn mend(lib: Library, mut line: Vec<u32>, before: u32, fixed: u64, tiers: Vec<u8>) {
+    let m = Mender { owners: owners_of(lib, line), before, fixed: fixed + 1, looks: 200000 + 64 * line.len() }
+    let strict = true
+    let round: u64 = 0
+    while round < 8 {
+        round += 1
+        let changed = false
+        // Places count from 1 here; 0 is the song before the line.
+        for i in m.fixed..=line.len() {
+            if m.looks < 2 { return }
+            if clash(lib, m.owners, at(m, line, i - 1), at(m, line, i)) > 0 && part(lib, mut m, mut line, i, tiers, strict) { changed = true }
+        }
+        if !changed {
+            if !strict { break }
+            strict = false
+        }
+    }
+    if line.len() <= SHAKEN && line.len() > m.fixed { shake(lib, m, mut line) }
+}
+
+/// Up to this length a list that single moves can't better is worked on further.
+priv const SHAKEN: u64 = 120
+
+/// Few songs by few artists can be stuck: every single move makes it worse, two together would part them. So places
+/// next to a clash are changed at random as long as that costs nothing, until no two clash or nothing came of it.
+priv fn shake(lib: Library, m: Mender, mut line: Vec<u32>) {
+    let n = line.len()
+    let least = unavoidable(lib, m.owners, line) * SAME_ARTIST
+    let now = clashes(lib, m.owners, m.before, line)
+    let faults = artist_clashes(lib, m, line)
+    if faults <= least { return }
+    let r = std.rand.seeded(n)
+    for _ in 0..600 {
+        let i = m.fixed + r.below(n - m.fixed + 1)
+        // Start from the next clash behind a random place.
+        while i <= n && clash(lib, m.owners, at(m, line, i - 1), at(m, line, i)) == 0 { i += 1 }
+        if i > n { continue }
+        let j = m.fixed + r.below(n - m.fixed + 1)
+        if j == i { continue }
+        let turned = r.below(2) == 0
+        let lo = if i < j { i - 1 } else { j - 1 }
+        let hi = if i < j { j } else { i - 1 }
+        if turned { turn(mut line, lo, hi) } else { shift(mut line, i - 1, j - 1) }
+        let new = clashes(lib, m.owners, m.before, line)
+        if new > now {
+            if turned { turn(mut line, lo, hi) } else { shift(mut line, j - 1, i - 1) }
+        } else {
+            now = new
+            if now == 0 || artist_clashes(lib, m, line) <= least { return }
+        }
+    }
+}
+
+/// How often neighbours share an artist, as a sum of clashes.
+priv fn artist_clashes(lib: Library, m: Mender, line: Vec<u32>) -> i32 {
+    let sum: i32 = 0
+    for i in 1..=line.len() {
+        let a = at(m, line, i - 1)
+        if a != NONE && shares(lib.artists, m.owners, a, at(m, line, i)) { sum += SAME_ARTIST }
+    }
+    sum
+}
+
+/// An artist with more songs than all others together can't be parted that often.
+priv fn unavoidable(lib: Library, owners: Vec<u32>, line: Vec<u32>) -> i32 {
+    let most: u64 = 0
+    for s in line {
+        for a in lib.artists.row(s) {
+            if owners.contains(a) { continue }
+            let mine: u64 = 0
+            for x in line { if lib.artists.has(x, a) { mine += 1 } }
+            if mine > most { most = mine }
+        }
+    }
+    let others = line.len() - most
+    if most > others + 1 { (most - others - 1).to_i32() } else { 0 }
+}
+
+/// Tries to part places `i - 1` and `i`.
+priv fn part(lib: Library, mut m: Mender, mut line: Vec<u32>, i: u64, tiers: Vec<u8>, strict: bool) -> bool {
+    let n = line.len()
+    let a = at(m, line, i - 1)
+    let b = at(m, line, i)
+    let now = clash(lib, m.owners, a, b)
+    let patience = std.num.max(tier_at(tiers, a), tier_at(tiers, b))
+    // Another song in between.
+    for d in 1..=n {
+        if m.looks < 2 { return false }
+        let j = i + d
+        if j <= n {
+            m.looks -= 1
+            let x = at(m, line, j)
+            let r = at(m, line, j + 1)
+            if !strict || tier_at(tiers, x) <= patience {
+                let gain = if d == 1 {
+                    clash(lib, m.owners, a, x) + clash(lib, m.owners, b, r) - now - clash(lib, m.owners, x, r)
+                } else {
+                    let l = at(m, line, j - 1)
+                    clash(lib, m.owners, a, x) + clash(lib, m.owners, x, b) - now + clash(lib, m.owners, l, r)
+                        - clash(lib, m.owners, l, x) - clash(lib, m.owners, x, r)
+                }
+                if gain < 0 {
+                    shift(mut line, j - 1, i - 1)
+                    return true
+                }
+            }
+        }
+        if i >= d + 2 && i - 1 - d >= m.fixed {
+            let k = i - 1 - d
+            m.looks -= 1
+            let x = at(m, line, k)
+            let l = at(m, line, k - 1)
+            let gain = if d == 1 {
+                clash(lib, m.owners, l, a) + clash(lib, m.owners, x, b) - clash(lib, m.owners, l, x) - now
+            } else {
+                let r = at(m, line, k + 1)
+                clash(lib, m.owners, a, x) + clash(lib, m.owners, x, b) - now + clash(lib, m.owners, l, r)
+                    - clash(lib, m.owners, l, x) - clash(lib, m.owners, x, r)
+            }
+            if gain < 0 {
+                shift(mut line, k - 1, i - 2)
+                return true
+            }
+        }
+        if j > n && i < d + 2 + m.fixed { break }
+    }
+    // One of the two to another place.
+    if move_away(lib, mut m, mut line, i, tiers, strict) { return true }
+    if i - 1 >= m.fixed && move_away(lib, mut m, mut line, i - 1, tiers, strict) { return true }
+    if strict { return false }
+    // A stretch turned around.
+    for d in 1..=n {
+        if m.looks < 2 { return false }
+        let j = i + d
+        if j <= n {
+            m.looks -= 1
+            let y = at(m, line, j)
+            let r = at(m, line, j + 1)
+            if clash(lib, m.owners, a, y) + clash(lib, m.owners, b, r) - now - clash(lib, m.owners, y, r) < 0 {
+                turn(mut line, i - 1, j)
+                return true
+            }
+        }
+        if i >= d + 2 && i - 1 - d >= m.fixed {
+            let k = i - 1 - d
+            m.looks -= 1
+            let y = at(m, line, k)
+            let l = at(m, line, k - 1)
+            if clash(lib, m.owners, l, a) + clash(lib, m.owners, y, b) - now - clash(lib, m.owners, l, y) < 0 {
+                turn(mut line, k - 1, i - 1)
+                return true
+            }
+        }
+        if j > n && i < d + 2 + m.fixed { break }
+    }
+    false
+}
+
+@inline
+priv fn tier_at(tiers: Vec<u8>, song: u32) -> u8 { if song == NONE { 0 } else { tiers[song.to_u64()] } }
+
+/// Moves the song at place `i` between two others when that leaves fewer clashes.
+priv fn move_away(lib: Library, mut m: Mender, mut line: Vec<u32>, i: u64, tiers: Vec<u8>, strict: bool) -> bool {
+    let n = line.len()
+    let x = at(m, line, i)
+    let l = at(m, line, i - 1)
+    let r = at(m, line, i + 1)
+    let saved = clash(lib, m.owners, l, x) + clash(lib, m.owners, x, r) - clash(lib, m.owners, l, r)
+    if saved <= 0 { return false }
+    for d in 1..=n {
+        if m.looks < 2 { return false }
+        // Behind place i + d.
+        let j = i + d
+        if j <= n {
+            m.looks -= 1
+            let u = at(m, line, j)
+            let v = at(m, line, j + 1)
+            if clash(lib, m.owners, u, x) + clash(lib, m.owners, x, v) - clash(lib, m.owners, u, v) < saved {
+                shift(mut line, i - 1, j - 1)
+                return true
+            }
+        }
+        // Before place i - d.
+        if i > d && i - d >= m.fixed {
+            m.looks -= 1
+            let v = at(m, line, i - d)
+            let u = at(m, line, i - d - 1)
+            if (!strict || tier_at(tiers, x) <= tier_at(tiers, v))
+                && clash(lib, m.owners, u, x) + clash(lib, m.owners, x, v) - clash(lib, m.owners, u, v) < saved {
+                shift(mut line, i - 1, i - d - 1)
+                return true
+            }
+        }
+        if j > n && i <= d + m.fixed { break }
+    }
+    false
+}
+
+/// Moves the song at `from` to `to`; those between close up.
+priv fn shift(mut line: Vec<u32>, from: u64, to: u64) {
+    let x = line[from]
+    let k = from
+    while k > to {
+        line[k] = line[k - 1]
+        k -= 1
+    }
+    while k < to {
+        line[k] = line[k + 1]
+        k += 1
+    }
+    line[to] = x
+}
+
+/// Turns `line[from..to]` around.
+priv fn turn(mut line: Vec<u32>, from: u64, to: u64) {
+    let lo = from
+    let hi = to
+    while lo + 1 < hi {
+        hi -= 1
+        line.swap(lo, hi)
+        lo += 1
+    }
+}

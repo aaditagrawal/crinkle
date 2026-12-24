@@ -1,0 +1,63 @@
+/// What usually plays at this time of day.
+namespace taste
+
+/// A habit counts half after this long.
+priv const HABIT: i64 = 5184000000
+
+/// The songs that usually play around this hour, the likeliest first, no artist twice before the others had a turn.
+/// A song belongs to an hour by how often it plays around it, more so when it hardly plays at other times, and its
+/// artist belongs there with it. Empty when nothing ever played around this hour.
+pub fn World.usual(w: World, now: Now, count: u64) -> Vec<u32> {
+    let n = w.lib.len()
+    let here: Vec<f32> = Vec.filled(n, 0.0)
+    let all: Vec<f32> = Vec.filled(n, 0.0)
+    let artist: Vec<f32> = Vec.filled(w.lib.people(), 0.0)
+    let minute = minute_of(now.ms, now.offset)
+    for p in w.played {
+        if p.at > now.ms || w.barred[p.song.to_u64()] == 1 { continue }
+        let x = half(now.ms - p.at, HABIT)
+        all[p.song.to_u64()] += x
+        let gap = minute - minute_of(p.at, now.offset)
+        if gap < 0 { gap = 0 - gap }
+        // Round the clock.
+        if gap > 720 { gap = 1440 - gap }
+        if gap > 210 { continue }
+        let y = x * std.f32.exp(0.0 - (gap * gap).to_f32() / 16200.0)
+        here[p.song.to_u64()] += y
+        let lead = w.lib.artists.first(p.song)
+        if lead != NONE { artist[lead.to_u64()] += y }
+    }
+    let found: Vec<Habit> = []
+    for i in 0..n {
+        if here[i] == 0.0 { continue }
+        let lead = w.lib.artists.first(i.to_u32())
+        let by: f32 = if lead == NONE { 0.0 } else { artist[lead.to_u64()] }
+        found.push(Habit { song: i.to_u32(), score: here[i] * (here[i] / all[i]).sqrt() + 0.25 * by.sqrt(), turn: 0 })
+    }
+    found.sort_by { a, b => by_time(b.score, a.score).then(a.song.cmp(b.song)) }
+    // Round after round one song of each artist.
+    let turns: Vec<u32> = Vec.filled(w.lib.people(), 0)
+    for h in mut found {
+        let lead = w.lib.artists.first(h.song)
+        if lead == NONE { continue }
+        h.turn = turns[lead.to_u64()]
+        turns[lead.to_u64()] += 1
+    }
+    found.sort_by { a, b => a.turn.cmp(b.turn).then(by_time(b.score, a.score)).then(a.song.cmp(b.song)) }
+    let out: Vec<u32> = []
+    for h in found { if out.len() < count { out.push(h.song) } }
+    out
+}
+
+@derive(Copy)
+priv struct Habit {
+    song: u32
+    score: f32
+    turn: u32
+}
+
+/// The minute of the listener's day, 0 to 1439.
+priv fn minute_of(ms: i64, offset: i64) -> i64 {
+    let day = floor_div(ms + offset, DAY)
+    (ms + offset - day * DAY) / MINUTE
+}

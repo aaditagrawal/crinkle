@@ -1,0 +1,371 @@
+/// Everything about the songs that listening doesn't change, as columns. A song is its place in the list it was
+/// built from; an artist, an album, a label and a language are numbers given out here.
+namespace taste
+
+/// Talking, jokes, carols and one-joke songs are fine when they are asked for and a jolt when they come by chance.
+pub const SPOKEN: u8 = 1
+pub const COMEDY: u8 = 2
+pub const HOLIDAY: u8 = 4
+pub const TOY: u8 = 8
+
+/// Jingles and dialogue below, DJ sets above, in seconds.
+pub const SHORT: u32 = 60
+pub const LONG: u32 = 720
+
+pub struct Library {
+    /// Everybody in the artist role, the first one leading.
+    pub artists: Packed
+    /// Composer, lyricist, arranger, producer, conductor.
+    pub credits: Packed
+    /// Songs of a person as an artist, the oldest record first and in its order.
+    pub by_artist: Packed
+    pub by_credit: Packed
+    /// Songs of an album by disc and track.
+    pub by_album: Packed
+    /// Genres first, then moods, by how telling they are. `moods_at` says where the moods begin.
+    pub labels: Packed
+    pub moods_at: Vec<u32>
+    pub by_label: Packed
+    pub album: Vec<u32>
+    /// 1 where the album says little about what belongs together: a sampler, or no album.
+    pub loose: Vec<u8>
+    /// One number for all versions of a tune.
+    pub tune: Vec<u32>
+    /// Language that is sung.
+    pub kind: Vec<u32>
+    pub by_kind: Packed
+    /// Bits of `SPOKEN`, `COMEDY`, `HOLIDAY`, `TOY`.
+    pub apart: Vec<u8>
+    pub year: Vec<u16>
+    pub seconds: Vec<u32>
+    /// Unix ms, 0 when unknown.
+    pub added_at: Vec<i64>
+    /// Disc and track as one number.
+    pub place: Vec<u32>
+    /// 1 for a label few songs have, near 0 for one that says little.
+    pub rare: Vec<f32>
+    pub titles: Names
+    /// The server's ids of artists and what they are called.
+    pub person_keys: Keys
+    pub person_names: Names
+    pub album_keys: Keys
+    pub album_names: Names
+    /// Genres as they are written, moods with `~` before them: the two never share a number.
+    pub label_words: Keys
+    /// ISO 639-3, `zxx` when nothing is sung, or a genre when the file doesn't say.
+    pub kind_words: Keys
+}
+
+pub fn Library.len(lib: Library) -> u64 { lib.album.len() }
+pub fn Library.people(lib: Library) -> u64 { lib.by_artist.rows() }
+pub fn Library.albums(lib: Library) -> u64 { lib.by_album.rows() }
+
+pub fn Library.title(lib: Library, song: u32) -> view str { lib.titles.get(song) }
+pub fn Library.person(lib: Library, person: u32) -> view str { lib.person_names.get(person) }
+pub fn Library.album_name(lib: Library, album: u32) -> view str { lib.album_names.get(album) }
+
+/// The genre or mood as it is shown.
+pub fn Library.label(lib: Library, label: u32) -> view str {
+    let w = lib.label_words.get(label)
+    if w.starts_with("~") { w[1..] } else { w }
+}
+
+pub fn Library.is_mood(lib: Library, label: u32) -> bool { lib.label_words.get(label).starts_with("~") }
+pub fn Library.genre(lib: Library, word: view str) -> Option<u32> { lib.label_words.find(word) }
+pub fn Library.mood(lib: Library, word: view str) -> Option<u32> { lib.label_words.find("~$word") }
+
+@inline
+pub fn Library.genres_of(lib: Library, song: u32) -> [u32] {
+    lib.labels.to.view_of()[lib.labels.from(song)..lib.moods_at[song.to_u64()].to_u64()]
+}
+
+@inline
+pub fn Library.moods_of(lib: Library, song: u32) -> [u32] {
+    lib.labels.to.view_of()[lib.moods_at[song.to_u64()].to_u64()..lib.labels.until(song)]
+}
+
+/// One song as `Builder.song` takes it: `Row { album: "Tides", year: 2001, ..Row.of(title) }`.
+pub struct Row {
+    pub title: view str
+    /// The server's id of the album; empty for a song without one.
+    pub album_key: view str
+    pub album: view str
+    /// Only read for "Various Artists": such an album is a sampler.
+    pub album_artist: view str
+    pub language: view str
+    pub compilation: bool
+    pub year: u16
+    pub seconds: u32
+    pub added_at: i64
+    pub disc: u16
+    pub track: u16
+}
+
+/// A song of which only the title is known.
+pub fn Row.of(title: view str) -> Row {
+    Row {
+        title,
+        album_key: "",
+        album: "",
+        album_artist: "",
+        language: "",
+        compilation: false,
+        year: 0,
+        seconds: 0,
+        added_at: 0,
+        disc: 1,
+        track: 0
+    }
+}
+
+/// Takes songs one by one. After `song` come its artists, credits, genres and moods, in any mixture but each in
+/// its own order.
+pub struct Builder {
+    artists: Packed
+    credits: Packed
+    genres: Packed
+    moods: Packed
+    album: Vec<u32>
+    loose: Vec<u8>
+    tune: Vec<u64>
+    kind: Vec<u32>
+    apart: Vec<u8>
+    year: Vec<u16>
+    seconds: Vec<u32>
+    added_at: Vec<i64>
+    place: Vec<u32>
+    titles: Names
+    persons: Interner
+    person_names: Names
+    albums: Interner
+    album_names: Names
+    words: Interner
+    kinds: Interner
+    /// The language of the song at hand, empty until something says it.
+    language: str
+    /// Whether the song at hand has had its first genre.
+    named: bool
+    open: bool
+    text: Vec<u16>
+}
+
+pub fn Builder.new() -> Builder {
+    Builder {
+        artists: Packed.new(),
+        credits: Packed.new(),
+        genres: Packed.new(),
+        moods: Packed.new(),
+        album: [],
+        loose: [],
+        tune: [],
+        kind: [],
+        apart: [],
+        year: [],
+        seconds: [],
+        added_at: [],
+        place: [],
+        titles: Names.new(),
+        persons: interner(),
+        person_names: Names.new(),
+        albums: interner(),
+        album_names: Names.new(),
+        words: interner(),
+        kinds: interner(),
+        language: "",
+        named: false,
+        open: false,
+        text: []
+    }
+}
+
+/// Starts the next song. Its number is how many came before.
+pub fn Builder.song(mut b: Builder, row: Row) -> u32 {
+    b.shut()
+    let i = b.album.len().to_u32()
+    b.titles.push(row.title)
+    b.text.clear()
+    tune_into(mut b.text, row.title)
+    b.tune.push(hash_of(b.text))
+    let alone = row.album_key.is_empty()
+    // A song without an album is an album of its own, under a key no server gives.
+    let (album, first) = if alone { intern(mut b.albums, "\u{0}$i") } else { intern(mut b.albums, row.album_key) }
+    if first { b.album_names.push(row.album) }
+    b.album.push(album)
+    b.loose.push(if alone || row.compilation || (!row.album_artist.is_empty() && is_nobody(row.album_artist)) { 1 } else { 0 })
+    b.apart.push(0)
+    b.year.push(row.year)
+    b.seconds.push(row.seconds)
+    b.added_at.push(row.added_at)
+    b.place.push(row.disc.to_u32() * 65536 + row.track.to_u32())
+    b.language = row.language.to_owned()
+    b.named = false
+    b.open = true
+    i
+}
+
+/// Somebody the song is by: every name in the artist role, and remixers. Nobodies ("Various Artists") are left out.
+pub fn Builder.artist(mut b: Builder, key: view str, name: view str) {
+    if is_nobody(name) { return }
+    b.artists.add(b.who(key, name))
+}
+
+/// Somebody who wrote or made it.
+pub fn Builder.credit(mut b: Builder, key: view str, name: view str) {
+    if is_nobody(name) { return }
+    b.credits.add(b.who(key, name))
+}
+
+/// The most telling genre first. Before files named their language, the first genre was the language.
+pub fn Builder.genre(mut b: Builder, word: view str) {
+    if word.is_empty() { return }
+    let first = !b.named
+    b.named = true
+    if first {
+        let tongue: view str = match word { "English" => "eng", "Hindi" => "hin", "Instrumental" => "zxx", _ => "" }
+        if b.language.is_empty() { b.language = if tongue.is_empty() { word.to_owned() } else { tongue.to_owned() } }
+        if !tongue.is_empty() { return }
+    }
+    let i = b.apart.len() - 1
+    let leads = b.genres.to.len().to_u32() == b.genres.at[b.genres.rows()]
+    let bit: u8 = match word {
+        "Spoken Word" => if leads { SPOKEN } else { 0 },
+        "Comedy" => if leads { COMEDY } else { 0 },
+        "Holiday" => HOLIDAY,
+        "Meow" => TOY,
+        _ => 0
+    }
+    b.apart[i] |= bit
+    let g = intern(mut b.words, word).0
+    b.genres.add(g)
+}
+
+pub fn Builder.mood(mut b: Builder, word: view str) {
+    if word.is_empty() { return }
+    let m = intern(mut b.words, "~$word").0
+    b.moods.add(m)
+}
+
+pub fn Builder.len(b: Builder) -> u64 { b.album.len() }
+
+/// Puts the columns together. With the calls that bring them about 6 ms for 3 400 songs, 130 ms for 100 000.
+pub fn Builder.finish(move b: Builder) -> Library {
+    b.shut()
+    let n = b.album.len()
+    let people = b.persons.names.len()
+    let albums = b.albums.names.len()
+    let words = b.words.names.len()
+    let kinds = b.kinds.names.len()
+    let labels = Packed.new()
+    let moods_at: Vec<u32> = Vec.with_capacity(n)
+    let uses: Vec<u32> = Vec.filled(words, 0)
+    for i in 0..n {
+        for g in b.genres.row(i.to_u32()) { labels.to.push(g) }
+        moods_at.push(labels.to.len().to_u32())
+        for m in b.moods.row(i.to_u32()) { labels.to.push(m) }
+        labels.close()
+    }
+    for l in labels.to { uses[l.to_u64()] += 1 }
+    let rare = Vec.from_fn(words) { w => rarity(uses[w], n) }
+    let by_album = singles(b.album).invert(albums)
+    let by_kind = singles(b.kind).invert(kinds)
+    let by_artist = b.artists.invert(people)
+    let by_credit = b.credits.invert(people)
+    let by_label = labels.invert(words)
+    for a in 0..albums {
+        let lo = by_album.at[a].to_u64()
+        let hi = by_album.at[a + 1].to_u64()
+        let row = by_album.to.slice_mut(lo, hi)
+        row.sort_unstable_by { x, y => b.place[x.to_u64()].cmp(b.place[y.to_u64()]).then(x.cmp(y)) }
+    }
+    for p in 0..people {
+        let lo = by_artist.at[p].to_u64()
+        let hi = by_artist.at[p + 1].to_u64()
+        let row = by_artist.to.slice_mut(lo, hi)
+        row.sort_unstable_by { x, y =>
+            let i = x.to_u64()
+            let j = y.to_u64()
+            b.year[i].cmp(b.year[j]).then(b.album[i].cmp(b.album[j])).then(b.place[i].cmp(b.place[j])).then(x.cmp(y))
+        }
+    }
+    Library {
+        artists: b.artists,
+        credits: b.credits,
+        by_artist,
+        by_credit,
+        by_album,
+        labels,
+        moods_at,
+        by_label,
+        album: b.album,
+        loose: b.loose,
+        tune: ranks(b.tune),
+        kind: b.kind,
+        by_kind,
+        apart: b.apart,
+        year: b.year,
+        seconds: b.seconds,
+        added_at: b.added_at,
+        place: b.place,
+        rare,
+        titles: b.titles,
+        person_keys: into_keys(move b.persons),
+        person_names: b.person_names,
+        album_keys: into_keys(move b.albums),
+        album_names: b.album_names,
+        label_words: into_keys(move b.words),
+        kind_words: into_keys(move b.kinds)
+    }
+}
+
+/// Finishes the song at hand.
+priv fn Builder.shut(mut b: Builder) {
+    if !b.open { return }
+    b.open = false
+    b.artists.close()
+    b.credits.close()
+    b.genres.close()
+    b.moods.close()
+    b.kind.push(intern(mut b.kinds, b.language).0)
+}
+
+priv fn Builder.who(mut b: Builder, key: view str, name: view str) -> u32 {
+    let (p, first) = intern(mut b.persons, if key.is_empty() { name } else { key })
+    if first { b.person_names.push(name) }
+    p
+}
+
+/// "Various Artists" and the like: no person, and nothing two songs have in common.
+pub fn is_nobody(name: view str) -> bool {
+    let s: view str = name.trim_view()
+    if s.is_empty() { return true }
+    if s.len() > 17 { return false }
+    for w in NOBODIES { if std.text.eq_fold(s, w) { return true } }
+    false
+}
+
+priv const NOBODIES: [str; 9] = ["various artists", "various", "va", "unknown", "unknown artist", "[unknown]", "[unknown artist]", "soundtrack", "cast"]
+
+/// How much a label that `uses` of `n` songs have says about one of them: 1 for a dozen songs, 0 when all have it.
+priv fn rarity(uses: u32, n: u64) -> f32 {
+    if uses <= 12 { return 1.0 }
+    let all: f64 = n.to_f64()
+    let most: f64 = if all > 40.0 { all } else { 40.0 }
+    ((all / uses.to_f64()).ln() / (most / 12.0).ln()).clamp(0.0, 1.0).to_f32()
+}
+
+priv fn singles(v: Vec<u32>) -> Packed {
+    Packed { at: Vec.from_fn(v.len() + 1) { i => i.to_u32() }, to: v.clone() }
+}
+
+/// Equal numbers get equal small ones.
+priv fn ranks(v: Vec<u64>) -> Vec<u32> {
+    let order: Vec<u32> = Vec.from_fn(v.len()) { i => i.to_u32() }
+    order.sort_unstable_by { a, b => v[a.to_u64()].cmp(v[b.to_u64()]) }
+    let out: Vec<u32> = Vec.filled(v.len(), 0)
+    let r: u32 = 0
+    for k in 0..order.len() {
+        if k > 0 && v[order[k].to_u64()] != v[order[k - 1].to_u64()] { r += 1 }
+        out[order[k].to_u64()] = r
+    }
+    out
+}

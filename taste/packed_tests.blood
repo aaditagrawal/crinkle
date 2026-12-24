@@ -1,0 +1,27 @@
+namespace taste
+
+test "rows turn around" {
+    let p = Packed.new()
+    p.to.push(1)
+    p.to.push(2)
+    p.close()
+    p.close()
+    p.to.push(2)
+    p.close()
+    assert p.rows() == 3 && p.size(0) == 2 && p.size(1) == 0
+    assert p.first(1) == NONE && p.first(2) == 2
+    assert p.meet(0, 2) && !p.meet(0, 1) && p.has(0, 1) && !p.has(2, 1)
+    let q = p.invert(3)
+    assert q.rows() == 3 && q.size(0) == 0
+    assert q.row(1) == [0u32] && q.row(2) == [0u32, 2]
+}
+
+test "keys are found again and strangers are not" {
+    let n = interner()
+    assert intern(mut n, "pear").0 == 0 && intern(mut n, "apple").0 == 1
+    assert intern(mut n, "pear") == (0, false)
+    assert intern(mut n, "").1
+    let k = into_keys(move n)
+    assert k.find("apple") == .Some(1) && k.find("pear") == .Some(0) && k.find("") == .Some(2)
+    assert k.find("plum") == .None && k.get(1) == "apple" && k.len() == 3
+}

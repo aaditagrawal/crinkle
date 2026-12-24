@@ -1,0 +1,104 @@
+namespace taste
+
+test "rings follow stars, plays and age" {
+    let b = Builder.new()
+    for i in 0..8 {
+        let title = "Song $i"
+        b.song(Row { added_at: if i == 5 { JUNE - 10 * DAY } else { JUNE - 400 * DAY }, seconds: if i == 7 { 20 } else { 200 }, ..Row.of(title) })
+    }
+    let w = World.new(Builder.finish(move b), Now { ms: JUNE })
+    let long_ago = JUNE - 500 * DAY
+    w.think(Heard {
+        plays: [9, 1, 5, 0, 0, 0, 0, 0],
+        last_at: [JUNE - 3 * DAY, JUNE - 3 * DAY, long_ago, 0, 0, 0, 0, 0],
+        starred: [0, 0, 0, 1]
+    }, Now { ms: JUNE })
+    assert w.ring(.Loved) == [0u32, 3]
+    assert w.ring(.Known) == [1u32, 2]
+    assert w.ring(.New) == [5u32]
+    // Song 7 is a jingle.
+    assert w.ring(.Never) == [4u32, 6]
+    assert w.shelf[2] == FORGOTTEN && w.ring_of(7) == .Never
+}
+
+test "a star, plays and freshness raise the wish, a skip and the last hour lower it" {
+    let w = World.new(plain_library(8, 8, 8), Now { ms: JUNE })
+    let flat = w.want[0]
+    for x in w.want { assert (x - flat).abs() < 0.001 }
+    let log: Vec<Moment> = [
+        Moment { song: 1, at: JUNE - 40 * DAY },
+        Moment { song: 2, at: JUNE - DAY, heard: 0.1, how: Start.Shuffle },
+        Moment { song: 3, at: JUNE - 10 * MINUTE },
+        Moment { song: 4, at: JUNE - DAY, what: What.Away },
+        Moment { song: 5, at: JUNE - DAY, what: What.Closer }
+    ]
+    w.think(Heard { plays: [0, 1, 0, 1], starred: [1], log }, Now { ms: JUNE })
+    assert w.want[0] > w.want[7] + 1.0
+    assert w.want[1] > w.want[7] && w.want[5] > w.want[7]
+    assert w.want[2] < w.want[7] && w.want[4] < w.want[2] && w.want[3] < w.want[7]
+    assert w.away[4] > SOUR && w.away[2] < SOUR
+    // What was thrown away is in no ring.
+    assert !holds(w.ring(.Never), 4)
+}
+
+test "a grudge fades" {
+    let w = World.new(plain_library(2, 2, 2), Now { ms: JUNE })
+    w.think(Heard { log: [Moment { song: 0, at: JUNE - 45 * DAY, what: What.Away }] }, Now { ms: JUNE })
+    assert (w.away[0] - 0.5).abs() < 0.001
+}
+
+test "listening warms the artist and the album" {
+    let w = World.new(plain_library(40, 10, 20), Now { ms: JUNE })
+    w.think(Heard { log: [Moment { song: 0, at: JUNE - 2 * DAY }], plays: [1] }, Now { ms: JUNE })
+    // 20: artist and album; 10: the artist; 1: neither.
+    assert w.want[20] > w.want[10] && w.want[10] > w.want[1]
+}
+
+test "the server's echo of a play is one play" {
+    let own: Vec<Moment> = [Moment { song: 1, at: 100000 * MINUTE }, Moment { song: 2, at: 100005 * MINUTE, what: What.Away }]
+    let server: Vec<Play> = [
+        Play { song: 1, at: 100000 * MINUTE + 20000 },
+        Play { song: 2, at: 100005 * MINUTE },
+        Play { song: 3, at: 99000 * MINUTE },
+        Play { song: 3, at: 99000 * MINUTE + 30000 },
+        Play { song: 1, at: 100003 * MINUTE }
+    ]
+    let all = merge_log(own, server)
+    assert all.len() == 5
+    assert all[0].song == 3 && all[1].song == 1 && all[1].how == Start.Tap && all[2].song == 1 && all[2].how == Start.Server
+    for k in 1..all.len() { assert all[k - 1].at <= all[k].at }
+}
+
+test "songs of one sitting and of a playlist are tied" {
+    let plays: Vec<Play> = [Play { song: 0, at: 0 }, Play { song: 1, at: 4 * MINUTE }, Play { song: 2, at: 8 * MINUTE }, Play { song: 3, at: DAY }]
+    let t = together(6, plays, [Playlist { songs: [4, 5, 99] }, Playlist { songs: [0, 5], trust: 0.0 }])
+    assert t.between(0, 1) > t.between(0, 2) && t.between(0, 2) > 0.0
+    assert t.between(1, 0) == t.between(0, 1)
+    assert t.between(2, 3) == 0.0 && t.between(0, 5) == 0.0 && t.between(4, 5) > 0.0
+    assert t.of.row(0) == [1u32, 2] && t.when[t.of.from(0)] == 0 && t.of.size(3) == 0
+}
+
+test "kin are nearer than strangers" {
+    let w = World.new(plain_library(40, 10, 20), Now { ms: JUNE })
+    let album = related(w.lib, w.tog, 0, 20)
+    let artist = related(w.lib, w.tog, 0, 10)
+    let stranger = related(w.lib, w.tog, 0, 1)
+    assert album > artist && artist > stranger && stranger > 0.0 && related(w.lib, w.tog, 3, 3) == 0.0
+    assert related(w.lib, w.tog, 7, 27) == related(w.lib, w.tog, 27, 7)
+}
+
+test "the month is the listener's" {
+    // 30 November 2026, 23:00 UTC.
+    let at: i64 = 1796079600000
+    assert month_of(Now { ms: at }) == 11 && month_of(Now { ms: at, offset: 2 * HOUR }) == 12
+    assert month_of(Now { ms: -1 }) == 12
+}
+
+test "the best of a stream" {
+    let b = Best.of(3)
+    for x in [(1u32, 0.5f32), (2, 3.0), (3, 1.0), (4, 2.0), (5, 0.1)] { b.offer(x.0, x.1) }
+    assert b.songs == [2u32, 4, 3]
+    let none = Best.of(0)
+    none.offer(1, 1.0)
+    assert none.songs.is_empty()
+}

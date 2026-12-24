@@ -1,0 +1,134 @@
+/// Invented libraries for the tests and benchmarks.
+namespace taste
+
+/// Noon on 20 June 2026, UTC.
+priv const JUNE: i64 = 1781956800000
+
+priv fn holds(xs: [u32], x: u32) -> bool {
+    for y in xs { if y == x { return true } }
+    false
+}
+
+/// `n` songs, song `i` by artist `i % artists` on album `i % albums`, all else alike.
+priv fn plain_library(n: u64, artists: u64, albums: u64) -> Library {
+    let b = Builder.new()
+    for i in 0..n {
+        let title = "Song $i"
+        let album = "Album ${i % albums}"
+        let artist = "Artist ${i % artists}"
+        b.song(Row { album_key: album, album, language: "eng", year: 2000, seconds: 200, track: i.to_u16(), ..Row.of(title) })
+        b.artist(artist, artist)
+        b.genre("Pop")
+    }
+    Builder.finish(move b)
+}
+
+/// A library of songs by exactly these artists, each song on an album of its own.
+priv fn cast_library(casts: Vec<Vec<u32>>) -> Library {
+    let b = Builder.new()
+    for i in 0..casts.len() {
+        let title = "Song $i"
+        b.song(Row { album_key: title, album: title, language: "eng", seconds: 200, ..Row.of(title) })
+        for a in casts[i] {
+            let name = "Artist $a"
+            b.artist(name, name)
+        }
+    }
+    Builder.finish(move b)
+}
+
+priv const HEADS: [str; 40] = ["Amber", "Hollow", "Silver", "Quiet", "Broken", "Paper", "Midnight", "Velvet", "Golden", "Distant", "Crimson", "Electric", "Frozen", "Hidden", "Burning", "Lonely", "Wild", "Sacred", "Neon", "Falling", "Endless", "Copper", "Gentle", "Restless", "Marble", "Floating", "Bitter", "Lucid", "Narrow", "Violet", "Rapid", "Sunken", "Tender", "Winding", "Young", "Zero", "Northern", "Olive", "Pale", "Hungry"]
+priv const TAILS: [str; 40] = ["River", "Lantern", "Harbour", "Signal", "Garden", "Mirror", "Engine", "Letters", "Window", "Orchard", "Thunder", "Satellite", "Meadow", "Compass", "Shadow", "Carousel", "Avenue", "Feather", "Machine", "Ocean", "Station", "Whisper", "Canyon", "Parade", "Umbrella", "Voltage", "Kingdom", "Island", "Rooftop", "Cinema", "Balloon", "Highway", "Tangerine", "Monsoon", "Telescope", "Waltz", "Cathedral", "Bicycle", "Pavilion", "Horizon"]
+priv const GENRES: [str; 12] = ["Film Score", "Pop", "Electronic", "Bollywood", "Synth-Pop", "Hip-Hop", "Rock", "Ambient", "Country", "Folk", "House", "Jazz"]
+priv const MOODS: [str; 6] = ["Energetic", "Playful", "Melancholy", "Romantic", "Tense", "Calm"]
+priv const TONGUES: [str; 4] = ["eng", "zxx", "hin", "kor"]
+
+/// A made-up name. Numbers past the two lists bring a third, invented word, so that large libraries have large vocabularies.
+priv fn name_of(k: u64) -> str {
+    let s = "${HEADS[k % 40]} ${TAILS[(k / 40) % 40]}"
+    let rest = k / 1600
+    if rest > 0 {
+        s.push(" ")
+        while rest > 0 {
+            s.push(SYLLABLES[rest % 16])
+            rest = rest / 16
+        }
+    }
+    s
+}
+
+priv const SYLLABLES: [str; 16] = ["ka", "lo", "mi", "ren", "su", "ta", "vo", "zi", "bel", "dor", "fen", "gus", "hal", "jo", "pir", "nu"]
+
+/// `n` songs shaped like a real collection: a few artists with very many songs, a quarter with guests, albums of
+/// different sizes, a dozenth part toys, some comedy, talk and carols, versions of the same tune.
+priv fn real_library(n: u64, seed: u64) -> Library {
+    let r = std.rand.seeded(seed)
+    let b = Builder.new()
+    let artists = n / 3 + 1
+    let left: u64 = 0
+    let album: u64 = 0
+    let lead: u64 = 0
+    let track: u16 = 0
+    for i in 0..n {
+        if left == 0 {
+            album += 1
+            left = 1 + r.below(12)
+            let u = r.unit()
+            // Squared twice, the few come up again and again.
+            lead = (u * u * u * u * artists.to_f64()).to_u64()
+            track = 0
+        }
+        left -= 1
+        track += 1
+        let title = name_of(r.below(n + 200))
+        if r.below(25) == 0 { title.push(" (Live)") }
+        let key = "al$album"
+        let record = name_of(album * 7 % (n + 1600))
+        b.song(Row {
+            album_key: key,
+            album: record,
+            language: TONGUES[lead % 4],
+            year: (1970 + (album * 13) % 56).to_u16(),
+            seconds: if r.below(50) == 0 { 30 } else { 120 + r.below(240).to_u32() },
+            added_at: JUNE - r.below(900).to_i64() * DAY,
+            track,
+            ..Row.of(title)
+        })
+        let who = artist_name(lead)
+        b.artist(who, who)
+        if r.below(4) == 0 {
+            let guest = artist_name(r.below(artists))
+            b.artist(guest, guest)
+        }
+        let writer = "Writer ${lead % 97}"
+        b.credit(writer, writer)
+        let odd = r.below(100)
+        if odd < 3 { b.genre("Comedy") } else if odd < 4 { b.genre("Spoken Word") } else {
+            b.genre(GENRES[lead % 12])
+            if odd < 12 { b.genre("Meow") } else if odd < 13 { b.genre("Holiday") }
+        }
+        b.mood(MOODS[r.below(6)])
+    }
+    Builder.finish(move b)
+}
+
+priv const ENDINGS: [str; 8] = [" Band", " Trio", "", " Orchestra", " Brothers", "", " Project", " Choir"]
+
+priv fn artist_name(k: u64) -> str {
+    let s = name_of(k * 37 + 11)
+    s.push(ENDINGS[k % 8])
+    s
+}
+
+/// A listener who has heard a tenth of the library, some of it often, some of it today.
+priv fn some_listening(n: u64, seed: u64, now: i64) -> Heard {
+    let r = std.rand.seeded(seed ^ 0xABCDEF)
+    let h = Heard { plays: Vec.filled(n, 0), last_at: Vec.filled(n, 0), starred: Vec.filled(n, 0) }
+    for i in 0..n {
+        if r.below(10) != 0 { continue }
+        h.plays[i] = (1 + r.below(8)).to_u32()
+        h.last_at[i] = now - 1 - r.below(600).to_i64() * DAY - r.below(1000).to_i64() * MINUTE
+        if r.below(6) == 0 { h.starred[i] = 1 }
+    }
+    h
+}

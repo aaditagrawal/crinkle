@@ -1,0 +1,174 @@
+/// What goes on after a queue, and what goes with one song.
+namespace taste
+
+/// What is going on, for a radio that has to go on from it.
+pub struct Session {
+    /// What was heard and what is queued, oldest first. It goes on from the last ones and repeats none.
+    pub queue: Vec<u32> = []
+    /// Songs that were skipped or thrown out in this sitting, oldest first: what is like them stays away.
+    pub skipped: Vec<u32> = []
+    /// The server's similar songs for the last of the queue, the most similar first; empty when it wasn't asked. The
+    /// answer is only trusted as far as it leads to other artists: without a source of its own, Navidrome names the
+    /// artist's own songs.
+    pub similar: Vec<u32> = []
+}
+
+/// How far a radio wanders from what is loved.
+priv const RADIO_WANDER: f32 = 0.3
+/// What it counts to belong to the songs that just played: 2, for "goes well", makes a song 20 times as likely.
+priv const NEARNESS: f32 = 2.0
+/// What the server's word counts at most.
+priv const SERVER: f32 = 9.0
+
+/// The next `count` songs. Fewer only when the library has no more that can play.
+pub fn World.radio(w: World, s: Session, count: u64, seed: u64) -> Vec<u32> {
+    let lib: view Library = w.lib
+    let n = lib.len()
+    if count == 0 || n == 0 { return [] }
+    let r = std.rand.seeded(seed ^ 0x524144494F)
+    let tail: Vec<u32> = []
+    for k in 0..(if s.queue.len() < 5 { s.queue.len() } else { 5 }) { tail.push(s.queue[s.queue.len() - 1 - k]) }
+    let picked = Pool { songs: [], inside: Vec.filled(n, false) }
+    for k in 0..(if tail.len() < 3 { tail.len() } else { 3 }) { circle(w, mut picked, tail[k], mut r) }
+    let trust = trust_in(lib, tail, s.similar)
+    if trust > 0.0 { for x in s.similar { add(mut picked, x) } }
+    // What is wanted anyway, whatever it has to do with these songs.
+    let best = Best.of(80)
+    for i in 0..n { best.offer(i.to_u32(), w.want[i] + 0.5 * gumbel(mut r)) }
+    for x in best.songs { add(mut picked, x) }
+
+    let welcome = about(lib, tail)
+    let december = month_of(w.now) == 12
+    picked.songs.retain { x =>
+        w.barred[x.to_u64()] == 0 && !w.is_odd(x) && w.away[x.to_u64()] <= SOUR && !out_of_place(w, x, welcome, december)
+    }
+    // What is wanted after these songs, not in general.
+    let want = w.want.clone()
+    for x in picked.songs {
+        let near: f32 = 0.0
+        let sum: f32 = 0.0
+        let weight: f32 = 1.0
+        for t in tail {
+            near += weight * related(lib, w.tog, t, x)
+            sum += weight
+            weight = weight * 0.6
+        }
+        let sorry: f32 = 0.0
+        for k in 0..s.skipped.len() {
+            if k + 8 < s.skipped.len() { continue }
+            sorry = std.f32.max(sorry, related(lib, w.tog, s.skipped[k], x))
+        }
+        if sum > 0.0 { want[x.to_u64()] += NEARNESS * near / sum }
+        want[x.to_u64()] -= 0.8 * sorry
+    }
+    if trust > 0.0 {
+        let m = s.similar.len().to_f32()
+        for k in 0..s.similar.len() {
+            if s.similar[k].to_u64() < n && !of_tail(lib, tail, s.similar[k]) { want[s.similar[k].to_u64()] += SERVER * trust * (1.0 - 0.5 * k.to_f32() / m) }
+        }
+    }
+    // Only differences count. The best stands at the top of what the walk tells apart.
+    let top: f32 = -1000.0
+    for x in picked.songs { top = std.f32.max(top, want[x.to_u64()]) }
+    for x in picked.songs { want[x.to_u64()] += WISH - top }
+    thin(lib, mut picked.songs, want, std.num.max(2, count / 5), mut r)
+    let behind = s.skipped.clone()
+    behind.append_copy(s.queue)
+    let d = Deal { count, seed, wander: RADIO_WANDER }
+    let out = walk(w, want, picked.songs, welcome, .Near, d, behind)
+    if out.len() >= count { return out }
+    // Everything else, and what waited for a reason.
+    let rest: Vec<u32> = []
+    let given: Vec<bool> = Vec.filled(n, false)
+    for x in out { given[x.to_u64()] = true }
+    for i in 0..n { if !given[i] && w.barred[i] == 0 { rest.push(i.to_u32()) } }
+    behind.append_copy(out)
+    out.append_copy(walk(w, w.want, rest, welcome, .Chosen, Deal { count: count - out.len(), seed: seed + 1, wander: RADIO_WANDER }, behind))
+    out
+}
+
+/// A song and what goes with it: `count` songs, the seed itself first. `similar` as in `Session`.
+pub fn World.mix(w: World, song: u32, similar: Vec<u32>, count: u64, seed: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if count == 0 { return out }
+    out.push(song)
+    out.append_copy(w.radio(Session { queue: [song], similar: similar.clone() }, count - 1, seed))
+    out
+}
+
+/// How far the server's similar songs can be trusted, 0 to 1: not at all when they come from fewer than three artists
+/// other than those that play, and by the share of them otherwise.
+pub fn trust_in(lib: Library, tail: [u32], similar: [u32]) -> f32 {
+    let artists: Vec<u32> = []
+    let others: u64 = 0
+    for x in similar {
+        if x.to_u64() >= lib.len() || of_tail(lib, tail, x) { continue }
+        others += 1
+        let lead = lib.artists.first(x)
+        if lead != NONE && !artists.contains(lead) { artists.push(lead) }
+    }
+    if artists.len() < 3 { 0.0 } else { others.to_f32() / similar.len().to_f32() }
+}
+
+/// Is the song by one of the artists of the last one?
+priv fn of_tail(lib: Library, tail: [u32], x: u32) -> bool { tail.len() > 0 && lib.artists.meet(tail[0], x) }
+
+priv struct Pool {
+    songs: Vec<u32>
+    inside: Vec<bool>
+}
+
+priv fn add(mut p: Pool, song: u32) {
+    if song.to_u64() < p.inside.len() && !p.inside[song.to_u64()] {
+        p.inside[song.to_u64()] = true
+        p.songs.push(song)
+    }
+}
+
+/// Leaves at most `each` songs of an artist, by chance the more wanted ones: else somebody with hundreds of songs that
+/// all go well with each other would be all there is to pick from.
+priv fn thin(lib: Library, mut songs: Vec<u32>, want: [f32], each: u64, mut r: std.rand.Rng) {
+    let ranked = Best.of(songs.len())
+    for x in songs { ranked.offer(x, want[x.to_u64()] + 0.5 * gumbel(mut r)) }
+    let of: Vec<u16> = Vec.filled(lib.people(), 0)
+    songs.clear()
+    for x in ranked.songs {
+        let full = false
+        for a in lib.artists.row(x) { if of[a.to_u64()].to_u64() >= each { full = true } }
+        if full { continue }
+        for a in lib.artists.row(x) { of[a.to_u64()] += 1 }
+        songs.push(x)
+    }
+}
+
+/// Everything that has a reason to be near a song; of long lists some, evenly.
+priv fn circle(w: World, mut p: Pool, song: u32, mut r: std.rand.Rng) {
+    let lib: view Library = w.lib
+    // No partners before the first `think` with a log.
+    if song.to_u64() < w.tog.of.rows() { some_of(mut p, w.tog.of.row(song), 60, mut r) }
+    some_of(mut p, lib.by_album.row(lib.album[song.to_u64()]), 40, mut r)
+    for a in lib.artists.row(song) { some_of(mut p, lib.by_artist.row(a), 60, mut r) }
+    for c in lib.credits.row(song) { some_of(mut p, lib.by_credit.row(c), 40, mut r) }
+    // Those that share most of genre, mood and language. Among equals chance decides.
+    let best = Best.of(60)
+    let kind = lib.kind[song.to_u64()]
+    for j in 0..lib.len() {
+        let x = j.to_u32()
+        let t = likeness(lib, song, x) + (if lib.kind[j] == kind { BY_KIND } else { 0.0 })
+        if t >= 0.2 && x != song { best.offer(x, t + 0.3 * r.unit_f32()) }
+    }
+    for x in best.songs { add(mut p, x) }
+}
+
+priv fn some_of(mut p: Pool, songs: [u32], limit: u64, mut r: std.rand.Rng) {
+    let n = songs.len()
+    if n <= limit {
+        for x in songs { add(mut p, x) }
+        return
+    }
+    let from = r.below(n)
+    for k in 0..limit { add(mut p, songs[(from + k * n / limit) % n]) }
+}
+
+@inline
+priv fn gumbel(mut r: std.rand.Rng) -> f32 { (0.0 - (0.0 - (r.unit() * 0.999998 + 0.000001).ln()).ln()).to_f32() }

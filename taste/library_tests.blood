@@ -1,0 +1,87 @@
+namespace taste
+
+/// Six songs that have a bit of everything.
+priv fn small() -> Library {
+    let b = Builder.new()
+    b.song(Row { album_key: "al1", album: "Tides", language: "eng", year: 2001, seconds: 200, track: 2, added_at: 5, ..Row.of("Second") })
+    b.artist("ar1", "Mara Quill")
+    b.credit("ar3", "Ode Finch")
+    b.genre("Pop")
+    b.genre("Comedy")
+    b.mood("Warm")
+    b.song(Row { album_key: "al1", album: "Tides", language: "eng", year: 2001, seconds: 100, track: 1, ..Row.of("First") })
+    b.artist("ar1", "Mara Quill")
+    b.artist("ar2", "Tin Harbour")
+    b.artist("ar1", "Mara Quill")
+    b.genre("Pop")
+    b.song(Row { album_key: "al2", album: "Best Of", album_artist: "Various Artists", year: 1999, track: 9, disc: 2, ..Row.of("First (Live)") })
+    b.artist("va", "Various Artists")
+    b.artist("ar2", "Tin Harbour")
+    b.genre("Hindi")
+    b.genre("Pop")
+    b.song(Row.of("Alone"))
+    b.genre("Comedy")
+    b.song(Row.of("Alone too"))
+    b.genre("Rock")
+    b.genre("Meow")
+    b.genre("Holiday")
+    b.mood("Pop")
+    b.song(Row { album_key: "al2", track: 1, ..Row.of("Talk") })
+    b.artist("", "Nameless Key")
+    b.genre("Spoken Word")
+    Builder.finish(move b)
+}
+
+test "a library knows who, where and what" {
+    let lib = small()
+    assert lib.len() == 6 && lib.people() == 4 && lib.albums() == 4
+    let mara = lib.person_keys.find("ar1") ?? NONE
+    let tin = lib.person_keys.find("ar2") ?? NONE
+    assert lib.person(mara) == "Mara Quill" && lib.person(tin) == "Tin Harbour"
+    assert lib.artists.size(1) == 2 && lib.artists.first(1) == mara
+    // The live version is older, so it comes first.
+    assert lib.by_artist.row(tin) == [2u32, 1]
+    assert lib.person_keys.find("va") == .None
+    // By disc and track, not by how they came.
+    assert lib.by_album.row(lib.album[0]) == [1u32, 0]
+    assert lib.by_album.row(lib.album[2]) == [5u32, 2]
+    assert lib.album_name(lib.album[0]) == "Tides"
+    assert lib.by_credit.row(lib.person_keys.find("ar3") ?? NONE) == [0u32]
+}
+
+test "songs without an album are not one album" {
+    let lib = small()
+    assert lib.album[3] != lib.album[4] && lib.loose[3] == 1 && lib.loose[2] == 1 && lib.loose[0] == 0
+}
+
+test "versions share a tune" {
+    let lib = small()
+    assert lib.tune[1] == lib.tune[2] && lib.tune[0] != lib.tune[1] && lib.tune[3] != lib.tune[4]
+}
+
+test "what stands apart is marked, and a rock song with a joke in it isn't" {
+    let lib = small()
+    assert lib.apart[0] == 0 && lib.apart[3] == COMEDY && lib.apart[4] == TOY | HOLIDAY && lib.apart[5] == SPOKEN
+}
+
+test "labels and languages" {
+    let lib = small()
+    let pop = lib.genre("Pop") ?? NONE
+    let mood = lib.mood("Pop") ?? NONE
+    assert pop != mood && lib.label(mood) == "Pop" && lib.is_mood(mood) && !lib.is_mood(pop)
+    assert lib.by_label.row(pop) == [0u32, 1, 2]
+    assert lib.genres_of(0).len() == 2 && lib.moods_of(0).len() == 1 && lib.moods_of(1).len() == 0
+    // A genre that is a language names the language and is no genre.
+    assert lib.genre("Hindi") == .None && lib.kind_words.get(lib.kind[2]) == "hin"
+    assert lib.kind[0] == lib.kind[1] && lib.kind_words.get(lib.kind[4]) == "Rock"
+}
+
+test "an empty library is a library" {
+    let lib = Builder.new().finish()
+    assert lib.len() == 0 && lib.albums() == 0 && lib.genre("Pop") == .None
+}
+
+test "nobodies" {
+    assert is_nobody("Various Artists") && is_nobody(" VA ") && is_nobody("") && is_nobody("[Unknown Artist]")
+    assert !is_nobody("Vashti") && !is_nobody("The Various Artists Band")
+}

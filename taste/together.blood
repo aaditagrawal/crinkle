@@ -1,0 +1,134 @@
+/// Which songs were heard in one sitting or put in one playlist, and how strongly that ties them.
+namespace taste
+
+pub const MINUTE: i64 = 60000
+pub const HOUR: i64 = 3600000
+pub const DAY: i64 = 86400000
+
+/// Songs played closer than this to each other are one sitting.
+priv const SITTING: i64 = 1800000
+/// A song played this many places later still counts, for 1/places.
+priv const REACH: u64 = 3
+/// Only so much of a playlist is tied together, song by song: a list of everything ties nothing.
+priv const TIED: u64 = 100
+
+/// One song heard at one time.
+@derive(Copy)
+pub struct Play {
+    pub song: u32
+    pub at: i64
+}
+
+pub struct Playlist {
+    pub songs: Vec<u32>
+    /// 1 made by hand, 0.3 made by a script or another app, 0 smart (an echo of the play counts).
+    pub trust: f32 = 1.0
+}
+
+/// Pairs, from both sides: the partners of song `a` are `of.row(a)` in rising order, `pull` and `when` run along `of.to`.
+pub struct Together {
+    pub of: Packed
+    /// 0 to 1.
+    pub pull: Vec<f32>
+    /// When the pair was last heard in one sitting, 0 when only a playlist holds it.
+    pub when: Vec<i64>
+}
+
+@derive(Copy)
+priv struct Pair {
+    key: u64
+    w: f32
+    at: i64
+}
+
+/// `plays` is the log, oldest first, already without doubles. The strength of a pair is c / sqrt((na + 1)(nb + 1)):
+/// often together, measured against how often each is played at all, so that a favourite isn't tied to everything.
+pub fn together(n: u64, plays: [Play], lists: Vec<Playlist>) -> Together {
+    let seen: Vec<f32> = Vec.filled(n, 0.0)
+    let pairs: Vec<Pair> = []
+    for i in 0..plays.len() {
+        let p = plays[i]
+        if p.song.to_u64() >= n { continue }
+        seen[p.song.to_u64()] += 1.0
+        let before = p.at
+        for r in 1..=REACH {
+            if i + r >= plays.len() { break }
+            let q = plays[i + r]
+            if q.at - before > SITTING { break }
+            before = q.at
+            if q.song.to_u64() < n { tie_up(mut pairs, n, p.song, q.song, 1.0 / r.to_f32(), p.at) }
+        }
+    }
+    for l in lists {
+        if l.trust <= 0.0 { continue }
+        let m = if l.songs.len() < TIED { l.songs.len() } else { TIED }
+        let w = l.trust / (1.0 + m.to_f32() / 25.0)
+        for i in 0..m {
+            let a = l.songs[i]
+            if a.to_u64() >= n { continue }
+            seen[a.to_u64()] += l.trust
+            for j in i + 1..m {
+                if l.songs[j].to_u64() < n { tie_up(mut pairs, n, a, l.songs[j], w, 0) }
+            }
+        }
+    }
+    pairs.sort_unstable_by { a, b => a.key.cmp(b.key).then(a.at.cmp(b.at)) }
+    // Both directions, one after the other: sorted by the first song, then the second.
+    let both: Vec<Pair> = Vec.with_capacity(pairs.len() * 2)
+    let k: u64 = 0
+    while k < pairs.len() {
+        let sum = pairs[k]
+        k += 1
+        while k < pairs.len() && pairs[k].key == sum.key {
+            sum.w += pairs[k].w
+            sum.at = pairs[k].at
+            k += 1
+        }
+        let a = sum.key / n
+        let b = sum.key % n
+        let w = sum.w / ((seen[a] + 1.0) * (seen[b] + 1.0)).sqrt()
+        sum.w = if w > 1.0 { 1.0 } else { w }
+        both.push(sum)
+        both.push(Pair { key: b * n + a, w: sum.w, at: sum.at })
+    }
+    both.sort_unstable_by { a, b => a.key.cmp(b.key) }
+    let of = Packed.new()
+    let pull: Vec<f32> = Vec.with_capacity(both.len())
+    let when: Vec<i64> = Vec.with_capacity(both.len())
+    let row: u64 = 0
+    for p in both {
+        while row < p.key / n {
+            of.close()
+            row += 1
+        }
+        of.to.push((p.key % n).to_u32())
+        pull.push(p.w)
+        when.push(p.at)
+    }
+    while row < n {
+        of.close()
+        row += 1
+    }
+    Together { of, pull, when }
+}
+
+priv fn tie_up(mut pairs: Vec<Pair>, n: u64, a: u32, b: u32, w: f32, at: i64) {
+    if a == b { return }
+    let x = a.to_u64()
+    let y = b.to_u64()
+    pairs.push(Pair { key: if x < y { x * n + y } else { y * n + x }, w, at })
+}
+
+/// The strength of a pair, 0 for two that never met.
+pub fn Together.between(t: Together, a: u32, b: u32) -> f32 {
+    let lo = t.of.from(a)
+    let hi = t.of.until(a)
+    if lo == hi { return 0.0 }
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let x = t.of.to[mid]
+        if x == b { return t.pull[mid] }
+        if x < b { lo = mid + 1 } else { hi = mid }
+    }
+    0.0
+}

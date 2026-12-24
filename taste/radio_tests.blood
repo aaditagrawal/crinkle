@@ -1,0 +1,151 @@
+namespace taste
+
+/// 400 songs in four worlds of a genre, a language and 25 artists each.
+priv fn four_worlds() -> Library {
+    let b = Builder.new()
+    for i in 0..400 {
+        let title = "Song $i"
+        let part = i / 100
+        let who = "Artist ${part * 100 + i % 25}"
+        let album = "Album ${part * 100 + i % 50}"
+        b.song(Row { album_key: album, album, language: TONGUES[part], year: (1970 + part * 15).to_u16(), seconds: 200, ..Row.of(title) })
+        b.artist(who, who)
+        b.genre(GENRES[part])
+        b.mood(MOODS[part])
+    }
+    Builder.finish(move b)
+}
+
+test "a radio goes on in the same world, without repeats and without the same artist twice in a row" (seed: u64) {
+    let w = World.new(four_worlds(), Now { ms: JUNE })
+    let queue: Vec<u32> = [310, 102, 105, 111]
+    let next = w.radio(Session { queue: queue.clone() }, 30, seed)
+    assert next.len() == 30
+    let same: u64 = 0
+    for k in 0..30 {
+        assert !holds(queue, next[k]) && !holds(next.view_of()[0..k], next[k])
+        if next[k] / 100 == 1 { same += 1 }
+    }
+    assert same >= 20
+    assert !w.lib.artists.meet(111, next[0]) && pairs_in(w.lib, next) == 0
+    assert next == w.radio(Session { queue }, 30, seed)
+}
+
+test "an artist with hundreds of songs doesn't fill the radio" (seed: u64) {
+    let b = Builder.new()
+    for i in 0..1000 {
+        let title = "Song $i"
+        // A third of all is by one, in the language of the others.
+        let who = if i % 3 == 0 { "Many" } else { "Artist ${i % 150}" }
+        let album = "Album ${i / 10}"
+        b.song(Row { album_key: album, album, language: "eng", year: 2000, seconds: 200, ..Row.of(title) })
+        b.artist(who, who)
+        b.genre(GENRES[0])
+    }
+    let w = World.new(Builder.finish(move b), Now { ms: JUNE })
+    let same: u64 = 0
+    for k in 0..10 {
+        let next = w.radio(Session { queue: [3, 6, 9] }, 25, seed * 10 + k)
+        assert next.len() == 25 && pairs_in(w.lib, next) == 0
+        let mine: u64 = 0
+        for x in next { if x % 3 == 0 { mine += 1 } }
+        assert mine <= 5
+        same += mine
+    }
+    assert same >= 3
+}
+
+test "what was skipped takes its kin along" {
+    let w = World.new(four_worlds(), Now { ms: JUNE })
+    let with: u64 = 0
+    let without: u64 = 0
+    for seed in 0..40 {
+        // The last skipped is by artist 107, as are 132, 157 and 182.
+        for x in w.radio(Session { queue: [102, 105] }, 20, seed) { if x % 25 == 7 && x / 100 == 1 { without += 1 } }
+        for x in w.radio(Session { queue: [102, 105], skipped: [107] }, 20, seed) {
+            assert x != 107
+            if x % 25 == 7 && x / 100 == 1 { with += 1 }
+        }
+    }
+    assert with * 2 < without
+}
+
+test "the server is believed when it leads to others, and not when it names one artist" (seed: u64) {
+    let w = World.new(four_worlds(), Now { ms: JUNE })
+    // From another world, which nothing but the server knows to be similar.
+    let good: Vec<u32> = [301, 302, 303, 304, 305, 306, 307, 308, 309, 311]
+    let own: Vec<u32> = [127, 152, 177]
+    let one: Vec<u32> = [301, 326, 351, 376]
+    assert trust_in(w.lib, [102], good) == 1.0
+    assert trust_in(w.lib, [102], own) == 0.0 && trust_in(w.lib, [102], one) == 0.0 && trust_in(w.lib, [102], []) == 0.0
+    assert trust_in(w.lib, [102], [4000]) == 0.0
+    let with = w.radio(Session { queue: [102], similar: good.clone() }, 30, seed)
+    let without = w.radio(Session { queue: [102], similar: one }, 30, seed)
+    let found: u64 = 0
+    for x in with { if holds(good, x) { found += 1 } }
+    assert found >= 3
+    assert without == w.radio(Session { queue: [102] }, 30, seed)
+}
+
+test "similar songs the library doesn't have are passed over" (seed: u64) {
+    let w = World.new(plain_library(60, 20, 30), Now { ms: JUNE })
+    let similar: Vec<u32> = [NONE, 7, 60, 8, 9, 4000, 11]
+    assert trust_in(w.lib, [0], similar) > 0.0
+    let line = w.radio(Session { queue: [0], similar }, 12, seed)
+    assert line.len() == 12
+    for x in line { assert x < 60 }
+}
+
+test "a mix opens with its song" (seed: u64) {
+    let w = World.new(four_worlds(), Now { ms: JUNE })
+    let m = w.mix(205, [], 25, seed)
+    assert m.len() == 25 && m[0] == 205 && !holds(m.view_of()[1..], 205) && pairs_in(w.lib, m) == 0
+    assert w.mix(205, [], 1, seed) == [205u32] && w.mix(205, [], 0, seed).is_empty()
+}
+
+test "a radio ends only where the library does" (seed: u64) {
+    let w = World.new(plain_library(20, 5, 10), Now { ms: JUNE })
+    w.bar(3, true)
+    let next = w.radio(Session { queue: [0, 1] }, 100, seed)
+    assert next.len() == 17 && !holds(next, 3) && !holds(next, 0)
+    // Nothing plays yet: it still finds something.
+    assert w.radio(Session {}, 5, seed).len() == 5
+    assert World.new(plain_library(0, 1, 1), Now { ms: JUNE }).radio(Session {}, 5, seed).is_empty()
+}
+
+test "jokes don't come into a radio by chance, but follow a joke" (seed: u64) {
+    let n: u64 = 2000
+    let w = World.new(real_library(n, seed + 5), Now { ms: JUNE })
+    let comedy = w.lib.by_label.row(w.lib.genre("Comedy") ?? NONE)
+    let rock = w.lib.by_label.row(w.lib.genre("Rock") ?? NONE)
+    for x in w.radio(Session { queue: [rock[0]] }, 40, seed) { assert w.lib.apart[x.to_u64()] & (SPOKEN | COMEDY) == 0 }
+    let jokes: u64 = 0
+    for x in w.radio(Session { queue: [comedy[0]] }, 10, seed) { if w.lib.apart[x.to_u64()] & COMEDY != 0 { jokes += 1 } }
+    assert jokes >= 2
+}
+
+test "what usually plays at this hour" {
+    let w = World.new(plain_library(40, 20, 40), Now { ms: JUNE })
+    let log: Vec<Moment> = []
+    for d in 1..20 {
+        // 1 and 21 are by one artist, at noon. 2 plays around the clock. 3 is for midnight.
+        let day = JUNE - (20 - d).to_i64() * DAY
+        log.push(Moment { song: 3, at: day - 12 * HOUR + 10 * MINUTE })
+        log.push(Moment { song: 1, at: day + 5 * MINUTE })
+        log.push(Moment { song: 21, at: day + 10 * MINUTE })
+        for h in 0..4 { log.push(Moment { song: 2, at: day + h.to_i64() * 6 * HOUR + 15 * MINUTE }) }
+        if d > 17 { log.push(Moment { song: 4, at: day + 30 * MINUTE }) }
+    }
+    log.sort_by { a, b => a.at.cmp(b.at) }
+    let now = Now { ms: JUNE + 20 * MINUTE }
+    w.think(Heard { log }, now)
+    let noon = w.usual(now, 10)
+    assert noon[0] == 21 && noon.len() == 4 && noon[3] == 1 && !holds(noon, 3)
+    // An hour of the listener's, not of Greenwich.
+    let elsewhere = w.usual(Now { ms: JUNE + 20 * MINUTE + 12 * HOUR }, 10)
+    assert elsewhere[0] == 3 && !holds(elsewhere, 1)
+    assert w.usual(Now { ms: now.ms, offset: 5 * HOUR }, 10) == noon
+    assert w.usual(now, 1).len() == 1
+    w.bar(1, true)
+    assert !holds(w.usual(now, 10), 1)
+}

@@ -1,0 +1,234 @@
+namespace taste
+
+/// Songs as "title/artist/album".
+priv fn shelf_with(songs: Vec<str>) -> Library {
+    let b = Builder.new()
+    for s in songs {
+        let part = s.split("/")
+        b.song(Row { album_key: part[2], album: part[2], seconds: 200, ..Row.of(part[0]) })
+        for who in part[1].split("+") { b.artist(who, who) }
+    }
+    Builder.finish(move b)
+}
+
+priv fn some_songs() -> Library {
+    shelf_with([
+        "Amber Rain/Hollow Pines/First Light",
+        "Raindance/Mara Quill/Tides",
+        "Tides/Mara Quill/Tides",
+        "Lune d'été/Béatrice Noël/Été",
+        "Hello/Hollow Pines/First Light",
+        "Hello Again/Tin Harbour+Mara Quill/Late",
+        "한국의 밤/서울 밴드/도시",
+        "तुम ही हो/मीरा/गीत",
+        "Moonlight/Paper Lanterns/Metropolis",
+        "Love Story/Paper Lanterns/Metropolis",
+        "÷/Tin Harbour/Late",
+        "花の歌/Tin Harbour/Late",
+        "Straßenmusik/Tin Harbour/Late"
+    ])
+}
+
+priv fn first_song(lib: Library, q: view str) -> str {
+    let s = Search.new(lib)
+    let f = Finder.new()
+    s.find(lib, mut f, q, 10)
+    if f.songs.is_empty() { "" } else { lib.title(f.songs[0].id).to_owned() }
+}
+
+priv fn first_artist(lib: Library, q: view str) -> str {
+    let s = Search.new(lib)
+    let f = Finder.new()
+    s.find(lib, mut f, q, 10)
+    if f.artists.is_empty() { "" } else { lib.person(f.artists[0].id).to_owned() }
+}
+
+test "whole words, beginnings, insides" {
+    let lib = some_songs()
+    assert first_song(lib, "hello") == "Hello"
+    assert first_song(lib, "hello a") == "Hello Again"
+    assert first_song(lib, "RAIN") == "Raindance" || first_song(lib, "RAIN") == "Amber Rain"
+    assert first_song(lib, "dance") == "Raindance"
+    assert first_song(lib, "moonl") == "Moonlight"
+    assert first_song(lib, "zzz") == "" && first_song(lib, "") == "" && first_song(lib, "  -- ") == ""
+}
+
+test "marks, scripts and signs" {
+    let lib = some_songs()
+    assert first_song(lib, "lune d ete") == "Lune d'été" && first_song(lib, "lune dété") == "Lune d'été"
+    assert first_artist(lib, "beatrice noel") == "Béatrice Noël"
+    assert first_song(lib, "strassen") == "Straßenmusik"
+    for q in ["한국", "ㅎㅏㄴ", "하", "한구", "한국의 ㅂ"] { assert first_song(lib, q) == "한국의 밤" }
+    assert first_artist(lib, "서울") == "서울 밴드"
+    assert first_song(lib, "तुम") == "तुम ही हो" && first_artist(lib, "मीर") == "मीरा"
+    assert first_song(lib, "÷") == "÷"
+    assert first_song(lib, "歌") == "花の歌"
+}
+
+test "slips are forgiven" {
+    let lib = some_songs()
+    // Left out, doubled, wrong, swapped, unfinished.
+    for q in ["moonlght", "moonnlight", "moomlight", "moonilght", "monlig", "monolihgt"] { assert first_song(lib, q) == "Moonlight" }
+    assert first_artist(lib, "holow pinse") == "Hollow Pines"
+    // Too short for a slip, or too far.
+    assert first_song(lib, "hxl") == "" && first_song(lib, "mxxnxight") == ""
+}
+
+test "words typed as one, and one word typed as two" {
+    let lib = some_songs()
+    assert first_song(lib, "lovestory") == "Love Story" && first_song(lib, "ambera") == "Amber Rain"
+    assert first_song(lib, "moon light") == "Moonlight"
+    // What only comes together across two names is nothing.
+    assert first_song(lib, "raindancetides") == ""
+}
+
+test "a title with its artist, or its album" {
+    let lib = some_songs()
+    assert first_song(lib, "hello tin harbour") == "Hello Again"
+    assert first_song(lib, "pines hello") == "Hello"
+    assert first_song(lib, "metropolis love") == "Love Story"
+    let s = Search.new(lib)
+    let f = Finder.new()
+    s.find(lib, mut f, "mara quill", 10)
+    assert f.artists.len() == 1 && f.albums.len() == 1 && lib.album_name(f.albums[0].id) == "Tides" && f.songs.len() == 3
+    // One word too many still finds the rest.
+    s.find(lib, mut f, "mara quill remastered", 10)
+    assert f.songs.len() == 3 && f.artists.len() == 1
+    s.find(lib, mut f, "mara xyzzy plugh", 10)
+    assert f.songs.is_empty() && f.artists.is_empty()
+}
+
+priv fn rank(f: Finder, song: u32) -> u64 { f.songs.find_index { h => h.id == song } ?? 99 }
+
+test "what is heard more comes first, but not before what was typed in full" {
+    let lib = shelf_with(["Harbour/A/1", "Harbours/B/2", "Harbour Lights/C/3", "Old Harbour/D/4", "New Harbour/E/5"])
+    let s = Search.new(lib)
+    let w = World.new(move lib, Now { ms: JUNE })
+    w.think(Heard { plays: [0, 30, 0, 0, 12], last_at: Vec.filled(5, JUNE - 9 * DAY) }, Now { ms: JUNE })
+    let f = Finder.new()
+    s.find(w.lib, mut f, "harbour", 10)
+    assert f.songs[0].id == 0 && f.songs.len() == 5
+    s.weigh(w)
+    s.find(w.lib, mut f, "harbour", 10)
+    assert f.songs[0].id == 0
+    assert rank(f, 4) < rank(f, 3)
+    s.find(w.lib, mut f, "harbour", 2)
+    assert f.songs.len() == 2 && f.songs[0].score >= f.songs[1].score
+}
+
+test "playlists are found, and new names replace the old" {
+    let lib = some_songs()
+    let s = Search.new(lib)
+    let names = Names.new()
+    names.push("Road Trip")
+    names.push("Été")
+    s.set_lists(names)
+    let f = Finder.new()
+    s.find(lib, mut f, "ete", 5)
+    assert f.lists.len() == 1 && f.lists[0].id == 1 && f.albums.len() == 1
+    s.find(lib, mut f, "raod", 5)
+    assert f.lists.len() == 1 && f.lists[0].id == 0
+    s.set_lists(Names.new())
+    s.find(lib, mut f, "road", 5)
+    assert f.lists.is_empty()
+}
+
+/// The distance by its definition: a table of all beginnings, with swaps of neighbours.
+priv fn slow_distance(a: Vec<u16>, b: Vec<u16>) -> u64 {
+    let w = b.len() + 1
+    let d: Vec<u64> = Vec.filled((a.len() + 1) * w, 0)
+    for i in 0..=a.len() { d[i * w] = i }
+    for j in 0..=b.len() { d[j] = j }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let x = d[(i - 1) * w + j - 1] + (if a[i - 1] == b[j - 1] { 0 } else { 1 })
+            x = std.num.min(x, std.num.min(d[(i - 1) * w + j], d[i * w + j - 1]) + 1)
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] { x = std.num.min(x, d[(i - 2) * w + j - 2] + 1) }
+            d[i * w + j] = x
+        }
+    }
+    let best = a.len()
+    for j in 0..=b.len() { best = std.num.min(best, d[a.len() * w + j]) }
+    best
+}
+
+test "the quick distance is the distance" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let places: Vec<u64> = Vec.filled(65536, 0)
+    for _ in 0..3000 {
+        let a: Vec<u16> = []
+        let b: Vec<u16> = []
+        for _ in 0..4 + r.below(8) { a.push(97 + r.below(4).to_u16()) }
+        for c in a { if r.below(6) != 0 { b.push(if r.below(8) == 0 { 97 + r.below(4).to_u16() } else { c }) } }
+        for _ in 0..r.below(4) { b.push(97 + r.below(4).to_u16()) }
+        for i in 0..a.len() { places[a[i].to_u64()] |= 1u64 << i }
+        let want = slow_distance(a, b)
+        let got = distance(places, a.len(), b, 2)
+        for c in a { places[c.to_u64()] = 0 }
+        assert got == std.num.min(want, 3)
+    }
+}
+
+test "every title finds itself, with a slip too" (seed: u64) {
+    let lib = real_library(600, seed + 60)
+    let s = Search.new(lib)
+    let f = Finder.new()
+    let r = std.rand.seeded(seed)
+    for _ in 0..60 {
+        let i = r.below(600).to_u32()
+        s.find(lib, mut f, lib.title(i), 40)
+        let top = lib.titles.get(f.songs[0].id)
+        assert folded(top) == folded(lib.title(i))
+        // Two letters of the title change places.
+        let typed = std.bytes.of_str(lib.title(i))
+        let at = 1 + r.below(3)
+        typed.swap(at, at + 1)
+        s.find(lib, mut f, typed.to_str()?, 40)
+        let found = false
+        for h in f.songs { if lib.tune[h.id.to_u64()] == lib.tune[i.to_u64()] { found = true } }
+        assert found
+    }
+}
+
+test "a short answer is the beginning of the long one" (seed: u64) {
+    let w = world_with(real_library(3000, seed), some_listening(3000, seed, JUNE))
+    let s = Search.new(w.lib)
+    s.weigh(w)
+    let all = Finder.new()
+    let few = Finder.new()
+    for typed in ["a", "s", "the", "band", "amber", "amber ri", "velvet lantern band", "a b c d", "velvet zzzz band", "satelite tri"] {
+        s.find(w.lib, mut all, typed, 100000)
+        for limit in [1u64, 7, 50] {
+            s.find(w.lib, mut few, typed, limit)
+            assert begins(all.songs, few.songs, limit)
+            assert begins(all.artists, few.artists, limit)
+            assert begins(all.albums, few.albums, limit)
+        }
+        for k in 1..all.songs.len() { assert all.songs[k].score <= all.songs[k - 1].score }
+    }
+    s.find(w.lib, mut all, "band", 100000)
+    assert all.songs.len() > 300 && all.artists.len() > 50
+}
+
+priv fn begins(all: [Hit], few: [Hit], limit: u64) -> bool {
+    if few.len() != std.num.min(limit, all.len()) { return false }
+    for i in 0..few.len() { if few[i].id != all[i].id || few[i].score != all[i].score { return false } }
+    true
+}
+
+priv fn world_with(move lib: Library, h: Heard) -> World {
+    let w = World.new(lib, Now { ms: JUNE })
+    w.think(h, Now { ms: JUNE })
+    w
+}
+
+test "a warm search allocates nothing" {
+    let lib = real_library(3400, 1)
+    let s = Search.new(lib)
+    let f = Finder.new()
+    let asked: [str; 7] = ["a", "am", "amber", "velvet lantern band", "raod", "satelite", "ka"]
+    for q in asked { s.find(lib, mut f, q, 50) }
+    let before = std.perf.heap_allocs()
+    for q in asked { s.find(lib, mut f, q, 50) }
+    assert std.perf.heap_allocs() == before
+}
