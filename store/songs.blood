@@ -1,0 +1,418 @@
+/// Original song files, kept whole or in part. Each song is two files: its bytes, and a small checked
+/// note saying which bytes are really there. The note is written only after those bytes are flushed,
+/// so it never promises what a crash took away. When the song was last used is the file's own time.
+namespace store
+
+priv const SONG_VERSION: u32 = 1
+priv const NOTE_MAX: u64 = 1_048_576
+/// Bytes written between two notes. A crash loses at most this much of a download.
+priv const NOTE_EVERY: u64 = 8_388_608
+
+/// Bytes `from` up to, not including, `to`.
+@derive(Copy, Eq, Show)
+pub struct Range {
+    pub from: u64
+    pub to: u64
+}
+
+/// Why `SongCache.start` won't.
+@derive(Copy, Eq, Show)
+pub enum Refused {
+    /// The whole song is here: `open_song` it.
+    Whole
+    /// Another `Download` of this song is open.
+    Busy
+    /// It doesn't fit beside the pinned songs. Play it without keeping it.
+    Full
+}
+
+priv struct Kept {
+    key: str
+    tag: str
+    /// 0 until known.
+    total: u64
+    /// What it counts for against the limit. A download counts whole from the start.
+    bytes: u64
+    whole: bool
+    busy: bool
+    used_ms: i64
+}
+
+/// Which songs of an account are on this disk. One thread at a time; the bytes go through `SongFile`
+/// and `Download`, which don't need it.
+pub struct SongCache {
+    priv dir: str
+    priv limit: u64
+    priv songs: Vec<Kept>
+    priv pins: Vec<str>
+}
+
+/// A song being fetched. It belongs to whoever fetches it. Give it back with `SongCache.finish`.
+pub linear struct Download {
+    priv fd: std.os.Fd
+    priv dir: str
+    priv key: str
+    priv tag: str
+    priv total: u64
+    priv have: Vec<Range>
+    /// Bytes no note tells of yet.
+    priv unsaved: u64
+}
+
+/// A song's bytes, open for reading on any thread. Evicting the song meanwhile does no harm.
+pub linear struct SongFile {
+    priv fd: std.os.Fd
+}
+
+priv fn data_path(dir: str, key: str) -> str { std.path.join(dir, "${hashed_name(key)}.song") }
+priv fn note_path(dir: str, key: str) -> str { std.path.join(dir, "${hashed_name(key)}.note") }
+
+/// Adds `r` to the sorted, disjoint `have`, joining what touches.
+priv fn add_range(mut have: Vec<Range>, r: Range) {
+    if r.from >= r.to { return }
+    let i: u64 = 0
+    while i < have.len() && have[i].to < r.from { i += 1 }
+    let joined = r
+    while i < have.len() && have[i].from <= joined.to {
+        joined.from = std.num.min(joined.from, have[i].from)
+        joined.to = std.num.max(joined.to, have[i].to)
+        let _ = have.try_remove(i)
+    }
+    have.insert(i, joined) ?? ()
+}
+
+priv fn range_bytes(have: [Range]) -> u64 {
+    let n: u64 = 0
+    for r in have { n += r.to - r.from }
+    n
+}
+
+priv struct Note { key: str, tag: str, total: u64, have: Vec<Range> }
+
+priv fn covers(have: [Range], total: u64) -> bool {
+    total > 0 && have.len() == 1 && have[0].from == 0 && have[0].to == total
+}
+
+priv fn read_note(path: str) -> Option<Note> needs { std.sys.Fs } {
+    let file = read_frame(path, .SongMeta, SONG_VERSION, NOTE_MAX)?
+    (try parse_note(file)).ok()
+}
+
+priv fn parse_note(file: [u8]) -> Note fails { Damaged } {
+    let r = std.bytes.Reader.new(file[HEADER..])
+    let n = Note { key: get_text(mut r)?, tag: get_text(mut r)?, total: get_u64(mut r)?, have: [] }
+    let count = get_count(mut r, 16)?
+    let end: u64 = 0
+    for i in 0..count {
+        let g = Range { from: get_u64(mut r)?, to: get_u64(mut r)? }
+        if g.from >= g.to || (i > 0 && g.from <= end) { fail Damaged {} }
+        if n.total > 0 && g.to > n.total { fail Damaged {} }
+        end = g.to
+        n.have.push(g)
+    }
+    n
+}
+
+/// Opens this account's songs, keeping at most `limit` bytes. Files that make no sense are removed.
+/// Nothing is evicted before the first `start` or `trim`: pin the playing song first.
+pub fn SongCache.open(a: Account, limit: u64) -> SongCache needs { std.sys.Fs } fails { std.sys.IoError } {
+    let c = SongCache { dir: std.path.join(a.cache, "songs"), limit, songs: [], pins: [] }
+    make_private_dir(c.dir)?
+    sweep_temps(c.dir)
+    let names = std.sys.Fs.list(c.dir)?
+    let known: Set<str> = []
+    for e in names {
+        if !e.name.ends_with(".note") { continue }
+        let path = std.path.join(c.dir, e.name)
+        if c.look_at(path) is .Some(k) {
+            let _ = known.insert(hashed_name(k.key))
+            c.songs.push(k)
+        } else {
+            std.sys.Fs.remove(path) ?? ()
+        }
+    }
+    for e in names {
+        if !e.name.ends_with(".song") { continue }
+        if !known.contains(e.name.replace(".song", "")) {
+            std.sys.Fs.remove(std.path.join(c.dir, e.name)) ?? ()
+        }
+    }
+    c
+}
+
+/// The song a note tells of, if its file bears the note out.
+priv fn SongCache.look_at(c: SongCache, path: str) -> Option<Kept> needs { std.sys.Fs } {
+    let n = read_note(path)?
+    if note_path(c.dir, n.key) != path { return .None }
+    let .Ok(st) = try std.sys.Fs.stat(data_path(c.dir, n.key)) else { return .None }
+    let whole = covers(n.have, n.total)
+    let end = if n.have.is_empty() { 0 } else { n.have[n.have.len() - 1].to }
+    if !(st.kind is .File) || st.len < end || (whole && st.len != n.total) { return .None }
+    let used_ms = st.modified.ns / 1_000_000
+    .Some(Kept {
+        key: n.key.clone()
+        tag: n.tag.clone()
+        total: n.total
+        bytes: range_bytes(n.have)
+        whole
+        busy: false
+        used_ms
+    })
+}
+
+priv fn SongCache.index(c: SongCache, key: str) -> Option<u64> { c.songs.find_index { k => k.key == key } }
+
+/// Whether the whole song is here, in the version `tag` names.
+pub fn SongCache.has(c: SongCache, key: str, tag: str) -> bool {
+    let .Some(i) = c.index(key) else { return false }
+    c.songs[i].whole && c.songs[i].tag == tag
+}
+
+/// Bytes counted against the limit.
+pub fn SongCache.bytes(c: SongCache) -> u64 {
+    let n: u64 = 0
+    for k in c.songs { n += k.bytes }
+    n
+}
+
+/// The songs never to evict: the playing one and the next ones. Replaces the pins before.
+pub fn SongCache.pin(mut c: SongCache, keys: [str]) {
+    c.pins.clear()
+    for k in keys { c.pins.push(k.clone()) }
+}
+
+/// Changes the limit. `trim` applies it at once; otherwise the next `start` does.
+pub fn SongCache.set_limit(mut c: SongCache, limit: u64) { c.limit = limit }
+
+/// Evicts until the songs fit the limit. Pinned songs and open downloads stay.
+pub fn SongCache.trim(mut c: SongCache) needs { std.sys.Fs } { let _ = c.make_room(0, "") }
+
+/// Evicts the longest unused songs until `need` more bytes fit. `false`: they don't, and nothing was
+/// evicted for them in vain.
+priv fn SongCache.make_room(mut c: SongCache, need: u64, spare: str) -> bool needs { std.sys.Fs } {
+    let held: u64 = 0
+    for k in c.songs { if !c.may_evict(k, spare) { held += k.bytes } }
+    if need > c.limit || held > c.limit - need {
+        // Over the limit whatever happens. Still let go of what we may when only trimming.
+        if need > 0 { return false }
+    }
+    while need > c.limit || c.bytes() > c.limit - need {
+        let oldest: Option<u64> = .None
+        for i in 0..c.songs.len() {
+            if !c.may_evict(c.songs[i], spare) { continue }
+            if oldest is .Some(o) && c.songs[o].used_ms <= c.songs[i].used_ms { continue }
+            oldest = .Some(i)
+        }
+        let .Some(i) = oldest else { return false }
+        c.evict(i)
+    }
+    true
+}
+
+priv fn SongCache.may_evict(c: SongCache, k: Kept, spare: str) -> bool {
+    !k.busy && k.key != spare && !c.pins.contains(k.key)
+}
+
+/// Removes song `i`, its note first: bytes without a note are swept up later, a note without its
+/// bytes is refused.
+priv fn SongCache.evict(mut c: SongCache, i: u64) needs { std.sys.Fs } {
+    let .Some(k) = c.songs.try_remove(i) else { return }
+    std.sys.Fs.remove(note_path(c.dir, k.key)) ?? ()
+    std.sys.Fs.remove(data_path(c.dir, k.key)) ?? ()
+}
+
+/// Forgets a song that turned out not to be what it should be. Does nothing while it is downloading.
+pub fn SongCache.discard(mut c: SongCache, key: str) needs { std.sys.Fs } {
+    if c.index(key) is .Some(i) {
+        if !c.songs[i].busy { c.evict(i) }
+    }
+}
+
+/// Opens a whole song and notes that it was used at `now_ms`. `.None`: fetch it. A file that was cut
+/// short or removed behind our back is forgotten here.
+pub fn SongCache.open_song(mut c: SongCache, key: str, tag: str, now_ms: i64) -> Option<SongFile>
+    needs { std.sys.Fs } {
+    if !c.has(key, tag) { return .None }
+    let i = c.index(key)?
+    let path = data_path(c.dir, key)
+    match move try std.sys.Fs.open(path, .ReadNonBlockNoFollow) {
+        .Ok(fd) => {
+            if (std.sys.Fs.size(fd) ?? 0) == c.songs[i].total {
+                c.songs[i].used_ms = now_ms
+                touch(path, now_ms)
+                return .Some(SongFile { fd: move fd })
+            }
+            std.sys.Fs.close_quiet(move fd)
+        }
+        .Err(_) => {}
+    }
+    c.evict(i)
+    .None
+}
+
+priv fn touch(path: str, now_ms: i64) needs { std.sys.Fs } {
+    let t = std.time.Timestamp { ns: now_ms.saturating_mul(1_000_000) }
+    std.sys.Fs.set_times(path, .Omit, .At(t)) ?? ()
+}
+
+/// Begins or resumes fetching a song of `total` bytes. `tag` names its version, from what the server
+/// says of the file (size and change time, say): what is here under another tag or size is dropped.
+/// `total` 0 means unknown, as for a transcoded stream: that starts over and is whole only after
+/// `Download.set_total`.
+pub fn SongCache.start(mut c: SongCache, key: str, tag: str, total: u64, now_ms: i64) -> Download
+    needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    if c.index(key) is .Some(i) {
+        if c.songs[i].busy { fail Refused.Busy }
+        let same = c.songs[i].tag == tag && (total == 0 || c.songs[i].total == total)
+        if same && c.songs[i].whole { fail Refused.Whole }
+        if !same || total == 0 { c.evict(i) }
+    }
+    let here = c.index(key)
+    let had = if here is .Some(i) { c.songs[i].bytes } else { 0 }
+    if !c.make_room(total - had, key) { fail Refused.Full }
+    let path = std.path.OsPath.from_str(data_path(c.dir, key))
+    let fd = std.sys.Fs.open_mode_os(path, .ReadWriteCreateNoFollow, FILE_MODE)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    // Nothing should be there. If a removal failed before, bytes of another version might be.
+    if had == 0 { std.sys.Fs.truncate(fd, 0)? }
+    let d = Download {
+        fd: move fd
+        dir: c.dir.clone()
+        key: key.clone()
+        tag: tag.clone()
+        total
+        have: []
+        unsaved: 0
+    }
+    if had > 0 {
+        if read_note(note_path(c.dir, key)) is .Some(n) { d.have = n.have.clone() }
+    }
+    let kept = Kept {
+        key: key.clone()
+        tag: tag.clone()
+        total
+        bytes: total
+        whole: false
+        busy: true
+        used_ms: now_ms
+    }
+    if c.index(key) is .Some(i) { c.songs[i] = kept } else { c.songs.push(kept) }
+    move d
+}
+
+/// Ends a download, done or not, and answers whether the song is now whole. What is there is kept for
+/// `open_song` or a later `start`. If the disk won't have it, the song is dropped and nothing else
+/// happens.
+pub fn SongCache.finish(mut c: SongCache, move d: Download, now_ms: i64) -> bool needs { std.sys.Fs } {
+    let saved = (try d.save()).is_ok()
+    let whole = covers(d.have, d.total)
+    let bytes = range_bytes(d.have)
+    let Download { fd, dir: _, key, tag: _, total, have: _, unsaved: _ } = move d
+    std.sys.Fs.close_quiet(move fd)
+    let .Some(i) = c.index(key) else { return false }
+    c.songs[i].busy = false
+    if !saved || bytes == 0 || total == 0 {
+        c.evict(i)
+        return false
+    }
+    c.songs[i].total = total
+    c.songs[i].bytes = bytes
+    c.songs[i].whole = whole
+    c.songs[i].used_ms = now_ms
+    touch(data_path(c.dir, key), now_ms)
+    // Only a song of unknown size can take more than `start` made room for.
+    if c.bytes() > c.limit && !c.make_room(0, key) {
+        if c.index(key) is .Some(j) && c.may_evict(c.songs[j], "") {
+            c.evict(j)
+            return false
+        }
+    }
+    whole
+}
+
+/// Writes bytes of the song at their place in the file. Every 8 MB it also flushes and saves the
+/// note, which can take some milliseconds.
+pub fn Download.write_at(mut d: Download, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let n = bytes.len()
+    if n == 0 { return }
+    if at > std.sys.MAX_FILE_LEN - n || (d.total > 0 && at + n > d.total) { fail std.sys.io(.Invalid, "") }
+    let _ = std.sys.Fs.write_at(d.fd, at, bytes)?
+    add_range(mut d.have, Range { from: at, to: at + n })
+    d.unsaved += n
+    if d.unsaved >= NOTE_EVERY { d.save()? }
+}
+
+/// Flushes the bytes, then says in the note that they are there.
+pub fn Download.save(mut d: Download) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if d.unsaved == 0 { return }
+    std.sys.Fs.sync(d.fd, .Ordered)?
+    let b = start_frame(128 + d.have.len() * 16)
+    put_text(mut b, d.key)
+    put_text(mut b, d.tag)
+    b.push_u64_le(d.total)
+    b.push_u32_le(d.have.len().to_u32())
+    for r in d.have {
+        b.push_u64_le(r.from)
+        b.push_u64_le(r.to)
+    }
+    write_frame(note_path(d.dir, d.key), mut b, .SongMeta, SONG_VERSION)?
+    d.unsaved = 0
+}
+
+/// Closes a download on the way out, when its `SongCache` can no longer be reached. What is here is
+/// noted for the next run. While the app goes on, use `SongCache.finish`: the cache waits for it.
+pub fn Download.close(move d: Download) needs { std.sys.Fs } {
+    d.save() ?? ()
+    let Download { fd, .. } = move d
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// Which bytes are here, in order, none touching.
+pub fn Download.have(d: Download) -> [Range] { d.have }
+
+/// How many bytes from `at` on are here without a gap.
+pub fn Download.ready(d: Download, at: u64) -> u64 {
+    for r in d.have {
+        if at >= r.from && at < r.to { return r.to - at }
+    }
+    0
+}
+
+/// The first gap at or after `at`, or else the first one of all: what to ask the server for next.
+/// `.None`: whole, or the size is unknown.
+pub fn Download.gap(d: Download, at: u64) -> Option<Range> {
+    if d.total == 0 || covers(d.have, d.total) { return .None }
+    let from = std.num.min(at, d.total)
+    for r in d.have {
+        if from < r.from { return .Some(Range { from, to: r.from }) }
+        if from < r.to { from = r.to }
+    }
+    if from < d.total { return .Some(Range { from, to: d.total }) }
+    d.gap(0)
+}
+
+/// Says how long the song turned out to be. Bytes past that make it `Invalid`.
+pub fn Download.set_total(mut d: Download, total: u64) fails { std.sys.IoError } {
+    if !d.have.is_empty() && d.have[d.have.len() - 1].to > total { fail std.sys.io(.Invalid, "") }
+    d.total = total
+    d.unsaved = std.num.max(d.unsaved, 1)
+}
+
+/// A second handle on the same bytes, for a player that reads while they arrive. Reading where
+/// nothing was written yet gives zeros or nothing: ask `ready` first.
+pub fn Download.reader(d: Download) -> SongFile needs { std.sys.Fs } fails { std.sys.IoError } {
+    SongFile { fd: std.sys.Fs.open(data_path(d.dir, d.key), .ReadNonBlockNoFollow)? }
+}
+
+pub fn SongFile.len(f: SongFile) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.size(f.fd)? }
+
+/// Appends up to `len` bytes from `at` to `into` and says how many: fewer only at the end.
+pub fn SongFile.read_at(f: SongFile, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read_at(f.fd, at, len, mut into)?
+}
+
+pub fn SongFile.close(move f: SongFile) needs { std.sys.Fs } {
+    let SongFile { fd } = move f
+    std.sys.Fs.close_quiet(move fd)
+}

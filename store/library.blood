@@ -1,0 +1,734 @@
+/// The library as last fetched, so the app starts from the disk and not from the network. Whole columns
+/// in one checked file: loading copies columns, never builds a value per song.
+namespace store
+
+priv const LIBRARY_VERSION: u32 = 1
+/// Room for about two million songs.
+priv const LIBRARY_MAX: u64 = 1_073_741_824
+
+/// Bits of `flags`.
+pub const STARRED: u32 = 1
+/// The server knows the song but its file is gone.
+pub const MISSING: u32 = 2
+pub const COMPILATION: u32 = 4
+pub const EXPLICIT: u32 = 8
+/// On a playlist: rules fill it, so it can't be edited.
+pub const SMART: u32 = 16
+pub const PUBLIC: u32 = 32
+
+/// A ReplayGain value that is not there. Test with `is_nan()`: it equals nothing, itself included.
+pub const NO_GAIN: f32 = 0.0 / 0.0
+/// In a playlist: a song the library does not have.
+pub const NO_SONG: u32 = 4_294_967_295
+
+/// What a row's text is when it is left out. (Blood 0.0.22 refuses a literal there.)
+pub fn no_text() -> view str { "" }
+
+/// A column of text, stored end to end in one buffer.
+pub struct Texts {
+    priv pool: str = ""
+    /// Where each text ends in `pool`.
+    priv ends: Vec<u64> = []
+}
+
+pub fn Texts.len(t: Texts) -> u64 { t.ends.len() }
+
+pub fn Texts.push(mut t: Texts, s: str) {
+    t.pool.push(s)
+    t.ends.push(t.pool.len())
+}
+
+/// Text `i`, borrowed. Traps past the end, like indexing.
+pub fn Texts.at(t: Texts, i: u64) -> view str {
+    let from = if i == 0 { 0 } else { t.ends[i - 1] }
+    t.pool[from..t.ends[i]]
+}
+
+/// Saving columns of different lengths would load as nonsense, so it fails instead.
+priv fn check_len(got: u64, n: u64) fails { std.sys.IoError } {
+    if got != n { fail std.sys.io(.Invalid, "") }
+}
+
+priv fn put_texts(mut b: std.bytes.Bytes, t: Texts, n: u64) fails { std.sys.IoError } {
+    put_u64s(mut b, t.ends, n)?
+    b.push_str(t.pool)
+}
+
+/// `n` texts. Every end is checked, so `at` can never trap on a loaded column.
+priv fn get_texts(mut r: std.bytes.Reader, n: u64) -> Texts fails { Damaged } {
+    let ends = get_u64s(mut r, n)?
+    let size = if n == 0 { 0 } else { ends[n - 1] }
+    let raw = r.take(size) ?? fail Damaged {}
+    let pool = std.text.from_utf8_slice(raw) catch { _ => fail Damaged {} }
+    let prev: u64 = 0
+    for e in ends {
+        if e < prev || e > size || !pool.is_char_boundary(e) { fail Damaged {} }
+        prev = e
+    }
+    Texts { pool, ends }
+}
+
+priv fn put_u32s(mut b: std.bytes.Bytes, v: [u32], n: u64) fails { std.sys.IoError } {
+    check_len(v.len(), n)?
+    for x in v { b.push_u32_le(x) }
+}
+
+priv fn put_u64s(mut b: std.bytes.Bytes, v: [u64], n: u64) fails { std.sys.IoError } {
+    check_len(v.len(), n)?
+    for x in v { b.push_u64_le(x) }
+}
+
+priv fn put_i64s(mut b: std.bytes.Bytes, v: [i64], n: u64) fails { std.sys.IoError } {
+    check_len(v.len(), n)?
+    for x in v { b.push_u64_le(x.to_u64()) }
+}
+
+priv fn put_f32s(mut b: std.bytes.Bytes, v: [f32], n: u64) fails { std.sys.IoError } {
+    check_len(v.len(), n)?
+    for x in v { b.push_u32_le(x.to_bits()) }
+}
+
+
+/// The next `n` values of `size` bytes.
+priv fn get_raw(mut r: std.bytes.Reader, n: u64, size: u64) -> [u8] from { r } fails { Damaged } {
+    if n > r.remaining() / size { fail Damaged {} }
+    r.take(n * size) ?? fail Damaged {}
+}
+
+priv fn get_u32s(mut r: std.bytes.Reader, n: u64) -> Vec<u32> fails { Damaged } {
+    let d = get_raw(mut r, n, 4)?
+    Vec.from_fn(n) { i => std.bytes.load_u32_le(d, i * 4) }
+}
+
+priv fn get_u64s(mut r: std.bytes.Reader, n: u64) -> Vec<u64> fails { Damaged } {
+    let d = get_raw(mut r, n, 8)?
+    Vec.from_fn(n) { i => std.bytes.load_u64_le(d, i * 8) }
+}
+
+priv fn get_i64s(mut r: std.bytes.Reader, n: u64) -> Vec<i64> fails { Damaged } {
+    let d = get_raw(mut r, n, 8)?
+    Vec.from_fn(n) { i => std.bytes.load_u64_le(d, i * 8).to_i64() }
+}
+
+priv fn get_f32s(mut r: std.bytes.Reader, n: u64) -> Vec<f32> fails { Damaged } {
+    let d = get_raw(mut r, n, 4)?
+    Vec.from_fn(n) { i => std.f32.from_bits(std.bytes.load_u32_le(d, i * 4)) }
+}
+
+/// One song, borrowed: what `Songs.push` takes and `Songs.row` gives.
+pub struct SongRow {
+    pub id: view str = no_text()
+    pub title: view str = no_text()
+    /// What to sort by: `title` without its leading article, as the server gives it.
+    pub sort_title: view str = no_text()
+    pub artist: view str = no_text()
+    pub artist_id: view str = no_text()
+    pub album: view str = no_text()
+    pub album_id: view str = no_text()
+    pub album_artist: view str = no_text()
+    pub album_artist_id: view str = no_text()
+    /// All genres, joined by the app as it likes.
+    pub genre: view str = no_text()
+    /// File type on the server: `flac`, `mp3`.
+    pub suffix: view str = no_text()
+    /// The id to ask the server for the picture with.
+    pub cover: view str = no_text()
+    pub track: u32 = 0
+    pub disc: u32 = 0
+    pub year: u32 = 0
+    pub duration_ms: u32 = 0
+    /// In kbit/s.
+    pub bit_rate: u32 = 0
+    /// In Hz.
+    pub sample_rate: u32 = 0
+    /// 0 when the format has none.
+    pub bit_depth: u32 = 0
+    pub channels: u32 = 0
+    pub plays: u32 = 0
+    /// 0 (none) to 5.
+    pub rating: u32 = 0
+    /// `STARRED` and the others below, added up.
+    pub flags: u32 = 0
+    /// File size in bytes.
+    pub size: u64 = 0
+    /// Unix milliseconds, 0 for never, like every `_ms` time here.
+    pub added_ms: i64 = 0
+    pub played_ms: i64 = 0
+    pub starred_ms: i64 = 0
+    pub updated_ms: i64 = 0
+    /// ReplayGain in dB; `NO_GAIN` when not tagged.
+    pub track_gain: f32 = NO_GAIN
+    /// Linear peak; `NO_GAIN` when not tagged.
+    pub track_peak: f32 = NO_GAIN
+    pub album_gain: f32 = NO_GAIN
+    pub album_peak: f32 = NO_GAIN
+}
+
+/// The songs, one column per field. Read any column directly; add rows with `push` only.
+pub struct Songs {
+    pub id: Texts = Texts {}
+    pub title: Texts = Texts {}
+    pub sort_title: Texts = Texts {}
+    pub artist: Texts = Texts {}
+    pub artist_id: Texts = Texts {}
+    pub album: Texts = Texts {}
+    pub album_id: Texts = Texts {}
+    pub album_artist: Texts = Texts {}
+    pub album_artist_id: Texts = Texts {}
+    pub genre: Texts = Texts {}
+    pub suffix: Texts = Texts {}
+    pub cover: Texts = Texts {}
+    pub track: Vec<u32> = []
+    pub disc: Vec<u32> = []
+    pub year: Vec<u32> = []
+    pub duration_ms: Vec<u32> = []
+    pub bit_rate: Vec<u32> = []
+    pub sample_rate: Vec<u32> = []
+    pub bit_depth: Vec<u32> = []
+    pub channels: Vec<u32> = []
+    pub plays: Vec<u32> = []
+    pub rating: Vec<u32> = []
+    pub flags: Vec<u32> = []
+    pub size: Vec<u64> = []
+    pub added_ms: Vec<i64> = []
+    pub played_ms: Vec<i64> = []
+    pub starred_ms: Vec<i64> = []
+    pub updated_ms: Vec<i64> = []
+    pub track_gain: Vec<f32> = []
+    pub track_peak: Vec<f32> = []
+    pub album_gain: Vec<f32> = []
+    pub album_peak: Vec<f32> = []
+}
+
+pub fn Songs.len(t: Songs) -> u64 { t.id.len() }
+
+/// Adds a row.
+pub fn Songs.push(mut t: Songs, row: SongRow) {
+    t.id.push(row.id)
+    t.title.push(row.title)
+    t.sort_title.push(row.sort_title)
+    t.artist.push(row.artist)
+    t.artist_id.push(row.artist_id)
+    t.album.push(row.album)
+    t.album_id.push(row.album_id)
+    t.album_artist.push(row.album_artist)
+    t.album_artist_id.push(row.album_artist_id)
+    t.genre.push(row.genre)
+    t.suffix.push(row.suffix)
+    t.cover.push(row.cover)
+    t.track.push(row.track)
+    t.disc.push(row.disc)
+    t.year.push(row.year)
+    t.duration_ms.push(row.duration_ms)
+    t.bit_rate.push(row.bit_rate)
+    t.sample_rate.push(row.sample_rate)
+    t.bit_depth.push(row.bit_depth)
+    t.channels.push(row.channels)
+    t.plays.push(row.plays)
+    t.rating.push(row.rating)
+    t.flags.push(row.flags)
+    t.size.push(row.size)
+    t.added_ms.push(row.added_ms)
+    t.played_ms.push(row.played_ms)
+    t.starred_ms.push(row.starred_ms)
+    t.updated_ms.push(row.updated_ms)
+    t.track_gain.push(row.track_gain)
+    t.track_peak.push(row.track_peak)
+    t.album_gain.push(row.album_gain)
+    t.album_peak.push(row.album_peak)
+}
+
+/// Row `i`. Traps past the end, like indexing.
+pub fn Songs.row(t: Songs, i: u64) -> SongRow from { t } {
+    SongRow {
+        id: t.id.at(i)
+        title: t.title.at(i)
+        sort_title: t.sort_title.at(i)
+        artist: t.artist.at(i)
+        artist_id: t.artist_id.at(i)
+        album: t.album.at(i)
+        album_id: t.album_id.at(i)
+        album_artist: t.album_artist.at(i)
+        album_artist_id: t.album_artist_id.at(i)
+        genre: t.genre.at(i)
+        suffix: t.suffix.at(i)
+        cover: t.cover.at(i)
+        track: t.track[i]
+        disc: t.disc[i]
+        year: t.year[i]
+        duration_ms: t.duration_ms[i]
+        bit_rate: t.bit_rate[i]
+        sample_rate: t.sample_rate[i]
+        bit_depth: t.bit_depth[i]
+        channels: t.channels[i]
+        plays: t.plays[i]
+        rating: t.rating[i]
+        flags: t.flags[i]
+        size: t.size[i]
+        added_ms: t.added_ms[i]
+        played_ms: t.played_ms[i]
+        starred_ms: t.starred_ms[i]
+        updated_ms: t.updated_ms[i]
+        track_gain: t.track_gain[i]
+        track_peak: t.track_peak[i]
+        album_gain: t.album_gain[i]
+        album_peak: t.album_peak[i]
+    }
+}
+
+priv fn put_songs(mut b: std.bytes.Bytes, t: Songs) fails { std.sys.IoError } {
+    let n = t.len()
+    b.push_u32_le(n.to_u32())
+    put_texts(mut b, t.id, n)?
+    put_texts(mut b, t.title, n)?
+    put_texts(mut b, t.sort_title, n)?
+    put_texts(mut b, t.artist, n)?
+    put_texts(mut b, t.artist_id, n)?
+    put_texts(mut b, t.album, n)?
+    put_texts(mut b, t.album_id, n)?
+    put_texts(mut b, t.album_artist, n)?
+    put_texts(mut b, t.album_artist_id, n)?
+    put_texts(mut b, t.genre, n)?
+    put_texts(mut b, t.suffix, n)?
+    put_texts(mut b, t.cover, n)?
+    put_u32s(mut b, t.track, n)?
+    put_u32s(mut b, t.disc, n)?
+    put_u32s(mut b, t.year, n)?
+    put_u32s(mut b, t.duration_ms, n)?
+    put_u32s(mut b, t.bit_rate, n)?
+    put_u32s(mut b, t.sample_rate, n)?
+    put_u32s(mut b, t.bit_depth, n)?
+    put_u32s(mut b, t.channels, n)?
+    put_u32s(mut b, t.plays, n)?
+    put_u32s(mut b, t.rating, n)?
+    put_u32s(mut b, t.flags, n)?
+    put_u64s(mut b, t.size, n)?
+    put_i64s(mut b, t.added_ms, n)?
+    put_i64s(mut b, t.played_ms, n)?
+    put_i64s(mut b, t.starred_ms, n)?
+    put_i64s(mut b, t.updated_ms, n)?
+    put_f32s(mut b, t.track_gain, n)?
+    put_f32s(mut b, t.track_peak, n)?
+    put_f32s(mut b, t.album_gain, n)?
+    put_f32s(mut b, t.album_peak, n)?
+}
+
+priv fn get_songs(mut r: std.bytes.Reader) -> Songs fails { Damaged } {
+    let n = get_u32(mut r)?.to_u64()
+    let t = Songs {
+        id: get_texts(mut r, n)?
+        title: get_texts(mut r, n)?
+        sort_title: get_texts(mut r, n)?
+        artist: get_texts(mut r, n)?
+        artist_id: get_texts(mut r, n)?
+        album: get_texts(mut r, n)?
+        album_id: get_texts(mut r, n)?
+        album_artist: get_texts(mut r, n)?
+        album_artist_id: get_texts(mut r, n)?
+        genre: get_texts(mut r, n)?
+        suffix: get_texts(mut r, n)?
+        cover: get_texts(mut r, n)?
+        track: get_u32s(mut r, n)?
+        disc: get_u32s(mut r, n)?
+        year: get_u32s(mut r, n)?
+        duration_ms: get_u32s(mut r, n)?
+        bit_rate: get_u32s(mut r, n)?
+        sample_rate: get_u32s(mut r, n)?
+        bit_depth: get_u32s(mut r, n)?
+        channels: get_u32s(mut r, n)?
+        plays: get_u32s(mut r, n)?
+        rating: get_u32s(mut r, n)?
+        flags: get_u32s(mut r, n)?
+        size: get_u64s(mut r, n)?
+        added_ms: get_i64s(mut r, n)?
+        played_ms: get_i64s(mut r, n)?
+        starred_ms: get_i64s(mut r, n)?
+        updated_ms: get_i64s(mut r, n)?
+        track_gain: get_f32s(mut r, n)?
+        track_peak: get_f32s(mut r, n)?
+        album_gain: get_f32s(mut r, n)?
+        album_peak: get_f32s(mut r, n)?
+    }
+    t
+}
+
+/// One album, borrowed: what `Albums.push` takes and `Albums.row` gives.
+pub struct AlbumRow {
+    pub id: view str = no_text()
+    pub name: view str = no_text()
+    /// What to sort by, as the server gives it.
+    pub sort_name: view str = no_text()
+    pub artist: view str = no_text()
+    pub artist_id: view str = no_text()
+    /// All genres, joined by the app as it likes.
+    pub genre: view str = no_text()
+    /// The id to ask the server for the picture with.
+    pub cover: view str = no_text()
+    pub year: u32 = 0
+    /// How many songs.
+    pub songs: u32 = 0
+    pub duration_ms: u32 = 0
+    pub plays: u32 = 0
+    /// 0 (none) to 5.
+    pub rating: u32 = 0
+    /// `STARRED` and the others below, added up.
+    pub flags: u32 = 0
+    /// Unix milliseconds, 0 for never, like every `_ms` time here.
+    pub added_ms: i64 = 0
+    pub played_ms: i64 = 0
+    pub starred_ms: i64 = 0
+}
+
+/// The albums, one column per field. Read any column directly; add rows with `push` only.
+pub struct Albums {
+    pub id: Texts = Texts {}
+    pub name: Texts = Texts {}
+    pub sort_name: Texts = Texts {}
+    pub artist: Texts = Texts {}
+    pub artist_id: Texts = Texts {}
+    pub genre: Texts = Texts {}
+    pub cover: Texts = Texts {}
+    pub year: Vec<u32> = []
+    pub songs: Vec<u32> = []
+    pub duration_ms: Vec<u32> = []
+    pub plays: Vec<u32> = []
+    pub rating: Vec<u32> = []
+    pub flags: Vec<u32> = []
+    pub added_ms: Vec<i64> = []
+    pub played_ms: Vec<i64> = []
+    pub starred_ms: Vec<i64> = []
+}
+
+pub fn Albums.len(t: Albums) -> u64 { t.id.len() }
+
+/// Adds a row.
+pub fn Albums.push(mut t: Albums, row: AlbumRow) {
+    t.id.push(row.id)
+    t.name.push(row.name)
+    t.sort_name.push(row.sort_name)
+    t.artist.push(row.artist)
+    t.artist_id.push(row.artist_id)
+    t.genre.push(row.genre)
+    t.cover.push(row.cover)
+    t.year.push(row.year)
+    t.songs.push(row.songs)
+    t.duration_ms.push(row.duration_ms)
+    t.plays.push(row.plays)
+    t.rating.push(row.rating)
+    t.flags.push(row.flags)
+    t.added_ms.push(row.added_ms)
+    t.played_ms.push(row.played_ms)
+    t.starred_ms.push(row.starred_ms)
+}
+
+/// Row `i`. Traps past the end, like indexing.
+pub fn Albums.row(t: Albums, i: u64) -> AlbumRow from { t } {
+    AlbumRow {
+        id: t.id.at(i)
+        name: t.name.at(i)
+        sort_name: t.sort_name.at(i)
+        artist: t.artist.at(i)
+        artist_id: t.artist_id.at(i)
+        genre: t.genre.at(i)
+        cover: t.cover.at(i)
+        year: t.year[i]
+        songs: t.songs[i]
+        duration_ms: t.duration_ms[i]
+        plays: t.plays[i]
+        rating: t.rating[i]
+        flags: t.flags[i]
+        added_ms: t.added_ms[i]
+        played_ms: t.played_ms[i]
+        starred_ms: t.starred_ms[i]
+    }
+}
+
+priv fn put_albums(mut b: std.bytes.Bytes, t: Albums) fails { std.sys.IoError } {
+    let n = t.len()
+    b.push_u32_le(n.to_u32())
+    put_texts(mut b, t.id, n)?
+    put_texts(mut b, t.name, n)?
+    put_texts(mut b, t.sort_name, n)?
+    put_texts(mut b, t.artist, n)?
+    put_texts(mut b, t.artist_id, n)?
+    put_texts(mut b, t.genre, n)?
+    put_texts(mut b, t.cover, n)?
+    put_u32s(mut b, t.year, n)?
+    put_u32s(mut b, t.songs, n)?
+    put_u32s(mut b, t.duration_ms, n)?
+    put_u32s(mut b, t.plays, n)?
+    put_u32s(mut b, t.rating, n)?
+    put_u32s(mut b, t.flags, n)?
+    put_i64s(mut b, t.added_ms, n)?
+    put_i64s(mut b, t.played_ms, n)?
+    put_i64s(mut b, t.starred_ms, n)?
+}
+
+priv fn get_albums(mut r: std.bytes.Reader) -> Albums fails { Damaged } {
+    let n = get_u32(mut r)?.to_u64()
+    let t = Albums {
+        id: get_texts(mut r, n)?
+        name: get_texts(mut r, n)?
+        sort_name: get_texts(mut r, n)?
+        artist: get_texts(mut r, n)?
+        artist_id: get_texts(mut r, n)?
+        genre: get_texts(mut r, n)?
+        cover: get_texts(mut r, n)?
+        year: get_u32s(mut r, n)?
+        songs: get_u32s(mut r, n)?
+        duration_ms: get_u32s(mut r, n)?
+        plays: get_u32s(mut r, n)?
+        rating: get_u32s(mut r, n)?
+        flags: get_u32s(mut r, n)?
+        added_ms: get_i64s(mut r, n)?
+        played_ms: get_i64s(mut r, n)?
+        starred_ms: get_i64s(mut r, n)?
+    }
+    t
+}
+
+/// One artist, borrowed: what `Artists.push` takes and `Artists.row` gives.
+pub struct ArtistRow {
+    pub id: view str = no_text()
+    pub name: view str = no_text()
+    /// What to sort by, as the server gives it.
+    pub sort_name: view str = no_text()
+    /// The id to ask the server for the picture with.
+    pub cover: view str = no_text()
+    /// How many albums.
+    pub albums: u32 = 0
+    /// How many songs.
+    pub songs: u32 = 0
+    pub plays: u32 = 0
+    /// 0 (none) to 5.
+    pub rating: u32 = 0
+    /// `STARRED` and the others below, added up.
+    pub flags: u32 = 0
+    pub played_ms: i64 = 0
+    pub starred_ms: i64 = 0
+}
+
+/// The artists, one column per field. Read any column directly; add rows with `push` only.
+pub struct Artists {
+    pub id: Texts = Texts {}
+    pub name: Texts = Texts {}
+    pub sort_name: Texts = Texts {}
+    pub cover: Texts = Texts {}
+    pub albums: Vec<u32> = []
+    pub songs: Vec<u32> = []
+    pub plays: Vec<u32> = []
+    pub rating: Vec<u32> = []
+    pub flags: Vec<u32> = []
+    pub played_ms: Vec<i64> = []
+    pub starred_ms: Vec<i64> = []
+}
+
+pub fn Artists.len(t: Artists) -> u64 { t.id.len() }
+
+/// Adds a row.
+pub fn Artists.push(mut t: Artists, row: ArtistRow) {
+    t.id.push(row.id)
+    t.name.push(row.name)
+    t.sort_name.push(row.sort_name)
+    t.cover.push(row.cover)
+    t.albums.push(row.albums)
+    t.songs.push(row.songs)
+    t.plays.push(row.plays)
+    t.rating.push(row.rating)
+    t.flags.push(row.flags)
+    t.played_ms.push(row.played_ms)
+    t.starred_ms.push(row.starred_ms)
+}
+
+/// Row `i`. Traps past the end, like indexing.
+pub fn Artists.row(t: Artists, i: u64) -> ArtistRow from { t } {
+    ArtistRow {
+        id: t.id.at(i)
+        name: t.name.at(i)
+        sort_name: t.sort_name.at(i)
+        cover: t.cover.at(i)
+        albums: t.albums[i]
+        songs: t.songs[i]
+        plays: t.plays[i]
+        rating: t.rating[i]
+        flags: t.flags[i]
+        played_ms: t.played_ms[i]
+        starred_ms: t.starred_ms[i]
+    }
+}
+
+priv fn put_artists(mut b: std.bytes.Bytes, t: Artists) fails { std.sys.IoError } {
+    let n = t.len()
+    b.push_u32_le(n.to_u32())
+    put_texts(mut b, t.id, n)?
+    put_texts(mut b, t.name, n)?
+    put_texts(mut b, t.sort_name, n)?
+    put_texts(mut b, t.cover, n)?
+    put_u32s(mut b, t.albums, n)?
+    put_u32s(mut b, t.songs, n)?
+    put_u32s(mut b, t.plays, n)?
+    put_u32s(mut b, t.rating, n)?
+    put_u32s(mut b, t.flags, n)?
+    put_i64s(mut b, t.played_ms, n)?
+    put_i64s(mut b, t.starred_ms, n)?
+}
+
+priv fn get_artists(mut r: std.bytes.Reader) -> Artists fails { Damaged } {
+    let n = get_u32(mut r)?.to_u64()
+    let t = Artists {
+        id: get_texts(mut r, n)?
+        name: get_texts(mut r, n)?
+        sort_name: get_texts(mut r, n)?
+        cover: get_texts(mut r, n)?
+        albums: get_u32s(mut r, n)?
+        songs: get_u32s(mut r, n)?
+        plays: get_u32s(mut r, n)?
+        rating: get_u32s(mut r, n)?
+        flags: get_u32s(mut r, n)?
+        played_ms: get_i64s(mut r, n)?
+        starred_ms: get_i64s(mut r, n)?
+    }
+    t
+}
+
+/// One playlist, borrowed: what `Playlists.push` takes and `Playlists.row` gives.
+pub struct PlaylistRow {
+    pub id: view str = no_text()
+    pub name: view str = no_text()
+    pub owner: view str = no_text()
+    /// The id to ask the server for the picture with.
+    pub cover: view str = no_text()
+    pub duration_ms: u32 = 0
+    /// `STARRED` and the others below, added up.
+    pub flags: u32 = 0
+    /// When the server last changed it.
+    pub changed_ms: i64 = 0
+}
+
+/// The playlists, one column per field. Read any column directly; add rows with `push` only.
+pub struct Playlists {
+    pub id: Texts = Texts {}
+    pub name: Texts = Texts {}
+    pub owner: Texts = Texts {}
+    pub cover: Texts = Texts {}
+    pub duration_ms: Vec<u32> = []
+    pub flags: Vec<u32> = []
+    pub changed_ms: Vec<i64> = []
+    /// The rows of every playlist's songs in `Library.songs`, end to end.
+    priv entries: Vec<u32> = []
+    priv ends: Vec<u64> = []
+}
+
+pub fn Playlists.len(t: Playlists) -> u64 { t.id.len() }
+
+/// Adds a playlist with its songs in order, as rows of `Library.songs` (`NO_SONG` for one it lacks).
+pub fn Playlists.push(mut t: Playlists, row: PlaylistRow, songs: [u32]) {
+    t.id.push(row.id)
+    t.name.push(row.name)
+    t.owner.push(row.owner)
+    t.cover.push(row.cover)
+    t.duration_ms.push(row.duration_ms)
+    t.flags.push(row.flags)
+    t.changed_ms.push(row.changed_ms)
+    for s in songs { t.entries.push(s) }
+    t.ends.push(t.entries.len())
+}
+
+/// Row `i`. Traps past the end, like indexing.
+pub fn Playlists.row(t: Playlists, i: u64) -> PlaylistRow from { t } {
+    PlaylistRow {
+        id: t.id.at(i)
+        name: t.name.at(i)
+        owner: t.owner.at(i)
+        cover: t.cover.at(i)
+        duration_ms: t.duration_ms[i]
+        flags: t.flags[i]
+        changed_ms: t.changed_ms[i]
+    }
+}
+
+priv fn put_playlists(mut b: std.bytes.Bytes, t: Playlists) fails { std.sys.IoError } {
+    let n = t.len()
+    b.push_u32_le(n.to_u32())
+    put_texts(mut b, t.id, n)?
+    put_texts(mut b, t.name, n)?
+    put_texts(mut b, t.owner, n)?
+    put_texts(mut b, t.cover, n)?
+    put_u32s(mut b, t.duration_ms, n)?
+    put_u32s(mut b, t.flags, n)?
+    put_i64s(mut b, t.changed_ms, n)?
+    put_u64s(mut b, t.ends, n)?
+    put_u32s(mut b, t.entries, t.entries.len())?
+}
+
+priv fn get_playlists(mut r: std.bytes.Reader, songs: u64) -> Playlists fails { Damaged } {
+    let n = get_u32(mut r)?.to_u64()
+    let t = Playlists {
+        id: get_texts(mut r, n)?
+        name: get_texts(mut r, n)?
+        owner: get_texts(mut r, n)?
+        cover: get_texts(mut r, n)?
+        duration_ms: get_u32s(mut r, n)?
+        flags: get_u32s(mut r, n)?
+        changed_ms: get_i64s(mut r, n)?
+        ends: get_u64s(mut r, n)?
+    }
+    let prev: u64 = 0
+    for e in t.ends {
+        if e < prev { fail Damaged {} }
+        prev = e
+    }
+    t.entries = get_u32s(mut r, prev)?
+    for s in t.entries {
+        if s >= songs && s != NO_SONG { fail Damaged {} }
+    }
+    t
+}
+
+/// The songs of playlist `i` in order: rows of `Library.songs`, or `NO_SONG`.
+pub fn Playlists.songs(t: Playlists, i: u64) -> [u32] {
+    let from = if i == 0 { 0 } else { t.ends[i - 1] }
+    t.entries.view_of()[from..t.ends[i]]
+}
+
+pub struct Library {
+    /// What the server said about its last scan. The same again means nothing to fetch.
+    pub stamp: str = ""
+    /// When this was fetched, in Unix milliseconds.
+    pub saved_ms: i64 = 0
+    pub songs: Songs = Songs {}
+    pub albums: Albums = Albums {}
+    pub artists: Artists = Artists {}
+    pub playlists: Playlists = Playlists {}
+}
+
+priv fn library_path(a: Account) -> str { std.path.join(a.cache, "library") }
+
+/// Replaces the saved library. Fails with `Invalid` when the columns of one table differ in length.
+pub fn Account.save_library(a: Account, l: Library) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = start_frame(65_536 + l.songs.len() * 512)
+    put_text(mut b, l.stamp)
+    b.push_u64_le(l.saved_ms.to_u64())
+    put_songs(mut b, l.songs)?
+    put_albums(mut b, l.albums)?
+    put_artists(mut b, l.artists)?
+    put_playlists(mut b, l.playlists)?
+    write_frame(library_path(a), mut b, .Library, LIBRARY_VERSION)?
+}
+
+/// The saved library, or `.None`: fetch it.
+pub fn Account.load_library(a: Account) -> Option<Library> needs { std.sys.Fs } {
+    let file = read_frame(library_path(a), .Library, LIBRARY_VERSION, LIBRARY_MAX)?
+    (try parse_library(file)).ok()
+}
+
+priv fn parse_library(file: [u8]) -> Library fails { Damaged } {
+    let r = std.bytes.Reader.new(file[HEADER..])
+    let l = Library { stamp: get_text(mut r)?, saved_ms: get_i64(mut r)? }
+    l.songs = get_songs(mut r)?
+    l.albums = get_albums(mut r)?
+    l.artists = get_artists(mut r)?
+    l.playlists = get_playlists(mut r, l.songs.len())?
+    if !r.is_empty() { fail Damaged {} }
+    l
+}

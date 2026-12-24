@@ -1,0 +1,101 @@
+namespace store
+
+/// Folders under `dir` for a test.
+priv fn places_in(dir: str) -> Places {
+    Places { config: std.path.join(dir, "config"), state: std.path.join(dir, "state"), cache: std.path.join(dir, "cache") }
+}
+
+/// Whether the lock is free. Leaves it free.
+priv fn can_lock(p: Places) -> bool needs { std.sys.Fs } {
+    let got = Lock.take(p) ?? .None
+    if move got is .Some(l) {
+        Lock.release(move l)
+        return true
+    }
+    false
+}
+
+/// Permission bits of `path`.
+priv fn mode_of(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.stat(path)?.mode.to_u64() & 0o777
+}
+
+test "Places.find follows XDG and ignores a relative one" {
+    let env = std.sys.EnvMap.from([
+        ("HOME", "/home/ana"), ("XDG_CACHE_HOME", "/fast/cache"), ("XDG_STATE_HOME", "not/absolute"),
+    ])?
+    provide { std.sys.Env.Fixed(move env) } {
+        let p = Places.find()?
+        if std.os.target() is .Linux {
+            assert p.config == "/home/ana/.config/chillifries"
+            assert p.state == "/home/ana/.local/state/chillifries"
+            assert p.cache == "/fast/cache/chillifries"
+        } else {
+            assert p.config == "/home/ana/Library/Application Support/Chillifries"
+            assert p.cache == "/home/ana/Library/Caches/Chillifries"
+        }
+    }
+}
+
+test "Places.find has nowhere to go without a home" {
+    provide { std.sys.Env.Empty } {
+        assert (try Places.find()).is_err()
+    }
+}
+
+test "only one process holds the lock, and the next one gets it" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("cf-lock")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let p = places_in(t.path())
+        let .Some(first) = Lock.take(p)? else { fail std.NotFound {} }
+        let refused = !can_lock(p)
+        Lock.release(move first)
+        assert refused
+        assert can_lock(p)
+    }
+}
+
+test "folders and files are private" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("cf-mode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let p = places_in(t.path())
+        let .Some(l) = Lock.take(p)? else { fail std.NotFound {} }
+        defer Lock.release(move l)
+        let home = l.home()
+        // A file someone made readable before does not stay so.
+        std.sys.Fs.write(session_path(home), [1, 2, 3])?
+        home.save_session(sample_session())?
+        assert mode_of(p.state)? == 0o700
+        assert mode_of(p.cache)? == 0o700
+        assert mode_of(session_path(home))? == 0o600
+    }
+}
+
+test "temp files of an interrupted write are swept, other files are not" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/x")?
+        std.sys.Fs.write("/x/.session.blood-tmp-9-1", [1])?
+        std.sys.Fs.write("/x/session", [2])?
+        sweep_temps("/x")
+        assert !std.sys.Fs.exists("/x/.session.blood-tmp-9-1")?
+        assert std.sys.Fs.exists("/x/session")?
+    }
+}
+
+test "accounts don't share a folder and an erased one is gone" {
+    provide { std.sys.MemFs } {
+        let h = Home { config: "/c", state: "/s", cache: "/k" }
+        let a = h.account("https://music.example", "ana")?
+        let b = h.account("https://music.example", "ben")?
+        assert a.state != b.state && a.cache != b.cache
+        assert h.account("https://music.example", "ana")?.state == a.state
+        assert !a.state.contains("ana") && !a.state.contains("example")
+        std.sys.Fs.write(std.path.join(a.cache, "library"), [1])?
+        let gone = a.cache.clone()
+        Account.erase(move a)?
+        assert !std.sys.Fs.exists(gone)?
+        assert std.sys.Fs.exists(b.cache)?
+    }
+}

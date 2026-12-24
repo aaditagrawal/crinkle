@@ -1,0 +1,123 @@
+/// One checked file: a 32-byte header, then the body. A file that is missing, cut short, altered, of
+/// another version or not a file at all reads as absent.
+namespace store
+
+/// Which file a frame is. A file renamed over another one never passes for it.
+@derive(Copy, Eq)
+priv enum Kind { Session, Settings, Queue, Library, PackIndex, SongMeta, Outbox }
+
+priv const MAGIC: u64 = 0x0A53_5946_4C48_430B
+priv const HEADER: u64 = 32
+
+/// A body that ends early or holds a value it cannot.
+@derive(Copy, Eq, Show)
+priv struct Damaged {}
+
+priv fn kind_code(k: Kind) -> u64 {
+    match k {
+        .Session => 1
+        .Settings => 2
+        .Queue => 3
+        .Library => 4
+        .PackIndex => 5
+        .SongMeta => 6
+        .Outbox => 7
+    }
+}
+
+/// The body's checksum, seeded with everything else the header says.
+priv fn frame_sum(body: [u8], code: u64, version: u32) -> u64 {
+    let seed = std.hash.mix64((code << 32 | version.to_u64()) ^ std.hash.mix64(body.len()))
+    std.hash.xxh64(body, seed)
+}
+
+/// A frame to fill: push the body onto the answer, then hand it to `write_frame`.
+priv fn start_frame(room: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(HEADER + room)
+    b.resize(HEADER, 0)
+    b
+}
+
+/// Fills in the header of a frame begun with `start_frame`.
+priv fn seal_frame(mut b: std.bytes.Bytes, kind: Kind, version: u32) {
+    let code = kind_code(kind)
+    let sum = frame_sum(b.view_range(HEADER, b.len()), code, version)
+    let len = b.len() - HEADER
+    b.put_u64_le(0, MAGIC)
+    b.put_u32_le(8, code.to_u32())
+    b.put_u32_le(12, version)
+    b.put_u64_le(16, len)
+    b.put_u64_le(24, sum)
+}
+
+/// Whether `file` is a whole, unaltered frame of this kind and version.
+priv fn frame_ok(file: [u8], kind: Kind, version: u32) -> bool {
+    if file.len() < HEADER { return false }
+    let code = kind_code(kind)
+    std.bytes.load_u64_le(file, 0) == MAGIC
+        && std.bytes.load_u32_le(file, 8).to_u64() == code
+        && std.bytes.load_u32_le(file, 12) == version
+        && std.bytes.load_u64_le(file, 16) == file.len() - HEADER
+        && std.bytes.load_u64_le(file, 24) == frame_sum(file[HEADER..], code, version)
+}
+
+/// Replaces `path` with the frame in one step: private temp file, flush, rename, flush the folder.
+/// On failure the old file is still there, whole.
+priv fn write_frame(path: str, mut b: std.bytes.Bytes, kind: Kind, version: u32)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    seal_frame(mut b, kind, version)
+    replace_file(path, b, .Some(.Stable))?
+}
+
+/// `write_frame` without waiting for the disk. The app may crash at any time; only a power cut within
+/// the next half minute can leave a file that reads as absent. For what is easily lost.
+priv fn write_frame_lazy(path: str, mut b: std.bytes.Bytes, kind: Kind, version: u32)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    seal_frame(mut b, kind, version)
+    replace_file(path, b, .None)?
+}
+
+/// Puts `b` in the place of `path` in one step, flushed as `how` says.
+priv fn replace_file(path: str, b: [u8], how: Option<std.os.SyncMode>)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let f = std.sys.AtomicFile.create(path, FILE_MODE)?
+    let wrote = try std.sys.AtomicFile.write_all(f, b)
+    if wrote is .Err(e) {
+        std.sys.AtomicFile.abort(move f)
+        fail e
+    }
+    std.sys.AtomicFile.commit_with(move f, how)?
+}
+
+/// The whole frame at `path`, its body starting at `HEADER`, or `.None` for anything less. A file
+/// longer than `max` is not read.
+priv fn read_frame(path: str, kind: Kind, version: u32, max: u64) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
+    let got = try std.sys.Fs.read_regular_bounded_nofollow(path, max)
+    match move got {
+        .Ok(file) => if frame_ok(file, kind, version) { .Some(file) } else { .None }
+        .Err(_) => .None
+    }
+}
+
+priv fn put_text(mut b: std.bytes.Bytes, s: str) {
+    b.push_u32_le(s.len().to_u32())
+    b.push_str(s)
+}
+
+priv fn get_text(mut r: std.bytes.Reader) -> str fails { Damaged } {
+    let n = r.u32_le() ?? fail Damaged {}
+    let raw = r.take(n.to_u64()) ?? fail Damaged {}
+    std.text.from_utf8_slice(raw) catch { _ => fail Damaged {} }
+}
+
+priv fn get_u32(mut r: std.bytes.Reader) -> u32 fails { Damaged } { r.u32_le() ?? fail Damaged {} }
+priv fn get_u64(mut r: std.bytes.Reader) -> u64 fails { Damaged } { r.u64_le() ?? fail Damaged {} }
+priv fn get_i64(mut r: std.bytes.Reader) -> i64 fails { Damaged } { r.i64_le() ?? fail Damaged {} }
+
+/// A `u32` count of items at least `size` bytes each, refused when the rest cannot hold them, so a
+/// strange count never reserves memory.
+priv fn get_count(mut r: std.bytes.Reader, size: u64) -> u64 fails { Damaged } {
+    let n = get_u32(mut r)?.to_u64()
+    if n > r.remaining() / size { fail Damaged {} }
+    n
+}

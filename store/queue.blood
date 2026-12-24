@@ -1,0 +1,142 @@
+/// The queue and the place in it. The list is written whole when it changes; the place, which moves
+/// all the time, goes to a file of its own that costs one small write.
+namespace store
+
+priv const QUEUE_VERSION: u32 = 1
+/// The place file has two slots, written in turn, so a write cut short leaves the one before it.
+priv const PLACE_GAP: u64 = 512
+priv const PLACE_SIZE: u64 = 40
+
+@derive(Eq)
+pub struct Queue {
+    /// Song ids in play order.
+    pub songs: Vec<str> = []
+    /// Which of them is current. 0 when the queue is empty.
+    pub index: u32 = 0
+    pub position_ms: u64 = 0
+    /// What the queue was made from, in the app's own spelling (a playlist id, say).
+    pub source: str = ""
+    pub shuffled: bool = false
+}
+
+/// The open queue files of one account. One thread owns it.
+pub linear struct QueueFile {
+    priv path: str
+    priv places: std.os.Fd
+    /// The saved list the place belongs to. A place of an older list is ignored.
+    priv rev: u64
+    /// Counts place writes; the higher of two good slots is the newer.
+    priv seq: u64
+    priv len: u64
+}
+
+@derive(Copy)
+priv struct Place { rev: u64, seq: u64, index: u32, position_ms: u64 }
+
+pub fn QueueFile.open(a: Account) -> QueueFile needs { std.sys.Fs } fails { std.sys.IoError } {
+    let places = std.path.OsPath.from_str(std.path.join(a.state, "place"))
+    let fd = std.sys.Fs.open_mode_os(places, .ReadWriteCreateNoFollow, FILE_MODE)?
+    let q = QueueFile { path: std.path.join(a.state, "queue"), places: move fd, rev: 0, seq: 0, len: 0 }
+    // So a list saved without loading the old one first can't be taken for it.
+    for slot in 0..2 {
+        if read_slot(q.places, slot) is .Some(p) {
+            q.rev = std.num.max(q.rev, p.rev)
+            q.seq = std.num.max(q.seq, p.seq)
+        }
+    }
+    move q
+}
+
+pub fn QueueFile.close(move q: QueueFile) needs { std.sys.Fs } {
+    let QueueFile { places, path: _, rev: _, seq: _, len: _ } = move q
+    std.sys.Fs.close_quiet(move places)
+}
+
+/// The place in slot 0 or 1, if a whole one is there.
+priv fn read_slot(fd: std.os.Fd, slot: u64) -> Option<Place> needs { std.sys.Fs } {
+    let b = std.bytes.Bytes.with_capacity(PLACE_SIZE)
+    let n = std.sys.Fs.read_at(fd, slot * PLACE_GAP, PLACE_SIZE, mut b) ?? 0
+    if n != PLACE_SIZE { return .None }
+    let d = b.view_of()
+    if std.bytes.load_u64_le(d, 32) != std.hash.xxh64(d[0..32], MAGIC) { return .None }
+    .Some(Place {
+        rev: std.bytes.load_u64_le(d, 0)
+        seq: std.bytes.load_u64_le(d, 8)
+        position_ms: std.bytes.load_u64_le(d, 16)
+        index: std.bytes.load_u32_le(d, 24)
+    })
+}
+
+/// The queue as last saved, at the last place saved for it. `.None`: there is none.
+pub fn QueueFile.load(mut q: QueueFile) -> Option<Queue> needs { std.sys.Fs } {
+    let file = read_frame(q.path, .Queue, QUEUE_VERSION, SMALL_FILE)?
+    let .Ok((found, rev)) = try parse_queue(file) else { return .None }
+    let queue = found
+    q.rev = std.num.max(q.rev, rev)
+    q.len = queue.songs.len()
+    let best: u64 = 0
+    for slot in 0..2 {
+        if read_slot(q.places, slot) is .Some(p) {
+            if p.rev == rev && p.seq >= best && p.index < q.len {
+                best = p.seq
+                queue.index = p.index
+                queue.position_ms = p.position_ms
+            }
+        }
+    }
+    .Some(queue)
+}
+
+priv fn parse_queue(file: [u8]) -> (Queue, u64) fails { Damaged } {
+    let r = std.bytes.Reader.new(file[HEADER..])
+    let rev = get_u64(mut r)?
+    let q = Queue {
+        index: get_u32(mut r)?
+        position_ms: get_u64(mut r)?
+        shuffled: r.bool() ?? fail Damaged {}
+        source: get_text(mut r)?
+    }
+    let n = get_count(mut r, 4)?
+    q.songs.reserve(n)
+    for _ in 0..n { q.songs.push(get_text(mut r)?) }
+    if q.index >= n && q.index > 0 { fail Damaged {} }
+    (q, rev)
+}
+
+/// Saves the whole queue. An `index` past the end is saved as 0.
+pub fn QueueFile.save(mut q: QueueFile, queue: Queue) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let n = queue.songs.len()
+    let b = start_frame(64 + n * 28)
+    let inside = queue.index < n
+    b.push_u64_le(q.rev + 1)
+    b.push_u32_le(if inside { queue.index } else { 0 })
+    b.push_u64_le(if inside { queue.position_ms } else { 0 })
+    b.push_byte(if queue.shuffled { 1 } else { 0 })
+    put_text(mut b, queue.source)
+    b.push_u32_le(n.to_u32())
+    for id in queue.songs { put_text(mut b, id) }
+    // Taken even if the write fails: the new list may have landed before the error.
+    q.rev += 1
+    q.len = n
+    write_frame(q.path, mut b, .Queue, QUEUE_VERSION)?
+}
+
+/// Moves the saved place within the list last saved or loaded. One 40-byte write and no flush: safe
+/// from a crash of the app at once, from a power cut within the system's own delay (about 30 s).
+pub fn QueueFile.save_place(mut q: QueueFile, index: u32, position_ms: u64)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    if index >= q.len { return }
+    q.seq += 1
+    let d: [u8; 40] = [0; 40]
+    put_u64(mut d, 0, q.rev)
+    put_u64(mut d, 8, q.seq)
+    put_u64(mut d, 16, position_ms)
+    put_u64(mut d, 24, index.to_u64())
+    let sum = std.hash.xxh64(d[0..32], MAGIC)
+    put_u64(mut d, 32, sum)
+    let _ = std.sys.Fs.write_at(q.places, q.seq % 2 * PLACE_GAP, d)?
+}
+
+priv fn put_u64(mut d: [u8], at: u64, v: u64) {
+    for i in 0..8 { d[at + i] = (v >> (i * 8)).to_u8() }
+}

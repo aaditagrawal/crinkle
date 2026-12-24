@@ -1,0 +1,365 @@
+namespace store
+
+priv const NOW: i64 = 1_700_000_000_000
+
+priv fn songs_in(dir: str) -> Account { Account { state: dir.clone(), cache: dir.clone() } }
+
+/// Fetches all of a song made of `blob(n, size)`, in pieces.
+priv fn fetch(mut c: SongCache, key: str, n: u64, size: u64, now: i64) -> bool
+    needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let d = c.start(key, "v1", size, now)?
+    let bytes = blob(n, size)
+    let ran = try fill(mut d, bytes)
+    let whole = c.finish(move d, now)
+    ran.is_ok() && whole
+}
+
+/// Why the song can't be fetched, or `.None` when it was.
+priv fn refusal(mut c: SongCache, key: str, n: u64, size: u64, now: i64) -> Option<Refused>
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        let _ = fetch(mut c, key, n, size, now)?
+        .None
+    } catch {
+        std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind }
+        e => .Some(e)
+    }
+}
+
+/// Writes every gap of `d` from `bytes`, 1000 at a time.
+priv fn fill(mut d: Download, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    while d.gap(0) is .Some(g) {
+        let to = std.num.min(g.to, g.from + 1_000)
+        d.write_at(g.from, bytes[g.from..to])?
+    }
+}
+
+/// Whether the cache gives the whole of `blob(n, size)`.
+priv fn plays(mut c: SongCache, key: str, n: u64, size: u64, now: i64) -> bool needs { std.sys.Fs } {
+    let got = c.open_song(key, "v1", now)
+    if move got is .Some(f) {
+        defer SongFile.close(move f)
+        let out = std.bytes.Bytes.new()
+        let read = f.read_at(0, size + 10, mut out) ?? 0
+        return read == size && out.view_of() == blob(n, size).view_of()
+    }
+    false
+}
+
+test "ranges join when they touch and stay apart when they don't" {
+    let v: Vec<Range> = []
+    add_range(mut v, Range { from: 10, to: 20 })
+    add_range(mut v, Range { from: 30, to: 40 })
+    add_range(mut v, Range { from: 0, to: 5 })
+    assert v == [Range { from: 0, to: 5 }, Range { from: 10, to: 20 }, Range { from: 30, to: 40 }]
+    add_range(mut v, Range { from: 20, to: 30 })
+    assert v == [Range { from: 0, to: 5 }, Range { from: 10, to: 40 }]
+    add_range(mut v, Range { from: 12, to: 15 })
+    add_range(mut v, Range { from: 7, to: 7 })
+    assert v.len() == 2
+    add_range(mut v, Range { from: 3, to: 100 })
+    assert v == [Range { from: 0, to: 100 }]
+}
+
+test "ranges agree with a map of single bytes" (seed: u64) {
+    let v: Vec<Range> = []
+    let map: Vec<bool> = Vec.filled(200, false)
+    let r = seed + 1
+    for _ in 0..60 {
+        r = std.hash.mix64(r)
+        let from = r % 200
+        let to = std.num.min(200, from + r / 200 % 25)
+        add_range(mut v, Range { from, to })
+        for i in from..to { map[i] = true }
+        for i in 0..200 { assert map[i] == v.any({ g => i >= g.from && i < g.to }) }
+        for i in 1..v.len() { assert v[i].from > v[i - 1].to }
+    }
+}
+
+test "a song is whole only when all of it is there, and still is after a restart" {
+    provide { std.sys.MemFs } {
+        let a = mem_account()?
+        let c = SongCache.open(a, 100_000)?
+        assert !c.has("s1", "v1")
+        assert fetch(mut c, "s1", 1, 10_500, NOW)?
+        assert c.has("s1", "v1") && !c.has("s1", "v2")
+        assert plays(mut c, "s1", 1, 10_500, NOW)
+        let again = SongCache.open(a, 100_000)?
+        assert again.has("s1", "v1") && again.bytes() == 10_500
+        assert plays(mut again, "s1", 1, 10_500, NOW)
+        assert refusal(mut again, "s1", 1, 10_500, NOW)? == .Some(.Whole)
+    }
+}
+
+/// Gets the middle and the end of a song, as after a seek.
+priv fn fetch_part(mut c: SongCache, size: u64) needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let bytes = blob(1, size)
+    let d = c.start("s1", "v1", size, NOW)?
+    let ran = try {
+        d.write_at(4_000, bytes[4_000..6_000])?
+        d.write_at(9_000, bytes[9_000..size])?
+    }
+    assert d.gap(0) == .Some(Range { from: 0, to: 4_000 })
+    assert d.gap(4_500) == .Some(Range { from: 6_000, to: 9_000 })
+    assert d.gap(9_500) == .Some(Range { from: 0, to: 4_000 })
+    assert d.ready(4_500) == 1_500 && d.ready(3_999) == 0
+    let whole = c.finish(move d, NOW)
+    assert ran.is_ok() && !whole
+}
+
+test "a partial song is not played, and goes on where it stopped after a restart" {
+    provide { std.sys.MemFs } {
+        let a = mem_account()?
+        {
+            let c = SongCache.open(a, 100_000)?
+            fetch_part(mut c, 10_000)?
+            assert !plays(mut c, "s1", 1, 10_000, NOW)
+        }
+        let c = SongCache.open(a, 100_000)?
+        assert c.bytes() == 3_000 && !c.has("s1", "v1")
+        let d = c.start("s1", "v1", 10_000, NOW)?
+        let resumed = range_bytes(d.have())
+        let ran = try fill(mut d, blob(1, 10_000))
+        assert c.finish(move d, NOW) && ran.is_ok() && resumed == 3_000
+        assert plays(mut c, "s1", 1, 10_000, NOW)
+    }
+}
+
+test "another version of a song replaces the old one" {
+    provide { std.sys.MemFs } {
+        let c = SongCache.open(mem_account()?, 100_000)?
+        assert fetch(mut c, "s1", 1, 9_000, NOW)?
+        let d = c.start("s1", "v2", 5_000, NOW)?
+        let clean = d.have().is_empty()
+        let ran = try fill(mut d, blob(2, 5_000))
+        assert c.finish(move d, NOW) && clean && ran.is_ok()
+        assert c.has("s1", "v2") && !c.has("s1", "v1") && c.bytes() == 5_000
+    }
+}
+
+test "the longest unused song goes first, pinned ones never" {
+    provide { std.sys.MemFs } {
+        let a = mem_account()?
+        let c = SongCache.open(a, 50_000)?
+        for i in 0..5 { assert fetch(mut c, "s$i", i, 10_000, NOW + i.to_i64() * 1_000)? }
+        assert plays(mut c, "s0", 0, 10_000, NOW + 60_000)
+        c.pin(["s1"])
+        assert fetch(mut c, "s5", 5, 10_000, NOW + 70_000)?
+        // s1 is the oldest but pinned, s0 was just used.
+        assert !c.has("s2", "v1") && c.has("s0", "v1") && c.has("s1", "v1")
+        assert c.bytes() == 50_000
+        // The order holds over a restart: the time is on the file.
+        let again = SongCache.open(a, 50_000)?
+        assert fetch(mut again, "s6", 6, 10_000, NOW + 80_000)?
+        assert !again.has("s1", "v1") && again.has("s3", "v1") && again.has("s0", "v1")
+    }
+}
+
+test "a song that can't fit is refused without evicting anything" {
+    provide { std.sys.MemFs } {
+        let c = SongCache.open(mem_account()?, 30_000)?
+        assert fetch(mut c, "s1", 1, 10_000, NOW)?
+        assert fetch(mut c, "s2", 2, 10_000, NOW)?
+        c.pin(["s1"])
+        assert refusal(mut c, "big", 3, 25_000, NOW)? == .Some(.Full)
+        assert refusal(mut c, "huge", 3, 30_001, NOW)? == .Some(.Full)
+        assert c.has("s1", "v1") && c.has("s2", "v1")
+        assert fetch(mut c, "s3", 3, 20_000, NOW)?
+        assert c.has("s1", "v1") && !c.has("s2", "v1")
+        c.set_limit(10_000)
+        c.trim()
+        assert c.has("s1", "v1") && c.bytes() == 10_000
+    }
+}
+
+test "a song being fetched is safe from eviction and from a second fetch" {
+    provide { std.sys.MemFs } {
+        let c = SongCache.open(mem_account()?, 30_000)?
+        let d = c.start("s1", "v1", 20_000, NOW)?
+        let twice = refusal(mut c, "s1", 1, 20_000, NOW) ?? .None
+        let other = refusal(mut c, "s2", 2, 15_000, NOW + 1) ?? .None
+        c.discard("s1")
+        let ran = try fill(mut d, blob(1, 20_000))
+        assert c.finish(move d, NOW) && ran.is_ok()
+        assert twice == .Some(.Busy)
+        assert other == .Some(.Full)
+        assert plays(mut c, "s1", 1, 20_000, NOW)
+        c.discard("s1")
+        assert !c.has("s1", "v1") && c.bytes() == 0
+    }
+}
+
+test "a stream of unknown length is whole once its length is told" {
+    provide { std.sys.MemFs } {
+        let a = mem_account()?
+        let c = SongCache.open(a, 30_000)?
+        let bytes = blob(4, 12_345)
+        let d = c.start("s1", "v1", 0, NOW)?
+        let ran = try {
+            d.write_at(0, bytes[0..12_000])?
+            d.write_at(12_000, bytes[12_000..])?
+        }
+        let short = try d.set_total(12_000)
+        let told = try d.set_total(12_345)
+        assert c.finish(move d, NOW) && ran.is_ok() && short.is_err() && told.is_ok()
+        assert c.bytes() == 12_345 && plays(mut c, "s1", 4, 12_345, NOW)
+        // Broken off, nothing of it is kept: it can't be resumed.
+        let e = c.start("s2", "v1", 0, NOW)?
+        let half = try e.write_at(0, bytes[0..5_000])
+        assert !c.finish(move e, NOW) && half.is_ok()
+        assert SongCache.open(a, 30_000)?.bytes() == 12_345
+        // One larger than the room left pushes the others out, one larger than the limit goes itself.
+        let g = c.start("s3", "v1", 0, NOW + 5)?
+        let large = blob(5, 40_000)
+        let all = try { g.write_at(0, large)?; g.set_total(40_000)? }
+        c.pin(["s1"])
+        assert !c.finish(move g, NOW + 5) && all.is_ok()
+        assert c.has("s1", "v1") && !c.has("s3", "v1") && c.bytes() <= 30_000
+    }
+}
+
+test "bytes past the end of a song are refused" {
+    provide { std.sys.MemFs } {
+        let c = SongCache.open(mem_account()?, 30_000)?
+        let d = c.start("s1", "v1", 1_000, NOW)?
+        let past = try d.write_at(990, blob(1, 11))
+        let far = try d.write_at(std.u64.MAX - 3, blob(1, 11))
+        assert !c.finish(move d, NOW)
+        assert past.is_err() && far.is_err()
+    }
+}
+
+test "files cut short, changed notes and strays are forgotten and removed" {
+    provide { std.sys.MemFs } {
+        let a = mem_account()?
+        let c = SongCache.open(a, 100_000)?
+        for i in 0..6 { assert fetch(mut c, "s$i", i, 5_000, NOW)? }
+        std.sys.Fs.write(data_path(c.dir, "s0"), blob(0, 4_999))?
+        std.sys.Fs.write(note_path(c.dir, "s1"), [1, 2, 3])?
+        std.sys.Fs.write("/a/cache/songs/stray.song", [1])?
+        // A note under another song's name does not pass for it.
+        std.sys.Fs.write(note_path(c.dir, "s2"), std.sys.Fs.read(note_path(c.dir, "s3"))?)?
+        std.sys.Fs.write(data_path(c.dir, "s4"), blob(4, 5_001))?
+        std.sys.Fs.remove(data_path(c.dir, "s5"))?
+        // The open cache notices the cut file when asked for it.
+        assert !plays(mut c, "s5", 5, 5_000, NOW) && !c.has("s5", "v1")
+        let again = SongCache.open(a, 100_000)?
+        assert again.bytes() == 5_000 && plays(mut again, "s3", 3, 5_000, NOW)
+        assert std.sys.Fs.list("/a/cache/songs")?.len() == 2
+    }
+}
+
+test "a reader sees the bytes while they arrive, and keeps them when the song is evicted" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("cf-songs")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let c = SongCache.open(songs_in(t.path()), 100_000)?
+        let bytes = blob(1, 9_000)
+        let d = c.start("s1", "v1", 9_000, NOW)?
+        let out = std.bytes.Bytes.new()
+        let ran = try {
+            d.write_at(0, bytes[0..4_000])?
+            let f = d.reader()?
+            defer SongFile.close(move f)
+            let _ = f.read_at(1_000, 3_000, mut out)?
+        }
+        let rest = try fill(mut d, bytes)
+        assert c.finish(move d, NOW) && ran.is_ok() && rest.is_ok()
+        assert out.view_of() == bytes[1_000..4_000]
+        if move c.open_song("s1", "v1", NOW) is .Some(f) {
+            defer SongFile.close(move f)
+            c.discard("s1")
+            out.clear()
+            assert f.read_at(0, 9_000, mut out)? == 9_000 && out.view_of() == bytes.view_of()
+        } else {
+            assert false
+        }
+        assert std.sys.Fs.list(t.join("songs")?)?.is_empty()
+    }
+}
+
+test "a download closed on the way out goes on in the next run" {
+    provide { std.sys.MemFs } {
+        let a = mem_account()?
+        let c = SongCache.open(a, 30_000)?
+        let d = c.start("s1", "v1", 8_000, NOW)?
+        let ran = try d.write_at(0, blob(1, 8_000).view_of()[0..5_000])
+        Download.close(move d)
+        assert ran.is_ok()
+        assert refusal(mut c, "s1", 1, 8_000, NOW)? == .Some(.Busy)
+        let next = SongCache.open(a, 30_000)?
+        assert next.bytes() == 5_000 && fetch(mut next, "s1", 1, 8_000, NOW)?
+        assert plays(mut next, "s1", 1, 8_000, NOW)
+    }
+}
+
+/// Fetches part of a song, notes it, fetches the rest. Says how far it got.
+priv fn songs_run(mut noted: u64) needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let c = SongCache.open(mem_account()?, 100_000)?
+    let bytes = blob(1, 6_000)
+    let d = c.start("s1", "v1", 6_000, NOW)?
+    let ran = try {
+        d.write_at(3_000, bytes[3_000..5_000])?
+        d.save()?
+        noted = 2_000
+        d.write_at(0, bytes[0..3_000])?
+        d.write_at(5_000, bytes[5_000..])?
+        d.save()?
+        noted = 6_000
+    }
+    let whole = c.finish(move d, NOW)
+    if ran is .Err(e) { fail e }
+    assert whole
+}
+
+test "a power cut at any step never leaves a note for bytes that are not there" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        let _ = std.sim.Disk.run(.Cut { at: 0, before: false })?
+        let all: u64 = 0
+        songs_run(mut all)?
+        let steps: u64 = 0
+        if std.sim.Disk.run(.CutState)? is .Cut { edges, .. } { steps = edges }
+        assert all == 6_000 && steps >= 14
+        let bytes = blob(1, 6_000)
+        for at in 1..=steps {
+            for seed in 0..std.sim.CUT_CRASH_SEEDS * 2 {
+                let _ = std.sim.Disk.run(.Reset)?
+                let _ = std.sim.Disk.run(.Cut { at, before: seed % 2 == 0 })?
+                let noted: u64 = 0
+                songs_run(mut noted) ?? ()
+                let _ = std.sim.Disk.run(.CutCrash { seed })?
+                let c = SongCache.open(mem_account()?, 100_000)?
+                assert c.bytes() >= noted
+                if noted == 6_000 { assert plays(mut c, "s1", 1, 6_000, NOW) }
+                if c.has("s1", "v1") { continue }
+                let d = c.start("s1", "v1", 6_000, NOW)?
+                let good = true
+                let out = std.bytes.Bytes.new()
+                for r in d.have() {
+                    out.clear()
+                    let n = std.sys.Fs.read_at(d.fd, r.from, r.to - r.from, mut out) ?? 0
+                    good = good && n == r.to - r.from && out.view_of() == bytes[r.from..r.to]
+                }
+                let ran = try fill(mut d, bytes)
+                assert c.finish(move d, NOW) && good && ran.is_ok()
+                assert plays(mut c, "s1", 1, 6_000, NOW)
+            }
+        }
+    }
+}
+
+test "a full disk ends the download and frees its bytes" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        let c = SongCache.open(mem_account()?, 100_000)?
+        assert fetch(mut c, "s1", 1, 3_000, NOW)?
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 6_000 })
+        let d = c.start("s2", "v1", 9_000, NOW)?
+        let ran = try fill(mut d, blob(2, 9_000))
+        // The note no longer fits either, so what was fetched goes.
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 3_000 })
+        assert !c.finish(move d, NOW) && ran.is_err()
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+        assert c.bytes() == 3_000 && plays(mut c, "s1", 1, 3_000, NOW)
+        assert fetch(mut c, "s2", 2, 9_000, NOW)? && plays(mut c, "s2", 2, 9_000, NOW)
+    }
+}

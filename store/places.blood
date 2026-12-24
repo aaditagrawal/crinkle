@@ -1,0 +1,151 @@
+/// Where Chillifries keeps its files, and the lock that lets one process at a time write them.
+namespace store
+
+/// The three folders the app writes to. `Places.find` follows XDG on Linux and `~/Library` on macOS;
+/// a test builds one by hand.
+pub struct Places {
+    /// Small things worth backing up: settings.
+    pub config: str
+    /// Session, queue and play outbox.
+    pub state: str
+    /// Everything that can be fetched again: library, covers, songs, peaks.
+    pub cache: str
+}
+
+/// `HOME` is missing or not absolute, so there is nowhere to put anything.
+@derive(Copy, Eq, Show)
+pub struct NoHome {}
+
+/// An absolute XDG folder from `name`, or `home/fallback`. XDG says a relative value is ignored.
+priv fn xdg(name: str, home: str, fallback: str) -> str needs { std.sys.Env } {
+    let base = std.sys.Env.var(name) ?? ""
+    if !base.starts_with("/") { base = std.path.join(home, fallback) }
+    std.path.join(base, "chillifries")
+}
+
+/// The folders for this user on this system. Nothing is created yet.
+pub fn Places.find() -> Places needs { std.sys.Env } fails { NoHome } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if !home.starts_with("/") { fail NoHome {} }
+    if std.os.target() is .MacOs {
+        let support = std.path.join(home, "Library/Application Support/Chillifries")
+        return Places {
+            config: support.clone()
+            state: support
+            cache: std.path.join(home, "Library/Caches/Chillifries")
+        }
+    }
+    Places {
+        config: xdg("XDG_CONFIG_HOME", home, ".config")
+        state: xdg("XDG_STATE_HOME", home, ".local/state")
+        cache: xdg("XDG_CACHE_HOME", home, ".cache")
+    }
+}
+
+/// Mode of every folder we make, and of every file: only this user may look.
+priv const DIR_MODE: u32 = 0o700
+priv const FILE_MODE: u32 = 0o600
+
+/// Makes `path` private. Missing parents get the system's usual mode.
+priv fn make_private_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let up = std.path.parent(path) ?? ""
+    if !up.is_empty() { std.sys.Fs.make_dir_all(up)? }
+    if !std.sys.Fs.exists(path)? { std.sys.Fs.create_dir_mode(path, DIR_MODE)? }
+}
+
+/// Deletes what an interrupted atomic write left in `dir`. Only the lock holder may call it.
+priv fn sweep_temps(dir: str) needs { std.sys.Fs } {
+    let seen = try std.sys.Fs.list(dir)
+    if seen is .Ok(entries) {
+        for e in entries {
+            if e.kind is .File && e.name.starts_with(".") && e.name.contains(".blood-tmp-") {
+                std.sys.Fs.remove(std.path.join(dir, e.name)) ?? ()
+            }
+        }
+    }
+}
+
+/// Proof that this process is the only one writing. Everything that writes starts from its `home`.
+/// The system lets go of the lock when the process dies, however it dies.
+pub linear struct Lock {
+    priv state: std.os.Fd
+    priv cache: std.os.Fd
+    priv home: Home
+}
+
+/// Locks the file `path`, or answers `.None` when another process has it. The file stays: removing it
+/// would let two processes lock two different files of one name.
+priv fn try_lock(path: str) -> Option<std.os.Fd> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNoFollow, FILE_MODE)?
+    let got = try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)
+    if got is .Err(e) {
+        std.sys.Fs.close_quiet(move fd)
+        if e.kind is .WouldBlock { return .None }
+        fail e
+    }
+    .Some(move fd)
+}
+
+/// Makes the folders and takes the lock. `.None`: another Chillifries holds it.
+pub fn Lock.take(p: Places) -> Option<Lock> needs { std.sys.Fs } fails { std.sys.IoError } {
+    make_private_dir(p.config)?
+    make_private_dir(p.state)?
+    make_private_dir(p.cache)?
+    let .Some(state) = try_lock(std.path.join(p.state, "lock"))? else { return .None }
+    errdefer std.sys.Fs.close_quiet(move state)
+    let .Some(cache) = try_lock(std.path.join(p.cache, "lock"))? else {
+        std.sys.Fs.close_quiet(move state)
+        return .None
+    }
+    sweep_temps(p.config)
+    sweep_temps(p.state)
+    let home = Home { config: p.config.clone(), state: p.state.clone(), cache: p.cache.clone() }
+    .Some(Lock { state: move state, cache: move cache, home: move home })
+}
+
+/// The folders, now safe to write. Clone it into every worker that needs it.
+pub fn Lock.home(l: Lock) -> Home { l.home.clone() }
+
+/// Lets another process in. Stop every writer first.
+pub fn Lock.release(move l: Lock) needs { std.sys.Fs } {
+    let Lock { state, cache, home: _ } = move l
+    std.sys.Fs.close_quiet(move cache)
+    std.sys.Fs.close_quiet(move state)
+}
+
+/// The app's folders under a held lock. Only `Lock.home` makes one.
+pub struct Home {
+    priv config: str
+    priv state: str
+    priv cache: str
+}
+
+/// One user on one server: queue, outbox, library and caches never mix between accounts.
+pub struct Account {
+    priv state: str
+    priv cache: str
+}
+
+/// A folder name for `text`: 32 hex digits, so a server's ids and URLs never reach a path.
+priv fn hashed_name(text: str) -> str {
+    let sum = std.hash.blake3(text)
+    std.enc.hex_str(sum[0..16])
+}
+
+/// The folders of `user` on `server`, made if missing. Spell `server` the same way every time.
+pub fn Home.account(h: Home, server: str, user: str) -> Account
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let name = hashed_name("$server\n$user")
+    let a = Account { state: std.path.join(h.state, name), cache: std.path.join(h.cache, name) }
+    make_private_dir(a.state)?
+    make_private_dir(a.cache)?
+    sweep_temps(a.state)
+    sweep_temps(a.cache)
+    a
+}
+
+/// Deletes everything kept for this account. Close its outbox and caches first.
+pub fn Account.erase(move a: Account) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.remove_tree(a.cache)?
+    std.sys.Fs.remove_tree(a.state)?
+}

@@ -1,0 +1,277 @@
+/// Measures the store on a real disk, and helps kill it at a bad moment. A package of its own that is not
+/// in the workspace, as nothing shipped needs it. To use it, copy `store` elsewhere and give it a
+/// workspace of `members: ["store", "store/bench"]`, then:
+///
+///     blood build store.bench.main -o bench
+///     ./bench library|covers|songs|small DIR     prints times
+///     ./bench plays DIR                          adds plays until killed, printing each one kept
+///     ./bench check DIR LAST                     says whether all of them are there
+namespace store.bench
+
+priv bundle Disk = { std.sys.Fs, std.sys.Stdio }
+
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+
+/// Microseconds since `t0`.
+priv fn since(t0: u64) -> u64 { (std.perf.now_ns() - t0) / 1_000 }
+
+priv fn ms(us: u64) -> str {
+    let part = us % 1_000 / 10
+    let zero = if part < 10 { "0" } else { "" }
+    "${us / 1_000}.$zero$part ms"
+}
+
+/// The middle one of an odd number of times.
+priv fn middle(mut us: Vec<u64>) -> str {
+    us.sort()
+    "${ms(us[us.len() / 2])} (best ${ms(us[0])}, worst ${ms(us[us.len() - 1])})"
+}
+
+priv const WORDS: [str; 16] = [
+    "river", "glass", "morning", "echo", "northern", "light", "paper", "winter", "slow", "electric", "garden", "blue",
+    "distance", "machine", "summer", "ghost",
+]
+
+/// A made-up title of two to five words.
+priv fn title(n: u64) -> str {
+    let r = std.hash.mix64(n + 17)
+    let s = WORDS[r % 16].clone()
+    for i in 0..1 + r / 16 % 4 {
+        s.push(" ")
+        s.push(WORDS[std.hash.mix64(r + i) % 16])
+    }
+    s
+}
+
+/// 22 characters, like Navidrome's ids.
+priv fn id(kind: u64, n: u64) -> str {
+    std.enc.hex_str(std.hash.blake3("$kind $n")[0..11])
+}
+
+/// A made-up library shaped like a real one: ten songs an album, two albums an artist.
+priv fn library(n: u64) -> store.Library {
+    let l = store.Library { stamp: "bench", saved_ms: 1 }
+    for i in 0..n {
+        let al = i / 10
+        let ar = al / 2
+        l.songs.push(store.SongRow {
+            id: id(1, i), title: title(i), sort_title: title(i), artist: title(ar + 1_000_000), artist_id: id(3, ar)
+            album: title(al + 2_000_000), album_id: id(2, al), album_artist: title(ar + 1_000_000), album_artist_id: id(3, ar)
+            genre: "Electronic", suffix: "flac", cover: id(4, al), track: (i % 10 + 1).to_u32(), year: 2001
+            duration_ms: 200_000, bit_rate: 950, sample_rate: 44_100, bit_depth: 16, channels: 2, size: 30_000_000, added_ms: i.to_i64()
+        })
+        if i % 10 == 0 {
+            l.albums.push(store.AlbumRow { id: id(2, al), name: title(al + 2_000_000), artist: title(ar + 1_000_000), songs: 10 })
+        }
+        if i % 20 == 0 { l.artists.push(store.ArtistRow { id: id(3, ar), name: title(ar + 1_000_000), albums: 2 }) }
+    }
+    for p in 0..20u64 {
+        let rows: Vec<u32> = Vec.from_fn(std.num.min(n, 500)) { i => (std.hash.mix64(p * 1_000 + i) % n).to_u32() }
+        l.playlists.push(store.PlaylistRow { id: id(5, p), name: title(p) }, rows)
+    }
+    l
+}
+
+priv fn time_library(a: store.Account, dir: str) needs { Disk } fails { std.sys.IoError, std.NotFound } {
+    for n in [3_400u64, 100_000] {
+        let l = library(n)
+        let save: Vec<u64> = []
+        let load: Vec<u64> = []
+        for _ in 0..5 {
+            let t0 = std.perf.now_ns()
+            a.save_library(l)?
+            save.push(since(t0))
+        }
+        for _ in 0..15 {
+            let t0 = std.perf.now_ns()
+            let got = a.load_library()
+            load.push(since(t0))
+            let .Some(back) = got else { fail std.NotFound {} }
+            if back.songs.len() != n || back.songs.title.at(n - 1) != l.songs.title.at(n - 1) { fail std.NotFound {} }
+        }
+        let cold: Vec<u64> = []
+        for _ in 0..5 {
+            for e in std.sys.Fs.list(std.path.join(dir, "cache"))? {
+                if e.kind is .Dir { cool(std.path.join(dir, "cache/${e.name}/library"))? }
+            }
+            let t0 = std.perf.now_ns()
+            if a.load_library().is_none() { fail std.NotFound {} }
+            cold.push(since(t0))
+        }
+        say("library of $n songs: load ${middle(mut load)}, cold ${middle(mut cold)}, save ${middle(mut save)}")
+    }
+}
+
+/// Tells the system to forget what it has read of `path`, as after a restart of the machine.
+priv fn cool(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.sync(fd, .Stable)?
+    std.sys.advise_file(fd.borrow(), 0, 0, .DontNeed)?
+}
+
+/// The pack against one file per cover.
+priv fn time_covers(a: store.Account, dir: str) needs { Disk } fails { std.sys.IoError, std.NotFound } {
+    let n: u64 = 4_000
+    let big: Vec<u8> = Vec.from_fn(100_000) { i => std.hash.mix64(i).to_u8() }
+    for size in [7_000u64, 25_600, 73_000] {
+        let count = if size > 50_000 { n / 4 } else { n }
+        let files = std.path.join(dir, "files$size")
+        std.sys.Fs.make_dir_all(files)?
+        let t0 = std.perf.now_ns()
+        for i in 0..count { std.sys.Fs.write_atomic(std.path.join(files, "c$i"), big[i % 1_000..i % 1_000 + size])? }
+        let files_put = since(t0)
+        let p = store.Pack.open(a, "covers$size", 268_435_456)?
+        t0 = std.perf.now_ns()
+        let put = try { for i in 0..count { let _ = p.put("c$i", big[i % 1_000..i % 1_000 + size])? } }
+        let pack_put = since(t0)
+        store.Pack.close(move p)
+        put?
+
+        let out = std.bytes.Bytes.new()
+        let sum: u64 = 0
+        let line = "$count covers of $size bytes: put pack ${ms(pack_put)}, files ${ms(files_put)}"
+        for cold in [false, true] {
+            if cold {
+                for i in 0..count { cool(std.path.join(files, "c$i"))? }
+                for e in std.sys.Fs.list(std.path.join(dir, "cache"))? {
+                    if e.kind is .Dir { cool(std.path.join(dir, "cache/${e.name}/covers$size.pack"))? }
+                }
+            }
+            t0 = std.perf.now_ns()
+            for i in 0..count {
+                out.clear()
+                std.sys.Fs.read_into(std.path.join(files, "c${std.hash.mix64(i) % count}"), mut out)?
+                sum += out.len()
+            }
+            let files_get = since(t0)
+            t0 = std.perf.now_ns()
+            let q = store.Pack.open(a, "covers$size", 268_435_456)?
+            let open = since(t0)
+            t0 = std.perf.now_ns()
+            for i in 0..count { if q.get("c${std.hash.mix64(i) % count}", mut out) { sum += out.len() } }
+            let pack_get = since(t0)
+            store.Pack.close(move q)
+            let name = if cold { "cold" } else { "warm" }
+            line.push("; $name open ${ms(open)}, get pack ${ms(pack_get)}, files ${ms(files_get)}")
+        }
+        if sum != count * size * 4 { fail std.NotFound {} }
+        say(line)
+    }
+}
+
+priv fn write_song(mut d: store.Download, piece: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    while d.gap(0) is .Some(g) { d.write_at(g.from, piece[0..std.num.min(piece.len(), g.to - g.from)])? }
+}
+
+priv fn time_songs(a: store.Account) needs { Disk } fails { std.sys.IoError, std.NotFound, store.Refused } {
+    let c = store.SongCache.open(a, 4_294_967_296)?
+    let piece: Vec<u8> = Vec.from_fn(65_536) { i => std.hash.mix64(i).to_u8() }
+    let t0 = std.perf.now_ns()
+    let d = c.start("song", "v1", 100_000_000, 1)?
+    let ran = try write_song(mut d, piece)
+    let whole = c.finish(move d, 1)
+    if ran.is_err() || !whole { fail std.NotFound {} }
+    say("100 MB song in 64 KB pieces, flushed every 8 MB: ${ms(since(t0))}")
+    let t1 = std.perf.now_ns()
+    for i in 0..40u64 {
+        let s = c.start("small$i", "v1", 1_000, 1)?
+        let ok = try write_song(mut s, piece)
+        if !c.finish(move s, 1) || ok.is_err() { fail std.NotFound {} }
+    }
+    say("each of 40 songs of 1 KB: ${ms(since(t1) / 40)}")
+    t0 = std.perf.now_ns()
+    let again = store.SongCache.open(a, 4_294_967_296)?
+    say("open a cache of 41 songs: ${ms(since(t0))}")
+    t0 = std.perf.now_ns()
+    let got = again.open_song("song", "v1", 2)
+    let opened = since(t0)
+    let .Some(f) = move got else { fail std.NotFound {} }
+    defer store.SongFile.close(move f)
+    let out = std.bytes.Bytes.with_capacity(65_536)
+    t0 = std.perf.now_ns()
+    for i in 0..1_000 {
+        out.clear()
+        let _ = f.read_at(i * 65_536, 65_536, mut out)?
+    }
+    say("open a song: $opened us; read 64 KB of it: ${since(t0) / 1_000} us")
+}
+
+priv fn time_small(a: store.Account) needs { Disk } fails { std.sys.IoError, std.NotFound } {
+    let q = store.QueueFile.open(a)?
+    defer store.QueueFile.close(move q)
+    let songs: Vec<str> = Vec.from_fn(3_400) { i => id(1, i) }
+    let t0 = std.perf.now_ns()
+    q.save(store.Queue { songs })?
+    say("save a queue of 3400: ${ms(since(t0))}")
+    t0 = std.perf.now_ns()
+    let back = q.load()
+    say("load it: ${ms(since(t0))}")
+    if back.is_none() { fail std.NotFound {} }
+    t0 = std.perf.now_ns()
+    for i in 0..1_000 { q.save_place(7, i)? }
+    say("save the place: ${since(t0)} ns")
+    let o = store.Outbox.open(a)?
+    t0 = std.perf.now_ns()
+    for i in 0..40i64 { let _ = o.add("0123456789abcdefghijkl", i)? }
+    say("add a play: ${since(t0) / 40} us")
+}
+
+/// Adds plays as fast as the disk takes them and prints the number of each one after it was kept.
+priv fn add_for_ever(a: store.Account) needs { Disk } fails { std.sys.IoError } {
+    let o = store.Outbox.open(a)?
+    for i in 1..=std.i64.MAX {
+        let _ = o.add("0123456789abcdefghijkl", i)?
+        say("$i")
+    }
+}
+
+priv fn check_plays(a: store.Account, last: i64) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let o = store.Outbox.open(a)?
+    let have = o.waiting()
+    let n = have.len().to_i64()
+    if n < last || n > last + 1 { return false }
+    for i in 0..have.len() { if have[i].played_ms != i.to_i64() + 1 { return false } }
+    true
+}
+
+pub fn main() -> u8 needs { std.sys.Env, Disk } {
+    let args = std.os.args()
+    if args.len() < 2 {
+        say("usage: bench library|covers|songs|small|plays|check DIR [LAST]")
+        return 2
+    }
+    try {
+        run(args)?
+    } catch {
+        std.sys.IoError { path, kind } => { say("bench: $path: $kind"); 1 }
+        store.Refused.Whole | store.Refused.Busy | store.Refused.Full => { say("bench: refused"); 1 }
+        std.NotFound {} | std.Malformed { .. } | std.Overflow {} => { say("bench: wrong result"); 1 }
+    }
+}
+
+priv fn run(args: Vec<str>) -> u8
+    needs { Disk } fails { std.sys.IoError, std.NotFound, store.Refused, std.Malformed, std.Overflow } {
+    let dir = args[1].clone()
+    let places = store.Places { config: "$dir/config", state: "$dir/state", cache: "$dir/cache" }
+    let .Some(lock) = store.Lock.take(places)? else {
+        say("bench: another one is running")
+        return 1
+    }
+    defer store.Lock.release(move lock)
+    let a = lock.home().account("https://bench.example", "bench")?
+    match args[0] {
+        "library" => time_library(a, dir)?
+        "covers" => time_covers(a, dir)?
+        "songs" => time_songs(a)?
+        "small" => time_small(a)?
+        "plays" => add_for_ever(a)?
+        "check" => {
+            let good = check_plays(a, std.num.parse_i64(args.get(2)?)?)?
+            say(if good { "every play is there" } else { "PLAYS LOST" })
+            return if good { 0 } else { 1 }
+        }
+        _ => return 2
+    }
+    0
+}

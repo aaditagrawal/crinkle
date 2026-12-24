@@ -1,0 +1,147 @@
+namespace store
+
+/// A small library in which every column of a row holds another value.
+priv fn sample_library() -> Library {
+    let l = Library { stamp: "scan-7", saved_ms: 1_700_000_000_123 }
+    l.songs.push(SongRow {
+        id: "s1", title: "Größe", sort_title: "groesse", artist: "Ana", artist_id: "ar1", album: "Först", album_id: "al1"
+        album_artist: "Ana & Ben", album_artist_id: "ar2", genre: "Jazz", suffix: "flac", cover: "mf-1"
+        track: 1, disc: 2, year: 1999, duration_ms: 123_456, bit_rate: 900, sample_rate: 96_000, bit_depth: 24
+        channels: 6, plays: 7, rating: 5, flags: STARRED | EXPLICIT, size: 5_000_000_000
+        added_ms: 11, played_ms: 12, starred_ms: 13, updated_ms: -14
+        track_gain: -7.5, track_peak: 0.98, album_gain: -6.25, album_peak: 1.0
+    })
+    l.songs.push(SongRow { id: "s2" })
+    l.songs.push(SongRow { id: "s3", title: "日本語", plays: 3 })
+    l.albums.push(AlbumRow {
+        id: "al1", name: "Först", sort_name: "forst", artist: "Ana", artist_id: "ar1", genre: "Jazz", cover: "al-1"
+        year: 1998, songs: 3, duration_ms: 77, plays: 8, rating: 4, flags: COMPILATION, added_ms: 21, played_ms: 22, starred_ms: 23
+    })
+    l.artists.push(ArtistRow {
+        id: "ar1", name: "Ana", sort_name: "ana", cover: "ar-1", albums: 1, songs: 2, plays: 3, rating: 4, flags: 1
+        played_ms: 31, starred_ms: 32
+    })
+    l.playlists.push(PlaylistRow { id: "p0", name: "empty" }, [])
+    l.playlists.push(PlaylistRow {
+        id: "p1", name: "mix", owner: "ana", cover: "pl-1", duration_ms: 9, flags: SMART | PUBLIC, changed_ms: 41
+    }, [2, 0, NO_SONG, 2])
+    l
+}
+
+/// Whether every field that `sample_library` sets is as it set it.
+priv fn is_sample(l: Library) -> bool {
+    if l.stamp != "scan-7" || l.saved_ms != 1_700_000_000_123 || l.songs.len() != 3 { return false }
+    let s = l.songs.row(0)
+    let texts = s.id == "s1" && s.title == "Größe" && s.sort_title == "groesse" && s.artist == "Ana"
+        && s.artist_id == "ar1" && s.album == "Först" && s.album_id == "al1" && s.album_artist == "Ana & Ben"
+        && s.album_artist_id == "ar2" && s.genre == "Jazz" && s.suffix == "flac" && s.cover == "mf-1"
+    let numbers = s.track == 1 && s.disc == 2 && s.year == 1999 && s.duration_ms == 123_456 && s.bit_rate == 900
+        && s.sample_rate == 96_000 && s.bit_depth == 24 && s.channels == 6 && s.plays == 7 && s.rating == 5
+        && s.flags == (STARRED | EXPLICIT) && s.size == 5_000_000_000 && s.added_ms == 11 && s.played_ms == 12
+        && s.starred_ms == 13 && s.updated_ms == -14
+    let gains = s.track_gain == -7.5 && s.track_peak == 0.98 && s.album_gain == -6.25 && s.album_peak == 1.0
+    let blank = l.songs.row(1)
+    let other = blank.id == "s2" && blank.title == "" && blank.track_gain.is_nan() && l.songs.title.at(2) == "日本語"
+        && l.songs.plays[2] == 3
+    let a = l.albums.row(0)
+    let album = l.albums.len() == 1 && a.id == "al1" && a.name == "Först" && a.sort_name == "forst" && a.artist == "Ana"
+        && a.artist_id == "ar1" && a.genre == "Jazz" && a.cover == "al-1" && a.year == 1998 && a.songs == 3
+        && a.duration_ms == 77 && a.plays == 8 && a.rating == 4 && a.flags == COMPILATION && a.added_ms == 21
+        && a.played_ms == 22 && a.starred_ms == 23
+    let r = l.artists.row(0)
+    let artist = l.artists.len() == 1 && r.id == "ar1" && r.name == "Ana" && r.sort_name == "ana" && r.cover == "ar-1"
+        && r.albums == 1 && r.songs == 2 && r.plays == 3 && r.rating == 4 && r.flags == 1 && r.played_ms == 31
+        && r.starred_ms == 32
+    let p = l.playlists.row(1)
+    let list = l.playlists.len() == 2 && p.id == "p1" && p.name == "mix" && p.owner == "ana" && p.cover == "pl-1"
+        && p.duration_ms == 9 && p.flags == (SMART | PUBLIC) && p.changed_ms == 41
+        && l.playlists.songs(0).len() == 0 && l.playlists.songs(1) == [2, 0, NO_SONG, 2]
+    texts && numbers && gains && other && album && artist && list
+}
+
+test "every field of every table comes back" {
+    assert is_sample(sample_library())
+    provide { std.sys.MemFs } {
+        let a = mem_account()?
+        assert a.load_library().is_none()
+        a.save_library(sample_library())?
+        assert a.load_library() is .Some(l) && is_sample(l)
+        a.save_library(Library {})?
+        assert a.load_library() is .Some(l) && l.songs.len() == 0 && l.playlists.len() == 0
+    }
+}
+
+test "columns of different lengths are refused and the old library stays" {
+    provide { std.sys.MemFs } {
+        let a = mem_account()?
+        a.save_library(sample_library())?
+        let odd = sample_library()
+        odd.songs.plays.push(1)
+        assert (try a.save_library(odd)).is_err()
+        let gap = sample_library()
+        gap.albums.name.push("x")
+        assert (try a.save_library(gap)).is_err()
+        assert a.load_library() is .Some(l) && is_sample(l)
+    }
+}
+
+/// A sealed library file with the 8 bytes at `at` set to `v`: damage a checksum can't see.
+priv fn forged(file: [u8], at: u64, v: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(file)
+    b.put_u64_le(at, v)
+    seal_frame(mut b, .Library, LIBRARY_VERSION)
+    b
+}
+
+test "nonsense under a good checksum is refused, never a crash" {
+    provide { std.sys.MemFs } {
+        let a = mem_account()?
+        a.save_library(sample_library())?
+        let file = std.sys.Fs.read("/a/cache/library")?
+        let refused: u64 = 0
+        for at in HEADER..file.len() - 8 {
+            for v in [0u64, 1, 0xFFFF_FFFF, 0xFFFF_FFFF_FFFF_FFFF, 0xC328_C328_C328_C328] {
+                let b = forged(file, at, v)
+                assert frame_ok(b, .Library, LIBRARY_VERSION)
+                match move try parse_library(b) {
+                    .Err(_) => { refused += 1 }
+                    // What loads must be safe to read to the last row.
+                    .Ok(l) => {
+                        for i in 0..l.songs.len() { let _ = l.songs.row(i).title.len().black_box() }
+                        for i in 0..l.playlists.len() {
+                            for s in l.playlists.songs(i) { assert s < l.songs.len() || s == NO_SONG }
+                        }
+                    }
+                }
+            }
+        }
+        assert refused > 100
+    }
+}
+
+test "an end inside a character is refused" {
+    for cut in [1u64, 2] {
+        let b = std.bytes.Bytes.new()
+        b.push_u64_le(cut)
+        b.push_u64_le(3)
+        b.push_str("öa")
+        let r = std.bytes.Reader.new(b)
+        let got = try get_texts(mut r, 2)
+        assert got.is_ok() == (cut == 2)
+    }
+}
+
+priv layer LibraryCuts: std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } { mem_account()?.save_library(sample_library())? }
+    fn run() fails { std.sys.IoError } { mem_account()?.save_library(Library { stamp: "scan-8" })? }
+    fn verify() -> bool fails { std.sys.IoError } {
+        let .Some(l) = mem_account()?.load_library() else { return false }
+        is_sample(l) || (l.stamp == "scan-8" && l.songs.len() == 0)
+    }
+}
+
+test "a crash at any step leaves the old or the new library" {
+    let sweep = provide { std.sim.SimDisk, std.sys.SimFs, LibraryCuts } { std.sim.sim_fs_cut_sweep()? }
+    assert sweep.passed()
+}

@@ -1,0 +1,153 @@
+namespace store
+
+priv fn sample_session() -> Session {
+    Session {
+        server: "https://music.example"
+        user: "ana"
+        user_id: "u-1"
+        jwt: "eyJ.fake.token"
+        salt: "s4lt"
+        token: "0123456789abcdef0123456789abcdef"
+    }
+}
+
+priv fn mem_home() -> Home needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/state")?
+    std.sys.Fs.make_dir_all("/config")?
+    std.sys.Fs.make_dir_all("/cache")?
+    Home { config: "/config", state: "/state", cache: "/cache" }
+}
+
+test "a session comes back, and is gone after signing out" {
+    provide { std.sys.MemFs } {
+        let h = mem_home()?
+        assert h.load_session().is_none()
+        h.save_session(sample_session())?
+        assert h.load_session() is .Some(s) && s == sample_session()
+        h.forget_session()?
+        assert h.load_session().is_none()
+        h.forget_session()?
+    }
+}
+
+test "no single changed byte of a session file gets through" {
+    provide { std.sys.MemFs } {
+        let h = mem_home()?
+        h.save_session(sample_session())?
+        let good = std.sys.Fs.read("/state/session")?
+        for i in 0..good.len() {
+            let bad = good.clone()
+            bad[i] ^= 0x40
+            std.sys.Fs.write("/state/session", bad)?
+            assert h.load_session().is_none()
+        }
+        for n in 0..good.len() {
+            std.sys.Fs.write("/state/session", good.slice(0, n))?
+            assert h.load_session().is_none()
+        }
+        let longer = good.clone()
+        longer.push(0)
+        std.sys.Fs.write("/state/session", longer)?
+        assert h.load_session().is_none()
+        std.sys.Fs.write("/state/session", good)?
+        assert h.load_session().is_some()
+    }
+}
+
+test "a file of another version or kind is absent" {
+    provide { std.sys.MemFs } {
+        let h = mem_home()?
+        let b = start_frame(16)
+        put_text(mut b, "x")
+        write_frame("/state/session", mut b, .Session, SESSION_VERSION + 1)?
+        assert read_frame("/state/session", .Session, SESSION_VERSION + 1, SMALL_FILE).is_some()
+        assert h.load_session().is_none()
+        h.save_settings(Settings { volume: 0.25 })?
+        std.sys.Fs.rename("/config/settings", "/state/session")?
+        assert h.load_session().is_none()
+    }
+}
+
+test "a frame whose body is cut short inside a text is damaged, not a crash" {
+    let b = start_frame(16)
+    b.push_u32_le(4_000_000_000)
+    b.push_str("ab")
+    seal_frame(mut b, .Session, SESSION_VERSION)
+    assert frame_ok(b, .Session, SESSION_VERSION)
+    assert (try parse_session(b)).is_err()
+}
+
+test "settings come back, and defaults when there are none" {
+    provide { std.sys.MemFs } {
+        let h = mem_home()?
+        let first = h.load_settings()
+        assert first.volume == 1.0 && first.width == 1280 && first.song_bytes == 4_294_967_296
+        let s = Settings { volume: 0.5, muted: true, width: 1500, height: 900, page: "albums", song_bytes: 7 }
+        h.save_settings(s)?
+        assert h.load_settings() == s
+        std.sys.Fs.write("/config/settings", [1, 2, 3])?
+        assert h.load_settings() == Settings {}
+    }
+}
+
+test "a volume out of range is brought back into it" {
+    provide { std.sys.MemFs } {
+        let h = mem_home()?
+        h.save_settings(Settings { volume: 7.0 })?
+        assert h.load_settings().volume == 1.0
+        h.save_settings(Settings { volume: std.f32.from_bits(0x7FC0_0000) })?
+        assert h.load_settings().volume == 1.0
+    }
+}
+
+test "a link in place of the session is not followed" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("cf-link")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let h = Home { config: t.path(), state: t.path(), cache: t.path() }
+        h.save_session(sample_session())?
+        std.sys.Fs.rename(t.join("session")?, t.join("elsewhere")?)?
+        std.sys.Fs.symlink(t.join("elsewhere")?, t.join("session")?)?
+        assert h.load_session().is_none()
+        h.save_session(sample_session())?
+        assert h.load_session().is_some()
+        assert std.sys.Fs.stat(t.join("session")?)?.kind is .File
+    }
+}
+
+/// Replacing one session by another, cut at every step.
+priv layer SessionCuts: std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } { mem_home()?.save_session(sample_session())? }
+    fn run() fails { std.sys.IoError } { mem_home()?.save_session(Session { user: "ben", ..sample_session() })? }
+    fn verify() -> bool fails { std.sys.IoError } {
+        let .Some(s) = mem_home()?.load_session() else { return false }
+        s.user == "ana" || s.user == "ben"
+    }
+}
+
+test "a crash at any step leaves the old or the new session whole" {
+    let sweep = provide { std.sim.SimDisk, std.sys.SimFs, SessionCuts } { std.sim.sim_fs_cut_sweep()? }
+    assert sweep.baseline()
+    assert sweep.passed()
+    assert sweep.edges() >= 4
+}
+
+test "a full disk or a failing one keeps the old session" {
+    for n in 1..6u64 {
+        provide { std.sim.SimDisk, std.sys.SimFs } {
+            let h = mem_home()?
+            h.save_session(sample_session())?
+            let faults = if n == 5 {
+                std.sim.SimFsFaults { eio_at: 0, space: 260 }
+            } else {
+                std.sim.SimFsFaults { eio_at: 2 + n, space: 0 }
+            }
+            std.sim.Disk.faults(faults)
+            let r = try h.save_session(Session { user: "ben", ..sample_session() })
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+            let user = if h.load_session() is .Some(s) { s.user.clone() } else { "nobody" }
+            assert user == "ben" || (r.is_err() && user == "ana")
+            for e in std.sys.Fs.list("/state")? { assert !e.name.contains("blood-tmp") }
+        }
+    }
+}

@@ -1,0 +1,297 @@
+/// Many small things in one file: covers by id and size, waveform peaks by song. The file is a ring:
+/// new things go in at the cursor, over the oldest ones, so it never grows past its limit. A thing
+/// read from the older half is written again at the cursor, so what is used stays.
+///
+/// Damage costs only what it touched: every value has a checksum, and one that fails is a miss. So
+/// nothing here ever waits for the disk to flush.
+namespace store
+
+priv const PACK_VERSION: u32 = 1
+priv const ITEM_MARK: u32 = 0xC0BE_57A7
+priv const ITEM_HEAD: u64 = 40
+/// Bytes put in between two saves of the index, or a quarter of the limit if that is less. After a
+/// crash, at most this much is walked.
+priv const INDEX_EVERY: u64 = 16_777_216
+/// Index entry: key, place, length, checksum.
+priv const INDEX_ENTRY: u64 = 32
+
+/// Sensible limits.
+pub const COVER_BYTES: u64 = 268_435_456
+pub const PEAK_BYTES: u64 = 33_554_432
+
+/// 128 bits of a key's text. The text itself is not kept.
+@derive(Copy, Eq, Hash)
+priv struct Key { a: u64, b: u64 }
+
+@derive(Copy)
+priv struct Item {
+    /// Where the item's header starts.
+    at: u64
+    len: u32
+    sum: u32
+}
+
+@derive(Copy)
+priv struct Slot { key: Key, at: u64 }
+
+/// An open pack. One thread at a time.
+pub linear struct Pack {
+    priv fd: std.os.Fd
+    priv index_path: str
+    priv limit: u64
+    /// Where the next item goes, and its number.
+    priv cursor: u64
+    priv seq: u64
+    priv items: Map<Key, Item>
+    /// Every item from the oldest, which is the first one the cursor runs into. An item replaced
+    /// since is still listed here and no longer in `items`.
+    priv order: std.VecDeque<Slot>
+    /// Bytes put in since the index was saved.
+    priv unsaved: u64
+    /// Reused for the header and value of each write.
+    priv scratch: std.bytes.Bytes
+}
+
+priv fn key_of(text: str) -> Key {
+    Key { a: std.hash.wyhash(text, 0x9E37_79B9_7F4A_7C15), b: std.hash.wyhash(text, 0xC2B2_AE3D_27D4_EB4F) }
+}
+
+/// The largest value a pack with this limit takes.
+priv fn value_max(limit: u64) -> u64 { std.num.min(limit / 8, 67_108_864) }
+
+priv fn item_size(len: u64) -> u64 { (ITEM_HEAD + len + 7) / 8 * 8 }
+
+/// Opens the pack `name` of this account (`"covers"`, `"peaks"`), holding at most `limit` bytes on
+/// disk. One that is damaged or was larger starts empty.
+pub fn Pack.open(a: Account, name: str, limit: u64) -> Pack needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.OsPath.from_str(std.path.join(a.cache, "$name.pack"))
+    let p = Pack {
+        fd: std.sys.Fs.open_mode_os(path, .ReadWriteCreateNoFollow, FILE_MODE)?
+        index_path: std.path.join(a.cache, "$name.index")
+        limit
+        cursor: 0
+        seq: 0
+        items: []
+        order: std.VecDeque.new()
+        unsaved: 0
+        scratch: std.bytes.Bytes.new()
+    }
+    let ready = try p.recover()
+    if ready is .Err(e) {
+        leave_pack(move p)
+        fail e
+    }
+    move p
+}
+
+/// Closes the pack as a crash would: the index stays as last saved.
+priv fn leave_pack(move p: Pack) needs { std.sys.Fs } {
+    let Pack { fd, .. } = move p
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// Loads the index and walks on over what was put in after it was saved.
+priv fn Pack.recover(mut p: Pack) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let size = std.sys.Fs.size(p.fd)?
+    if size > p.limit {
+        p.reset()?
+        return
+    }
+    let max = HEADER + 64 + INDEX_ENTRY * (p.limit / ITEM_HEAD + 1)
+    if read_frame(p.index_path, .PackIndex, PACK_VERSION, max) is .Some(file) {
+        if (try p.parse_index(file)).is_err() || p.cursor > size { p.forget() }
+    }
+    p.walk()
+}
+
+priv fn Pack.parse_index(mut p: Pack, file: [u8]) fails { Damaged } {
+    let r = std.bytes.Reader.new(file[HEADER..])
+    p.cursor = get_u64(mut r)?
+    p.seq = get_u64(mut r)?
+    let n = get_count(mut r, INDEX_ENTRY)?
+    p.items.reserve(n)
+    for _ in 0..n {
+        let key = Key { a: get_u64(mut r)?, b: get_u64(mut r)? }
+        let at = get_u64(mut r)?
+        let len = get_u32(mut r)?
+        let sum = get_u32(mut r)?
+        if at > p.limit || item_size(len.to_u64()) > p.limit - at { fail Damaged {} }
+        p.items.insert(key, Item { at, len, sum })
+        p.order.push_back(Slot { key, at })
+    }
+}
+
+/// Memory of an empty pack.
+priv fn Pack.forget(mut p: Pack) {
+    p.cursor = 0
+    p.seq = 0
+    p.items.clear()
+    p.order.clear()
+    p.unsaved = 0
+}
+
+/// Empties the pack, on disk too.
+priv fn Pack.reset(mut p: Pack) needs { std.sys.Fs } fails { std.sys.IoError } {
+    p.forget()
+    std.sys.Fs.truncate(p.fd, 0)?
+}
+
+/// The header at `at`: item number, key and item.
+priv fn Pack.read_head(mut p: Pack, at: u64) -> Option<(u64, Key, Item)> needs { std.sys.Fs } {
+    p.scratch.clear()
+    let n = std.sys.Fs.read_at(p.fd, at, ITEM_HEAD, mut p.scratch) ?? 0
+    if n != ITEM_HEAD { return .None }
+    let d = p.scratch.view_of()
+    if std.bytes.load_u32_le(d, 0) != ITEM_MARK || std.bytes.load_u32_le(d, 36) != std.hash.crc32(d[0..36]) {
+        return .None
+    }
+    let len = std.bytes.load_u32_le(d, 4)
+    if item_size(len.to_u64()) > p.limit - at { return .None }
+    .Some((
+        std.bytes.load_u64_le(d, 8),
+        Key { a: std.bytes.load_u64_le(d, 16), b: std.bytes.load_u64_le(d, 24) },
+        Item { at, len, sum: std.bytes.load_u32_le(d, 32) },
+    ))
+}
+
+/// Takes in the items that follow the cursor. Their numbers say which are new: the first one out of
+/// order is what an earlier lap left. Without an index the walk starts at 0 with whatever is there.
+priv fn Pack.walk(mut p: Pack) needs { std.sys.Fs } {
+    let known = p.seq > 0
+    loop {
+        let found = p.read_head(p.cursor)
+        if found is .None && p.cursor > 0 { found = p.read_wrapped() }
+        if found is .Some((seq, _, _)) {
+            // After a wrap the old lap still stands at the cursor, so look at the start too.
+            if known && seq != p.seq && p.cursor > 0 { found = p.read_wrapped() }
+        }
+        let .Some((seq, key, item)) = found else { return }
+        if known && seq != p.seq { return }
+        if item.at != p.cursor { p.wrap() }
+        p.seq = seq
+        p.enter(key, item)
+        known = true
+    }
+}
+
+priv fn Pack.read_wrapped(mut p: Pack) -> Option<(u64, Key, Item)> needs { std.sys.Fs } {
+    let found = p.read_head(0)
+    if found is .Some((seq, _, _)) {
+        if seq == p.seq { return found }
+    }
+    .None
+}
+
+/// Lets go of the oldest items while they start before `end`.
+priv fn Pack.make_way(mut p: Pack, end: u64) {
+    while p.order.front() is .Some(oldest) {
+        let s = Slot { key: oldest.key, at: oldest.at }
+        if s.at < p.cursor || s.at >= end { return }
+        let _ = p.order.pop_front()
+        if p.items.get_view(s.key) is .Some(i) && i.at == s.at { let _ = p.items.remove(s.key) }
+    }
+}
+
+/// Moves the cursor back to the start. What is left behind it is let go.
+priv fn Pack.wrap(mut p: Pack) {
+    p.make_way(std.u64.MAX)
+    p.cursor = 0
+}
+
+/// Notes the item just written at the cursor and moves past it.
+priv fn Pack.enter(mut p: Pack, key: Key, item: Item) {
+    let size = item_size(item.len.to_u64())
+    p.make_way(p.cursor + size)
+    p.items.insert(key, item)
+    p.order.push_back(Slot { key, at: item.at })
+    p.cursor += size
+    p.seq += 1
+    p.unsaved += size
+}
+
+/// Keeps `value` under `key`, over any older value. `false`: empty, or more than an eighth of the
+/// limit, so not kept.
+pub fn Pack.put(mut p: Pack, key: str, value: [u8]) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if value.len() == 0 || value.len() > value_max(p.limit) { return false }
+    p.write(key_of(key), value, std.hash.crc32(value))?
+    true
+}
+
+priv fn Pack.write(mut p: Pack, key: Key, value: [u8], sum: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let size = item_size(value.len())
+    if p.cursor + size > p.limit { p.wrap() }
+    // Out of memory before out of the file: if the write fails half way, nothing points into it.
+    p.make_way(p.cursor + size)
+    p.scratch.clear()
+    p.scratch.push_u32_le(ITEM_MARK)
+    p.scratch.push_u32_le(value.len().to_u32())
+    p.scratch.push_u64_le(p.seq)
+    p.scratch.push_u64_le(key.a)
+    p.scratch.push_u64_le(key.b)
+    p.scratch.push_u32_le(sum)
+    let head = std.hash.crc32(p.scratch)
+    p.scratch.push_u32_le(head)
+    p.scratch.push_bytes(value)
+    p.scratch.resize(size, 0)
+    let _ = std.sys.Fs.write_at(p.fd, p.cursor, p.scratch)?
+    p.enter(key, Item { at: p.cursor, len: value.len().to_u32(), sum })
+    // The walk after a crash can follow the cursor for less than one lap. A failed save costs only
+    // that, and is tried again after as many bytes.
+    if p.unsaved >= std.num.min(INDEX_EVERY, p.limit / 4) { p.save() ?? () }
+}
+
+/// Reads the value of `key` into `out`, replacing what was there. `false`: not here, and `out` is
+/// empty. Allocates nothing once `out` is large enough.
+pub fn Pack.get(mut p: Pack, key: str, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
+    out.clear()
+    let k = key_of(key)
+    let .Some(found) = p.items.get_view(k) else { return false }
+    let item = Item { at: found.at, len: found.len, sum: found.sum }
+    let len = item.len.to_u64()
+    let n = std.sys.Fs.read_at(p.fd, item.at + ITEM_HEAD, len, mut out) ?? 0
+    if n != len || std.hash.crc32(out) != item.sum {
+        out.clear()
+        let _ = p.items.remove(k)
+        return false
+    }
+    // Bytes put in since this one. Past half the limit it is on its way out: bring it back.
+    let age = if item.at < p.cursor { p.cursor - item.at } else { p.cursor + (p.limit - item.at) }
+    if age > p.limit / 2 {
+        // A cache may fail to renew an item. It was still read.
+        p.write(k, out, item.sum) ?? ()
+    }
+    true
+}
+
+/// Whether `key` is here, without reading it.
+pub fn Pack.has(p: Pack, key: str) -> bool { p.items.contains(key_of(key)) }
+
+/// How many values are here.
+pub fn Pack.len(p: Pack) -> u64 { p.items.len() }
+
+/// Saves the index. `put` does so by itself now and then; `close` does at the end.
+pub fn Pack.save(mut p: Pack) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = start_frame(64 + INDEX_ENTRY * p.items.len())
+    b.push_u64_le(p.cursor)
+    b.push_u64_le(p.seq)
+    b.push_u32_le(p.items.len().to_u32())
+    for i in 0..p.order.len() {
+        if p.order.get(i) is .Some(s) {
+            if p.items.get_view(s.key) is .Some(item) && item.at == s.at {
+                b.push_u64_le(s.key.a)
+                b.push_u64_le(s.key.b)
+                b.push_u64_le(item.at)
+                b.push_u32_le(item.len)
+                b.push_u32_le(item.sum)
+            }
+        }
+    }
+    p.unsaved = 0
+    write_frame_lazy(p.index_path, mut b, .PackIndex, PACK_VERSION)?
+}
+
+/// Saves the index and closes the pack.
+pub fn Pack.close(move p: Pack) needs { std.sys.Fs } {
+    if p.unsaved > 0 { p.save() ?? () }
+    leave_pack(move p)
+}
