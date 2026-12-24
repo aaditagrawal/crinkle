@@ -2,4 +2,5 @@
 /// Only `viz.sheet` (a program for looking at the designs) touches files.
 Package {
     name: "viz"
+    entry: "viz.sheet.main"
 }

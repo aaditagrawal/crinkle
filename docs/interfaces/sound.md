@@ -1,9 +1,6 @@
 # sound
 
-The playback engine: FLAC and WAV from a stream of bytes to the speakers. Linux through ALSA (PipeWire and PulseAudio answer
-as `default`), macOS through AudioToolbox. `core` owns it; nobody else needs it.
-
-## Wiring
+FLAC and WAV from a stream of bytes to the speakers: ALSA (PipeWire and PulseAudio answer as `default`) or AudioToolbox. `core` owns it.
 
 ```blood
 Dep { name: "sound", allow_ffi: true, caps: [.Clock, .Scheduler] }        // in your package.blood
@@ -11,7 +8,6 @@ provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sound.AlsaSys, so
 ```
 
 ## Engine and Deck
-
 ```blood
 pub struct EngineOptions { pub output: Output = .System { device: "default" }, pub ring_frames: u64 = 524288, pub buffer_ms: u64 = 120 }
 pub enum Output { System { device: str }, Null, Memory { frames: u64 } }
@@ -46,7 +42,6 @@ pub struct TrackOptions { pub gain_db: Option<f32>, pub peak: Option<f32>, pub b
 - `from_ms`: start playing there. Prefer it to `load` followed by `seek`: nothing of the beginning can slip out.
 
 ## Status and events
-
 ```blood
 pub enum Phase { Idle, Loading, Playing, Paused, Starved, Ended, NoDevice }
 pub struct Status { pub phase, pub key: u64, pub generation: u64, pub position: u64, pub position_ms: u64, pub buffered_ms: u64,
@@ -60,16 +55,17 @@ pub enum Fault { NotAudio, Unsupported, Damaged, Refused { code: u32 } }
   After `load` and `seek` the status shows the new place within about a millisecond, before it can be heard.
 - `length_ms` is what the file says. For a transcode it is an estimate: show the library's length.
 - `Started` and `Ended` are sent when they are heard. A song replaced by `load` or `stop` gets no `Ended`. After the last
-  song the phase stays `Ended`; `seek` plays it again.
+  song the phase stays `Ended`; `seek` plays it again, to a second `Ended`. A song sought past its end before it was heard,
+  or loaded with `from_ms` past it, gives `Ended` without `Started`.
 - Every `load` and `enqueue` has a new, larger generation; a seek keeps it. Ignore events whose generation you did not ask for.
 - `Failed` for an enqueued song comes as soon as its first bytes show it, while the current song still plays: enqueue another.
   If you do not, the engine goes on without it. When a song breaks later, what came is played and `Failed` replaces `Ended`.
+- `Unsupported` is also a rate outside 2 to 768 kHz: such a head is damaged, and no device would open for it.
 - `SeekRefused`: the source is not seekable and the place is not held. The music goes on; load anew with `timeOffset`.
 - `DeviceLost`: the engine keeps its place and tries again twice a second.
 - One channel of 256 events: one thread should take them, and events are dropped if nobody does.
 
 ## Source and Feed: where the bytes come from
-
 ```blood
 pub struct SourceOptions { pub total: Option<u64> = .None, pub seekable: bool = true, pub window: u64 = 32 MiB }
 Source.open(options: SourceOptions = SourceOptions {}) -> (Feed, Source)  // Source goes into the Track, Feed to a worker
@@ -93,20 +89,18 @@ The worker's loop: `next` waits for an order; request `Range: bytes=<from>-`; `s
 - An error page needs no care: it fails as `NotAudio`. For a 404 or 403 call `refuse(code)`: `Failed { Refused { code } }`.
 - Closing a feed without `done` or `refuse` leaves the song starving for ever.
 - With the 4 MB ring a song is decoded 8.9 s ahead at 44.1 kHz and 2 s at 192 kHz: have the next song's first bytes by then.
-
 ## Waveforms
-
 ```blood
 pub const BARS: u64 = 512
 pub struct Bar { pub peak: f32, pub body: f32 }                           // loudest sample and RMS, 0..1
-waveform(move file: Vec<u8>) -> Vec<Bar>  fails { Fault }                 // whole file, in a worker
+waveform(size: u64, read: (u64, u64, mut std.bytes.Bytes) -> ()) -> Vec<Bar>  fails { Fault }   // whole file, in a worker;
+                                                                          // read(from, len, buf) appends a piece, 1 MB is held
 ```
 
 `body` is what looks like the song; peaks of modern masters are 1 nearly everywhere. `status.bars_version` changes when more was
 drawn. Buckets not decoded yet are 0. A song whose length is unknown draws nothing.
 
 ## Tap: the samples that are heard now, for the visualisers
-
 ```blood
 pub linear struct Tap        Tap.share(t) -> Tap        Tap.close(move t)
 Tap.read(mut t) -> Passage                                                // never waits; once a frame
@@ -140,9 +134,7 @@ if p.phase is .Playing { ear.look(p.now) } else { ear.rest(dt) }
   before there were taps. A read at 60 a second takes 5 µs. A tap's buffer is 131 KB at 44.1 kHz, 568 KB at 192 kHz, made by the first
   read that has samples.
 - The soak: `CHILLIFRIES_SOAK=60 blood test sound/ -k "60 calls" --show-output`: 0 underruns, 0 allocations in any thread.
-
 ## Threads and costs
-
 - `run` makes its caller the decoder thread and forks the output thread, which takes one `PoolTasks` slot while music plays. It
   copies from a lock-free ring: no locks, no allocation, no I/O. With 16 spinning pool jobs, a song still started after 113 ms.
 - A device change of rate (44.1 to 96 kHz) reopens the device between songs; equal rates join sample to sample.
@@ -151,7 +143,6 @@ if p.phase is .Playing { ear.look(p.now) } else { ear.rest(dt) }
 - Playing through PipeWire: 0.7 % of one core at 16/44.1 and at 24/96. Memory: 4 MB ring, plus the source windows.
 
 ## For tests
-
 `Output.Memory` takes frames as fast as they are decoded: `Deck.captured(d, from: u64 = 0) -> Vec<i32>` (left, right, .. filling
 32 bits), `Deck.allow(d, frames)` stops it at a frame. It outruns any clock, so hold it with `allow` before you check a status.
 `Output.Null` plays in real time to nobody. `Deck.unplug(d, gone: bool)` takes either device away. Tests that use a feed must

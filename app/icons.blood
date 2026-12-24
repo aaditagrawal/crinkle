@@ -168,10 +168,11 @@ pub fn draw_icon(mut c: ui.canvas.Ctx, icon: Icon, side: f32, w: f32, ink: ui.Co
         .Fold => p.path(mut c, [(5.0, 8.0), (10.0, 13.0), (15.0, 8.0)], false)
         .Unfold => p.path(mut c, [(8.0, 5.0), (13.0, 10.0), (8.0, 15.0)], false)
         .Queue => {
-            p.line(mut c, 2.5, 4.5, 17.5, 4.5)
-            p.line(mut c, 2.5, 10.0, 9.5, 10.0)
-            p.line(mut c, 2.5, 15.5, 9.5, 15.5)
-            p.fill(mut c, (12.5, 9.0), (18.0, 12.75), (12.5, 16.5))
+            // On whole pixels at 16 points, where it is always drawn.
+            p.line(mut c, 2.5, 4.6875, 17.5, 4.6875)
+            p.line(mut c, 2.5, 10.3125, 9.375, 10.3125)
+            p.line(mut c, 2.5, 15.9375, 9.375, 15.9375)
+            p.fill(mut c, (12.5, 9.375), (18.0, 13.125), (12.5, 16.875))
         }
         .Plus => {
             p.line(mut c, 10.0, 3.5, 10.0, 16.5)

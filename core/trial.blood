@@ -97,7 +97,7 @@ priv fn one_life(places: store.Places, mut d: Day, what: str, more: str) needs {
 }
 
 priv fn ask(c: core.Core, mut d: Day, what: str, more: str) needs {
-    std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.tasks.Tasks, http.Client,
+    std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks, http.Client,
 } {
     if !(what is "start" | "damaged") {
         let _ = tend_until(c, mut d, 5000, { d => !(d.door is .Opening) })
@@ -127,6 +127,7 @@ priv fn ask(c: core.Core, mut d: Day, what: str, more: str) needs {
         "stale" => stale(c, mut d)
         "stars" => stars(c, mut d)
         "names" => names(c, mut d)
+        "refused" => refused(c, mut d)
         _ => blame(mut d, "no trial is called $what")
     }
 }
@@ -171,7 +172,7 @@ priv fn pieces(d: Day) -> Vec<Piece> needs { http.Client, std.tasks.Tasks, std.s
 
 /// A start with the server away or odd, or with a file spoilt: what the disk has is there at once, the session stays.
 priv fn again(c: core.Core, mut d: Day, what: str, more: str) needs {
-    std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks, http.Client,
+    std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks, http.Client,
 } {
     let t = d.now
     let whole = what == "start"
@@ -361,7 +362,7 @@ priv fn failed_logins(url: str) -> u64 needs { http.Client } {
     std.json.Cursor.new(r.body).u64_or("failedLogins", 999) ?? 999
 }
 
-priv fn locks(c: core.Core, mut d: Day) needs { std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks, http.Client } {
+priv fn locks(c: core.Core, mut d: Day) needs { std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks, http.Client } {
     let asks: Vec<core.CoverAsk> = []
     for i in 1u32..101 { asks.push(core.CoverAsk { cover: i, size: 300 }) }
     c.send(.Covers(asks))
@@ -543,6 +544,24 @@ priv fn stars(c: core.Core, mut d: Day) needs { std.sys.Stdio, std.sys.Clock, st
         order(c, mut d, .Refresh)
         settle_books(c, mut d)
         say("STARS $f done")
+    }
+}
+
+/// A server that says no to everything is ill: a play is kept until it is well, not thrown away as one it does not want.
+priv fn refused(c: core.Core, mut d: Day) needs { std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks, http.Client } {
+    for f in ["kind=error&n=70", "kind=error&n=50", "kind=error&n=0", "kind=status&n=404", "kind=status&n=403"] {
+        let songs = short_ones(d, 6000, 20_000)
+        order(c, mut d, .Play { songs, at: 0, source: "soak" })
+        if !tend_until(c, mut d, 5000, { d => d.p.moving }) { blame(mut d, "no music") }
+        let _ = tend_until(c, mut d, 1500, { _d => false })
+        control(d.url, "fault?$f")
+        d.fault = f.clone()
+        let plays = d.plays.len()
+        if !tend_until(c, mut d, 9000, { d => d.plays.len() > plays }) { blame(mut d, "no play counted") }
+        let _ = tend_until(c, mut d, 3000, { _d => false })
+        say("REFUSED $f: ${d.trouble}")
+        get_well(mut d)
+        settle_books(c, mut d)
     }
 }
 

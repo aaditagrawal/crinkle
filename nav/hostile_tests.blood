@@ -88,9 +88,9 @@ test "odd heads of a song are refused or read as nothing" {
     for d in ["-5", "nan", "inf", "1e300", "x", ""] {
         provide { std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}), Script([odd_reply(200, "fLaC", [("content-type", "audio/flac"), ("x-content-duration", d.clone())])?]) } {
             let st = open_converted(guest(), "x", 0)?
-            let n: u64 = try { st.read()?.len() } catch { _ => 0 }
+            let n: Result<u64, Error> = try { .Ok(st.read()?.len()) } catch { e => .Err(e) }
             (move st).close()
-            assert n == 4
+            assert n is .Ok(4)
         }
     }
     for r in ["bytes 0-3/*", "bytes */4", "bytes 5-9/10", "bytes -/", "bytes 0-3/99999999999999999999999", "x", "bytes 18446744073709551615-0/3"] {

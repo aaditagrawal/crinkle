@@ -429,11 +429,11 @@ priv fn plan_of(songs: Catalog, song: u32, from_ms: u64) -> Option<Plan> {
     })
 }
 
-/// How much of a song the engine holds: half a minute, or ten seconds of what the disk has whole. The feeders put the
+/// How much of a song the engine holds: half a minute, or three seconds of what the disk has whole. The feeders put the
 /// rest on the disk, so more would only cost memory.
 priv fn window_of(p: Plan, here: bool) -> u64 {
     let pace = if p.original && p.ms > 0 { p.size / p.ms } else { 125 }
-    if here { std.num.clamp<u64>(pace * 10_000, 1_048_576, 8_388_608) } else { std.num.clamp<u64>(pace * 30_000, 4_194_304, 16_777_216) }
+    if here { std.num.clamp<u64>(pace * 3_000, 1_048_576, 2_097_152) } else { std.num.clamp<u64>(pace * 30_000, 4_194_304, 16_777_216) }
 }
 
 /// A song from the disk that can't be decoded was damaged there or on its way: its bytes are thrown away, and it goes on

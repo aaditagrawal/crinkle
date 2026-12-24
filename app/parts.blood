@@ -212,6 +212,9 @@ pub struct Link {
     pub bright: ui.Color = TEXT
 }
 
+/// The whole of what it lies over, inset to where the name begins. One box, because every row has two of them.
+fn Link.box(l: Link) -> ui.Box { ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: l.x, top: l.y, right: 0.0, bottom: 0.0 } } }
+
 /// A name that opens its page. It brightens under the pointer, and pulling at it takes the row along.
 pub fn link(mut v: ui.View<Msg>, key: str, text: str, look: Link, load: Load, page: Page) {
     let w = std.num.min<f32>(text_width(mut v, text, look.pt, look.face), look.most)
@@ -222,22 +225,16 @@ pub fn link(mut v: ui.View<Msg>, key: str, text: str, look: Link, load: Load, pa
         font: ui.Font.sized(if plain { look.pt } else { 0.0 }, look.face), color: .Some(look.ink), hover_color: .Some(look.bright), pressed_color: .Some(look.bright), text_trim: .Cap
         bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets.zero(), clip_children: true
     })
-    v.col(key, ui.Box.fill()) { mut v =>
-        drop(mut v, "above", look.y)
-        v.row("at", tall(look.h)) { mut v =>
-            gap(mut v, "left", look.x)
-            v.stack("name", fixed(w, look.h)) { mut v =>
-                if plain { v.button_box("link", text, .Fill, .Fill, st, .Open(page)) } else {
-                    let lit = v.is_hovered(v.scope_id().child("link"))
-                    v.row("text", ui.Box.fill()) { mut v =>
-                        v.decorative()
-                        words(mut v, "words", text, look.pt, look.face, if lit { look.bright } else { look.ink }, w, look.h)
-                    }
-                    v.button_box("link", text, .Fill, .Fill, st, .Open(page))
-                }
-                takes(mut v, load, .Open(page))
+    v.stack(key, look.box()) { mut v =>
+        if !plain {
+            let lit = v.is_hovered(v.scope_id().child("link"))
+            v.row("text", fixed(w, look.h)) { mut v =>
+                v.decorative()
+                words(mut v, "words", text, look.pt, look.face, if lit { look.bright } else { look.ink }, w, look.h)
             }
         }
+        v.button_box("link", text, .Fixed { pt: w }, .Fixed { pt: look.h }, st, .Open(page))
+        takes(mut v, load, .Open(page))
     }
 }
 
@@ -247,11 +244,5 @@ pub fn name_or_link(mut v: ui.View<Msg>, key: str, text: str, look: Link, load: 
         link(mut v, key, text, look, load, p)
         return
     }
-    v.col(key, ui.Box.fill()) { mut v =>
-        drop(mut v, "above", look.y)
-        v.row("at", tall(look.h)) { mut v =>
-            gap(mut v, "left", look.x)
-            line_in(mut v, "text", text, look.pt, look.face, look.ink, look.most, look.h, .Left)
-        }
-    }
+    v.stack(key, look.box()) { mut v => line_in(mut v, "text", text, look.pt, look.face, look.ink, look.most, look.h, .Left) }
 }

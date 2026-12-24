@@ -89,7 +89,17 @@ pub extern service MediaSys {
     fn artwork_from(a: Obj, move bounds: objc.CgSize, draw: objc.ObjcBlock<fn(objc.CgSize) -> Obj>) -> Obj
     @objc_block("repeatable")
     fn artwork_handler(f: (objc.CgSize) -> Obj) -> objc.ObjcBlock<fn(objc.CgSize) -> Obj>
-    fn tie(owner: Obj, key: u64, value: Obj, policy: u64) = "objc_setAssociatedObject"
+    fn tie(owner: Obj, key: u64, value: Option<Obj>, policy: u64) = "objc_setAssociatedObject"
+    fn tied(owner: Obj, key: u64) -> Option<Obj> = "objc_getAssociatedObject"
+
+    @objc_class("NSProcessInfo")
+    fn processes() -> objc.ObjcClass
+    @objc("processInfo")
+    fn this_process(c: objc.ObjcClass) -> Obj
+    @objc("beginActivityWithOptions:reason:")
+    fn begin_activity(p: Obj, options: u64, reason: Obj) -> Obj
+    @objc("endActivity:")
+    fn end_activity(p: Obj, activity: Obj)
 
     @objc_class("NSWorkspace")
     fn workspaces() -> objc.ObjcClass
@@ -180,6 +190,10 @@ priv const UTF8: u64 = 4
 priv const KEEP: u64 = 0x301
 /// Any number that is not used twice: the name the picture is tied to its artwork by.
 priv const PICTURE: u64 = 0xc1
+/// The same, for the activity that keeps the Mac awake, tied to the process it belongs to.
+priv const ACTIVITY: u64 = 0xc2
+/// `NSActivityUserInitiated`: the machine does not idle to sleep, and the screen still may.
+priv const STAY_AWAKE: u64 = 0x00ff_ffff
 /// `MPNowPlayingPlaybackState`.
 priv const STATE_PLAYING: u64 = 1
 priv const STATE_PAUSED: u64 = 2
@@ -243,6 +257,7 @@ priv fn mac_end(w: Watch) needs { MediaSys, objc.AutoreleasePool } {
         MediaSys.unobserve(notices, w.wake)
         MediaSys.release(w.sleep)
         MediaSys.release(w.wake)
+        mac_stay_awake(false)
         let info = MediaSys.default_center(MediaSys.info_centers())
         MediaSys.set_info(info, .None)
         MediaSys.set_state(info, STATE_STOPPED)
@@ -281,15 +296,29 @@ priv fn mac_put_cover(d: Obj, path: str) needs { MediaSys, objc.BlockRuntime } {
     let art = MediaSys.artwork_from(MediaSys.alloc(MediaSys.artworks()), objc.CgSize.new(600.0, 600.0), draw)
     objc.block_release(move draw)
     // The picture lives exactly as long as the artwork whose block hands it out.
-    MediaSys.tie(art, PICTURE, picture, KEEP)
+    MediaSys.tie(art, PICTURE, .Some(picture), KEEP)
     MediaSys.release(picture)
     MediaSys.put(d, art, mac_name(MediaSys.key_artwork()))
     MediaSys.release(art)
 }
 
+/// Keeps the machine from idling to sleep, or lets it again. Asking twice is asking once.
+priv fn mac_stay_awake(on: bool) needs { MediaSys } {
+    let p = MediaSys.this_process(MediaSys.processes())
+    let held = MediaSys.tied(p, ACTIVITY)
+    if on == (held is .Some(_)) { return }
+    if held is .Some(a) {
+        MediaSys.end_activity(p, a)
+        MediaSys.tie(p, ACTIVITY, .None, KEEP)
+    } else {
+        MediaSys.tie(p, ACTIVITY, .Some(MediaSys.begin_activity(p, STAY_AWAKE, mac_string("Playing music"))), KEEP)
+    }
+}
+
 /// Shows `n` in the Now Playing panel. `bits` says what changed since the last time.
 priv fn mac_publish(n: NowPlaying, bits: u32) needs { MediaSys, objc.BlockRuntime, objc.AutoreleasePool } {
     objc.with_autorelease_pool() {
+        if bits & STATUS != 0 { mac_stay_awake(n.status is .Playing) }
         let c = MediaSys.shared_commands(MediaSys.command_centers())
         if bits & (CAN_PLAY | CAN_NEXT | CAN_PREVIOUS | CAN_SEEK) != 0 {
             MediaSys.set_enabled(MediaSys.toggle_command(c), n.can_play)

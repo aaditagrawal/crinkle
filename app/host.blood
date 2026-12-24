@@ -18,6 +18,9 @@ pub struct Host {
     /// A library is being made ready, so what came after it waits: it speaks of rows the window does not have yet.
     priv shelving: bool = false
     priv held: Vec<core.Event> = []
+    /// The last news of each kind from before the last command. When that command turns out to change nothing, no newer
+    /// comes, and these are the truth.
+    priv late: Vec<core.Event> = []
     /// Signed out here and not yet there: what still comes is another listener's.
     priv leaving: bool = false
     /// The library being made ready is of a listener who left.
@@ -163,6 +166,7 @@ priv fn Host.leave(mut h: Host) {
     h.art = 0
     h.art_file = ""
     h.held.clear()
+    h.late.clear()
     h.stale = h.shelving
     h.leaving = true
 }
@@ -399,10 +403,29 @@ pub fn Host.shelve(mut h: Host, mut s: State, move lib: Library) -> Errand {
 }
 
 /// Puts one piece of news into the state. True when the window has something new to show.
+/// What was told before the last command was carried out waits: the window already shows what that command does, and
+/// mostly newer news follows. When the command changed nothing, what waited is the truth.
 priv fn Host.learn(mut h: Host, mut s: State, move e: core.Event) -> bool {
+    let told = match e {
+        .Music { obeyed, .. } => obeyed
+        .Queue { obeyed, .. } => obeyed
+        .Place { obeyed, .. } => obeyed
+        _ => return h.accept(mut s, move e)
+    }
+    // Only the last of a kind matters, and a queue says where it stands.
+    if e is .Music { .. } { h.late.retain { one => !(one is .Music { .. }) } }
+    if e is .Queue { .. } { h.late.retain { one => one is .Music { .. } } }
+    if e is .Place { .. } { h.late.retain { one => !(one is .Place { .. }) } }
+    h.late.push(move e)
+    if told < h.sent { return false }
+    let seen = false
+    for one in move std.mem.take(mut h.late) { if h.accept(mut s, move one) { seen = true } }
+    seen
+}
+
+priv fn Host.accept(mut h: Host, mut s: State, move e: core.Event) -> bool {
     match move e {
-        .Music { obeyed, now } => {
-            if obeyed < h.sent { return false }
+        .Music { now, .. } => {
             h.can_next = now.can_next
             h.can_previous = now.can_previous
             let was = s.player.song
@@ -413,8 +436,7 @@ priv fn Host.learn(mut h: Host, mut s: State, move e: core.Event) -> bool {
             }
             true
         }
-        .Queue { obeyed, list, at, source, shuffled } => {
-            if obeyed < h.sent { return false }
+        .Queue { list, at, source, shuffled, .. } => {
             s.queue.clear()
             for one in list { s.queue.push(one.song) }
             s.at = at
@@ -426,8 +448,8 @@ priv fn Host.learn(mut h: Host, mut s: State, move e: core.Event) -> bool {
             h.shuffled = shuffled
             true
         }
-        .Place { obeyed, at } => {
-            if obeyed < h.sent || s.at == at { return false }
+        .Place { at, .. } => {
+            if s.at == at { return false }
             s.at = at
             true
         }
@@ -507,7 +529,7 @@ priv fn Host.learn(mut h: Host, mut s: State, move e: core.Event) -> bool {
             s.unsaved_settings = what.settings
             true
         }
-        .Library(_) | .Cover { .. } => false
+        _ => false
     }
 }
 

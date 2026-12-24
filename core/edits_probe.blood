@@ -52,7 +52,10 @@ pub fn main() -> u8 {
 priv fn run(places: store.Places, url: str, part: Part, mut star: str) -> u64 needs {
     std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Random, std.tasks.Tasks, http.Client, sound.AlsaSys, sound.QueueSys,
 } {
-    let c = core.open(core.Options { places: places.clone(), output: .Null }) catch { _ => return 1 }
+    let c = core.open(core.Options { places: places.clone(), output: .Null }) catch { e => {
+        say("the player does not open: $e")
+        return 1
+    } }
     let wrong: u64 = 0
     scope {
         let job = fork { c.serve() }
@@ -120,9 +123,12 @@ priv fn songs_of(s: Seen, id: str) -> Vec<u32> {
 }
 
 /// The list as the server has it, by rows.
-priv fn there(s: Seen, me: nav.Session, id: str) -> Vec<u32> needs { http.Client, std.tasks.Tasks, std.sys.Random } {
+priv fn there(s: Seen, me: nav.Session, id: str) -> Vec<u32> needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Stdio } {
     let out: Vec<u32> = []
-    let got = nav.playlist_songs(me, id) catch { _ => return [999_999] }
+    let got = nav.playlist_songs(me, id) catch { e => {
+        say("no list: $e")
+        return [999_999]
+    } }
     for i in 0..got.len() { for k in 0..s.ids.len() { if s.ids[k] == got.id(i) { out.push(k.to_u32()) } } }
     out
 }
@@ -138,8 +144,8 @@ priv fn edit_all(c: core.Core, mut s: Seen, url: str, places: store.Places) need
         blame(mut s, "no library")
         return
     }
-    let me = nav.sign_in(url, "demo", "demo") catch { _ => {
-        blame(mut s, "no second session")
+    let me = nav.sign_in(url, "demo", "demo") catch { e => {
+        blame(mut s, "no second session: $e")
         return
     } }
     let t = std.sys.Clock.now()
@@ -245,14 +251,17 @@ priv fn be_kept(c: core.Core, mut s: Seen, url: str, star: str) needs { std.sys.
     check(mut s, up, "edits the server never took show after a restart")
     fault(url, "clear")
     let _ = wait(c, mut s, 9000, { _s => false })
-    let me = nav.sign_in(url, "demo", "demo") catch { _ => {
-        blame(mut s, "no second session")
+    let me = nav.sign_in(url, "demo", "demo") catch { e => {
+        blame(mut s, "no second session: $e")
         return
     } }
     check(mut s, there(s, me, s.lists[0].id) == [7, 9, 11, 13], "and one that had arrived is not done twice")
     let n: u64 = 0
     for p in nav.load_playlists(mut me) ?? [] { if p.name == "Aac away" { n += 1 } }
     check(mut s, n == 1 && songs_of(s, s.lists[2].id) == [14], "a playlist made while the server was away is made once")
-    let starred = (nav.load_starred(me) catch { _ => return }).songs.contains(star)
+    let starred = (nav.load_starred(me) catch { e => {
+        blame(mut s, "no stars: $e")
+        return
+    } }).songs.contains(star)
     check(mut s, starred, "a star set while the server was away reaches it")
 }

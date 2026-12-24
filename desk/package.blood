@@ -24,7 +24,8 @@ Package {
             "MPMediaItemPropertyPlaybackDuration", "MPMediaItemPropertyArtwork",
             "MPNowPlayingInfoPropertyElapsedPlaybackTime", "MPNowPlayingInfoPropertyPlaybackRate",
             "NSWorkspaceWillSleepNotification", "NSWorkspaceDidWakeNotification", "objc_autorelease", "objc_retain",
-            "objc_release", "objc_setAssociatedObject", "write", "memcpy", "_Block_copy",
+            "objc_release", "objc_setAssociatedObject", "objc_getAssociatedObject",
+            "NSProcessInfo", "processInfo", "beginActivityWithOptions:reason:", "endActivity:", "write", "memcpy", "_Block_copy",
         ]
         linux: Link { libs: ["fontconfig"] }
         macos: Link { frameworks: ["Foundation", "AppKit", "MediaPlayer", "CoreText"] }

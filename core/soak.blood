@@ -72,7 +72,7 @@ priv struct Day {
     last_heard: u64 = 0
     marked_at: u64 = 0
     marks: u64 = 0
-    /// Marks since the listener last asked for something: ten songs that fail in a row do stop the music.
+    /// Marks since the listener last asked for another song: ten songs that fail in a row do stop the music.
     row: u64 = 0
     entries: u64 = 0
 
@@ -500,8 +500,10 @@ priv fn act(c: core.Core, mut d: Day, hands: bool) -> u64 {
     c.send(move cmd)
     d.sent += 1
     d.actions += 1
-    d.row = 0
-    if turns { d.turned_at = d.now }
+    if turns {
+        d.turned_at = d.now
+        d.row = 0
+    }
     if halts { d.halted_at = d.now }
     d.asked_at = d.now
     // Bursts, and long whiles of just listening.
@@ -574,14 +576,18 @@ priv fn look_back(c: core.Core, mut d: Day, last: str) needs { std.sys.Stdio, st
     let known = false
     let place: u64 = 0
     let places: Vec<u64> = []
+    let since: i64 = 0
     for q in queues {
         if q[2] == sum && end - (q[1].parse_i64() ?? 0) < 1600 { known = true }
         if q[2] == sum { place = q[5].parse_u64() ?? 0 }
         // A seek is on the disk half a second later, so the place before one that came last is as good.
         if q[2] == sum && q[4] == "${d.at}" && end - (q[1].parse_i64() ?? 0) < 1600 { places.push(place) }
+        if q[2] == sum && q[4] == "${d.at}" { if since == 0 { since = q[1].parse_i64() ?? 0 } } else { since = 0 }
     }
     if !known { blame(mut d, "after the kill the queue has ${d.list.len()} songs, sum $sum; the last run said ${want[3]} songs, sum ${want[2]}") }
     say("BACK queue ${d.list.len()} at ${d.at} was ${want[4]}, ms ${d.p.at_ms} was $place of ${d.p.length_ms}")
+    // It came to this song a moment ago: the place on the disk may still be its beginning.
+    if since > 0 && end - since < 1600 { places.push(0) }
     if known && "${d.at}" == want[4] {
         let good = false
         for x in places { if x < d.p.at_ms + 6000 && d.p.at_ms < x + 6000 { good = true } }

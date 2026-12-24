@@ -114,6 +114,9 @@ Release build, 1280 by 800, on a laptop with other builds running (load 5 on 8 t
 | Page switch, median | 0.44 ms | 0.50 ms |
 | Whole turn with type and GPU at 2x, processor time of the UI thread | 1.5 ms | 1.7 ms |
 
+Since then every row can be taken along and its names are links: 650 nodes and still no allocation. At a load of 20 the
+table's frame build has a median of 0.94 ms at 3,400 songs and 1.25 ms at 100,000. Not measured again on a quiet machine.
+
 By the clock a whole off-screen turn takes 9.8 ms; what it waits for beyond its own 1.5 ms has not been traced.
 One cover from a 640 px JPEG on one worker: 2 ms for a row, 5 ms for the album grid, 6 ms for a light field.
 
@@ -128,6 +131,10 @@ while one has the focus. Now playing: Left and Right move 5 seconds, Up and Down
 
 ## Traps
 
+- The toolkit asks only the nearest listener (`on_input`) about the wheel, whatever it answers. A row that listens for
+  its focus has to pass the wheel on by itself.
+- What the pointer pressed loses the keyboard again (`rest_focus`), or the next key would draw a frame around it.
+- An empty field writes its name in the colour of its text. Give it a clear one where nothing may show.
 - Declare `act(...)` last in its stack: it is the button, the hover tint and the focus frame, and must lie on top.
 - `cmds.focus(id)` for a control the last frame did not have is dropped silently. Set it through `focus_on` in
   `update.blood`, which asks again one frame later (`Msg.Settle`).

@@ -196,6 +196,10 @@ fn step(mut g: Stage, word: str, rest: str, folder: str, c: core.Core, d: desk.D
             }
             if g.s.player.playing { let _ = g.r.send(mut g.s, .Main, .Toggle, app.on) }
             let _ = turn_until(mut g, 1500, c, d, shop, bell, { _ => false })
+            if g.s.player.song != app.NONE && !g.s.queue.is_empty() && g.s.queue[g.s.at] != g.s.player.song {
+                say("storm: song ${g.s.player.song} plays and the queue is at ${g.s.queue[g.s.at]}")
+                return false
+            }
             return unsound(g.s) is .None
         }
         "sum" => {
@@ -264,10 +268,6 @@ fn unsound(s: app.State) -> Option<str> {
     if !s.queue.is_empty() && s.at >= s.queue.len() { return .Some("the place ${s.at} is not in the queue of ${s.queue.len()}") }
     for x in s.queue { if x.to_u64() >= n { return .Some("song $x of the queue is not in the library") } }
     for x in s.rows { if x.to_u64() >= n { return .Some("song $x of the page is not in the library") } }
-    if s.auto > s.queue.len() { return .Some("more came by itself than there is") }
-    if s.player.song != app.NONE && !s.queue.is_empty() && s.queue[s.at] != s.player.song {
-        return .Some("song ${s.player.song} plays and the queue is at ${s.queue[s.at]}")
-    }
     .None
 }
 

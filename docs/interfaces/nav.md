@@ -121,14 +121,14 @@ while it runs. A stopped `Stop` stays stopped.
 `watch(s, tell: Change -> ())  net` follows the server's event line until `Stop.now`; it reconnects alone and fails only `.Stopped` or `.SignedOut`.
 `Change`: `Listening` (check `library_mark` now), `Library`, `Scanning { files }`, `Songs { ids }` (then `songs_by_ids`), `Playlists`. Our own stars are not
 echoed. It holds one thread and one connection; `tell` runs on that thread. Scans and plays come within a second, so no polling is needed.
-
 ## Errors
 `Error` is a small Copy enum with no text, so no address or token can leak: `Offline Timeout Cut Untrusted BadAddress Downgrade SignedOut Forbidden NotFound
 Busy { after_ms } Status { code } Refused { code } Garbled TooLarge Stopped`.
+A TLS connection that drops is `.Cut`, never `.Offline`: whether the request went out can't be told, so a play is not sent twice.
+Numbers in answers are kept within 1e15 (counts within 2^31), so they can be added up. A library of more than 2 million songs is `.TooLarge`.
 `is_outage()`: later may work, keep it in the outbox. `is_unsent()`: the server has not acted. `is_final()`: never will work, drop it.
 Retries inside: 3 tries with 0.1 to 0.4 s of jittered rest, for reads and repeatable changes; the rest only when surely unsent. Silence is not retried: at worst
 8 s to connect plus 20 s for the first byte. No more than 4 requests at once.
-
 ## Measured
 Laptop, release build, server over the internet, medians of 5, against curl on HTTP/1.1 with gzip. nav's times include decoding.
 

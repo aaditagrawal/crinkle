@@ -399,11 +399,11 @@ test "the names of the artist and the song in the player lead to their pages" {
     let r = held_song(.Home)
     let song = r.s.player.song.to_u64()
     let names = root_id().child("body").child("player").child("in").child("song")
-    r.click_on(names.child("artist").child("at").child("name").child("link"))
+    r.click_on(names.child("artist").child("link"))
     assert r.s.page == Page.Artist { ix: r.s.lib.songs[song].artist_ix }
-    r.click_on(names.child("title").child("at").child("name").child("link"))
+    r.click_on(names.child("title").child("link"))
     assert r.s.page == Page.Album { ix: r.s.lib.songs[song].album_ix }
-    r.click_on(next_row_id(r.s.at + 1).child("by").child("at").child("name").child("link"))
+    r.click_on(next_row_id(r.s.at + 1).child("by").child("link"))
     assert r.s.page == Page.Artist { ix: r.s.lib.songs[r.s.queue[r.s.at + 1].to_u64()].artist_ix } && r.s.asks.is_empty()
 }
 

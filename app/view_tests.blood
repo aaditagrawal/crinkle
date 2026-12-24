@@ -209,7 +209,7 @@ test "a click on a row plays it and a click on its album opens the album" {
     let _ = asked(mut r.s)
     r.click_on(cell_id(3, 0))
     assert r.s.player.song == 2 && asked(mut r.s) == [Ask.Start]
-    let album = row_id(3).index(0).child("album").child("at").child("name").child("link")
+    let album = row_id(3).index(0).child("album").child("link")
     r.click_on(album)
     assert r.s.page == Page.Album { ix: 0 } && r.s.player.song == 2 && r.s.asks.is_empty()
 }

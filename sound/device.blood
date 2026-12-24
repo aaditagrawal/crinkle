@@ -50,6 +50,10 @@ struct Device {
     hush_to: u64 = 0
     /// The device holds frames or runs.
     busy: bool = false
+    /// How many of the last frames handed over stand in the ring as they were given, up to its tail.
+    run: u64 = 0
+    /// Waits for room in a row.
+    waits: u32 = 0
     /// Underruns when the device was opened.
     xruns: u64 = 0
     block: Vec<u8>
@@ -132,9 +136,59 @@ priv fn Device.see_off(mut d: Device, now: bool = false) needs { AlsaSys, QueueS
     d.parting = .Shut
 }
 
+/// After a skip nobody wants the rest of the old song: takes back what the device has not played yet and puts a short
+/// fade in its place. Where that can't be, all of it is heard first.
+priv fn Device.cut_short(mut d: Device, c: Core, mut p: Player, bell: std.sync.Channel<u8>) needs { AlsaSys, QueueSys } {
+    let fade = std.num.min((d.rate.to_f64() * FADE_SECONDS).to_u64(), d.period)
+    let keep = d.buffer / 5
+    let most = std.num.min(d.run, c.hold)
+    d.run = 0
+    if most <= fade { return }
+    let back: u64 = match d.line {
+        .Alsa(a) => a.take_back(most, keep)
+        .Null { began_ns, sent, running: true } => {
+            let n = std.num.min(most, sent.saturating_sub(null_played(began_ns, d.rate)).saturating_sub(keep))
+            d.line = .Null { began_ns, sent: sent - n, running: true }
+            n
+        }
+        _ => 0
+    }
+    if back == 0 { return }
+    d.sent -= back
+    let n = std.num.min(back, fade)
+    let from = c.tail.value.load(.Relaxed) - back
+    let ring = c.ring.view_of()
+    for k in 0..n {
+        let by = p.fade * p.volume * (n - 1 - k).to_f64() / n.to_f64()
+        std.bytes.store_u64_le_slice(mut d.block, k * 8, scale(ring[(from + k) & c.mask].load(.Relaxed), by))
+    }
+    // A device that is gone says so again at the next write.
+    let _ = d.write(c, bell, n)
+    p.fade = 0.0
+}
+
+/// Waits a moment while the device has no room for a period. The bell ends the wait, so a skip is noticed at once.
+priv fn Device.is_full(mut d: Device, bell: std.sync.Channel<u8>) -> bool needs { AlsaSys, QueueSys } {
+    let room: u64 = match d.line {
+        .Alsa(a) => if a.is_running() { a.room() ?? d.period } else { d.period }
+        .Null { began_ns, sent, running: true } => d.buffer - std.num.min(d.buffer, sent.saturating_sub(null_played(began_ns, d.rate)))
+        _ => d.period
+    }
+    // `write` knows what to do with a device that stands still.
+    if room >= d.period || d.waits >= 10 {
+        d.waits = 0
+        return false
+    }
+    d.waits += 1
+    let _ = bell.recv_timeout((d.period - room) * 1_000_000_000 / d.rate.to_u64() + 2_000_000)
+    true
+}
+
 /// Nothing is on its way any more.
 priv fn Device.settle_down(mut d: Device) {
     d.busy = false
+    d.run = 0
+    d.waits = 0
     d.sent = 0
     d.hush_from = 0
     d.hush_to = 0
@@ -222,6 +276,7 @@ priv fn Device.finish(mut d: Device, c: Core, bell: std.sync.Channel<u8>) -> boo
         if !d.write(c, bell, d.period) { return false }
         d.hush_from = d.sent - d.period
         d.hush_to = d.sent
+        d.run = 0
     }
     match d.line {
         .Alsa(a) => a.start()
@@ -307,6 +362,7 @@ fn run_output(c: Core, output: Output, buffer_ms: u64, bell: std.sync.Channel<u8
             if leaving == 0 { leaving = std.perf.now_ns() }
             if !d.busy || std.perf.now_ns() - leaving > QUIT_NS { break }
         }
+        if d.run > 0 && p.fade > 0.0 && (c.skip.load(.Acquire) >> 1) > c.tail.value.load(.Relaxed) { d.cut_short(c, mut p, bell) }
         match p.next(c) {
             .Turn(rate) => {
                 // After a skip nobody waits for the old song.
@@ -345,6 +401,8 @@ fn run_output(c: Core, output: Output, buffer_ms: u64, bell: std.sync.Channel<u8
                     continue
                 }
                 patience = MOST_PATIENCE
+                if d.is_full(bell) { continue }
+                let from = c.tail.value.load(.Relaxed)
                 let frames = p.pull(c, mut d.block, d.period)
                 if frames > 0 {
                     if !d.write(c, bell, frames) {
@@ -353,6 +411,7 @@ fn run_output(c: Core, output: Output, buffer_ms: u64, bell: std.sync.Channel<u8
                         p.fade = 0.0
                         continue
                     }
+                    d.run = if c.tail.value.load(.Relaxed) == from + frames { d.run + frames } else { 0 }
                 }
                 d.note(c)
                 if c.xruns.load(.Relaxed) >= d.xruns + 2 && d.buffer_ms < MOST_BUFFER_MS {
@@ -362,7 +421,7 @@ fn run_output(c: Core, output: Output, buffer_ms: u64, bell: std.sync.Channel<u8
                 }
             }
             .Quiet => {
-                if p.fresh && d.is_running() && d.lag().0 > d.buffer / 3 {
+                if p.fresh && d.is_running() && d.lag().0 > d.buffer / 8 {
                     // A skip: the next song is moments away, and silence behind the old one would only be in its way.
                     d.note(c)
                     let _ = bell.recv_timeout(1_000_000)

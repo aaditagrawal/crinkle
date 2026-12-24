@@ -75,6 +75,9 @@ pub struct Core {
     closing: Shared<Atomic<u64>>
 }
 
+/// Frames of decoded music kept ready: 4.4 s of a CD and a second of the finest files, in 2 MB.
+priv const RING: u64 = 262_144
+
 /// Makes a player: takes the folders and builds the queues. No network, and of the disk only the settings.
 pub fn open(move o: Options) -> Core needs { std.sys.Fs, std.sys.Unix } fails { OpenError } {
     let Options { places, output } = move o
@@ -84,7 +87,7 @@ pub fn open(move o: Options) -> Core needs { std.sys.Fs, std.sys.Unix } fails { 
     let kept: Shared<Mutex<Option<store.Lock>>> = Shared.new_mutex(Option.Some(move lock))
     errdefer Shared.release_mutex_with(move kept, { move l => if move l is .Some(l) { l.release() } })
     let post = Post.new() catch { _ => fail OpenError.Disk }
-    let (engine, deck) = sound.Engine.new(sound.EngineOptions { output })
+    let (engine, deck) = sound.Engine.new(sound.EngineOptions { output, ring_frames: RING })
     let engines: std.sync.Channel<sound.Engine> = std.sync.Channel.new(1)
     if move engines.try_send(move engine) is .Err(e) { discard_engine(move e) }
     let decks: std.sync.Channel<sound.Deck> = std.sync.Channel.new(4)

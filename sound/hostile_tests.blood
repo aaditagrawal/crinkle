@@ -240,3 +240,73 @@ test "a feeder that waits as long as it can is woken by the end of the song" {
         }
     }
 }
+
+/// Reads `file` through a feed whose transfers break off, and seeks all over it. Every sample that comes out is checked
+/// against `pcm`, which is 24 bits wide in two channels. Gives what went wrong, or nothing.
+priv fn weather(file: Vec<u8>, pcm: Vec<u8>, seed: u64, options: SourceOptions) -> str {
+    let rng = std.rand.seeded(seed)
+    let frames = pcm.len() / 6
+    let (f, s) = Source.open(options)
+    let r = Reader.new()
+    let order: Option<Order> = .None
+    let at: u64 = 0
+    let due: u64 = 0
+    let why: str = ""
+    for _ in 0u64..300 {
+        if order is .None {
+            order = f.next_within(0)
+            if order is .Some(o) { at = o.from }
+        }
+        if order is .Some(o) {
+            // No more than fits, or `push` would wait for a reader that is on this very thread.
+            let room = f.reel.with_mutex({ mut held =>
+                let free = held.window - (held.end - held.start)
+                if free > 0 { free } else { held.cursor.saturating_sub(held.window / 4).saturating_sub(held.start) }
+            })
+            let n = std.num.min(std.num.min(rng.below(200000), file.len() - at), room)
+            let taken = f.push(o, file.view_of()[at..at + n]) == .Taken
+            at += n
+            if taken && at == file.len() {
+                f.done(o)
+                order = .None
+            } else if !taken || rng.below(20) == 0 {
+                f.lost(o)
+                order = .None
+            }
+        }
+        if r.is_open() && rng.below(12) == 0 {
+            let target = if rng.below(4) == 0 { due + rng.below(60000) } else { rng.below(frames + 2000) }
+            if r.seek(s, target) { due = target }
+        }
+        for _ in 0..rng.below(12) {
+            match r.step(s) {
+                .Fail(e) => { why = "failed: $e" }
+                .End => { if due < frames { why = "ended at $due of $frames" }; break }
+                .Wait => { break }
+                .Pcm { first, count } => {
+                    let got = r.pcm.view_of()[r.pcm_from..r.pcm_from + count * 6]
+                    if first != due { why = "gave $first where $due was due" }
+                    else if !std.bytes.eq(got, pcm.view_of()[first * 6..(first + count) * 6]) { why = "wrong samples at $first" }
+                    due = first + count
+                }
+            }
+            if why != "" { break }
+        }
+        if why != "" { break }
+    }
+    s.close()
+    f.close()
+    why
+}
+
+test "whatever the network does, a seek gives the samples it was asked for" {
+    let _ = provide { std.sys.Clock.Live } { std.sys.Clock.now() }
+    let pcm = wave_pcm(0, 600000, 44100, 24)
+    let file = flac_of(0, 600000, 44100, 24)
+    // Larger than the window.
+    assert file.len() > 1200000
+    for seed in 1u64..13 {
+        let options = SourceOptions { total: if seed % 3 == 0 { .None } else { .Some(file.len()) }, seekable: seed % 4 != 0, window: if seed % 2 == 0 { 1048576 } else { 33554432 } }
+        assert weather(file, pcm, seed, options) == ""
+    }
+}

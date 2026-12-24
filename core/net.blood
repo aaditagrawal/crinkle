@@ -56,17 +56,22 @@ fn Core.ask<T: ?Discard + std.Portable>(c: Core, work: (nav.Session) -> Result<T
     defer stop.drop()
     let .Some(s) = session else { return .Err(.Stopped) }
     let got: Result<T, nav.Error> = try stop.run({ => work(s) })
+    let ill = false
     if got is .Err(e) {
         if e is .SignedOut {
             let same = c.key.with_mutex { mut k => k.serial == serial }
             if same { c.hear(.SignedOut) }
         } else if e.is_outage() || e is .Untrusted | .Downgrade { c.lose(e) }
-        else if e is .Garbled | .Status(_) {
-            // Something answers that may not be the server at all, like the page of a hotel's network.
-            if c.server_fault(s) is .Some(why) { if !(why is .Stopped) { c.lose(why) } } else { c.reached() }
+        else if e is .Garbled | .Status(_) | .NotFound | .Forbidden | .Refused { .. } {
+            // Something answers that may not be the server at all, like the page of a hotel's network. What it refuses is
+            // not refused for good: `.Garbled` can be tried again.
+            if c.server_fault(s) is .Some(why) {
+                if !(why is .Stopped) { c.lose(why) }
+                ill = true
+            } else { c.reached() }
         } else if !(e is .Stopped) { c.reached() }
     } else { c.reached() }
-    got
+    (move got).map_err({ move e => if ill { nav.Error.Garbled } else { e } })
 }
 
 /// One small question tells whether the server is ill or only that one answer was odd: None when it is well.

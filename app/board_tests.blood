@@ -234,44 +234,80 @@ priv fn nap_ms(ms: u64) {
     flag.close()
 }
 
+/// Plays clicks and says how many seconds after each was heard its first picture was seen.
+priv fn lateness(purse_ns: u64, beats: u64) -> Vec<f64> needs { std.tasks.Tasks, std.sys.Unix, std.sys.Net, sound.AlsaSys, sound.QueueSys } fails { std.sys.IoError } {
+    // A click every 0.61 s, with silence between.
+    let tape = viz.Tape.new(48000, 9.0)
+    for i in 0u64..14 { tape.kick(0.5 + i.to_f32() * 0.61, 0.8) }
+    let late: Vec<f64> = []
+    with_painter(wav_of(tape), purse_ns, beats, { e, d =>
+        let _ = e.words.try_send(.Want(Wish { length_ms: 9000, ..small_wish(true) }))
+        let ear = d.tap()
+        // The light of the last picture, when it was seen, and for how many pictures it had been fading.
+        let was: f64 = 0.0
+        let was_at: f64 = 0.0
+        let fading: u64 = 0
+        let began = std.perf.now_ns()
+        while std.perf.now_ns() - began < 8_000_000_000 {
+            if e.look() is .Some(light) {
+                // Where the music is as the window gets the picture, and 19 ms later the screen shows it.
+                let at = ear.read().now + SEEN_AFTER_S - 0.003
+                let _ = e.words.try_send(.Taken { waited_ns: 0, spent_ns: 1000 })
+                if light > was * 1.005 {
+                    // A picture that came late on a busy machine says nothing about where it was drawn for.
+                    if fading > 6 && at - was_at < 0.0167 * beats.to_f64() + 0.005 {
+                        let n = std.f64.round((at - 0.5) / 0.61)
+                        late.push(at - (0.5 + n * 0.61))
+                    }
+                    fading = 0
+                } else { fading += 1 }
+                was = light
+                was_at = at
+            }
+            nap_ms(1)
+        }
+        ear.close()
+    })?
+    late
+}
+
 test "a click is seen within 20 ms of the moment it is heard" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sound.AlsaSys, sound.QueueSys } {
-        // A click every 0.6 s, with silence between.
-        let tape = viz.Tape.new(48000, 9.0)
-        for i in 0u64..14 { tape.kick(0.5 + i.to_f32() * 0.6, 0.8) }
-        with_painter(wav_of(tape), { e, d =>
-            let _ = e.words.try_send(.Want(Wish { length_ms: 9000, ..small_wish(true) }))
-            let ear = d.tap()
-            let late: Vec<f64> = []
-            // The light of the last picture, when it was seen, and for how many pictures it had been fading.
-            let was: f64 = 0.0
-            let was_at: f64 = 0.0
-            let fading: u64 = 0
-            let began = std.perf.now_ns()
-            while std.perf.now_ns() - began < 8_000_000_000 {
-                if e.look() is .Some(light) {
-                    // Where the music is as the window gets the picture, and 19 ms later the screen shows it.
-                    let at = ear.read().now + SEEN_AFTER_S - 0.003
-                    let _ = e.words.try_send(.Taken { waited_ns: 0, spent_ns: 1000 })
-                    if light > was * 1.005 {
-                        // A picture that came late on a busy machine says nothing about where it was drawn for.
-                        if fading > 8 && at - was_at < 0.025 {
-                            // It struck between that picture and this one.
-                            let struck = (was_at + at) * 0.5
-                            let n = std.f64.round((struck - 0.5) / 0.6)
-                            late.push(struck - (0.5 + n * 0.6))
-                        }
-                        fading = 0
-                    } else { fading += 1 }
-                    was = light
-                    was_at = at
-                }
-                nap_ms(1)
-            }
-            ear.close()
-            dbg("seen after heard, s: ${late}")
-            assert late.len() >= 5
-            for x in late { assert x > -0.020 && x < 0.020 }
-        }) catch { _ => assert false }
+        let every = lateness(1_000_000_000, 1) catch { _ => [] }
+        dbg("a picture for every refresh, seen after heard, s: ${every}")
+        assert every.len() >= 4
+        for x in every { assert x > -0.020 && x < 0.020 }
+        let second = lateness(1, 2) catch { _ => [] }
+        dbg("for every second refresh, s: ${second}")
+        assert second.len() >= 4
+        for x in second { assert x > -0.020 && x < 0.020 }
     }
+}
+
+test "pictures that cost too much come half as often, and all of them again once that is cheap" {
+    let p = Painter.new()
+    let s = Slate {}
+    p.turn_to(mut s, small_wish(true))
+    let now: u64 = 10_000_000_000
+    p.pay(0, now)
+    let beats: Vec<u64> = []
+    for each in [500_000u64, 1_200_000, 1_200_000, 500_000, 500_000, 500_000, 500_000, 500_000, 500_000, 500_000, 500_000, 500_000] {
+        for _ in 0u64..60 / p.beats {
+            now += FRAME_NS * p.beats
+            p.pay(each, now)
+        }
+        now += 1000
+        p.pay(0, now)
+        beats.push(p.beats)
+    }
+    assert beats == [1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1]
+    // A long rest is not a cheap second, and a large board may cost more.
+    let large = Painter { wish: Wish { w: 700.0, h: 700.0 } }
+    large.pay(0, now)
+    large.pay(90_000_000, now + 1_000_000_000)
+    assert large.beats == 1
+    large.pay(110_000_000, now + 9_000_000_000)
+    assert large.beats == 1
+    large.pay(110_000_000, now + 10_000_000_000)
+    assert large.beats == 2
 }

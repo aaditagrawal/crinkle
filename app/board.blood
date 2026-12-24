@@ -11,8 +11,8 @@ namespace app
 pub const SEEN_AFTER_S: f64 = 0.022
 /// The least time between two pictures.
 priv const FRAME_NS: u64 = 16_666_667
-/// A picture that stays for two refreshes is drawn for its middle, or it would show everything late.
-priv const STAYS_S: f64 = 0.013
+/// A picture is drawn for the middle of the time it stays, or it would show everything late: half a refresh.
+priv const HALF_S: f64 = 0.008333
 /// What the pictures of one second may cost all threads together: a twentieth of one core for the small board, a tenth
 /// for a large one. What costs more is painted for every second refresh.
 priv const SMALL_PURSE_NS: u64 = 50_000_000
@@ -292,7 +292,7 @@ fn Easel.paint_as(e: Easel, move ears: sound.Tap, move by: Painter) needs { std.
         }
         let new = e.slate.with_mutex { mut s =>
             if s.deck.is_empty() { false } else {
-                let drawn = p.paint(mut s.deck[0], moving, at.now + SEEN_AFTER_S + (if p.beats == 2 { STAYS_S } else { 0.0 }), start)
+                let drawn = p.paint(mut s.deck[0], moving, at.now + SEEN_AFTER_S + p.beats.to_f64() * HALF_S, start)
                 if drawn { s.fresh = true }
                 drawn
             }

@@ -21,6 +21,9 @@ pub shareable extern service AlsaSys {
     priv fn on_error(handler: std.ffi.CFn<fn(Option<std.ffi.Ptr<u8>>, i32, Option<std.ffi.Ptr<u8>>, i32, Option<std.ffi.Ptr<u8>>) -> ()>) -> i32 = "snd_lib_error_set_handler"
     @c_symbol("chillifries_sound_hush")
     priv fn hush() -> std.ffi.CFn<fn(Option<std.ffi.Ptr<u8>>, i32, Option<std.ffi.Ptr<u8>>, i32, Option<std.ffi.Ptr<u8>>) -> ()>
+    priv fn rewindable(pcm: std.ffi.Ptr<()>) -> i64 = "snd_pcm_rewindable"
+    priv fn rewind(pcm: std.ffi.Ptr<()>, frames: u64) -> i64 = "snd_pcm_rewind"
+    priv fn forward(pcm: std.ffi.Ptr<()>, frames: u64) -> i64 = "snd_pcm_forward"
     priv fn drop_all(pcm: std.ffi.Ptr<()>) -> i32 = "snd_pcm_drop"
 }
 
@@ -93,6 +96,34 @@ fn Alsa.is_running(a: Alsa) -> bool needs { AlsaSys } {
 fn Alsa.start(a: Alsa) needs { AlsaSys } {
     if !(std.os.target() is .Linux) { return }
     if AlsaSys.state(a.pcm) == STATE_PREPARED { let _ = AlsaSys.start(a.pcm) }
+}
+
+/// Frames that can be written now without waiting, `.None` when the device has a fault.
+fn Alsa.room(a: Alsa) -> Option<u64> needs { AlsaSys } {
+    if !(std.os.target() is .Linux) { return .None }
+    let n = AlsaSys.avail_update(a.pcm)
+    if n < 0 { .None } else { .Some(n.to_u64()) }
+}
+
+/// Takes back up to `most` frames that were written last, and leaves `keep` in the buffer. Answers how many: 0 where
+/// a sound server has them already.
+fn Alsa.take_back(a: Alsa, most: u64, keep: u64) -> u64 needs { AlsaSys } {
+    if !(std.os.target() is .Linux) { return 0 }
+    if !a.is_running() { return 0 }
+    // What the device has taken since the last look must not count as still there.
+    let _ = AlsaSys.avail_update(a.pcm)
+    let can = AlsaSys.rewindable(a.pcm)
+    if can <= keep.to_i64() { return 0 }
+    let before = a.delay()
+    let got = AlsaSys.rewind(a.pcm, std.num.min(most, can.to_u64() - keep))
+    if got <= 0 { return 0 }
+    let back = got.to_u64()
+    if a.delay() + back / 2 > before {
+        // Only the count went back, not the sound.
+        let _ = AlsaSys.forward(a.pcm, back)
+        return 0
+    }
+    back
 }
 
 /// Stops at once and forgets what is queued; the next write starts afresh.

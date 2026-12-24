@@ -257,7 +257,8 @@ priv fn Worker.cut(mut w: Worker, c: Core, soft: bool) {
     c.skip.store(((head + 1) << 1) | (if soft { 1 } else { 0 }), .Release)
     w.rate = 0
     w.starved = false
-    w.wake(c)
+    // Also while the output only waits for room: the listener wants to hear the new place now.
+    let _ = w.bell.try_send(1)
 }
 
 /// Carries out one command.

@@ -14,7 +14,8 @@ Two helper threads (`Shop.help`) turn a `core.Library` into the window's and mak
 thread never decodes, reads a file or waits for a lock held during I/O.
 
 - **Stale news.** The window shows a click before core hears of it. `Music`, `Queue` and `Place` say how many commands core had
-  carried out (`obeyed`); the host counts what it sent and drops what is behind. `.Covers` does not count.
+  carried out (`obeyed`); the host counts what it sent. What is behind waits, the last of each kind, until something newer says that
+  core has caught up: the last command may have changed nothing, and then no newer queue comes. `.Covers` does not count.
 - **A new library** is made ready on a helper. Events after it wait until it is on show, since they may speak of its rows.
   Open album, artist and playlist pages are found again by id.
   The one it replaces goes back to a helper, which frees it.
@@ -48,3 +49,25 @@ edit since applied to it, so places of one turn mean what the window meant.
 ## Media panels
 
 The current song's cover is laid out as a file in `<cache>/panel`, one at a time, under a new name for each song.
+
+## Changes asked for
+
+1. **core**: say when the commands are carried out, also when they changed nothing. Without it a queue that waits (above) comes on show
+   only with the next news of the music, which for a paused player can be never. `events.blood`, in `Event`:
+
+   ```blood
+   /// So many commands have been carried out, and all that came of them was told before this.
+   Obeyed(u64)
+   ```
+
+   `player.blood`, in `Runner` beside `told_rev`: `told_obeyed: u64 = 0`; and as the last thing in `Core.tell_window`:
+
+   ```blood
+   if m.obeyed != r.told_obeyed {
+       r.told_obeyed = m.obeyed
+       c.post.tell(.Obeyed(m.obeyed))
+   }
+   ```
+
+   Then in `Host.learn`: `.Obeyed(n) => n` in the first match, and only news other than `Obeyed` is pushed to `h.late`. Proven in a copy:
+   `drive storm:SEED sum`, then `drive sum` gives the same queue for 9 seeds of 9; without it for 4 of 6.

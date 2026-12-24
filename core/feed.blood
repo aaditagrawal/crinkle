@@ -413,7 +413,11 @@ priv fn Core.end_pipe(c: Core, p: Plan, move pipe: Pipe) needs { http.Client, st
             } else { v[0].songs.finish(move d, now) }
         }
     }
-    if whole { c.note(.Whole(p.song)) }
+    if whole {
+        // Any place of it is as near on the disk now as its beginning in memory.
+        c.heads.with_mutex({ mut all => all.retain({ h => h.song != p.song }) })
+        c.note(.Whole(p.song))
+    }
 }
 
 priv fn hold_stream(mut p: Pipe, move st: nav.Stream) needs { http.Client } {
