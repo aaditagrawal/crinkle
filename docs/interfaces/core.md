@@ -1,0 +1,85 @@
+# core
+
+The player without a window. The window sends `Command`s and takes `Event`s; neither ever waits. Everything else (network, disk,
+decoding, taste) happens on threads inside `Core.serve`.
+
+## Wiring
+
+```blood
+let c = core.open(core.Options { places: store.Places.find()?, output: .System { device: "default" } })?   // OpenError.Busy: another copy runs
+scope {
+    let job = fork { c.serve() }                 // returns after Quit is carried out
+    // the window's loop: c.send(..), c.next(), Shell.fd(c.wake_fd())
+    c.send(.Quit)
+    job.join_ok()
+}
+c.close()
+```
+
+`main` provides, once for the program:
+`std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(nav.network()), http.Client.DecompressWith(nav.unpacking()), sound.Native`.
+The package that calls it needs the deps lines of `core/package.blood` (caps and `allow_ffi` as there). `core/probe.blood` is a whole small program.
+
+```blood
+open(move o: Options) -> Core  needs { Fs, Unix } fails { OpenError }     // reads only settings; no network. About 1 ms
+Core.serve(c)                                                             // blocks; one fork, once
+Core.send(c, move cmd: Command)                                           // any thread, never waits, order is kept
+Core.next(c) -> Option<Event>  needs { Net }                              // one thread, never waits; after a wake take until .None
+Core.wake_fd(c) -> i32                                                    // readable while events wait
+Core.settings(c) -> view store.Settings                                   // as saved: window size, maximized, page, volume
+Core.account(c) -> (str, str)  needs { Fs, Random }                       // saved server and user, for the sign in page
+Core.load_cover(c, ask: CoverAsk) -> Option<Vec<u8>>                      // blocks: for a painter thread of yours
+Core.close(move c)                                                        // after serve returned
+clock_ms() -> u64  needs { Clock }                                        // the clock of Player.position
+```
+
+## Commands (`core/words.blood`)
+
+Songs are rows of `Library.songs`, queue entries are `Entry.key`.
+`SignIn SignOut Play Shuffle SetShuffle Radio PlayNext Append Jump Remove Move Undo Toggle Resume Pause Next Previous SeekTo SeekBy Volume Mute Star
+Covers Search Remember Refresh Sleep Wake Quit`
+
+- `Play { songs, at, source }`: `source` is any text of yours; it comes back in `Queue` events and after a restart.
+- `Covers([CoverAsk { cover, size }])`: the whole wish list, most urgent first, sent again whenever what is visible changes. What is not in the new
+  list and has not begun is forgotten. Four at a time. Each asked-for cover ends as one `Event.Cover`.
+- `Search(text)`: of several waiting only the last is answered. An answer names its query.
+- `Remember(Look { width, height, maximized, page })`: saved with the settings, also at quit.
+- Media keys and sleep: `command_of(e: desk.Event) -> Option<Command>` (`core/desk.blood`); `.None` for `Raise`, `Quit` and `SetRepeat`, which are the window's.
+  `now_playing(l: Library, p: Player, now_ms, shuffled) -> desk.NowPlaying` fills what `Desk.publish` takes.
+
+## Events (`core/events.blood`)
+
+| Event | When |
+|---|---|
+| `Library(Library)` | From the disk at once, after a sync that changed something, and twice on a first start: songs, then playlists. |
+| `Music { obeyed, now: Player }` | Something in the player bar would look different. Not for a clock that agrees with `Player.position(clock_ms())`. |
+| `Queue { obeyed, list, at, source, shuffled }` | The list, the place or the source changed. |
+| `Star { song, on }`, `Marked { song, fault }`, `Plays { song, plays }` | One song changed. `Star` also takes back a star the server refused. |
+| `Lyrics { song, lyrics }`, `Peaks { song, peaks }` | For the current song, once known. Peaks: 512 bytes; first what was heard, later the whole song. |
+| `Found { query, found }`, `Cover { ask, file }` | Answers. `file` is `.None` when there is none or the server is away: ask again after `Trouble(.None)`. |
+| `Door { door, fault }` | `Opening`, `Shut` (show sign in), `Knocking`, `Open`. |
+| `Trouble(t)` | The one connection line of COPY.md, `.None` when it is over. |
+| `Over` | All is written; `serve` returns now. |
+
+`obeyed` counts the commands carried out when the event was made (`Covers` does not count, it takes a way of its own). A window that shows a click at
+once ignores `Music` and `Queue` with fewer than it sent.
+
+## Library (`core/library.blood`)
+
+`songs`, `order` (songs that are there, by title), `albums` (by title; songs by disc and track), `artists` (by name; newest album first), `playlists`, `rings`
+(`Starred Played New Unplayed` as in COPY.md), `recent` and `newest` (albums, at most 60). Rows of songs and covers keep their meaning while the
+program runs, new ones come at the end; rows of albums, artists and playlists are new with each library: keep their `id`. A song that left the server keeps
+its row with `gone: true` and is in no list but playlists and the queue. Cover 0 is none.
+
+## What it promises (`Mind.fault` checks it after every step of the tests)
+
+One current entry at most, and what sounds is that entry. The queue never loses or doubles an entry; keys are never used again. An answer for an older
+command never wins over a newer one. A song that fails is marked and passed over; ten failures in a row stop the music. A play counts once, at half the
+song or 4 minutes of real listening, and is on the disk before it is sent. Losing the output pauses. Quit ends within 1.5 s: it waits for the disk, and for the
+server only that long.
+
+## How it is built
+
+`mind.blood` decides and does nothing else: no clock, disk, network or thread. `player.blood` runs it on one thread and hands its `Work` to the others:
+`shelf.blood` (sign in, sync, watching), `hands.blood` (disk, reports, stars, plays, lyrics, covers, waveforms), `feed.blood` (song bytes), `ear.blood` (engine),
+`think.blood` (taste). `sim_tests.blood` is a server, disk and engine made of simulated time for the tests of `mind`.

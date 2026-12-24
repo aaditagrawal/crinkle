@@ -53,6 +53,12 @@ Expose selection, disabled state, keyboard shortcuts and slider values through a
 | Previous, triangle, pause bars, next | `Previous song`, `Play`, `Pause`, `Next song` |
 | Radio tower | `Start radio from this song` |
 | Waveform slider | `Seek` with elapsed time and duration |
+| Next arrow on a hovered row | `Play {title} next` |
+| Cross on a hovered row | `Remove {title}` |
+| Repeat mark | `Repeat this song` or `Stop repeating` |
+| Plus at the end of the rail | `New playlist`. Its field is named `Playlist name`; nothing is visible but what is typed. |
+| Door at the foot of the rail | `Sign out`. The visible sign is the door alone, inverted while it waits for the second click. |
+| Sorted header | The visible label with `ascending` or `descending`. A 5 pt triangle shows the way. |
 | Visualiser | `Next visualiser`. The field itself is decorative. No visualiser has a visible name. |
 | Speaker or muted speaker | `Mute` or `Unmute` |
 | Volume slider | `Volume` with percentage |

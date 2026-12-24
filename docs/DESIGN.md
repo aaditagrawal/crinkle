@@ -62,6 +62,36 @@ Grayscale like everything else; the dots may take the colours of the playing cov
 They follow what is heard, not what is decoded. On pause the dots settle and then nothing is drawn. Reduced motion shows a still field.
 Few and excellent: ship only those that still look good after ten minutes.
 
+## Doing things to songs
+No menus, no right click (the toolkit never hears one on Linux), no dialogs. Things are moved by hand, or by one key.
+
+| What | Pointer | Key, on the row under the cursor |
+|---|---|---|
+| Play next | the `next` arrow that appears in the plays column while a row is hovered | N |
+| To the end of the queue | drag the row onto Up next, below the last row | Shift+N |
+| Reorder Up next | drag inside it | Alt+Up, Alt+Down |
+| Remove from Up next | the cross that appears while a row there is hovered | Delete |
+| Take the last queue edit back | | Ctrl/Cmd+Z |
+| Add to a playlist | drag the row, or the hero of an album, onto the playlist in the rail | |
+| New playlist | drag onto the `+` cell at the end of the rail; its name is typed in place | |
+| Remove from the open playlist | the cross on the hovered row | Delete |
+| Repeat this song | the repeat mark after `next` in the player | O |
+| Sort Songs and any song table | click `Song`, `Album`, `Plays` or the clock; again turns it round | |
+| Open the artist or the album | click the name, in any row, in the player bar, in now playing | A opens the album |
+| Sign out | the door at the foot of the rail: the first click inverts it, the second within 3 s does it | |
+
+A dragged song is its cover, lifted by nothing but an ink edge, under the pointer; what would take it inverts.
+Only playlists the user owns take songs. An edit shows at once and is taken back if the server refuses.
+
+## Decided
+- A play counts after half the song or 4 minutes actually heard.
+- A lost output device pauses; a changed default device is followed.
+- Nothing starts by itself after a restart or after sleep. While music plays the machine does not go to sleep by idling.
+- Closing the window quits on Linux and hides on macOS; Ctrl/Cmd+Q always quits.
+- Letter keys go by the letter, and on a non-Latin layout by the key's place, so every shortcut works everywhere.
+- Text in any script is drawn, never a box: faces are chosen per run through `desk`.
+- On X11 the first scale comes from the desktop (`Xft.dpi`, then the monitor), so nothing is tiny on a dense screen.
+
 ## Performance contract
 Baseline: Feishin 1.17.0 AppImage, same laptop, same server and account, same window size, machine otherwise idle, medians of at least 5 runs.
 **Everything our code decides must be at least 10x better**: cold start to first frame, start to usable library, resident memory,
