@@ -7,6 +7,7 @@ It is its own product: own name, own mark, own layout decisions. References set 
 **The interface is grayscale. Colour means "playing".**
 Every cover is drawn in luminance. The song that is playing, and only it, keeps its colours: in its row, in the
 player bar, in the rail when its playlist is the source. Nothing else in the window has hue. No accent colour.
+Colour never works alone: the playing row also shows a speaker icon (pause icon while paused) where its number was.
 
 ## Rules
 - Boxy. Corner radius is 0 everywhere. Hairlines and tone steps separate things, never shadows or cards.
@@ -18,6 +19,9 @@ player bar, in the rail when its playlist is the source. Nothing else in the win
 - Motion is short and only explains: selection slides, the lyric line glides, colour floods into a cover when it starts.
   Nothing loops while paused. Idle costs zero frames.
 - Dark only.
+- `docs/COPY.md` is the closed list of visible strings, accessible names, errors and number formats. A string that isn't there doesn't ship.
+- What can be clicked says so by itself: the bars show a playhead and time on hover, a timed lyric line brightens on hover,
+  a collapsed playlist shows its name on hover and focus, the player's cover shows an expand icon.
 
 ## Tones (sRGB)
 ink #000000 · ground #0A0A0A · panel #121212 · raised #1C1C1C · line #262626 · mute #6E6E6E · soft #A3A3A3 · text #F2F2F2 · paper #FFFFFF
@@ -30,15 +34,15 @@ Selected = paper box with ink text (inverted block). Hover = raised. Playing row
   Hero 232: the cover blurred to a soft grayscale light field behind a very large title, one line of numbers
   (songs, length), a square Play block and a Shuffle block.
   Table: index, cover, title over artist, album, plays, time. Header is icons/short words, sticky. Virtualised.
-- **Right, 344**: *Next*, five rows, then **Lyrics** filling everything below it, about two thirds of the column.
+- **Right, 344**: *Up next*, five rows, then **Lyrics** filling everything below it, about two thirds of the column.
   Lyrics are large (22/30), current line paper, others mute, glides to keep the current line at one third.
-  Click a line to seek. Unsynced: plain scroll. None: the column gives its room to Next.
+  Click a line to seek. Unsynced: plain scroll. None: the column gives its room to Up next.
 - **Player, 88 full width**: colour cover 88 flush to the corner · title, artist · star · previous, play, next ·
-  the **bars** · elapsed and length in mono · format (`FLAC 24/96`) · volume.
+  the **bars** · elapsed and length in mono · format as it is received (`FLAC 24/96`) · volume.
   *Bars*: the real waveform of this song as thin vertical ticks: played paper, buffered mute, rest line. Click or drag to seek.
 
 ## Pages
-Home (Shuffle block over everything, four rings, recent albums, newest), Albums grid, Artists list, Songs table, album, artist,
+Home (Shuffle all, four rings, Recently played, Recently added), Albums grid, Artists list, Songs table, album, artist,
 playlist, search results, now playing (full window: cover in colour, lyrics, bars), sign in (server, name, password, one button).
 
 ## Opinionated playback
@@ -47,7 +51,7 @@ playlist, search results, now playing (full window: cover in colour, lyrics, bar
 - ReplayGain is applied when tagged and never shown.
 - Music never just stops: when the queue runs out, it goes on with songs that belong (radio).
 - One shuffle, and it is good: no artist twice in a row, albums spread, recently heard songs held back, skipped songs sink.
-- Rings split the library: **Loved** (starred, most played), **Known**, **New** (added in 45 days, unheard), **Never** (unheard).
+- Rings split the library: **Starred**, **Played** (most played first in line), **New** (added in 45 days, unheard), **Unplayed**.
 - Everything is keyboard reachable. Space, arrows, / search, L lyrics, S shuffle, R radio from this, F star, Ctrl/Cmd+Q quits anywhere.
 
 ## Speed targets (measured, compared with Feishin on the same machine)

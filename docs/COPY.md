@@ -1,0 +1,115 @@
+# Chillifries copy
+
+Only text in backticks in the surface and error tables appears verbatim. The format table governs numbers.
+Names, titles, search input, credentials and lyrics come from the user or server. Preserve their spelling and case.
+Mask the password. Omit missing metadata and its separators. Clip long names at the edge. Reveal the full name on focus.
+No other headings, hints, captions, tooltips, banners, confirmations or status messages.
+
+## Visible strings
+
+| Surface | Allowed content |
+| --- | --- |
+| Top bar | Mark, then `Home`, `Albums`, `Artists`, `Songs`. Search field shows a magnifier and `Search` until typed into. |
+| Rail | Playlist cover, name and song count. Nothing above the list. Below 1100 pt, cover only until hover or focus reveals the name. |
+| Hero | Collection name, album artist and year when applicable, song count and total duration. Icon only for play and shuffle. |
+| Table header | Nothing over index or cover. `Song`, `Album`, `Plays`, then clock icon only for duration. |
+| Song row | Index, cover, title over artist, album, play count, duration. Omit the album column on its own album. Replace the index with a speaker while playing or pause bars while paused. |
+| Next | `Up next`, then covers and titles over artists in play order. Hide the whole section when empty. |
+| Lyrics | `Lyrics` with a disclosure arrow, then the supplied lines. Nothing when absent. Give the space to Up next. |
+| Player bar | Cover, title over artist, elapsed time, duration, stream format. Icon only for star, previous, play or pause, next, radio and mute. Waveform and volume slider have no text. |
+| Home | `Shuffle all` beside crossed arrows. Rings, then `Recently played` and `Recently added` over album covers with titles and artists. Omit empty shelves. |
+| Rings | `Starred`, `Played`, `New`, `Unplayed`. Each has a song count. Nothing above them. |
+| Open ring | Its label as the hero title, then the song table. |
+| Albums | Cover, album title and artist. Nothing above the grid. |
+| Artists | Artist name per row. Nothing above the list. |
+| Songs | Song table only. |
+| Album | Hero and song table. Use track numbers for the index. |
+| Artist | Hero, then `Albums` and `Songs` over their respective groups. Omit empty groups. |
+| Playlist | Hero and song table. Use playlist order for the index. |
+| Search | Query stays in the field. `Artists`, `Albums`, `Songs`, `Playlists` only above groups with matches. Use rail entries for playlists. Show `No results` only for a completed search with no matches. |
+| Now playing | Cover, title, artist, lyrics and the player bar controls and values. Show each once. Icon only for return. |
+| Sign in | Persistent field labels `Server address`, `Username`, `Password`. One button, `Sign in`. Nothing else. |
+| Offline or connection trouble | One connection error from the list below, beside the mark or under the server field at sign in. |
+| Song that can't play | Slashed speaker icon only in the index slot or over the cover in Up next. One playback error in place of the artist. |
+| Window title | `Chillifries` in every state. |
+
+## Accessible names
+
+These strings are spoken only. Braces indicate runtime values. Use the visible label for a named control.
+Expose selection, disabled state, keyboard shortcuts and slider values through accessibility properties.
+
+| Control or indicator | Accessible name |
+| --- | --- |
+| Search field | `Search` even when filled. The magnifier is decorative. |
+| Playlist cover in collapsed rail | `Open playlist {name}` |
+| Hero triangle | `Play {name}` |
+| Hero crossed arrows | `Shuffle {name}` |
+| Clock header | `Duration` |
+| Note and count | `1 song` or `{count} songs` |
+| Row speaker, pause bars, slashed speaker | `Playing`, `Paused`, `Unavailable` respectively. These are indicators. |
+| Song row, including Up next | `Play {title} by {artist}` |
+| Player cover | `Open now playing` |
+| Outline or filled star | `Star song` or `Unstar song` |
+| Previous, triangle, pause bars, next | `Previous song`, `Play`, `Pause`, `Next song` |
+| Radio tower | `Start radio from this song` |
+| Waveform slider | `Seek` with elapsed time and duration |
+| Speaker or muted speaker | `Mute` or `Unmute` |
+| Volume slider | `Volume` with percentage |
+| Lyrics heading and arrow | One button named `Lyrics` with expanded or collapsed state. |
+| Synced lyric line | `Seek to {time}` with the line as its description. Plain lyrics are text. |
+| Down chevron in now playing | `Close now playing` |
+
+Ignore the mark, duplicate covers, decorative arrows and ring strokes in the accessibility tree.
+Use the ring name and count for its button. Announce each new error once at its source.
+
+## Errors
+
+This list is closed. Show one line at the failure. Clear it on recovery. Never display a server response or path.
+
+| Exact line | When and where |
+| --- | --- |
+| `Invalid server address` | The address cannot be parsed. Under the field. |
+| `Sign in failed` | The server rejected the credentials. Above the button. |
+| `Offline` | The device has no network and the server is unreachable. |
+| `Server unreachable` | Connection attempts timed out or failed after retries. |
+| `Secure connection failed` | Certificate verification failed or the server tried to switch to insecure transport. |
+| `Library unavailable` | Library fetch failed after retries with no usable snapshot. In the library area. |
+| `Song unavailable` | The file is missing or access was denied. On the failed row. |
+| `Can't play song` | Streaming or decoding failed for this song after retries. On the failed row. |
+| `Audio output unavailable` | The device cannot play audio. In the player bar in place of the format. |
+| `Can't save changes` | A local write failed and a user change would be lost. Beside the affected control. |
+
+Show nothing for an empty collection, missing art or lyrics, a cleared query, loading, buffering or a successful action.
+Disabled controls, cover slots, the waveform and the changed selection already show these states.
+Keep retries, token renewal, pending play counts, cache misses and background sync silent. If renewal fails because
+credentials expired, show sign in. For a shared outage show the connection line once and leave song rows unmarked.
+Skip an individually failed song. Keep the error on its row even when offscreen. If a direct play request fails
+with no row in view, show the line in the player's artist slot until the next song starts. Never interrupt playback.
+
+## Numbers and dates
+
+Use tabular figures. Use Geist Mono for times and stream formats. Keep a space between a number and its unit.
+
+| Value | Format | Example |
+| --- | --- | --- |
+| Song count | Note icon followed by a grouped integer everywhere. Speak the unit with singular or plural. | `3,400` |
+| Duration or elapsed time below one hour | Minutes and two-digit seconds. Drop fractional seconds. | `3:07` |
+| Duration or elapsed time from one hour | Hours, two-digit minutes and two-digit seconds. Hours can exceed 23. | `27:04:09` |
+| Plays | Grouped integer, including zero. | `1,024` |
+| Bit depth and sample rate | Stream codec, bits, slash, kHz. Keep significant decimals. Omit the pair if either value is unknown. | `FLAC 24/44.1` |
+| Year | Four digits. | `2025` |
+| Date | Day, short English month, four-digit year. Use only where a full date is supplied and called for. | `7 Mar 2025` |
+
+## Remove the need for instructions
+
+- Give each song one ring. Take starred songs first, then songs with plays, then unheard songs added within
+  45 days, then all remaining unheard songs. Put frequent plays first in Played. A filled star always means a user star.
+- Draw each ring as its share of the library. Open the matching list on activation. Keep zero counts visible and disabled.
+- Keep Shuffle all above the rings. Inside a collection the hero buttons act on that collection. Use the same crossed arrows.
+- Use a speaker to identify the playing row even when the original art is grayscale. Swap it for pause bars on pause.
+- Open now playing from the player cover. Give it a focus outline and a pointer cursor. A down chevron returns to the prior view.
+- Give the waveform a playhead and a drag cursor. Show the target time in the elapsed slot while dragging.
+- Highlight a timed line on hover or focus. Give plain lyrics a text cursor. Make the Lyrics heading toggle the lines with
+  the same action as L. Keep the heading when folded and expose its expanded state.
+- Put the radio action beside transport so R has a visible equivalent. Show automatic continuation as ordinary upcoming songs.
+- Show the format of the stream received. A server conversion to FLAC says nothing about the original file's quality.
