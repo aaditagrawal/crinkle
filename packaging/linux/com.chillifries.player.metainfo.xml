@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.chillifries.player</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <name>Chillifries</name>
+  <summary>Play music from your Navidrome server</summary>
+  <description>
+    <p>Chillifries plays the music on a Navidrome server. FLAC and WAV files arrive as they are, without gaps between songs.</p>
+    <p>It needs a Navidrome server and an account on it.</p>
+  </description>
+  <launchable type="desktop-id">chillifries.desktop</launchable>
+  <icon type="stock">chillifries</icon>
+  <provides>
+    <binary>chillifries</binary>
+  </provides>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>Player</category>
+    <category>Music</category>
+  </categories>
+  <branding>
+    <color type="primary" scheme_preference="light">#f2f2f2</color>
+    <color type="primary" scheme_preference="dark">#1c1c1c</color>
+  </branding>
+  <requires>
+    <display_length compare="ge">960</display_length>
+    <internet>always</internet>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+</component>
