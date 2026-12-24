@@ -35,11 +35,16 @@ priv const MOST_BUFFER_MS: u64 = 500
 /// How long, in milliseconds, the Memory output waits for the decoder before it counts as starved.
 priv const MOST_PATIENCE: u64 = 250
 
+/// How many rates the Mac keeps a silent queue for.
+priv const MOST_PARKED: u64 = 3
+
 struct Device {
     /// The open AudioQueue, on macOS.
     queues: Vec<Queue>
     /// The one `parting` stands for.
     left: Vec<Queue>
+    /// Those of other rates, silent: starting one again takes a fifth of the time a new one does.
+    parked: Vec<Queue>
     line: Line = .Shut
     rate: u32 = 0
     buffer: u64 = 0
@@ -65,7 +70,7 @@ struct Device {
 }
 
 fn Device.new(buffer_ms: u64) -> Device {
-    Device { queues: [], left: [], buffer_ms, block: [] }
+    Device { queues: [], left: [], parked: [], buffer_ms, block: [] }
 }
 
 fn Device.is_open(d: Device) -> bool { !(d.line is .Shut) }
@@ -75,10 +80,20 @@ priv fn Device.open(mut d: Device, c: Core, output: Output, rate: u32) -> bool n
     match output {
         .System { device } => {
             if std.os.target() is .MacOs {
-                let .Some((queue, got)) = move queue_open(rate, d.buffer_ms) else { return false }
-                d.queues.push(move queue)
+                for i in 0..d.parked.len() {
+                    if d.parked[i].rate != rate || d.parked[i].buffer_ms != d.buffer_ms { continue }
+                    if d.parked.try_remove(i) is .Some(q) {
+                        grant = q.grant()
+                        d.queues.push(move q)
+                    }
+                    break
+                }
+                if d.queues.is_empty() {
+                    let .Some(q) = move queue_open(rate, d.buffer_ms) else { return false }
+                    grant = q.grant()
+                    d.queues.push(move q)
+                }
                 d.line = .Queue
-                grant = got
             } else {
                 let .Some((alsa, got)) = alsa_open(device, rate, d.buffer_ms) else { return false }
                 d.line = .Alsa(alsa)
@@ -117,6 +132,20 @@ priv fn Device.close(mut d: Device) needs { AlsaSys, QueueSys } {
     d.settle_down()
 }
 
+priv fn Device.leave_parked(mut d: Device) needs { QueueSys } {
+    for i in 0..d.parked.len() { d.parked[i].close() }
+    d.parked.clear()
+}
+
+/// Puts the open queue aside, for the next song of its rate.
+priv fn Device.park(mut d: Device) needs { AlsaSys, QueueSys } {
+    if d.parked.len() >= MOST_PARKED && d.parked.try_remove(0) is .Some(oldest) { oldest.close() }
+    if d.queues.try_pop() is .Some(q) {
+        q.still()
+        d.parked.push(move q)
+    }
+}
+
 /// Opens the device at `rate` beside the one that still plays what a skip left behind, so that the new song does not wait
 /// for it. False where that can't be, on a device that takes one stream alone for example: then nothing has changed.
 priv fn Device.hand_over(mut d: Device, c: Core, output: Output, rate: u32) -> bool needs { AlsaSys, QueueSys } {
@@ -151,8 +180,9 @@ priv fn Device.see_off(mut d: Device, now: bool = false) needs { AlsaSys, QueueS
     match d.parting {
         .Alsa(a) => a.close()
         .Queue => {
-            d.left[0].close()
-            d.left.clear()
+            std.mem.swap(mut d.queues, mut d.left)
+            d.park()
+            std.mem.swap(mut d.queues, mut d.left)
         }
         _ => {}
     }
@@ -381,6 +411,8 @@ priv fn Core.set_lost(c: Core, poke: std.sync.Sink<Command>, lost: bool) {
 
 /// The output thread's life. `bell` wakes it, `poke` wakes the decoder thread.
 fn run_output(c: Core, output: Output, buffer_ms: u64, bell: std.sync.Channel<u8>, poke: std.sync.Sink<Command>) needs { AlsaSys, QueueSys } {
+    // Before anything is asked to sound: CoreAudio takes seconds to look at all the devices of a machine the first time.
+    if output is .System { .. } { queue_wake() }
     let p = Player {}
     let d = Device.new(buffer_ms)
     let idle_since: u64 = 0
@@ -388,6 +420,8 @@ fn run_output(c: Core, output: Output, buffer_ms: u64, bell: std.sync.Channel<u8
     let patience = MOST_PATIENCE
     // What the decoder thread was last woken for.
     let told: u32 = 0
+    // The last skip it knows of.
+    let taken: u64 = 0
     loop {
         let starved = c.starved.load(.Relaxed)
         if starved != told {
@@ -401,7 +435,14 @@ fn run_output(c: Core, output: Output, buffer_ms: u64, bell: std.sync.Channel<u8
             if !d.busy || std.perf.now_ns() - leaving > QUIT_NS { break }
         }
         if d.run > 0 && p.fade > 0.0 && (c.skip.load(.Acquire) >> 1) > c.tail.value.load(.Relaxed) { d.cut_short(c, mut p, bell) }
-        match p.next(c) {
+        let next = p.next(c)
+        let skip = c.skip.load(.Relaxed) >> 1
+        if skip != taken && c.tail.value.load(.Relaxed) >= skip {
+            // The ring is empty again, and the decoder thread may sleep until half of a full one is played.
+            taken = skip
+            nudge(poke)
+        }
+        match next {
             .Turn(rate) => {
                 // After a skip nobody waits for the old song.
                 if p.fresh && d.hand_over(c, output, rate) {
@@ -412,7 +453,13 @@ fn run_output(c: Core, output: Output, buffer_ms: u64, bell: std.sync.Channel<u8
                 }
                 // The old rate's music plays to its end before the device opens anew.
                 if d.play_out(c, bell) {
-                    if d.rate != rate { d.close() }
+                    if d.rate != rate {
+                        if d.line is .Queue {
+                            d.park()
+                            d.line = .Shut
+                        }
+                        d.close()
+                    }
                     p.rate = rate
                     p.reserve = rate.to_u64() * d.buffer_ms / 1000
                 }
@@ -473,7 +520,10 @@ fn run_output(c: Core, output: Output, buffer_ms: u64, bell: std.sync.Channel<u8
                 if p.next(c) is .Quiet && c.quit.load(.Acquire) == 0 {
                     if d.is_open() {
                         let idle = std.perf.now_ns() - idle_since
-                        if idle >= LINGER_NS { d.close() } else { let _ = bell.recv_timeout(LINGER_NS - idle) }
+                        if idle >= LINGER_NS {
+                            d.close()
+                            d.leave_parked()
+                        } else { let _ = bell.recv_timeout(LINGER_NS - idle) }
                     } else {
                         let _ = try { bell.recv()? } catch { std.sync.ChannelClosed => 0 }
                     }
@@ -484,4 +534,5 @@ fn run_output(c: Core, output: Output, buffer_ms: u64, bell: std.sync.Channel<u8
     }
     d.close()
     d.see_off(true)
+    d.leave_parked()
 }

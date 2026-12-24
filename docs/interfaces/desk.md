@@ -123,9 +123,12 @@ the system falls back by itself.
 ## Traps
 
 - Events are wishes. Nothing changes on the panel until the app acts and publishes the new state.
+- While `status` is `Playing` the machine does not idle to sleep; pausing, stopping and leaving let it again. Linux: the portal's
+  `Inhibit` (sleep only, the screen may still go dark), else `org.freedesktop.PowerManagement`; macOS: an `NSProcessInfo` activity. Both
+  end with the process. Nothing to call.
 - `can_*` false means the matching command is ignored without an event. All are false in an empty `NowPlaying`.
 - Publish the position every turn or only on changes: time passing is not news, a jump of more than 300 ms is a seek.
-- `Sleep` does not hold the machine awake. Act on it at once; it is not certain to arrive before the lid is shut.
+- `Sleep` does not hold the machine back when somebody closes the lid. Act on it at once; it is not certain to arrive before the lid is shut.
 - If the bus name is taken, the desk uses `org.mpris.MediaPlayer2.<entry>.instance<pid>`.
 - A lost bus is dialled again after 1, 5 and 30 s, then only when something is published.
 - Chinese characters alone count as Japanese; kana, hangul or bopomofo in the same text decide otherwise.

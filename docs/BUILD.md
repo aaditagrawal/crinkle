@@ -42,31 +42,30 @@ Debian   clang binutils libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr
 
 Without root, unpack the same packages into a folder and pass its `usr` as `DEV`. The script finds
 `~/.local/share/chillifries-toolchain/root/usr` by itself. `CLANG` names another compiler, and `WGPU` another folder
-with `include/webgpu` and `lib/libwgpu_native.so`.
+with `include/webgpu` and `static/libwgpu_native.a`.
 
-The result:
+The result, one stripped program with the graphics library inside:
 
 ```
 bin/chillifries
-lib/chillifries/libwgpu_native.so      found through $ORIGIN, so the folder can be anywhere
-share/chillifries/fonts/
+share/chillifries/fonts/               found from where the program lies, so the folder can be anywhere
 share/applications, share/metainfo, share/icons, share/licenses
 ```
 
-Copy `bin`, `lib` and `share` into `~/.local` or `/usr` to install it. The menu entry starts `chillifries` by name, so
+Copy `bin` and `share` into `~/.local` or `/usr` to install it. The menu entry starts `chillifries` by name, so
 `bin` has to be on the session's `PATH`.
 
-The other machine needs glibc 2.34, a Haswell or Zen processor (Blood compiles for x86-64-v3), a Vulkan driver, and
+The other machine needs glibc 2.38 (Ubuntu 24.04, Fedora 39), a Haswell or Zen processor (Blood compiles for x86-64-v3), a Vulkan driver, and
 the libraries every desktop has: wayland-client, xkbcommon, xcb, xcb-randr, harfbuzz, fontconfig, freetype, asound.
 
 ### Why the script brings its own compiler wrapper
 
 Blood reads C headers only from the system or from the compiler's own prefix, and refuses inline assembly in packages
 from outside the project. `ui` uses inline assembly to name the libraries it links. So the script writes a small `cc`
-into the store that turns that part off, names the libraries itself, and gives the binary its library path.
+into the store that turns that part off, names the libraries itself, and keeps every path of this machine out of the program.
 
-Do not set `BLOOD_CC` to that wrapper for `blood test`: test programs run from a temporary folder, where the bundled
-library is not beside them.
+`app.main` built from this script was started on clean Ubuntu 24.04 and Fedora 45 images, from another folder and with no toolchain:
+it draws the sign-in page in its own faces.
 
 ## Looking at the window without a screen
 

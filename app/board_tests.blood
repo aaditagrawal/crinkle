@@ -98,6 +98,26 @@ test "a song without words shows a small visualiser, one with words does not" {
     assert !s.board.wordless
 }
 
+test "in now playing the board stands where the words are missing, until it takes the square" {
+    let s = watching()
+    let lines = std.mem.replace(mut s.lyrics, Lyrics {})
+    assert s.board_wish().w == 0.0
+    s.board.wordless = true
+    for (w, h) in [(1280.0f32, 800.0f32), (1600.0, 1000.0), (960.0, 600.0)] {
+        s.w = w
+        s.h = h
+        let g = s.grid()
+        let b = s.board_wish()
+        // Inside the page: beside the cover, under the names and above the player.
+        assert b.w >= 240.0 && b.h >= 240.0 && art_side(g) + b.w < w && b.h < h - PLAYER_H - TOP_H
+    }
+    press(mut s, .NextBoard)
+    assert s.board_wish().w == art_side(s.grid())
+    s.board.up = false
+    s.lyrics = move lines
+    assert s.board_wish().w == 0.0
+}
+
 // ---- the painter ----
 
 priv fn small_wish(playing: bool, calm: bool = false) -> Wish { Wish { kind: 0, w: 320.0, h: 320.0, song: 3, length_ms: 60_000, playing, calm } }

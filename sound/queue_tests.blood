@@ -1,0 +1,25 @@
+/// What the Mac's output taught, on outputs that every machine has.
+namespace sound
+
+test "a seek wakes the decoder that sleeps before a full ring" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        // Once is enough: a busy machine only ever makes it slower.
+        let best: u64 = NEVER
+        for _ in 0..4 {
+            assert with_engine(memory(400000), { d =>
+                d.allow(8000)
+                let _ = d.load(tone(1, 0, 300000))
+                d.play()
+                assert settle(d, { _ => d.core.with({ c => c.space() < 4096 && c.tail.value.load(.Relaxed) > 0 }) })
+                // The output holds the skip up, and the ring stays full behind it.
+                d.seek(3000)
+                nap(30)
+                let t = std.perf.now_ns()
+                d.allow(NEVER)
+                assert settle(d, { s => s.position_ms > 3000 })
+                best = std.num.min(best, (std.perf.now_ns() - t) / 1_000_000)
+            })
+        }
+        assert best < 150
+    }
+}

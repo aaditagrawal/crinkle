@@ -140,7 +140,8 @@ if p.phase is .Playing { ear.look(p.now) } else { ear.rest(dt) }
 - A device change of rate (44.1 to 96 kHz) reopens the device between songs; equal rates join sample to sample.
 - Pause, seek and skip fade over 12 ms and are heard after the device buffer, about 120 ms. The buffer doubles up to 500 ms
   after two underruns. The device closes after 20 s of silence.
-- Playing through PipeWire: 0.7 % of one core at 16/44.1 and at 24/96. Memory: 4 MB ring, plus the source windows.
+- Playing through PipeWire: 0.7 % of one core at 16/44.1 and at 24/96. Memory: 4 MB ring (Chillifries asks for 2, 4.5 s ahead), plus the source windows,
+  which are taken in 256 KB pieces that go back to the system when read past. A paused player whose bytes are all there wakes nothing.
 
 ## For tests
 `Output.Memory` takes frames as fast as they are decoded: `Deck.captured(d, from: u64 = 0) -> Vec<i32>` (left, right, .. filling

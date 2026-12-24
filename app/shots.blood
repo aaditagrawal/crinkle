@@ -2,10 +2,10 @@
 /// `shots FOLDER [PAGE,PAGE] [WIDTH]`. It is how the look is checked, and it opens no window.
 namespace app.shots
 
-const PAGES: [str; 42] = [
-    "home", "albums", "artists", "songs", "album", "artist", "playlist", "ring", "search", "nothing", "playing", "sign-in",
+const PAGES: [str; 45] = [
+    "home", "lit", "albums", "artists", "songs", "album", "artist", "playlist", "ring", "search", "nothing", "playing", "sign-in",
     "paused", "keys", "trouble", "unsaved", "bare", "scrolled",
-    "board-0", "board-1", "board-2", "board-3", "board-4", "board-5", "vast", "vast-quiet", "slot",
+    "board-0", "board-1", "board-2", "board-3", "board-4", "board-5", "vast", "vast-quiet", "slot", "beside", "beside-up",
     "over-row", "over-next", "sorted", "to-next", "to-list", "to-new", "sorting-next", "naming", "leaving", "repeat",
     "world", "world-albums", "world-album", "world-artists", "world-playing",
 ]
@@ -39,7 +39,7 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         "ring" => .Some(.Open(.Ring { ring: .Starred }))
         "search" => .Some(.Query("sl"))
         "nothing" => .Some(.Query("zzzz"))
-        "playing" | "world-playing" | "board-0" | "board-1" | "board-2" | "board-3" | "board-4" | "board-5" | "vast" | "vast-quiet" => .Some(.Open(.Playing))
+        "playing" | "world-playing" | "beside" | "beside-up" | "board-0" | "board-1" | "board-2" | "board-3" | "board-4" | "board-5" | "vast" | "vast-quiet" => .Some(.Open(.Playing))
         "sign-in" => .Some(.Open(.SignIn))
         _ => .None
     }
@@ -77,7 +77,8 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         s.board.vast = name.starts_with("vast")
         s.board.stir_ns = if name == "vast-quiet" { 0 } else { NOW_NS }
     }
-    if name == "slot" {
+    if name == "slot" || name.starts_with("beside") {
+        s.board.up = name == "beside-up"
         s.lyrics = app.Lyrics {}
         s.board.wordless = true
         s.board.kind = 4
@@ -89,6 +90,7 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
 fn point(name: str, s: app.State, scene: ui.Scene<app.Msg>) -> Vec<ui.Input> {
     let (from, to): (ui.Id, ui.Id) = match name {
         "over-row" => (app.cell_id(4, 0), ui.Id.none())
+        "lit" => (app.cell_id(1, 0), ui.Id.none())
         "over-next" => (app.next_id(s.at + 2), ui.Id.none())
         "to-next" => (app.cell_id(3, 0), app.next_id(s.at + 4))
         "sorting-next" => (app.next_id(s.at + 3), app.next_id(s.at + 6))
@@ -106,15 +108,15 @@ fn point(name: str, s: app.State, scene: ui.Scene<app.Msg>) -> Vec<ui.Input> {
 }
 
 /// Plays invented music to the board that `s` asks for, to the middle of its loudest part, and hangs the picture up.
-fn hang(mut s: app.State, mut w: ui.Window) needs { ui.WindowHost } {
+fn hang(mut s: app.State, mut w: ui.Window) -> bool needs { ui.WindowHost } {
     let of = s.board_wish()
-    if of.w == 0.0 || !s.board.plate.image.is_none() { return }
+    if of.w == 0.0 || !s.board.plate.image.is_none() { return false }
     let tape = viz.song()
     let deck = viz.Deck.open(viz.KINDS[of.kind], of.w, of.h, of.scale, of.song.to_u64(), tape.seconds())
     if app.fixture_cover(of.cover) is .Some(file) {
         if app.cloth(file) is .Some(made) { deck.dress(move made, true) }
     }
-    let Ok(ear) = try viz.Ear.open(tape.rate) else { return }
+    let Ok(ear) = try viz.Ear.open(tape.rate) else { return false }
     ear.start(tape.seconds())
     let step: u64 = 800
     let from: u64 = 20
@@ -126,6 +128,7 @@ fn hang(mut s: app.State, mut w: ui.Window) needs { ui.WindowHost } {
     let _ = deck.paint()
     let image = w.replace_image(s.board.plate.image, deck.screen.pixels, deck.screen.width, deck.screen.height)
     s.board.plate = app.Plate { image, w: deck.wide, h: deck.tall, of }
+    true
 }
 
 pub fn main() -> u8 {
@@ -197,7 +200,11 @@ fn shoot(mut s: app.State, page: str, path: str, jobs: std.sync.Channel<app.Art>
         let changed = false
         let _ = r.with_window(.Main) { mut win =>
             changed = s.serve_covers(mut win, jobs, done)
-            hang(mut s, mut win)
+            // A minute of music takes its time, and that is not waiting for covers.
+            if hang(mut s, mut win) {
+                changed = true
+                began = std.perf.now_ns()
+            }
             while move s.field_job() is .Some(job) {
                 s.hang_field(mut win, job.light())
                 changed = true

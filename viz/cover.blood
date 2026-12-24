@@ -26,11 +26,11 @@ pub fn Cover.none() -> Cover {
     Cover.from_rgba(px, 32, 32)
 }
 
-/// From tight sRGB pixels of any size.
+/// From tight sRGB pixels of any size. Too few of them are no cover.
 pub fn Cover.from_rgba(px: [u8], w: u64, h: u64) -> Cover {
+    if w == 0 || h == 0 || px.len() < w * h * 4 { return Cover.none() }
     let n = SIDE * SIDE
     let c = Cover { r: plane(n, 0.0), g: plane(n, 0.0), b: plane(n, 0.0), light: plane(n, 0.0), inks: [Ink {}, Ink {}, Ink {}] }
-    if w == 0 || h == 0 || px.len() < w * h * 4 { return c }
     // The middle square, averaged.
     let side = std.num.min(w, h)
     let x0 = (w - side) / 2

@@ -569,6 +569,11 @@ test "any commands in bad weather" (seed: u64) {
     assert live(mut t, Weather { fail_song: 15, lose_request: 30, slow_ms: 3000, refuse_seek: 30 })
 }
 
+test "any commands with songs of a second" (seed: u64) {
+    let t = std.tape.fresh(seed + 3000)
+    assert live(mut t, Weather { fail_song: 10, lose_request: 10, slow_ms: 200, refuse_seek: 10, song_ms: 1000 })
+}
+
 test "any commands in a storm" (seed: u64) {
     let t = std.tape.fresh(seed + 2000)
     assert live(mut t, Weather { fail_song: 60, lose_request: 80, slow_ms: 20_000, refuse_seek: 100 })

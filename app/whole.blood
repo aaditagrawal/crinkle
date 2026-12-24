@@ -18,10 +18,7 @@ pub fn now_playing(mut v: ui.View<Msg>, s: State, g: Grid) {
             }
             v.col("art", wide(side)) { mut v =>
                 if s.board.up { board(mut v, s, side, side) } else {
-                    v.stack("cover", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { mut v =>
-                        cover(mut v, s, "cover", id, side, true)
-                        act(mut v, "Next visualiser", .Still, .NextBoard)
-                    }
+                    board_cover(mut v, s, id, side)
                 }
             }
             v.col("words", ui.Box { w: .Fixed { pt: w }, h: .Fill }) { mut v =>
@@ -31,18 +28,40 @@ pub fn now_playing(mut v: ui.View<Msg>, s: State, g: Grid) {
                 }
                 if s.song() is .Some(song) {
                     let pt = fit_title(mut v, song.title, w - 48.0, 48.0, SEMIBOLD)
-                    v.stack("names", ui.Box { h: .Fixed { pt: 112.0 } }) { mut v =>
+                    v.stack("names", ui.Box { h: .Fixed { pt: NAMES_H } }) { mut v =>
                         let load = Load.Song(s.player.song)
                         name_or_link(mut v, "title", song.title, Link { x: 24.0, most: w - 48.0, h: 64.0, pt, face: SEMIBOLD, ink: PAPER, bright: PAPER }, load, if song.album_ix == NONE { .None } else { .Some(.Album { ix: song.album_ix }) })
                         name_or_link(mut v, "artist", song.artist, Link { x: 24.0, y: 64.0, most: w - 48.0, h: 32.0, pt: 20.0 }, load, if song.artist_ix == NONE { .None } else { .Some(.Artist { ix: song.artist_ix }) })
                     }
-                    lyrics(mut v, s, w, h - TOP_H - 112.0, 28.0, 38.0, 24.0)
+                    if s.lacks_words() {
+                        // The cover and the board share the page: one in the square, the other where words would be.
+                        let (bw, bh) = words_place(g)
+                        v.row("instead", tall(bh)) { mut v =>
+                            gap(mut v, "in", NAMES_X)
+                            if s.board.up { board_cover(mut v, s, id, std.num.min<f32>(bw, bh)) } else { board(mut v, s, bw, bh) }
+                        }
+                    } else { lyrics(mut v, s, w, h - TOP_H - NAMES_H, 28.0, 38.0, NAMES_X) }
                 }
             }
         }
         player_bar(mut v, s, g, false)
     }
 }
+
+/// Where title and artist begin, and how much room they have.
+const NAMES_X: f32 = 24.0
+const NAMES_H: f32 = 112.0
+
+/// The cover in full colour, and a click for the next visualiser.
+fn board_cover(mut v: ui.View<Msg>, s: State, id: u32, side: f32) {
+    v.stack("cover", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { mut v =>
+        cover(mut v, s, "cover", id, side, true)
+        act(mut v, "Next visualiser", .Still, .NextBoard)
+    }
+}
+
+/// The room under title and artist, in line with them and as far from the player as from the side.
+pub fn words_place(g: Grid) -> (f32, f32) { (g.w - art_side(g) - 2.0 * NAMES_X, g.h - PLAYER_H - TOP_H - NAMES_H - NAMES_X) }
 
 /// The side of the cover's square. On a wide low window it is as tall as the room; on a narrow one it leaves the words
 /// 400 points.

@@ -169,3 +169,61 @@ fn sample(src: Vec<f32>, side: u64, u: f32, v: f32) -> f32 {
     let b = src[(y0 + 1) * side + x0] * (1.0 - fx) + src[(y0 + 1) * side + x0 + 1] * fx
     a * (1.0 - fy) + b * fy
 }
+
+/// How loud each of `n` bars of a song is, from the loudness of its slices: their mean power, so one bar shows a
+/// section and not its hardest hit.
+pub fn bar_levels(peaks: [u8], n: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity<f32>(n)
+    let len = peaks.len()
+    for i in 0..n {
+        if len == 0 {
+            out.push(0.0)
+            continue
+        }
+        let from = i * len / n
+        let to = std.num.max<u64>((i + 1) * len / n, from + 1)
+        let sum: f32 = 0.0
+        for k in from..to {
+            let v = peaks[k].to_f32() / 255.0
+            sum += v * v
+        }
+        out.push(std.f32.sqrt(sum / (to - from).to_f32()))
+    }
+    out
+}
+
+/// How a song's loudness becomes the height of its bars: a louder bar is never the lower one.
+@derive(Copy, Eq, Show)
+pub struct Shaping {
+    /// The loudness that fills the whole height.
+    pub top: f32
+    /// Above 1 it pulls loud sections apart, below 1 it lifts quiet ones.
+    pub curve: f32
+}
+
+/// For a song that is not all here yet. It holds until then, so that nothing already drawn moves.
+pub const UNSHAPED: Shaping = Shaping { top: 0.6, curve: 1.4 }
+
+/// Fits the shape to a whole song: its loudest bar stands full, and half of its bars stand above the middle.
+pub fn Shaping.of(levels: [f32]) -> Shaping {
+    let top: f32 = 0.0
+    for v in levels { top = std.num.max<f32>(top, v) }
+    if top <= 0.0 { return UNSHAPED }
+    // Silence before and after says nothing about the song.
+    let heard: Vec<f32> = []
+    for v in levels { if v > top * 0.02 { heard.push(v / top) } }
+    heard.sort_by { a, b => a.total_cmp(b) }
+    let mid = std.num.clamp<f32>(heard[heard.len() / 2], 0.01, 0.98)
+    Shaping { top, curve: std.num.clamp<f32>(std.f32.ln(0.5) / std.f32.ln(mid), 0.7, 3.0) }
+}
+
+/// The height of a bar, 0 to 1.
+pub fn Shaping.height(s: Shaping, level: f32) -> f32 { std.f32.pow(std.num.clamp<f32>(level / s.top, 0.0, 1.0), s.curve) }
+
+/// Whether the slices are those of the whole song. They come in order, and the ones still missing are 0.
+pub fn is_whole(peaks: [u8], buffered: u32) -> bool {
+    if peaks.is_empty() { return false }
+    if buffered >= 990 { return true }
+    for i in peaks.len() - (peaks.len() + 31) / 32..peaks.len() { if peaks[i] > 0 { return true } }
+    false
+}

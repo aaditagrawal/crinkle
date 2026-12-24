@@ -171,7 +171,8 @@ def memory(app, o):
 
 
 def cpu(app, o):
-    """Share of one core, in windows of 5 s, on the home page after the tour: first silent, then playing."""
+    """Share of one core, in windows of 4 s, on the home page after the tour: silent, playing, and playing with
+    the visualiser put away."""
     album = library.album()
     app.reset()
     ear = Ear(app.stage)
@@ -186,7 +187,7 @@ def cpu(app, o):
             out = []
             for _ in range(n):
                 c, x, t = app.stage.cpu(), proc_cpu(app.stage.xvnc.pid), time.monotonic()
-                time.sleep(5)
+                time.sleep(4)
                 d = time.monotonic() - t
                 out.append((round(100 * (app.stage.cpu() - c) / d, 2), round(100 * (proc_cpu(app.stage.xvnc.pid) - x) / d, 2)))
             return [a for a, _ in out], [b for _, b in out]
@@ -198,15 +199,19 @@ def cpu(app, o):
         app.tab("home")
         time.sleep(6)
         play, play_x = windows(4)
+        plain, plain_x = play, play_x  # an app without a visualiser on this page is measured once for both
+        if app.fold_visualiser():
+            time.sleep(1)
+            plain, plain_x = windows(4)
         x, _ = ear.since(time.monotonic() - 1)
         sounding = bool(np.abs(x).max() > 1e-4)
         app.toggle()
     finally:
         ear.close()
     if heard is None or not sounding:
-        play = [None] * len(play)  # nothing was heard, so this isn't the cost of playing
-    return ({"rest_percent": rest, "playing_percent": play},
-            {"full_volume": full, "screen_server_rest_percent": rest_x, "screen_server_playing_percent": play_x})
+        play = plain = [None] * len(play)  # nothing was heard, so this isn't the cost of playing
+    return ({"rest_percent": rest, "playing_percent": play, "playing_no_visualiser_percent": plain},
+            {"full_volume": full, "screen_server_rest_percent": rest_x, "screen_server_playing_percent": play_x, "screen_server_playing_no_visualiser_percent": plain_x})
 
 
 def proc_cpu(pid):

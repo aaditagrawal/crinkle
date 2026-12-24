@@ -12,6 +12,7 @@ priv struct Weather {
     /// Answers take up to this long.
     slow_ms: u64 = 40
     refuse_seek: u64 = 0
+    song_ms: u32 = 180_000
 }
 
 priv struct Sim {
@@ -30,6 +31,8 @@ priv struct Sim {
     pos: u64 = 0
     since: u64 = 0
     runs: bool = false
+    /// It was told to sound. A pause wins over a start that is still on its way.
+    wants: bool = false
     /// What was asked of the hands, for looking back.
     kept: Vec<u64> = []
     sent: Vec<u64> = []
@@ -57,7 +60,7 @@ priv struct Sim {
 }
 
 priv fn new_sim(songs: u32, w: Weather) -> Sim {
-    let s = Sim { m: Mind.new(Now { ms: 1000, wall: 1_700_000_000_000 }), now: Now { ms: 1000, wall: 1_700_000_000_000 }, weather: w, songs }
+    let s = Sim { m: Mind.new(Now { ms: 1000, wall: 1_700_000_000_000 }), now: Now { ms: 1000, wall: 1_700_000_000_000 }, weather: w, songs, song_ms: w.song_ms }
     for _ in 0..songs { s.starred.push(false) }
     s
 }
@@ -139,6 +142,7 @@ priv fn work_all(mut s: Sim, mut t: std.Tape) {
                 s.token = token
                 s.song = song
                 s.follow = 0
+                s.wants = play
                 engine_set(mut s, from_ms, false)
                 let d = lag(mut t, s)
                 if chance(mut t, s.weather.fail_song) {
@@ -164,11 +168,18 @@ priv fn work_all(mut s: Sim, mut t: std.Tape) {
                 s.token = token
                 s.song = s.follow_song
                 s.follow = 0
+                s.wants = play
                 engine_set(mut s, 0, false)
                 if play { post(mut s, 1, .Began(token)) }
             }
-            .Resume => post(mut s, 1, .Began(s.token))
-            .Pause => engine_set(mut s, engine_pos(s), false)
+            .Resume => {
+                s.wants = true
+                post(mut s, 1, .Began(s.token))
+            }
+            .Pause => {
+                s.wants = false
+                engine_set(mut s, engine_pos(s), false)
+            }
             .SeekTo { token, ms } => if chance(mut t, s.weather.refuse_seek) {
                 post(mut s, 1, .SeekRefused { token, ms })
             } else {
@@ -270,7 +281,7 @@ priv fn pass(mut s: Sim, mut t: std.Tape, ms: u64) {
             step_time(mut s, at)
             let mail = s.post.swap_remove(i) ?? Mailed { at: 0, order: 0, news: .Reached }
             let Mailed { news, .. } = move mail
-            if news is .Began(k) && k == s.token { engine_go(mut s) }
+            if news is .Began(k) && k == s.token && s.wants { engine_go(mut s) }
             s.m.hear(news, s.now)
         } else {
             break
@@ -295,6 +306,8 @@ priv fn step_time(mut s: Sim, to: u64) {
 }
 
 priv fn song_ends(mut s: Sim, mut t: std.Tape) {
+    // More than half of it sounded in one go, so it was counted.
+    if s.pos + 100 < s.song_ms.to_u64() / 2 && s.m.cur is .Some(d) && d.token == s.token && s.m.playing && length(s.m, d.song) > 0 { assert s.m.counted }
     if s.follow != 0 {
         s.token = s.follow
         s.song = s.follow_song

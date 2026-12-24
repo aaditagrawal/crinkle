@@ -185,7 +185,7 @@ pub fn Host.fetch(mut h: Host, orders: [Art]) -> core.Command {
 
 /// The file a picture is made from: the smallest the server keeps ready that is not smaller than the picture.
 priv fn cover_ask(a: Art) -> core.CoverAsk {
-    let size: u32 = if a.look is .Field || (a.px > 64 && a.px <= 300) { 300 } else if a.px <= 64 { 64 } else { 600 }
+    let size: u32 = if a.look is .Field | .Lamp || (a.px > 64 && a.px <= 300) { 300 } else if a.px <= 64 { 64 } else { 600 }
     core.CoverAsk { cover: a.cover, size }
 }
 

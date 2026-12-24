@@ -200,37 +200,48 @@ test "another design in the middle of a song, while it plays and while it rests"
 
 const FRAMES: u64 = 40
 
-/// Microseconds that a frame takes, the mean over some: the ear, the step and the drawing. Other
-/// programs only ever make a frame slower, so the same frames are played until their fastest runs are quick
-/// enough, or 30 times.
-priv fn cost(k: Kind, t: Tape, wide: f32, tall: f32, enough: u64) -> u64 fails { Deaf } {
+/// Microseconds that the largest board takes for a frame, and how many of them the ear, the mean over some frames. Other
+/// programs only ever make a frame slower, so the same frames are played until their fastest runs are quick enough, or
+/// for two seconds.
+priv fn cost(k: Kind, t: Tape, enough: u64) -> (u64, u64) fails { Deaf } {
     let best: Vec<u64> = Vec.filled(FRAMES, 1_000_000_000)
+    let heard: Vec<u64> = Vec.filled(FRAMES, 1_000_000_000)
     let mean: u64 = 0
-    for _ in 0..30 {
-        let d = Deck.open(k, wide, tall, 1.0, 5, 60.0)
+    let ear: u64 = 0
+    let start = std.perf.now_ns()
+    while std.perf.now_ns() - start < 2_000_000_000 {
+        let d = Deck.of(k, MOST_COLS, MOST_ROWS, 6, 5, 60.0)
+        d.dress(Cover.from_rgba(art(0, 200), 200, 200), true)
         let e = Ear.open(48000)?
         e.start(60.0)
         show(mut e, mut d, t, 0.0, 0.5)
         mean = 0
+        ear = 0
         for i in 0..FRAMES {
             let at = 0.5 + i.to_f64() / 60.0
+            let from = ((at + 0.12 - 1.0 / 60.0) * 48000.0).to_u64()
             let t0 = std.perf.now_ns()
-            show(mut e, mut d, t, at, at + 0.01)
+            e.push(t.pcm[2 * from..2 * (from + 800)])
+            e.look(at)
+            let t1 = std.perf.now_ns()
+            d.step(e.now, 1.0 / 60.0)
+            let _ = d.paint()
             best[i] = std.num.min(best[i], std.perf.now_ns() - t0)
+            heard[i] = std.num.min(heard[i], t1 - t0)
             mean += best[i] / FRAMES
+            ear += heard[i] / FRAMES
         }
         if mean / 1000 < enough { break }
     }
-    mean / 1000
+    (mean / 1000, ear / 1000)
 }
 
 test "a frame at the largest size costs a millisecond at most" {
     let t = beat(2.0)
     for k in KINDS {
-        // The most pixels, and the most dots. The limit leaves half as much again for a machine that is busy with
-        // other things: this must not fail for them.
-        assert cost(k, t, 1920.0, 1080.0, 900)? < 1500
-        assert cost(k, t, 3840.0, 2160.0, 900)? < 1500
+        let c = cost(k, t, 1000)?
+        // The ear takes 30 of an idle laptop. When it takes more, others are at work and everything takes longer.
+        assert c.0 < 1000 || (c.1 > 36 && c.0 < 50 * c.1)
     }
 }
 

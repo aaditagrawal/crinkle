@@ -102,17 +102,6 @@ fn player_title(mut v: ui.View<Msg>, s: State, d: Deck) {
     }
 }
 
-/// The loudness of tick `i` of `n`: the loudest slice it covers.
-fn tick_level(peaks: Vec<u8>, i: u64, n: u64) -> f32 {
-    let len = peaks.len()
-    if len == 0 { return 0.0 }
-    let from = i * len / n
-    let to = std.num.max<u64>((i + 1) * len / n, from + 1)
-    let top: u8 = 0
-    for k in from..std.num.min<u64>(to, len) { top = std.num.max<u8>(top, peaks[k]) }
-    top.to_f32() / 255.0
-}
-
 /// Strokes one canvas holds, less one for the playhead.
 const CANVAS_TICKS: u64 = 240
 
@@ -130,6 +119,11 @@ fn bars(mut v: ui.View<Msg>, s: State, w: f32) {
         .Some(at) if on && s.seeking is .None => .Some(std.num.min<u64>((at * n.to_f32()).to_u64(), n - 1))
         _ => .None
     }
+    let levels = bar_levels(p.peaks, n)
+    let want = if is_whole(p.peaks, p.buffered) { Shaping.of(levels) } else { UNSHAPED }
+    // The bars take their final height in one move once the whole song is known, and another song starts with its own.
+    let name = if p.peaks.is_empty() { "bare" } else { "bars ${p.song}" }
+    let shape = Shaping { top: v.spring("$name top", want.top, SLIDE), curve: v.spring("$name curve", want.curve, SLIDE) }
     v.stack("bars", wide(w)) { mut v =>
         act(mut v, "Seek", .Still, .Wake)
         v.describe(if on { 0 } else { ui.DISABLED }, "${clock(s.shown_ms() / 1000)} / ${clock(length / 1000)}")
@@ -152,7 +146,7 @@ fn bars(mut v: ui.View<Msg>, s: State, w: f32) {
                     v.canvas_static("ink", ui.Size { w: (to - from).to_f32() * TICK, h: PLAYER_H }) { mut c =>
                         for i in from..to {
                             let x = (i - from).to_f32() * TICK + 1.0
-                            let tall_ = std.num.max<f32>(std.f32.round(tick_level(p.peaks, i, n) * BAR_MOST), BAR_LEAST)
+                            let tall_ = std.num.max<f32>(std.f32.round(shape.height(levels[i]) * BAR_MOST), BAR_LEAST)
                             let head = on && i == lit
                             let ink = if head || i < lit { PAPER } else if hint == Option<u64>.Some(i) { TEXT } else if i < ready { MUTE } else { LINE }
                             let h = if head { BAR_MOST + 12.0 } else if hint == Option<u64>.Some(i) { BAR_MOST } else { tall_ }

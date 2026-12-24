@@ -27,6 +27,7 @@ thread never decodes, reads a file or waits for a lock held during I/O.
 ## Environment
 
 `CHILLIFRIES_OUTPUT`: another ALSA device, or `null` to play into nothing at the speed of music.
+`CHILLIFRIES_TRACE=1`: the start as lines `trace NAME NANOSECONDS` on stderr, by the monotonic clock (`app/timeline.blood`).
 
 ## Names in other scripts
 
@@ -71,3 +72,7 @@ The current song's cover is laid out as a file in `<cache>/panel`, one at a time
 
    Then in `Host.learn`: `.Obeyed(n) => n` in the first match, and only news other than `Obeyed` is pushed to `h.late`. Proven in a copy:
    `drive storm:SEED sum`, then `drive sum` gives the same queue for 9 seeds of 9; without it for 4 of 6.
+2. **core**: `Mind.promises` leaves out a star that is on its way to the server while the listener has taken it back already, since `want`
+   equals `server` then. Quitting in that moment leaves the star at the server. In `mind.blood`: `if w.busy || w.want != w.server`.
+3. **core**: with every sixth request refused and up to 0.5 s of latency, a playlist made just before quitting is lost in some runs and
+   doubled in others (one of three each). Stars and playlists agree again in the runs without a quit in the middle of a request.

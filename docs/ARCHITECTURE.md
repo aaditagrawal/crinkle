@@ -25,6 +25,8 @@ and say why; no C file ships.
 ## Polish still owed
 - Now playing for a song without lyrics leaves the right half empty: the visualiser belongs there, under the title.
 - An empty playlist shows a blank dark tile: draw a quiet sign (the note, in the line tone) so it does not look like a cover that failed.
+- Visualisers were only judged on made-up music. Watch each with at least three real songs, one of them quiet and acoustic: a quiet
+  passage must still show something worth looking at (lift the floor, not the peaks).
 - One underrun was seen on a real device with the new quick skips: prove it gone, or make the skip a little slower.
 
 ## Threads

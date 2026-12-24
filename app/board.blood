@@ -13,6 +13,8 @@ pub const SEEN_AFTER_S: f64 = 0.022
 priv const FRAME_NS: u64 = 16_666_667
 /// A picture is drawn for the middle of the time it stays, or it would show everything late: half a refresh.
 priv const HALF_S: f64 = 0.008333
+/// How long a strike has to sound before the ear is sure of it.
+priv const RISES_S: f64 = 0.004
 /// What the pictures of one second may cost all threads together: a twentieth of one core for the small board, a tenth
 /// for a large one. What costs more is painted for every second refresh.
 priv const SMALL_PURSE_NS: u64 = 50_000_000
@@ -292,7 +294,7 @@ fn Easel.paint_as(e: Easel, move ears: sound.Tap, move by: Painter) needs { std.
         }
         let new = e.slate.with_mutex { mut s =>
             if s.deck.is_empty() { false } else {
-                let drawn = p.paint(mut s.deck[0], moving, at.now + SEEN_AFTER_S + p.beats.to_f64() * HALF_S, start)
+                let drawn = p.paint(mut s.deck[0], moving, at.now + SEEN_AFTER_S + RISES_S + p.beats.to_f64() * HALF_S, start)
                 if drawn { s.fresh = true }
                 drawn
             }
@@ -358,11 +360,15 @@ pub fn State.bar_shows(s: State) -> bool { !s.is_vast() || s.now_ns < s.board.st
 
 pub fn State.is_vast(s: State) -> bool { s.page is .Playing && s.board.up && s.board.vast }
 
+/// Whether the song has no words and the board may stand where they would. A song that was never started since the
+/// program began shows no dead board.
+pub fn State.lacks_words(s: State) -> bool {
+    s.board.wordless && s.player.song != NONE && s.lyrics.lines.is_empty() && (s.player.playing || s.board.plate.of.song == s.player.song)
+}
+
 /// The height the board has in the right column under the songs that come next, 0 for none.
 pub fn State.slot_height(s: State, g: Grid) -> f32 {
-    if !s.board.wordless || s.lyrics_folded || s.player.song == NONE || !s.lyrics.lines.is_empty() { return 0.0 }
-    // A song that was never started since the program began shows no dead board.
-    if !s.player.playing && s.board.plate.of.song != s.player.song { return 0.0 }
+    if s.lyrics_folded || !s.lacks_words() { return 0.0 }
     let n = s.next_rows(g)
     g.body - (if n > 0 { HEAD_H + n.to_f32() * NEXT_ROW_H } else { 0.0 })
 }
@@ -372,7 +378,7 @@ pub fn State.board_place(s: State) -> (f32, f32) {
     let g = s.grid()
     match s.page {
         .SignIn => (0.0, 0.0)
-        .Playing => if !s.board.up || s.player.song == NONE { (0.0, 0.0) } else if s.board.vast { (g.w, g.h) } else { (art_side(g), art_side(g)) }
+        .Playing => if s.player.song == NONE { (0.0, 0.0) } else if !s.board.up { if s.lacks_words() { words_place(g) } else { (0.0, 0.0) } } else if s.board.vast { (g.w, g.h) } else { (art_side(g), art_side(g)) }
         _ => {
             let h = s.slot_height(g)
             // The hairlines keep their point.

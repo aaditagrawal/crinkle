@@ -33,7 +33,7 @@ same window size, the same server and account, and a copy of the same prepared p
 | `cold` | Process start, after the app's files and profile left the page cache | `first_content`: more than 2 % of the screen shows something. `settled`: the last change of more than 2 % | 5 starts |
 | `warm` | The same with the files in memory | same | 5 starts |
 | `memory` | | PSS plus swapped pages of all processes, after the same walk: albums, artists, songs, an album, home. `gpu_mb` is what the driver holds, apart | 3 |
-| `cpu` | | Share of one core on the home page after that walk, silent and then playing, windows of 5 s. Counted by the kernel for the control group, so helpers and dead processes are in | 4 + 4 windows |
+| `cpu` | | Share of one core on the home page after that walk, silent, playing, and playing without the visualiser Chillifries shows beside the page (Feishin shows none there, so its number stands in both rows), windows of 4 s. Counted by the kernel for the control group, so helpers and dead processes are in | 4 windows each |
 | `scroll` | The wheel, turned so that the full song list moves 10,000 points a second, to its end | Time between frames that reached the screen; share later than 25 ms; CPU per frame; time until the covers are complete after the stop | 2 passes |
 | `pages` | Click on a page's name | `changed`: the page area first differs. `done`: it has reached its final picture, covers included. First visits apart | 5 laps of 4 pages |
 | `search` | Last letter of a word, with the results for the letters before it on screen | same two moments in the result area | 6 words |

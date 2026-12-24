@@ -63,6 +63,10 @@ class App:
     def notch(self, down=True):
         self.hands.wheel(down)
 
+    def fold_visualiser(self):
+        """Puts away what the app draws to the music on its home page; False if it draws nothing there."""
+        return False
+
     def points_per_notch(self):
         """How far one wheel notch moves the song list, which must be at its top. Read off the screen."""
         eye = Eye(self.stage.display, self.rows, 1)
@@ -344,6 +348,10 @@ class Chillifries(App):
 
     def toggle(self):
         self.player("call", "PlayPause")
+
+    def fold_visualiser(self):
+        self.key("l")
+        return True
 
     def seek_bar(self):
         """Where the bar begins and ends, from where two clicks bring the playing song: its place has moved before."""

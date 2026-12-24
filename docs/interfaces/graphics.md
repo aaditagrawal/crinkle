@@ -25,50 +25,18 @@ This matters more than the library. The Vulkan loader opens **every** installed 
 all of Mesa, LLVM through lavapipe, and NVIDIA's, even when the window draws on Intel.
 Choose one before the first window and before any thread starts, and try again with all if no window opens.
 
-```blood
-pub shareable extern service EnvSys {
-    fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, overwrite: i32) -> i32 = "setenv"
-    fn unsetenv(name: std.ffi.CStr) -> i32 = "unsetenv"
-}
+`app/driver.blood` does it on Linux:
 
-/// The loader's pattern for what a graphics card's `uevent` file says. `.None` when it should look at every driver.
-pub fn pattern(uevent: str) -> Option<std.ffi.CStr> {
-    for l in uevent.lines() {
-        match l {
-            "DRIVER=i915" | "DRIVER=xe" => return .Some(c"intel_icd*")
-            "DRIVER=amdgpu" => return .Some(c"radeon_icd*,amd_icd*")
-            "DRIVER=nvidia" => return .Some(c"nvidia_icd*")
-            "DRIVER=nouveau" => return .Some(c"nouveau_icd*")
-            _ => {}
-        }
-    }
-    .None
-}
+1. `keep_memory_small()`: a fixed mmap threshold of 128 KB, a trim threshold of 256 KB and three malloc arenas, so large buffers go
+   back to the system when freed.
+2. `choose_driver()` finds the card the machine booted on (`boot_vga`) and sets `VK_ICD_FILENAMES` to its driver's description, and
+   `VK_LOADER_LAYERS_DISABLE=~implicit~`: a layer that sorts cards opens all of them. It changes nothing when any of the loader's own
+   variables is set or the driver is not one it knows. `VK_ICD_FILENAMES` works in every loader, unlike `VK_LOADER_DRIVERS_SELECT`.
+3. `warm_driver(library)` loads the driver's library on a helper while the window's thread still talks to the desktop.
+4. No window opened: `allow_all_drivers()` and open it once more. That finds `intel_hasvk` for Intel before 2015.
 
-/// Picks the driver of the GPU the machine booted on. Answers false, changing nothing, when the user chose
-/// already or its driver is not one we know.
-pub fn choose() -> bool needs { std.sys.Env, std.sys.Fs, EnvSys } {
-    for name in ["VK_LOADER_DRIVERS_SELECT", "VK_LOADER_DRIVERS_DISABLE", "VK_DRIVER_FILES", "VK_ICD_FILENAMES"] {
-        if std.sys.Env.var(name).is_some() { return false }
-    }
-    for i in 0..8u64 {
-        let dir = "/sys/class/drm/card${i}/device"
-        if line("$dir/boot_vga").trim() != "1" { continue }
-        let .Some(p) = pattern(line("$dir/uevent")) else { return false }
-        return EnvSys.setenv(c"VK_LOADER_DRIVERS_SELECT", p, 1) == 0
-    }
-    false
-}
-
-priv fn line(path: str) -> str needs { std.sys.Fs } {
-    std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
-}
-```
-
-In `main`: `let chosen = choose()`, open the window, and if that gives 2 and `chosen` is true, `EnvSys.unsetenv(c"VK_LOADER_DRIVERS_SELECT")`
-and open it once more. The package needs `ffi: Ffi { symbols: ["setenv", "unsetenv"] }` and `caps: [.Env, .Fs]`.
-Loaders before 1.3.234 (Ubuntu 22.04) ignore the variable: nothing breaks, nothing is saved.
-Intel before 2015 needs `intel_hasvk`: the first try fails there and the second finds it.
+Tried on the laptop below: by itself it loads only Intel's driver and never opens the NVIDIA card; `VK_ICD_FILENAMES=.../nvidia_icd.x86_64.json`
+draws on the NVIDIA; with a broken `intel_icd` file the first try fails and the second draws, on the NVIDIA.
 
 ## Numbers
 
@@ -121,5 +89,6 @@ AMD is not measured. Fedora's Radeon driver links LLVM, so expect about 9 MB mor
 | Swapchain images | No. `ui` asks for 3 and Mesa's minimum on X11 is 3 (read on lavapipe; Wayland not checked) |
 | Shader cache | Leave it on. The first start without a cache showed 96 MB instead of 82 on lavapipe |
 | Fontconfig | A private config with one folder saved under 0.5 MB, and loses the system's faces. Not worth it |
-| `malloc_trim`, `MALLOC_ARENA_MAX`, a lower mmap threshold | 0.4, 0 and 1 MB. Not worth it |
+| `malloc_trim`, `MALLOC_ARENA_MAX`, a lower mmap threshold | 0.4, 0 and 1 MB in this small window. In the player, where songs come and go, the last two are set |
+| Naga (the shader compiler inside wgpu) at `opt-level=3` | 344 KB more and no faster start: medians 304 and 303 ms, 24 starts each by turns on a busy laptop |
 | Implicit Vulkan layers | Turning them off saved nothing |

@@ -11,7 +11,7 @@ priv const PITCH_LEAST: f32 = 5.0
 pub const NO_RING: u64 = 4
 /// The part of a pitch an unlit lamp fills, as a radius, and its light, from 0 to 1.
 priv const GLASS: f32 = 0.30
-priv const GLASS_LIGHT: f32 = 0.017
+priv const GLASS_LIGHT: f32 = 0.02
 /// What is left of the light under the words, for lit and for unlit lamps.
 priv const DIM_LIT: f32 = 0.09
 priv const DIM_GLASS: f32 = 0.5
@@ -240,7 +240,9 @@ pub fn FieldJob.light(job: FieldJob) -> FieldMade {
     for i in 0..l.lamps() {
         let (size, light) = (GLASS, GLASS_LIGHT * 0.6)
         if i >= dark {
-            // Songs that share a lamp give it the mean of their light, and the brighter ones more of the size.
+            // Songs that share a lamp give it the mean of their light, the brighter ones more of its size, and one that
+            // was just heard is not lost among them.
+            let top: f32 = 0.0
             let sizes: f32 = 0.0
             let lights: f32 = 0.0
             let from = (i - dark) * l.share
@@ -249,9 +251,11 @@ pub fn FieldJob.light(job: FieldJob) -> FieldMade {
                 let (a, b) = lamp_of(job.marks[k], job.of.ring)
                 sizes += a * b
                 lights += b
+                top = std.num.max<f32>(top, b)
             }
             size = sizes / lights
             light = lights / (to - from).to_f32()
+            light += (top - light) * top * 0.8
         }
         let (x, y) = l.middle(i)
         let open = clear_of_words(x, y)
@@ -303,14 +307,23 @@ priv fn stamp(mut px: Vec<u8>, w: u64, left: u64, top: u64, shape: Vec<u8>, side
 /// Lamps to a side of the playing song's picture, itself in the middle.
 priv const GLOW: u64 = 5
 
+/// How `Art.px` names that picture: the pitch, then how many lamps are cut off at its left and its top, for a song at
+/// the edge of the field.
+priv fn glow_name(l: Lattice, col: u64, row: u64) -> u32 {
+    l.pitch | ((2 - std.num.min<u64>(col, 2)).to_u32() << 8) | ((2 - std.num.min<u64>(row, 2)).to_u32() << 10)
+}
+
 /// The playing song's lamp in its cover's colour, on nothing, with some of its light on the lamps around it.
-pub fn playing_lamp(whole: image.Image, px: u32) -> image.Image fails { image.Error } {
+pub fn playing_lamp(whole: image.Image, name: u32) -> image.Image fails { image.Error } {
     let (r, g, b) = lead_colour(image.resample(whole, 24, 24, .Box)?)
-    let side = px.to_u64()
-    let pitch = side.to_f32() / GLOW.to_f32()
-    let out: Vec<u8> = Vec.with_capacity<u8>(side * side * 4)
-    for y in 0..side {
-        for x in 0..side {
+    let cell = (name & 255).to_u64()
+    let left = ((name >> 8) & 3).to_u64() * cell
+    let top = ((name >> 10) & 3).to_u64() * cell
+    let side = cell * GLOW
+    let pitch = cell.to_f32()
+    let out: Vec<u8> = Vec.with_capacity<u8>((side - left) * (side - top) * 4)
+    for y in top..side {
+        for x in left..side {
             let light: f32 = 0.0
             for k in 0u64..16 {
                 let fx = (x.to_f32() + ((k % 4).to_f32() + 0.5) * 0.25) / pitch
@@ -329,7 +342,7 @@ pub fn playing_lamp(whole: image.Image, px: u32) -> image.Image fails { image.Er
             out.push(to_byte(light / 16.0))
         }
     }
-    image.Image { w: px, h: px, pixels: out }
+    image.Image { w: (side - left).to_u32(), h: (side - top).to_u32(), pixels: out }
 }
 
 /// The colour a cover is remembered by, as a lamp shows it: the strongest one, at full light. A gray cover is white.
@@ -376,15 +389,18 @@ pub fn field(mut v: ui.View<Msg>, s: State, w: f32) {
         layer(mut v, "all", size, f.all.image, 1.0, g, l.scale)
         if on > 0.0 { layer(mut v, "lit", size, f.lit.image, on, g, l.scale) }
         if f.seat is .Some(i) && s.song() is .Some(song) && i < s.lib.joined.len() {
-            let (x, y) = l.middle(l.lamp_of(i, s.lib.joined.len()))
-            let px = l.pitch * GLOW.to_u32()
-            let side = px.to_f32() / l.scale
+            let (col, row) = l.place(l.lamp_of(i, s.lib.joined.len()))
+            let px = glow_name(l, col, row)
             let glow = s.covers.get(Art { cover: song.cover, px, look: .Lamp })
             if !glow.is_none() {
-                let half = side * 0.5
+                let (over, down) = (std.num.min<u64>(col, 2), std.num.min<u64>(row, 2))
+                let pitch = l.pitch.to_f32() / l.scale
+                let size = ui.Size { w: (3 + over).to_f32() * pitch, h: (3 + down).to_f32() * pitch }
+                let left = l.left.to_f32() / l.scale + (col - over).to_f32() * pitch + onto(g.rail, l.scale)
+                let top = l.top.to_f32() / l.scale + (row - down).to_f32() * pitch + onto(TOP_H, l.scale)
                 let st = v.style(ui.Style { fade_enter: true, transition: .Curve(FLOOD) })
-                v.stack("at", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x - half + onto(g.rail, l.scale), top: y - half + onto(TOP_H, l.scale), right: 0.0, bottom: 0.0 } }) { mut v =>
-                    v.image_styled("glow", ui.Size { w: side, h: side }, glow, st)
+                v.stack("at", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    v.image_styled("glow", size, glow, st)
                 }
             }
         }

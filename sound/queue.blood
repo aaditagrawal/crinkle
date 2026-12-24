@@ -109,6 +109,9 @@ priv const CUT_SECONDS: f32 = 0.008
 struct Queue {
     queue: std.ffi.Ptr<u8>
     semaphore: std.ffi.Ptr<u8>
+    /// What it was opened for.
+    rate: u32
+    buffer_ms: u64
     buffers: [Option<std.ffi.Ptr<u8>>; 6]
     /// Frames each buffer holds.
     period: u64
@@ -128,7 +131,10 @@ struct Queue {
     cycle: u64 = 0
 }
 
-fn queue_open(rate: u32, buffer_ms: u64) -> Option<(Queue, Grant)> needs { QueueSys } {
+/// Lets CoreAudio find the machine's devices, without opening one.
+fn queue_wake() needs { QueueSys } { let _ = device_pace(48000) }
+
+fn queue_open(rate: u32, buffer_ms: u64) -> Option<Queue> needs { QueueSys } {
     if !(std.os.target() is .MacOs) { return .None }
     let period = rate.to_u64() * buffer_ms / 1000 / QUEUE_BUFFERS
     let .Some(semaphore) = QueueSys.semaphore(0) else { return .None }
@@ -144,7 +150,7 @@ fn queue_open(rate: u32, buffer_ms: u64) -> Option<(Queue, Grant)> needs { Queue
         return .None
     }
     let (latency, cycle) = device_pace(rate)
-    let q = Queue { queue, semaphore, buffers: [.None; 6], period, free: QUEUE_BUFFERS, latency, cycle }
+    let q = Queue { queue, semaphore, rate, buffer_ms, buffers: [.None; 6], period, free: QUEUE_BUFFERS, latency, cycle }
     let ok = code == 0
     for i in 0..QUEUE_BUFFERS {
         let buffer: Option<std.ffi.Ptr<u8>> = .None
@@ -155,8 +161,10 @@ fn queue_open(rate: u32, buffer_ms: u64) -> Option<(Queue, Grant)> needs { Queue
         q.close()
         return .None
     }
-    .Some((move q, Grant { buffer: period * QUEUE_BUFFERS, period }))
+    .Some(move q)
 }
+
+fn Queue.grant(q: Queue) -> Grant { Grant { buffer: q.period * QUEUE_BUFFERS, period: q.period } }
 
 /// A number CoreAudio keeps about `object`, as its bits.
 priv fn figure_of(object: u32, selector: u32, scope: u32, bytes: u32) -> Option<u64> needs { QueueSys } {
@@ -224,12 +232,18 @@ fn Queue.cut(mut q: Queue) -> bool needs { QueueSys } {
             q.collect_until(until - now)
         }
     }
+    q.empty()
+    q.muted = true
+    true
+}
+
+/// Takes every buffer back.
+priv fn Queue.empty(mut q: Queue) needs { QueueSys } {
+    if !(std.os.target() is .MacOs) { return }
     let _ = QueueSys.reset(q.queue)
     // Every buffer comes back now, and says so.
     for _ in 0..QUEUE_BUFFERS { if q.free < QUEUE_BUFFERS { q.collect_until(20_000_000) } }
     q.sent = 0
-    q.muted = true
-    true
 }
 
 fn Queue.delay(q: Queue) -> u64 needs { QueueSys } {
@@ -257,6 +271,13 @@ fn Queue.start(mut q: Queue) -> bool needs { QueueSys } {
         q.started = true
     }
     true
+}
+
+/// Stops and forgets whatever it still holds, ready to start again.
+fn Queue.still(mut q: Queue) needs { QueueSys } {
+    if !(std.os.target() is .MacOs) { return }
+    q.rest()
+    q.empty()
 }
 
 fn Queue.rest(mut q: Queue) needs { QueueSys } {
