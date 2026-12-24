@@ -338,6 +338,8 @@ test "tell writes one signal for properties and one for a jump" {
     assert h.member.is(seeked, "Seeked")
     let r = h.reader()
     assert r.i64(seeked)? == 3_000_000
+    // Music plays, so the desktop is asked not to suspend.
+    let _ = sent(mut p)?
     assert p.pending().is_empty()
     p.tell(0, song(), 0)
     assert p.pending().is_empty()

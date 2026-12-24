@@ -24,7 +24,7 @@ Account.erase(move a: Account)  fails                                     // eve
 pub struct Session { pub server: str, pub user: str, pub user_id: str = "", pub jwt: str, pub salt: str, pub token: str }
 Home.save_session(h, s: Session)  fails        Home.load_session(h) -> Option<Session>        Home.forget_session(h)  fails
 pub struct Settings { pub volume: f32 = 1.0, pub muted = false, pub width: u32 = 1280, pub height: u32 = 800,
-    pub maximized = false, pub page: str = "", pub song_bytes: u64 = 4 GiB }
+    pub maximized = false, pub page: str = "", pub scale: u32 = 0, pub song_bytes: u64 = 4 GiB }   // scale: thousandths, 0 is the desktop's
 Home.save_settings(h, s: Settings)  fails      Home.load_settings(h) -> Settings              // defaults when absent
 ```
 
@@ -33,7 +33,7 @@ Session: mode 0600, no password field, no `Show`, so it can't be interpolated in
 ## Queue
 
 ```blood
-pub struct Queue { pub songs: Vec<str> = [], pub index: u32 = 0, pub position_ms: u64 = 0, pub source: str = "", pub shuffled: bool = false }
+pub struct Queue { pub songs: Vec<str> = [], pub index: u32 = 0, pub position_ms: u64 = 0, pub source: str = "", pub shuffled = false, pub repeat = false }
 QueueFile.open(a: Account) -> QueueFile  fails           // linear
 QueueFile.load(mut q) -> Option<Queue>
 QueueFile.save(mut q, queue: Queue)  fails               // flushes; when the list changes

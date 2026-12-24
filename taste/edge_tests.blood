@@ -148,3 +148,22 @@ test "a hundred and forty thousand songs, half of them by one artist and the res
     w.spend(Vec.from_fn(n / 2) { i => (n / 2 + i).to_u32() }, JUNE - MINUTE)
     assert w.shuffle(.Everything, Deal { count: ALL, seed: 3 }, []).len() == n
 }
+
+test "a hundred thousand songs of one title" {
+    let n: u64 = 100000
+    let b = Builder.new()
+    for i in 0..n {
+        let artist = "Artist ${i % 5000}"
+        b.song(Row { album_key: artist, album: artist, seconds: 200, ..Row.of("Track 1") })
+        b.artist(artist, artist)
+    }
+    let w = World.new(Builder.finish(move b), Now { ms: JUNE })
+    // A round for each of them took minutes and gigabytes.
+    let whole = w.shuffle(.Everything, Deal { count: ALL, seed: 3 }, [])
+    assert whole.len() == n
+    let seen: Vec<bool> = Vec.filled(n, false)
+    for x in whole {
+        assert !seen[x.to_u64()]
+        seen[x.to_u64()] = true
+    }
+}

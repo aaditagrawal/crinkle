@@ -32,7 +32,7 @@ Call `start` before opening the window, so a second launch never flashes one.
 ## API
 
 ```blood
-pub fn start(o: Options) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, Panel } fails { std.sys.IoError }
+pub fn start(o: Options) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, Sys, Panel } fails { std.sys.IoError }
 pub enum Start { First { desk: Desk }, Second }
 pub struct Options {
     name: str = "Chillifries"            // shown to people
@@ -114,7 +114,8 @@ the system falls back by itself.
 ## Costs (this laptop, release build)
 
 - `publish` with nothing new: 120 to 145 ns, no allocation. Call it every turn.
-- `start`: 0.1 to 4 ms. A second launch: 0.2 ms, or up to 1.5 s if the first copy hangs.
+- `start`: 0.1 to 4 ms. A second launch: 0.2 ms, or 1.5 s if the first copy hangs. If the first copy is quitting, it waits up to
+  5 s for the place and then runs.
 - `load_fonts` for the six files: 3.5 ms, plus 18 to 22 ms for Fontconfig's first start, which the window pays anyway.
 - `system_face`: 1.3 ms or more each. All fifteen take about 20 ms, so do not ask for them at start.
 - `next_run`: no allocation; one pass over the run.

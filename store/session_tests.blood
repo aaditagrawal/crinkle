@@ -82,7 +82,7 @@ test "settings come back, and defaults when there are none" {
         let h = mem_home()?
         let first = h.load_settings()
         assert first.volume == 1.0 && first.width == 1280 && first.song_bytes == 4_294_967_296
-        let s = Settings { volume: 0.5, muted: true, width: 1500, height: 900, page: "albums", song_bytes: 7 }
+        let s = Settings { volume: 0.5, muted: true, width: 1500, height: 900, page: "albums", song_bytes: 7, scale: 1250 }
         h.save_settings(s)?
         assert h.load_settings() == s
         std.sys.Fs.write("/config/settings", [1, 2, 3])?

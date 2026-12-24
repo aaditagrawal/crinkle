@@ -11,8 +11,9 @@ priv linear struct Place {
 
 /// How long a second launch waits for the first to say it heard.
 priv const ANSWER_NS: u64 = 1_500_000_000
-/// A first copy holds the lock a moment before it listens: ask again this often.
-priv const TRIES: u64 = 50
+/// A first copy holds the lock a moment before it listens, and a moment after it stopped: ask again this often.
+priv const TRIES: u64 = 250
+priv const BETWEEN_NS: u64 = 20_000_000
 
 /// The user's private runtime folder.
 priv fn folder(o: Options) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
@@ -34,19 +35,39 @@ priv fn made(dir: str) -> Option<str> needs { std.sys.Fs } {
 }
 
 /// Takes the lock, or passes the note to who has it and answers `.None`. When the folder cannot be used, this copy
-/// simply runs: a player that starts twice beats one that does not start.
-priv fn claim(o: Options) -> Option<Place> needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix } {
+/// simply runs: a player that starts twice beats one that does not start. A copy that is quitting is waited for, so that
+/// quitting and starting again at once leaves one running and not none.
+priv fn claim(o: Options) -> Option<Place> needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, Sys } {
     let .Some(dir) = folder(o) else { return .Some(Place {}) }
     let lock = std.sys.Fs.open("$dir/${o.entry}.lock", .ReadWriteCreateNoFollow) catch { std.sys.IoError { .. } => return .Some(Place {}) }
     let socket = "$dir/${o.entry}.sock"
-    match try std.sys.Fs.lock(lock, .ExclusiveNonBlocking) {
-        .Ok(_) => (),
-        .Err(e) => {
-            std.sys.Fs.close_quiet(move lock)
-            if !(e.kind is .WouldBlock) { return .Some(Place {}) }
-            pass_note(socket, o.note)
-            return .None
-        },
+    let ours = false
+    let full: u64 = 0
+    for _ in 0..TRIES {
+        match try std.sys.Fs.lock(lock, .ExclusiveNonBlocking) {
+            .Ok(_) => {
+                ours = true
+                break
+            },
+            .Err(e) => if !(e.kind is .WouldBlock) {
+                std.sys.Fs.close_quiet(move lock)
+                return .Some(Place {})
+            },
+        }
+        match pass_note(socket, o.note) {
+            .Heard | .Silent => break,
+            .Gone => pause(BETWEEN_NS),
+            .Full => {
+                full += 1
+                if full * BETWEEN_NS > ANSWER_NS { break }
+                pause(BETWEEN_NS)
+            },
+        }
+    }
+    if !ours {
+        // Heard, frozen, or still busy leaving after all this time: the lock says somebody has the place.
+        std.sys.Fs.close_quiet(move lock)
+        return .None
     }
     // The lock is ours, so a socket still here belongs to a copy that is gone.
     std.sys.Fs.remove(socket) ?? ()
@@ -61,18 +82,36 @@ priv fn listen(socket: str) -> std.os.Fd needs { std.sys.Net, std.sys.Unix } fai
     fd
 }
 
-/// Tells the running copy to show itself. A copy that is stopped or just leaving does not answer;
-/// this launch leaves all the same, because the lock says somebody has the place.
-priv fn pass_note(socket: str, note: str) needs { std.sys.Net, std.sys.Poll, std.sys.Unix } {
-    for _ in 0..TRIES {
-        let dialed: Option<std.os.Fd> = try { .Some(std.sys.Unix.connect(socket)?) } catch { std.sys.IoError { .. } => .None }
-        if move dialed is .Some(fd) {
-            say(fd, note) ?? ()
-            std.sys.Net.close_quiet(move fd)
-            return
+/// What became of a note.
+@derive(Copy, Eq, Show)
+priv enum Told {
+    /// The running copy has it.
+    Heard,
+    /// Somebody holds the other end and says nothing.
+    Silent,
+    /// Nobody listens, or they hung up without a word.
+    Gone,
+    /// So many wait already that there is no room to dial.
+    Full,
+}
+
+/// Tells the running copy to show itself. Never waits for a place in its queue: a frozen copy's queue stays full.
+priv fn pass_note(socket: str, note: str) -> Told needs { std.sys.Net, std.sys.Poll, std.sys.Unix, Sys } {
+    let dialed: Option<std.os.Fd> = if std.os.target() is .Linux {
+        try { .Some(dial(socket)?) } catch {
+            std.os.Errno { code } => {
+                if code == std.os.EAGAIN { return .Full }
+                .None
+            },
         }
-        pause(20_000_000)
+    } else {
+        // A full queue is refused at once here.
+        try { .Some(std.sys.Unix.connect(socket)?) } catch { std.sys.IoError { .. } => .None }
     }
+    let .Some(fd) = move dialed else { return .Gone }
+    let told = say(fd, note) catch { std.sys.IoError { .. } => .Gone }
+    std.sys.Net.close_quiet(move fd)
+    told
 }
 
 /// Waits without a clock: an empty poll that times out.
@@ -83,7 +122,7 @@ priv fn pause(ns: u64) needs { std.sys.Poll } {
     std.sys.Poll.close(mut p) ?? ()
 }
 
-priv fn say(fd: std.os.Fd, note: str) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn say(fd: std.os.Fd, note: str) -> Told needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let m: std.bytes.Bytes = std.bytes.Bytes.new()
     let n = note.floor_char_boundary(std.num.min(note.len(), NOTE_MAX))
     m.push_u32_le(n.to_u32())
@@ -93,8 +132,11 @@ priv fn say(fd: std.os.Fd, note: str) needs { std.sys.Net, std.sys.Poll } fails 
     defer std.sys.Poll.close(mut p) ?? ()
     std.sys.Poll.register_fd(mut p, fd.borrow(), GUEST, std.sys.Interest.of(.Readable))?
     let ready: Vec<std.sys.PollEvent> = []
-    // One byte back, or the end of the line: either way the note was read.
     let _ = std.sys.Poll.wait(mut p, mut ready, .Some(ANSWER_NS))?
+    if ready.is_empty() { return .Silent }
+    // One byte says it was heard. The end of the line says nobody will.
+    m.clear()
+    if std.sys.Net.recv_upto(fd, mut m, 1)? == 0 { .Gone } else { .Heard }
 }
 
 /// A second launch in the middle of its note.

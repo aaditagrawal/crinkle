@@ -222,7 +222,8 @@ test "files cut at every length under a good checksum" {
         a.save_library(sample_library())?
         h.save_session(sample_session())?
         h.save_settings(Settings { page: "home" })?
-        for (path, kind, version) in [("/a/cache/library", Kind.Library, LIBRARY_VERSION), (session_path(h), Kind.Session, SESSION_VERSION), (settings_path(h), Kind.Settings, SETTINGS_VERSION)] {
+        save_promises(a, Promises { stars: [("s1", true)], edits: [Edit { list: "p1", name: "Fog", songs: ["s1", "s2"], before: ["s9"] }] })?
+        for (path, kind, version) in [("/a/cache/library", Kind.Library, LIBRARY_VERSION), (session_path(h), Kind.Session, SESSION_VERSION), (settings_path(h), Kind.Settings, SETTINGS_VERSION), ("/a/state/promises", Kind.Promises, PROMISES_VERSION)] {
             let file = std.sys.Fs.read(path)?
             for n in HEADER..file.len() {
                 let b = std.bytes.Bytes.new()
@@ -232,7 +233,9 @@ test "files cut at every length under a good checksum" {
                 match kind {
                     .Library => assert a.load_library().is_none()
                     .Session => assert h.load_session().is_none()
-                    _ => assert h.load_settings() == Settings {}
+                    .Promises => assert load_promises(a).is_empty()
+                    // Cut right before the scale it is a file of an older version, which had none.
+                    _ => assert h.load_settings() == Settings { page: if n == file.len() - 4 { "home" } else { "" } }
                 }
             }
         }

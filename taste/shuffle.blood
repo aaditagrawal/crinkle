@@ -338,6 +338,9 @@ priv const WISH: f32 = 6.0
 priv const AHEAD: u64 = 48
 priv const AHEAD_EACH: u64 = 14
 priv const AHEAD_NEAR: u64 = 20
+/// So many times each tune comes once before it comes again. Then the rest comes as it is, kept apart only by what an
+/// early return costs: a round for each of ten thousand songs called "Track 1" would never end.
+priv const ROUNDS: u64 = 4
 
 @derive(Copy, Eq)
 priv enum Manner {
@@ -447,12 +450,15 @@ priv fn walk(w: World, want: [f32], songs: Vec<u32>, welcome: u8, how: Manner, d
     }
     let luck = gumbels()
     let tier = FAIR
+    // How often second versions were let back in, and whether tunes are no longer told apart.
+    let rounds: u64 = 0
+    let any_tune = whole
     if d.open != NONE && total > 0 {
         follow(mut trail, lib, d.open)
         if !whole { used[lib.tune[d.open.to_u64()].to_u64()] = true }
     }
     while trail.line.len() - start < total {
-        fill(mut q, order, cards, lib, used, whole, tier, reach)
+        fill(mut q, order, cards, lib, used, any_tune, tier, reach)
         let waiting = false
         for k in 0..TOYS { if !q.windows[k].is_empty() { waiting = true } }
         let toys_only = false
@@ -465,7 +471,8 @@ priv fn walk(w: World, want: [f32], songs: Vec<u32>, welcome: u8, how: Manner, d
             if q.windows[TOYS].is_empty() {
                 // Nothing is left but second versions of what was there.
                 bring_back(mut q, mut order)
-                used = Vec.filled(n, false)
+                rounds += 1
+                if rounds < ROUNDS { used = Vec.filled(n, false) } else { any_tune = true }
                 tier = AGAIN
                 continue
             }
@@ -521,7 +528,7 @@ priv fn walk(w: World, want: [f32], songs: Vec<u32>, welcome: u8, how: Manner, d
         let c = cards[order[take_at(mut q.windows[best_queue], best_at).to_u64()].to_u64()]
         q.given[best_queue] += 1
         if owed[best_queue] > -2.0 { owed[best_queue] -= 1.0 }
-        if !whole { used[lib.tune[c.song.to_u64()].to_u64()] = true }
+        if !any_tune { used[lib.tune[c.song.to_u64()].to_u64()] = true }
         for a in lib.artists.row(c.song) { trail.artist_left[a.to_u64()] -= 1 }
         trail.album_left[lib.album[c.song.to_u64()].to_u64()] -= 1
         trail.left -= 1
@@ -580,10 +587,10 @@ priv struct Queues {
     later: Vec<u32>
 }
 
-priv fn fill(mut q: Queues, order: Vec<u32>, cards: Vec<Card>, lib: Library, used: Vec<bool>, whole: bool, tier: u8, reach: u64) {
+priv fn fill(mut q: Queues, order: Vec<u32>, cards: Vec<Card>, lib: Library, used: Vec<bool>, any_tune: bool, tier: u8, reach: u64) {
     for s in 0..QUEUES {
         // Versions of a tune can stand in a window together: the first one that is taken shuts the others out.
-        if !whole {
+        if !any_tune {
             let k: u64 = 0
             while k < q.windows[s].len() {
                 let c = q.windows[s][k]
@@ -599,7 +606,7 @@ priv fn fill(mut q: Queues, order: Vec<u32>, cards: Vec<Card>, lib: Library, use
             let k = order[q.head[s]]
             let c = cards[k.to_u64()]
             if c.tier > tier && s != TOYS && tier != AGAIN { break }
-            if !whole && used[lib.tune[c.song.to_u64()].to_u64()] {
+            if !any_tune && used[lib.tune[c.song.to_u64()].to_u64()] {
                 q.later.push(k)
                 q.given[s] += 1
             } else {

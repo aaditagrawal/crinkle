@@ -25,7 +25,7 @@ test "a length and a position beyond all songs are told and answered" {
 }
 
 test "the desk thread stands a position beyond all songs" {
-    provide { NoPanel, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Unix.Live, std.sys.Clock.Live } {
+    provide { NoPanel, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Unix.Live, std.sys.Clock.Live, Sys } {
         let d = first(alone("/nowhere"))?
         let .Some(desk) = move d else { assert false; return }
         defer desk.close()
@@ -84,7 +84,7 @@ test "a frozen first copy holds up no launch, however many there were" {
         }
         let from = std.sys.Clock.now()
         assert turned_away(alone(t.path()))?
-        assert std.sys.Clock.now() - from < 8_000_000_000
+        assert std.sys.Clock.now() - from < 4_000_000_000
     }
 }
 

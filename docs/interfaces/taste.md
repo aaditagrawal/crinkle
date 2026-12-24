@@ -111,6 +111,9 @@ Keep one owner (the worker), or build a new value and hand it over. `Queue` belo
 | `shuffle` 40, all | 0.8, 8 ms | 19, 512 ms |
 | `radio` 25 | 0.7 ms | 11 ms |
 
+The worst 100 000 songs there are take longer: `shuffle` of all takes 2 s when one artist has half of them or all have one title,
+3.4 s when all are on one album. Each title comes once per round for four rounds, then as it falls.
+
 `find` allocates nothing once its `Finder` is warm. Shuffles and radios do allocate: call them on a press or when the queue runs
 low, not per frame. On the UI thread only `find` and the queue; everything else on a worker.
 

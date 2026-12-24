@@ -173,9 +173,17 @@ priv fn Door.open(mut o: Door, mut p: std.sys.Poller, d: Desk) needs { std.sys.P
 
 priv fn Door.admit(mut o: Door, mut p: std.sys.Poller, d: Desk) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let .Some(door) = d.listener else { return }
-    let came: Option<std.os.Fd> = try { .Some(std.sys.Net.accept_nonblocking(door)?) } catch { std.sys.IoError { .. } => .None }
-    if came is .Some(g) {
-        std.sys.Poll.register_fd(mut p, g.borrow(), GUEST, std.sys.Interest.of(.Readable)) ?? ()
+    let stuck = false
+    let came: Option<std.os.Fd> = try { .Some(std.sys.Net.accept_nonblocking(door)?) } catch {
+        std.sys.IoError { kind, .. } => {
+            stuck = !(kind is .WouldBlock)
+            .None
+        },
+    }
+    if came is .Some(g) { std.sys.Poll.register_fd(mut p, g.borrow(), GUEST, std.sys.Interest.of(.Readable)) ?? () }
+    if stuck || came is .Some(_) {
+        // Shut the door also when this copy has no descriptor left for the guest: they keep knocking, and the wait
+        // would come back at once for as long as that lasts.
         std.sys.Poll.deregister_fd(mut p, door.borrow()) ?? ()
         o.until = std.sys.Clock.now() + GUEST_NS
         o.note.clear()
@@ -224,7 +232,7 @@ priv fn post(d: Desk, mut events: Vec<Event>, mut mail: std.bytes.Bytes) needs {
 /// Where the song is now, by the app's last word.
 priv fn where_now(d: Desk) -> i64 needs { std.sys.Clock } {
     let t = std.sys.Clock.now()
-    d.slot.with_mutex { mut s => (position_after(s.now, t.saturating_sub(s.at_ns)) * 1000).to_i64() }
+    d.slot.with_mutex { mut s => micros(position_after(s.now, t.saturating_sub(s.at_ns))) }
 }
 
 /// Runs the desk until [[Desk.stop]]. It blocks: give it a task of its own.

@@ -1,0 +1,23 @@
+namespace store
+
+test "promises come back whole, and a damaged file is none" {
+    provide { std.sys.MemFs } {
+        let a = mem_account()?
+        assert load_promises(a).is_empty()
+        let p = Promises {
+            stars: [("s1", true), ("s2", false)]
+            edits: [
+                Edit { list: "+5", name: "Fog", songs: ["s1", "s2"] }, Edit { list: "p1", songs: ["s3"], takes_out: true, nth: 2, sent: true, before: ["s3", "s9", "s3"] },
+            ]
+        }
+        save_promises(a, p)?
+        assert load_promises(a) == p
+        let raw = std.sys.Fs.read("/a/state/promises")?
+        for cut in [0u64, 31, 40, raw.len() - 1] {
+            std.sys.Fs.write("/a/state/promises", raw[..cut].to_vec())?
+            assert load_promises(a).is_empty()
+        }
+        save_promises(a, Promises {})?
+        assert load_promises(a).is_empty()
+    }
+}

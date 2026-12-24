@@ -95,7 +95,7 @@ pub fn program() -> str needs { Sys, std.sys.Fs } {
 
 /// Takes the place of the running copy, or hands `o.note` to the one that has it. Everything the
 /// desktop lacks is simply not there afterwards: only a machine out of descriptors fails.
-pub fn start(o: Options) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, Panel } fails { std.sys.IoError } {
+pub fn start(o: Options) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, Sys, Panel } fails { std.sys.IoError } {
     let found = claim(o)
     let .Some(place) = move found else { return .Second }
     let Place { lock, listener, socket } = move place

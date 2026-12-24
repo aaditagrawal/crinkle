@@ -49,6 +49,7 @@ pub struct Peer {
     priv owner_call: u32 = NO_CALL
     /// The bus name of the one program whose sleep signals count.
     priv logind: str = ""
+    priv awake: Awake = Awake {}
 }
 
 /// A conversation that starts by saying we are user `uid`.
@@ -123,6 +124,13 @@ pub fn Peer.tell(mut p: Peer, bits: u32, n: NowPlaying, at_us: i64) {
         write_seeked(mut p.msg, serial, at_us)
         send(mut p)
     }
+    p.stay_awake(n)
+}
+
+/// Asks the desktop not to suspend while music plays, once, and takes it back when it stops.
+priv fn Peer.stay_awake(mut p: Peer, n: NowPlaying) {
+    if !(p.step is .Up) || !(p.role is .Session) { return }
+    if p.awake.want(n.status is .Playing, next_serial(mut p), mut p.msg) { send(mut p) }
 }
 
 /// Takes `bytes` off the socket, answers what they ask and adds wishes to `events`.
@@ -143,6 +151,7 @@ pub fn Peer.feed(mut p: Peer, bytes: [u8], n: NowPlaying, at_us: i64, mut events
     }
     rx.consume(std.num.min(at, rx.len()))
     p.rx = move rx
+    p.stay_awake(n)
 }
 
 /// Handles the line or message `buf` starts with; answers its length, or 0 if it is not all there.
@@ -225,6 +234,9 @@ priv fn Peer.settle(mut p: Peer, buf: [u8], h: Head) fails { Bad } {
         }
     } else if h.reply_serial == p.owner_call {
         if ok && h.signature.is(buf, "s") { p.logind = r.str(buf)?.text(buf) }
+    } else if p.role is .Session {
+        let serial = next_serial(mut p)
+        if p.awake.hear(buf, h, p.who.name, serial, mut p.msg)? { send(mut p) }
     }
 }
 
@@ -246,7 +258,7 @@ priv fn Peer.heard(mut p: Peer, buf: [u8], h: Head, mut events: Vec<Event>) fail
 pub fn socket_path(address: str) -> Option<str> {
     for one in address.split(";") {
         if !one.starts_with("unix:") { continue }
-        let rest: str = one.replace("unix:", "")
+        let rest: str = one[5..].clone()
         for pair in rest.split(",") {
             if pair.starts_with("path=") { return unescape(pair[5..], "") }
             if pair.starts_with("abstract=") { return unescape(pair[9..], "@") }

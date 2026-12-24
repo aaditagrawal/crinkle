@@ -51,11 +51,8 @@ priv fn make_private_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError
     let up = std.path.parent(path) ?? ""
     if !up.is_empty() { std.sys.Fs.make_dir_all(up)? }
     if std.sys.Fs.exists(path)? { return }
-    std.sys.Fs.create_dir_mode(path, DIR_MODE) catch {
-        // Another copy that starts at this moment made it. Which of us goes on is for the lock to say.
-        std.sys.IoError { kind: .Exists, .. } => ()
-        _ => ?
-    }
+    // Another copy that starts at this moment may make it first. Which of us goes on is for the lock to say.
+    if (try std.sys.Fs.create_dir_mode(path, DIR_MODE)) is .Err(e) && !(e.kind is .Exists) { fail e }
 }
 
 /// Deletes what an interrupted atomic write left in `dir`. Only the lock holder may call it.

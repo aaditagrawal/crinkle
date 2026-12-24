@@ -1,0 +1,81 @@
+namespace desk
+
+priv fn talk() -> Peer fails { Bad } {
+    let p = Peer.new(.Session, 1000, 7, Identity { name: "Chillifries", entry: "chillifries" })
+    let ev: Vec<Event> = []
+    p.wrote(p.pending().len())
+    p.feed("OK 12\r\n", NowPlaying {}, 0, mut ev)
+    p.wrote(7)
+    let hello = next_of(mut p)?
+    p.feed(reply(hello, RETURN, "s", ":1.4")?, NowPlaying {}, 0, mut ev)
+    let _ = next_of(mut p)?
+    assert p.step() is .Up && p.pending().is_empty()
+    p
+}
+
+priv fn next_of(mut p: Peer) -> std.bytes.Bytes fails { Bad } {
+    let len = frame_len(p.pending())? ?? 0
+    assert len > 0
+    let m: std.bytes.Bytes = std.bytes.Bytes.new()
+    m.push_bytes(p.pending()[..len])
+    p.wrote(len)
+    m
+}
+
+/// The answer to the call in `m`: one text, or for "u" the number 41.
+priv fn reply(m: std.bytes.Bytes, kind: u8, sig: str, text: str) -> std.bytes.Bytes fails { Bad } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    begin(mut out, kind, 9, sig, error: if kind == ERROR { "org.freedesktop.DBus.Error.ServiceUnknown" } else { "" }, reply_to: read_head(m)?.serial, dest: ":1.4")
+    if sig == "u" { put_u32(mut out, 41) } else { put_str(mut out, text) }
+    finish(mut out)
+    out
+}
+
+priv fn is_call(m: std.bytes.Bytes, dest: str, member: str) -> bool fails { Bad } {
+    let h = read_head(m)?
+    h.kind == CALL && h.member.is(m, member) && std.bytes.rfind(m, dest) is .Some(_)
+}
+
+test "music keeps the machine awake through the portal, and a pause lets it sleep" {
+    let p = talk()?
+    let ev: Vec<Event> = []
+    let n = NowPlaying { status: .Playing }
+    p.tell(JUMP, n, 0)
+    let _ = next_of(mut p)?
+    let asked = next_of(mut p)?
+    assert is_call(asked, "org.freedesktop.portal.Desktop", "Inhibit")?
+    // Not twice, and not taken back before it is known what was given.
+    p.tell(0, n, 0)
+    p.tell(0, NowPlaying { status: .Paused }, 0)
+    assert p.pending().is_empty()
+    p.feed(reply(asked, RETURN, "o", "/org/request/3")?, NowPlaying { status: .Paused }, 0, mut ev)
+    let back = next_of(mut p)?
+    assert is_call(back, "/org/request/3", "Close")? && p.pending().is_empty()
+    p.tell(0, n, 0)
+    assert is_call(next_of(mut p)?, "org.freedesktop.portal.Desktop", "Inhibit")?
+}
+
+test "without a portal the power service is asked, and nobody twice" {
+    let p = talk()?
+    let ev: Vec<Event> = []
+    let on = NowPlaying { status: .Playing }
+    let off = NowPlaying { status: .Paused }
+    p.tell(0, on, 0)
+    p.feed(reply(next_of(mut p)?, ERROR, "s", "no")?, on, 0, mut ev)
+    let asked = next_of(mut p)?
+    assert is_call(asked, "org.freedesktop.PowerManagement", "Inhibit")?
+    p.feed(reply(asked, RETURN, "u", "")?, on, 0, mut ev)
+    assert p.pending().is_empty()
+    p.tell(0, off, 0)
+    let back = next_of(mut p)?
+    assert is_call(back, "org.freedesktop.PowerManagement", "UnInhibit")?
+    let r = read_head(back)?.reader()
+    assert r.u32(back)? == 41
+    let q = talk()?
+    q.tell(0, on, 0)
+    q.feed(reply(next_of(mut q)?, ERROR, "s", "no")?, on, 0, mut ev)
+    q.feed(reply(next_of(mut q)?, ERROR, "s", "no")?, on, 0, mut ev)
+    q.tell(0, off, 0)
+    q.tell(0, on, 0)
+    assert q.pending().is_empty() && q.step() is .Up
+}

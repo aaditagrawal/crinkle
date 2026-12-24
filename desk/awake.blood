@@ -1,0 +1,82 @@
+/// Keeps the machine from falling asleep by itself while music plays: a wish on the session bus, taken back on pause.
+/// The screen may still go dark. The desktop drops the wish of a program that is gone.
+namespace desk
+
+priv const PORTAL: str = "org.freedesktop.portal.Desktop"
+priv const PORTAL_PATH: str = "/org/freedesktop/portal/desktop"
+/// The older way, for desktops whose portal has no such thing.
+priv const POWER: str = "org.freedesktop.PowerManagement"
+priv const POWER_PATH: str = "/org/freedesktop/PowerManagement/Inhibit"
+priv const POWER_INHIBIT: str = "org.freedesktop.PowerManagement.Inhibit"
+/// The portal's flag for "do not suspend". Its flag for idle would keep the screen on too.
+priv const SUSPEND: u32 = 4
+
+/// How far the wish got.
+@derive(Copy, Eq)
+priv enum Wish {
+    /// Not asked, or taken back.
+    Free
+    /// The portal was asked in the call with this serial.
+    AskedPortal(u32)
+    AskedPower(u32)
+    /// Granted; its object is `Awake.object`.
+    Portal
+    Power(u32)
+    /// Nobody here can grant it.
+    Denied
+}
+
+struct Awake {
+    priv wish: Wish = .Free
+    priv object: str = ""
+}
+
+/// Asks or takes back, when what is wanted is not what is. Writes at most one message into `m`, and says whether it did.
+fn Awake.want(mut a: Awake, on: bool, serial: u32, mut m: std.bytes.Bytes) -> bool {
+    match a.wish {
+        .Free => {
+            if !on { return false }
+            begin(mut m, CALL, serial, "sua{sv}", dest: PORTAL, path: PORTAL_PATH, interface: "org.freedesktop.portal.Inhibit", member: "Inhibit")
+            put_str(mut m, "")
+            put_u32(mut m, SUSPEND)
+            let options = open(mut m, 8)
+            close(mut m, options)
+            a.wish = .AskedPortal(serial)
+        }
+        .Portal => {
+            if on { return false }
+            begin(mut m, CALL, serial, "", dest: PORTAL, path: a.object.clone(), interface: "org.freedesktop.portal.Request", member: "Close", flags: NO_REPLY)
+            a.wish = .Free
+        }
+        .Power(cookie) => {
+            if on { return false }
+            begin(mut m, CALL, serial, "u", dest: POWER, path: POWER_PATH, interface: POWER_INHIBIT, member: "UnInhibit", flags: NO_REPLY)
+            put_u32(mut m, cookie)
+            a.wish = .Free
+        }
+        // What was asked is known when the answer comes, and set right then.
+        .AskedPortal(_) | .AskedPower(_) | .Denied => return false
+    }
+    true
+}
+
+/// Takes the answer to one of our questions. True when it wrote another question into `m`, with `serial`.
+fn Awake.hear(mut a: Awake, buf: [u8], h: Head, name: str, serial: u32, mut m: std.bytes.Bytes) -> bool fails { Bad } {
+    let r = h.reader()
+    if a.wish == .AskedPortal(h.reply_serial) {
+        if h.kind == RETURN && h.signature.is(buf, "o") {
+            a.object = r.str(buf)?.text(buf)
+            a.wish = .Portal
+            return false
+        }
+        begin(mut m, CALL, serial, "ss", dest: POWER, path: POWER_PATH, interface: POWER_INHIBIT, member: "Inhibit")
+        put_str(mut m, name)
+        put_str(mut m, name)
+        a.wish = .AskedPower(serial)
+        return true
+    }
+    if a.wish == .AskedPower(h.reply_serial) {
+        a.wish = if h.kind == RETURN && h.signature.is(buf, "u") { .Power(r.u32(buf)?) } else { .Denied }
+    }
+    false
+}

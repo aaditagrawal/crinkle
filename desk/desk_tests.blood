@@ -26,7 +26,7 @@ priv fn alone_with(dir: str, note: str) -> Options {
 }
 
 /// The running copy, or `.None` and nothing left open.
-priv fn first(o: Options) -> Option<Desk> needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, Panel } fails { std.sys.IoError } {
+priv fn first(o: Options) -> Option<Desk> needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, Sys, Panel } fails { std.sys.IoError } {
     let s = start(o)?
     match move s {
         .First { desk } => .Some(move desk),
@@ -35,7 +35,7 @@ priv fn first(o: Options) -> Option<Desk> needs { std.sys.Fs, std.sys.Env, std.s
 }
 
 /// Whether a launch now finds the place taken.
-priv fn turned_away(o: Options) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, Panel } fails { std.sys.IoError } {
+priv fn turned_away(o: Options) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, Sys, Panel } fails { std.sys.IoError } {
     let d = first(o)?
     if move d is .Some(desk) {
         desk.close()
@@ -147,7 +147,7 @@ test "strangers at the door bring no event and do not keep others out" {
 }
 
 test "events wait for a slow reader and arrive whole" {
-    provide { NoPanel, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Unix.Live, std.sys.Clock.Live } {
+    provide { NoPanel, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Unix.Live, std.sys.Clock.Live, Sys } {
         let d = first(alone("/nowhere"))?
         let .Some(desk) = move d else { assert false; return }
         defer desk.close()
@@ -171,7 +171,7 @@ priv fn publish_again(d: Desk, mut n: NowPlaying) needs { std.sys.Clock, Panel }
 }
 
 test "publishing what the desktop knows already allocates nothing and marks nothing" {
-    provide { NoPanel, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Unix.Live, std.sys.Clock.Live } {
+    provide { NoPanel, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Unix.Live, std.sys.Clock.Live, Sys } {
         let d = first(alone("/nowhere"))?
         let .Some(desk) = move d else { assert false; return }
         defer desk.close()
@@ -288,6 +288,9 @@ priv fn evening_one(d: Desk, mut s: Side) needs { std.sys.Net, std.sys.Poll, std
     // The song starts at ten seconds, which nobody could have guessed.
     let where = s.message()?
     assert read_head(where)?.member.is(where, "Seeked")
+    // The machine stays awake while it plays.
+    let awake = s.message()?
+    assert read_head(awake)?.member.is(awake, "Inhibit")
     let m = call("PlayPause", "org.mpris.MediaPlayer2.Player", "")
     finish(mut m)
     std.sys.Net.send(s.fd, m)?

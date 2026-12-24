@@ -152,7 +152,7 @@ priv fn put_meta(mut m: std.bytes.Bytes, n: NowPlaying) {
         if n.length_ms > 0 {
             key(mut m, "mpris:length")
             put_sig(mut m, "x")
-            put_i64(mut m, (n.length_ms * 1000).to_i64())
+            put_i64(mut m, micros(n.length_ms))
         }
         if !n.art_path.is_empty() {
             key(mut m, "mpris:artUrl")
@@ -374,13 +374,16 @@ priv fn serve(mut m: std.bytes.Bytes, reply: Reply, buf: [u8], h: Head, who: Ide
 /// Further than any song is long, and far from where adding to a position could overflow.
 priv const FAR_US: i64 = 1_000_000_000_000_000
 
+/// Milliseconds as the bus counts them. A server can say any number, so it is held to [[FAR_US]].
+priv fn micros(ms: u64) -> i64 { std.num.min(ms, FAR_US.to_u64() / 1000).to_i64() * 1000 }
+
 priv fn seek_by(by_us: i64, n: NowPlaying, at_us: i64, mut events: Vec<Event>) {
     if !n.can_seek { return }
     let by = std.num.clamp(by_us, -FAR_US, FAR_US)
-    let to = at_us + by
+    let to = std.num.clamp(at_us, 0, FAR_US) + by
     if to < 0 {
         events.push(.SeekTo { ms: 0 })
-    } else if n.length_ms > 0 && to > (n.length_ms * 1000).to_i64() {
+    } else if n.length_ms > 0 && to > micros(n.length_ms) {
         // Past the end acts like Next.
         if n.can_next { events.push(.Next) }
     } else {

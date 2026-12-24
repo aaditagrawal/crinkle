@@ -1,0 +1,87 @@
+/// Stars and playlist edits the server has not taken yet, so that they outlive the app. One small file, written whole.
+namespace store
+
+priv const PROMISES_VERSION: u32 = 1
+
+/// One edit of a playlist.
+@derive(Eq)
+pub struct Edit {
+    /// The playlist, or a made-up id for one that is new.
+    pub list: str = ""
+    /// The name of a new playlist, empty for an edit of one that is there.
+    pub name: str = ""
+    /// What to add, or the one song to take out.
+    pub songs: Vec<str> = []
+    pub takes_out: bool = false
+    /// Which of the equal songs to take out, from 0.
+    pub nth: u32 = 0
+    /// It was sent, and nobody knows whether it arrived. `before` is what the playlist held then.
+    pub sent: bool = false
+    pub before: Vec<str> = []
+}
+
+@derive(Eq)
+pub struct Promises {
+    /// A song, and whether it is to be starred.
+    pub stars: Vec<(str, bool)> = []
+    /// Oldest first.
+    pub edits: Vec<Edit> = []
+}
+
+pub fn Promises.is_empty(p: Promises) -> bool { p.stars.is_empty() && p.edits.is_empty() }
+
+/// None that can be read are none.
+pub fn load_promises(a: Account) -> Promises needs { std.sys.Fs } {
+    let Some(file) = read_frame(std.path.join(a.state, "promises"), .Promises, PROMISES_VERSION, SMALL_FILE) else { return Promises {} }
+    (try parse_promises(file)).ok() ?? Promises {}
+}
+
+priv fn parse_promises(file: [u8]) -> Promises fails { Damaged } {
+    let r = std.bytes.Reader.new(file[HEADER..])
+    let p = Promises {}
+    for _ in 0..get_count(mut r, 5)? {
+        let song = get_text(mut r)?
+        p.stars.push((song, r.bool() ?? fail Damaged {}))
+    }
+    for _ in 0..get_count(mut r, 22)? {
+        let e = Edit { list: get_text(mut r)?, name: get_text(mut r)?, songs: get_ids(mut r)? }
+        e.takes_out = r.bool() ?? fail Damaged {}
+        e.nth = get_u32(mut r)?
+        e.sent = r.bool() ?? fail Damaged {}
+        e.before = get_ids(mut r)?
+        p.edits.push(move e)
+    }
+    p
+}
+
+/// On the disk when it returns, whatever happens to the power next.
+pub fn save_promises(a: Account, p: Promises) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = start_frame(1024)
+    b.push_u32_le(p.stars.len().to_u32())
+    for (song, on) in p.stars {
+        put_text(mut b, song)
+        b.push_byte(if on { 1 } else { 0 })
+    }
+    b.push_u32_le(p.edits.len().to_u32())
+    for e in p.edits {
+        put_text(mut b, e.list)
+        put_text(mut b, e.name)
+        put_ids(mut b, e.songs)
+        b.push_byte(if e.takes_out { 1 } else { 0 })
+        b.push_u32_le(e.nth)
+        b.push_byte(if e.sent { 1 } else { 0 })
+        put_ids(mut b, e.before)
+    }
+    write_frame(std.path.join(a.state, "promises"), mut b, .Promises, PROMISES_VERSION)?
+}
+
+priv fn put_ids(mut b: std.bytes.Bytes, all: [str]) {
+    b.push_u32_le(all.len().to_u32())
+    for id in all { put_text(mut b, id) }
+}
+
+priv fn get_ids(mut r: std.bytes.Reader) -> Vec<str> fails { Damaged } {
+    let out: Vec<str> = []
+    for _ in 0..get_count(mut r, 4)? { out.push(get_text(mut r)?) }
+    out
+}
