@@ -1,0 +1,45 @@
+namespace mock
+
+test "a programme decodes to the sound it was made from" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mock")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = make_track(dir.path(), BLIP)?
+        let file = std.sys.Fs.read(t.path)?
+        let audio = flac.decode(file, 1 << 24)?
+        assert audio.pcm_le.len() == 44_100 * 4
+        let pcm = std.bytes.Bytes.new()
+        let s = Synth.new(PLANS[BLIP].seed, 44_100)
+        s.fill(44_100, 16, 2, mut pcm)
+        assert pcm.view_of() == audio.pcm_le.view_of()
+        assert t.at[t.blocks()] + HEADER == file.len()
+        let again = make_track(dir.path(), BLIP)?
+        assert again.at == t.at && again.info == t.info
+    }
+}
+
+test "joined programmes are one piece" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mock")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let a = make_track(dir.path(), JOINED)?
+        let b = make_track(dir.path(), JOINED + 1)?
+        let pcm = flac.decode(std.sys.Fs.read(a.path)?, 1 << 24)?.pcm_le
+        pcm.append_copy(flac.decode(std.sys.Fs.read(b.path)?, 1 << 24)?.pcm_le)
+        let whole = std.bytes.Bytes.new()
+        let s = Synth.new(PLANS[JOINED].seed, 44_100)
+        s.fill(PLANS[JOINED].samples() + PLANS[JOINED + 1].samples(), 16, 2, mut whole)
+        assert whole.view_of() == pcm.view_of()
+        assert a.samples % BLOCK != 0
+    }
+}
+
+test "silent mp3 frames join from any offset" {
+    let whole = std.bytes.Bytes.new()
+    mp3_read(0, mp3_len(100), mut whole)
+    assert whole.len() == mp3_len(100)
+    let part = std.bytes.Bytes.new()
+    mp3_read(12_345, 7_000, mut part)
+    assert part.view_of() == whole.view_of()[12_345..19_345]
+    for k in 0..100 { assert whole.view_of()[mp3_len(k)] == 0xFF }
+}

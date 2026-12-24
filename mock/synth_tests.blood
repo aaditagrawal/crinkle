@@ -1,0 +1,16 @@
+namespace mock
+
+test "sound repeats for a seed and is not silent" {
+    let a = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.new()
+    let one = Synth.new(3, 44_100)
+    one.fill(9000, 16, 2, mut a)
+    let two = Synth.new(3, 44_100)
+    two.fill(5000, 16, 2, mut b)
+    two.fill(4000, 16, 2, mut b)
+    assert a.len() == 36_000
+    assert a.view_of() == b.view_of()
+    let loud: u64 = 0
+    for i in 0..9000 { if a.view_of()[i * 4 + 1] != 0 { loud += 1 } }
+    assert loud > 4000
+}

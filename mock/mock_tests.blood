@@ -1,0 +1,85 @@
+/// Helpers the tests share.
+namespace mock
+
+fn time_str(ms: u64) -> str {
+    let b = std.bytes.Bytes.new()
+    push_time(mut b, ms)
+    b.to_str() ?? ""
+}
+
+fn sample_doc(xml: bool) -> str {
+    let o = Out.new(xml)
+    o.item("top")
+    o.s("name", "a \"b\" <c> & \\ é")
+    o.n("n", 7)
+    o.list("song")
+    o.item("song")
+    o.t("ok", true)
+    o.close("song")
+    o.item("song")
+    o.text("hi")
+    o.close("song")
+    o.end_list()
+    o.close("top")
+    o.b.to_str() ?? ""
+}
+
+/// A library over programmes that were never encoded: every frame is said to be 1000 bytes.
+fn test_library(songs: u64, seed: u64) -> Library {
+    let tracks: Vec<Track> = []
+    for p in PLANS {
+        let at: Vec<u64> = [0]
+        while at.len() <= (p.samples() + BLOCK - 1) / BLOCK { at.push(at.len() * 1000) }
+        tracks.push(Track { plan: p, path: "", samples: p.samples(), info: Vec.filled(34, 0), at })
+    }
+    build_library(Options { songs, seed, now: FIRST_DAY }, move tracks, [Vec.filled(5000, 7), Vec.filled(900, 8)])
+}
+
+fn test_req(line: str, body: str) -> Req {
+    let .Some(r) = parse_head("$line HTTP/1.1\r\nHost: h\r\n\r\n") else { assert false }
+    let b: [u8] = body
+    r.body = b.to_vec()
+    r
+}
+
+fn test_world(songs: u64) -> World needs { std.tasks.Tasks } {
+    let lib = test_library(songs, 1)
+    World { orders: Orders.new(lib), lib, conf: Conf {} }
+}
+
+fn Resp.str(r: Resp) -> str { r.body.to_str() ?? "" }
+
+fn rest(w: World, mut st: State, call: str) -> Resp {
+    let mark = if call.contains("?") { "&" } else { "?" }
+    subsonic(w, mut st, test_req("GET /rest/$call${mark}u=demo&p=demo&v=1.16.1&c=test", ""), FIRST_DAY, Harm {})
+}
+
+/// One request over a real connection, answered by a site with the given fault.
+fn over_wire(s: Site, state: Mutex<State>, covers: Mutex<Covers>, ask: str) -> str needs {
+    std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks
+} {
+    let sides = std.tasks.run_workers(1, { _ => one_talk(s, state, covers, ask) })
+    sides[0].clone()
+}
+
+fn one_talk(s: Site, state: Mutex<State>, covers: Mutex<Covers>, ask: str) -> str needs { std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    let open: Option<std.os.Fd> = try std.sys.Net.listen(
+        .V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: 0 },
+        std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 4 },
+    )
+    let .Some(listener) = move open else { return "" }
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener) ?? 0
+    let dialled: Option<std.os.Fd> = try std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port }, .None)
+    let .Some(client) = move dialled else { return "" }
+    defer std.sys.Net.close_quiet(move client)
+    let _ = (try std.sys.Net.send(client, "$ask\r\nHost: h\r\nConnection: close\r\n\r\n")).ok()
+    let taken: Option<std.os.Fd> = try std.sys.Net.accept(listener)
+    if move taken is .Some(fd) {
+        s.serve(state, covers, fd)
+        std.sys.Net.close_quiet(move fd)
+    }
+    let got = std.bytes.Bytes.new()
+    while (std.sys.Net.recv_upto(client, mut got, 65_536) ?? 0) > 0 {}
+    std.text.from_utf8_lossy(got)
+}

@@ -1,0 +1,664 @@
+/// One song, album, artist or playlist as the native API and as Subsonic write it.
+namespace mock
+
+const PIC_ALBUM: u64 = 1000
+const PIC_ARTIST: u64 = 2000
+const PIC_LIST: u64 = 3000
+const PIC_FILE: u64 = 4000
+
+fn Library.album_pic(lib: Library, at: u64) -> u64 { mix2(lib.seed + PIC_ALBUM, at) }
+
+fn Library.artist_pic(lib: Library, at: u64) -> u64 { mix2(lib.seed + PIC_ARTIST, at) }
+
+fn Library.list_pic(lib: Library, at: u64) -> u64 { mix2(lib.seed + PIC_LIST, at) }
+
+/// Pictures inside files are JPEG, so their seeds are even.
+fn file_pic(seed: u64, at: u64) -> u64 { mix2(seed + PIC_FILE, at) & 0xFFFF_FFFF_FFFF_FFFE }
+
+fn Library.song_pic(lib: Library, at: u64) -> u64 {
+    let s: view Song = lib.songs[at]
+    if s.picture > 0 { file_pic(lib.seed, s.picture - 1) } else { lib.album_pic(s.album) }
+}
+
+/// `al-<id>_<hash>`, or nothing without a picture.
+fn cover_id(lib: Library, prefix: str, kind: u64, at: u64, pic: u64) -> str {
+    "$prefix-${lib.id(kind, at)}_${hash_text(pic)}"
+}
+
+fn Library.album_cover(lib: Library, at: u64) -> str {
+    if !lib.albums[at].art { return "" }
+    cover_id(lib, "al", K_ALBUM, at, lib.album_pic(at))
+}
+
+fn Library.artist_cover(lib: Library, at: u64) -> str { cover_id(lib, "ar", K_ARTIST, at, lib.artist_pic(at)) }
+
+fn Library.song_cover(lib: Library, at: u64) -> str {
+    let s: view Song = lib.songs[at]
+    if s.picture > 0 { cover_id(lib, "mf", K_SONG, at, lib.song_pic(at)) } else { lib.album_cover(s.album) }
+}
+
+fn Song.suffix(s: Song) -> str {
+    match s.kind {
+        .Flac => "flac"
+        .Wav => "wav"
+        .Mp3 => "mp3"
+    }
+}
+
+fn Song.mime(s: Song) -> str {
+    match s.kind {
+        .Flac => "audio/flac"
+        .Wav => "audio/x-wav"
+        .Mp3 => "audio/mpeg"
+    }
+}
+
+fn Library.rate(lib: Library, s: Song) -> u64 { if s.kind is .Mp3 { 44_100 } else { lib.tracks[s.sound].plan.rate } }
+
+fn Library.bits(lib: Library, s: Song) -> u64 { if s.kind is .Mp3 { 0 } else { lib.tracks[s.sound].plan.bits } }
+
+fn Library.channels(lib: Library, s: Song) -> u64 { if s.kind is .Mp3 { 2 } else { lib.tracks[s.sound].plan.channels } }
+
+fn Song.kbps(s: Song) -> u64 { if s.ms == 0 { 0 } else { s.size * 8 / s.ms } }
+
+fn Library.path(lib: Library, at: u64) -> str {
+    let s: view Song = lib.songs[at]
+    let al: view Album = lib.albums[s.album]
+    let b = std.bytes.Bytes.new()
+    b.push_str("${lib.artists[al.artist].name}/${al.name}/")
+    push_pad(mut b, s.disc, 2)
+    b.push_byte('-')
+    push_pad(mut b, s.track, 2)
+    b.push_str(" - ${s.title}.${s.suffix()}")
+    b.to_str() ?? ""
+}
+
+fn line_count(ms: u64) -> u64 { if ms < 9000 { 1 } else { (ms - 5000) / 4000 } }
+
+fn line_at(k: u64) -> u64 { 5000 + k * 4000 + mix(k) % 90 * 10 }
+
+/// Placeholder lines, as the native API stores them.
+fn lyrics_json(s: Song) -> str {
+    if s.words is .Absent { return "[]" }
+    let timed = s.words is .Timed
+    let b = std.bytes.Bytes.new()
+    b.push_str("[{\"lang\":\"xxx\",\"line\":[")
+    for k in 0..line_count(s.ms) {
+        if k > 0 { b.push_byte(',') }
+        b.push_byte('{')
+        if timed { b.push_str("\"start\":${line_at(k)},") }
+        b.push_str("\"value\":\"Line ${k + 1}\"}")
+    }
+    b.push_str(if timed { "],\"synced\":true}]" } else { "],\"synced\":false}]" })
+    b.to_str() ?? ""
+}
+
+fn Out.id(mut o: Out, name: str, lib: Library, kind: u64, at: u64) {
+    if o.xml { o.attr(name) } else { o.key(name) }
+    if !o.xml { o.b.push_byte('"') }
+    push_id(mut o.b, lib.seed, kind, at)
+    o.b.push_byte('"')
+}
+
+/// An element of a list of plain strings.
+fn Out.word(mut o: Out, name: str, v: str) {
+    if o.xml { return o.elem(name, v) }
+    o.sep()
+    push_json_str(mut o.b, v)
+}
+
+fn Out.names(mut o: Out, name: str, all: Vec<str>) {
+    o.list(name)
+    for v in all { o.word(name, v) }
+    o.end_list()
+}
+
+fn Out.seconds(mut o: Out, name: str, ms: u64) { o.raw(name, cents(ms / 10)) }
+
+fn Out.picture(mut o: Out, pic: u64) {
+    o.s("imageHash", hash_text(pic))
+    o.s("thumbHash", thumb_text(pic))
+    o.s("dominantColor", art_of(pic).top.hex())
+    o.n("imageWidth", 600)
+    o.n("imageHeight", 600)
+}
+
+fn Out.mark(mut o: Out, m: Mark) {
+    o.n_opt("playCount", m.plays)
+    o.time_opt("playDate", m.played)
+    o.n_opt("rating", m.rating)
+    o.time_opt("ratedAt", m.rated)
+    if m.starred > 0 {
+        o.t("starred", true)
+        o.time("starredAt", m.starred)
+    }
+}
+
+fn Out.genre_items(mut o: Out, lib: Library, al: Album) {
+    o.list("genres")
+    for g in [al.genre, al.second_genre] {
+        if g == NONE { continue }
+        o.item("genres")
+        if !o.xml { o.id("id", lib, K_GENRE, g) }
+        o.s("name", GENRES[g])
+        o.close("genres")
+    }
+    o.end_list()
+}
+
+fn Out.credit(mut o: Out, lib: Library, role: str, all: [u64]) {
+    o.list(role)
+    for a in all {
+        if a == NONE { continue }
+        o.item(role)
+        o.id("id", lib, K_ARTIST, a)
+        o.s("name", lib.artists[a].name)
+        o.t("missing", false)
+        o.close(role)
+    }
+    o.end_list()
+}
+
+fn Out.tags(mut o: Out, al: Album, album: u64, song: u64) {
+    let none = NONE
+    o.open("tags")
+    o.list("genre")
+    o.word("", GENRES[al.genre])
+    if al.second_genre != none { o.word("", GENRES[al.second_genre]) }
+    o.end_list()
+    if has_label(album) {
+        o.names("mood", [MOOD])
+        o.names("recordlabel", [LABEL])
+    }
+    if song != NONE {
+        if has_composer(song) { o.names("isrc", [isrc(song)]) }
+        o.names("disctotal", ["${al.discs}"])
+        o.names("tracktotal", ["${al.count}"])
+    }
+    o.close("tags")
+}
+
+/// A song's native fields, without the braces.
+fn Out.song_fields(mut o: Out, lib: Library, st: State, at: u64) {
+    let s: view Song = lib.songs[at]
+    let al: view Album = lib.albums[s.album]
+    o.n("libraryId", 1)
+    o.s("libraryPath", "/music")
+    o.s("libraryName", "Music Library")
+    o.id("folderId", lib, K_FOLDER, s.album)
+    o.s("path", lib.path(at))
+    o.s("title", s.title)
+    o.s("album", al.name)
+    o.id("artistId", lib, K_ARTIST, s.artist)
+    o.s("artist", s.artist_text(lib.artists))
+    o.id("albumArtistId", lib, K_ARTIST, al.artist)
+    o.s("albumArtist", lib.artists[al.artist].name)
+    o.id("albumId", lib, K_ALBUM, s.album)
+    o.t("hasCoverArt", s.picture > 0)
+    o.n("trackNumber", s.track)
+    o.n("discNumber", s.disc)
+    o.n("year", al.year)
+    let date = date_of(al)
+    o.s("date", date)
+    o.n("originalYear", 0)
+    o.n("releaseYear", al.year)
+    o.s("releaseDate", date)
+    o.n("size", s.size)
+    o.s("suffix", s.suffix())
+    o.seconds("duration", s.ms)
+    o.n("bitRate", s.kbps())
+    o.n("sampleRate", lib.rate(s))
+    o.n_opt("bitDepth", lib.bits(s))
+    o.n("channels", lib.channels(s))
+    o.s("codec", "")
+    o.s("genre", GENRES[al.genre])
+    o.genre_items(lib, al)
+    o.s("orderTitle", s.order)
+    o.s("orderAlbumName", al.order)
+    o.s("orderArtistName", lib.artists[s.artist].order)
+    o.s("orderAlbumArtistName", lib.artists[al.artist].order)
+    o.t("compilation", al.mixed)
+    if s.picture > 0 { o.s("comment", NOTE) }
+    o.s("lyrics", lyrics_json(s))
+    o.n_opt("bpm", s.bpm)
+    o.s("explicitStatus", "")
+    o.raw("rgAlbumGain", if al.gain > 0 { "-${cents(al.gain)}" } else { "null" })
+    o.raw("rgAlbumPeak", if al.gain > 0 { "0.76" } else { "null" })
+    o.raw("rgTrackGain", "null")
+    o.raw("rgTrackPeak", "null")
+    o.tags(al, s.album, at)
+    o.open("participants")
+    o.credit(lib, "albumartist", [al.artist])
+    o.credit(lib, "artist", [s.artist, s.guest])
+    if has_composer(at) { o.credit(lib, "composer", [al.artist]) }
+    o.close("participants")
+    // The scanner has not noticed when a file is gone, which is why playing it fails.
+    o.t("missing", false)
+    o.time("birthTime", s.created)
+    o.time("createdAt", s.created)
+    o.time("updatedAt", s.created)
+    o.time("addedAt", s.created)
+    o.mark(st.songs[at])
+    if s.picture > 0 { o.picture(lib.song_pic(at)) } else if al.art { o.picture(lib.album_pic(s.album)) } else {
+        o.t("imageAbsent", true)
+    }
+}
+
+fn State.place(st: State, song: u64) -> u64 {
+    for p in st.places { if p.song == song { return p.position } }
+    0
+}
+
+fn Out.song_row(mut o: Out, lib: Library, st: State, at: u64) {
+    o.item("")
+    o.n("bookmarkPosition", st.place(at))
+    o.id("id", lib, K_SONG, at)
+    o.song_fields(lib, st, at)
+    o.close("")
+}
+
+/// A playlist entry: a song whose `id` is its place in the list.
+fn Out.entry_row(mut o: Out, lib: Library, st: State, list: u64, place: u64, at: u64) {
+    o.item("")
+    o.s("id", "${place + 1}")
+    o.id("mediaFileId", lib, K_SONG, at)
+    o.id("playlistId", lib, K_LIST, list)
+    o.n("bookmarkPosition", st.place(at))
+    o.song_fields(lib, st, at)
+    o.close("")
+}
+
+fn Out.album_row(mut o: Out, lib: Library, st: State, at: u64) {
+    let al: view Album = lib.albums[at]
+    o.item("")
+    if al.art { o.picture(lib.album_pic(at)) } else { o.t("imageAbsent", true) }
+    o.id("id", lib, K_ALBUM, at)
+    o.n("libraryId", 1)
+    o.s("libraryPath", "/music")
+    o.s("libraryName", "Music Library")
+    o.s("name", al.name)
+    o.id("albumArtistId", lib, K_ARTIST, al.artist)
+    o.s("albumArtist", lib.artists[al.artist].name)
+    o.n("maxYear", al.year)
+    o.n("minYear", al.year)
+    o.s("date", date_of(al))
+    o.n("maxOriginalYear", 0)
+    o.n("minOriginalYear", 0)
+    o.s("releaseDate", date_of(al))
+    o.t("compilation", al.mixed)
+    o.n("songCount", al.count)
+    o.seconds("duration", al.ms)
+    o.n("size", al.size)
+    o.open("discs")
+    for d in 1..al.discs + 1 { o.s("$d", "") }
+    o.close("discs")
+    o.s("orderAlbumName", al.order)
+    o.s("orderAlbumArtistName", lib.artists[al.artist].order)
+    o.s("explicitStatus", "")
+    o.raw("rgAlbumGain", if al.gain > 0 { "-${cents(al.gain)}" } else { "null" })
+    o.raw("rgAlbumPeak", if al.gain > 0 { "0.76" } else { "null" })
+    o.raw("externalInfoUpdatedAt", "null")
+    o.s("genre", GENRES[al.genre])
+    o.genre_items(lib, al)
+    o.tags(al, at, NONE)
+    o.open("participants")
+    o.credit(lib, "albumartist", [al.artist])
+    o.close("participants")
+    o.t("missing", false)
+    o.time("importedAt", al.created)
+    o.time("createdAt", al.created)
+    o.time("birthTime", al.created)
+    o.time("updatedAt", al.created)
+    o.mark(st.albums[at])
+    o.close("")
+}
+
+fn Out.artist_row(mut o: Out, lib: Library, st: State, at: u64) {
+    let a: view Artist = lib.artists[at]
+    o.item("")
+    o.picture(lib.artist_pic(at))
+    o.id("id", lib, K_ARTIST, at)
+    o.s("name", a.name)
+    o.s("orderArtistName", a.order)
+    o.open("stats")
+    for role in ["artist", "maincredit", "albumartist"] {
+        if role == "albumartist" && a.albums == 0 { continue }
+        o.open(role)
+        o.n("songCount", a.songs)
+        o.n("albumCount", a.albums)
+        o.n("size", a.size)
+        o.close(role)
+    }
+    o.close("stats")
+    o.n("size", a.size)
+    o.n("albumCount", a.albums)
+    o.n("songCount", a.songs)
+    o.t("missing", false)
+    if at % 3 == 0 {
+        o.s("biography", "Placeholder words about artist ${at + 1}.")
+        o.time("externalInfoUpdatedAt", lib.now - DAY)
+    }
+    o.time("createdAt", lib.now - 900 * DAY)
+    o.time("updatedAt", lib.now - DAY)
+    o.mark(st.artists[at])
+    o.close("")
+}
+
+fn List.ms(l: List, lib: Library) -> u64 {
+    let n: u64 = 0
+    for s in l.songs { n += lib.songs[s].ms }
+    n
+}
+
+fn Out.list_row(mut o: Out, lib: Library, st: State, at: u64, user: str) {
+    let l: view List = st.lists[at]
+    o.item("")
+    if l.songs.is_empty() { o.t("imageAbsent", true) } else { o.picture(lib.list_pic(at)) }
+    o.id("id", lib, K_LIST, at)
+    o.s("name", l.name)
+    o.s("comment", l.note)
+    o.seconds("duration", l.ms(lib))
+    let size: u64 = 0
+    for s in l.songs { size += lib.songs[s].size }
+    o.n("size", size)
+    o.n("songCount", l.songs.len())
+    o.s("ownerName", user)
+    o.id("ownerId", lib, K_USER, 0)
+    o.t("public", l.open)
+    o.s("path", "")
+    o.t("sync", false)
+    o.s("uploadedImage", "")
+    o.time("createdAt", l.created)
+    o.time("updatedAt", l.changed)
+    if l.rules.is_empty() {
+        o.raw("rules", "null")
+        o.raw("evaluatedAt", "null")
+    } else {
+        o.raw("rules", l.rules)
+        o.time("evaluatedAt", l.changed)
+    }
+    o.close("")
+}
+
+// Subsonic.
+
+const MOOD: str = "Calm"
+const LABEL: str = "Mock Records"
+const NOTE: str = "Encoded by the mock"
+
+/// Some songs and albums carry the rarer fields, so that readers of them are tested.
+fn has_composer(song: u64) -> bool { song % 10 == 3 }
+
+fn has_label(album: u64) -> bool { album % 5 == 1 }
+
+fn isrc(song: u64) -> str { "XXMCK26${10000 + song % 90000}" }
+
+/// The next `item` is the value of this key and not a list element.
+fn Out.named(mut o: Out, name: str) {
+    if o.xml { return }
+    o.key(name)
+    o.comma = false
+}
+
+/// Everything about a song that is not a list of its own.
+fn Out.child_start(mut o: Out, name: str, lib: Library, st: State, at: u64) {
+    let s: view Song = lib.songs[at]
+    let al: view Album = lib.albums[s.album]
+    let m = st.songs[at]
+    o.item(name)
+    o.id("id", lib, K_SONG, at)
+    o.id("parent", lib, K_ALBUM, s.album)
+    o.t("isDir", false)
+    o.s("title", s.title)
+    o.s("album", al.name)
+    let artist = s.artist_text(lib.artists)
+    let album_artist = lib.artists[al.artist].name.clone()
+    o.s("artist", artist)
+    o.n_opt("track", s.track)
+    o.n_opt("year", al.year)
+    o.s("genre", GENRES[al.genre])
+    o.s_opt("coverArt", lib.song_cover(at))
+    o.n("size", s.size)
+    o.s("contentType", s.mime())
+    o.s("suffix", s.suffix())
+    o.time_opt("starred", m.starred)
+    o.n_opt("duration", s.ms / 1000)
+    o.n_opt("bitRate", s.kbps())
+    o.s("path", lib.path(at))
+    o.n_opt("playCount", m.plays)
+    o.n("discNumber", s.disc)
+    o.time("created", s.created)
+    o.id("albumId", lib, K_ALBUM, s.album)
+    o.id("artistId", lib, K_ARTIST, s.artist)
+    o.s("type", "music")
+    o.n_opt("userRating", m.rating)
+    o.n_opt("bookmarkPosition", st.place(at))
+    o.time_opt("played", m.played)
+    o.n_os("bpm", s.bpm)
+    o.s_os("comment", if s.picture > 0 { NOTE } else { "" })
+    o.s_os("sortName", s.order)
+    o.s("mediaType", "song")
+    o.s_os("musicBrainzId", "")
+    o.n_os("channelCount", lib.channels(s))
+    o.n_os("samplingRate", lib.rate(s))
+    o.n_os("bitDepth", lib.bits(s))
+    o.s_os("displayArtist", artist)
+    o.s_os("displayAlbumArtist", album_artist)
+    o.s_os("displayComposer", if has_composer(at) { album_artist } else { "" })
+    o.s_os("explicitStatus", "")
+}
+
+fn Out.no_lists(mut o: Out, names: [str]) {
+    for n in names {
+        o.list(n)
+        o.end_list()
+    }
+}
+
+fn Out.who(mut o: Out, lib: Library, name: str, all: [u64]) {
+    o.list(name)
+    for a in all {
+        if a == NONE { continue }
+        o.item(name)
+        o.id("id", lib, K_ARTIST, a)
+        o.s("name", lib.artists[a].name)
+        o.close(name)
+    }
+    o.end_list()
+}
+
+fn Out.genre_names(mut o: Out, al: Album) {
+    o.list("genres")
+    for g in [al.genre, al.second_genre] {
+        if g == NONE { continue }
+        o.item("genres")
+        o.s("name", GENRES[g])
+        o.close("genres")
+    }
+    o.end_list()
+}
+
+fn Out.child_end(mut o: Out, name: str, lib: Library, at: u64) {
+    let s: view Song = lib.songs[at]
+    let al: view Album = lib.albums[s.album]
+    o.genre_names(al)
+    if !o.xml || al.gain > 0 {
+        o.open("replayGain")
+        if al.gain > 0 {
+            o.raw("albumGain", "-${cents(al.gain)}")
+            o.raw("albumPeak", "0.76")
+        }
+        o.close("replayGain")
+    }
+    o.who(lib, "artists", [s.artist, s.guest])
+    o.who(lib, "albumArtists", [al.artist])
+    if has_composer(at) {
+        o.names("isrc", [isrc(at)])
+        o.list("contributors")
+        o.item("contributors")
+        o.s("role", "composer")
+        o.named("artist")
+        o.item("artist")
+        o.id("id", lib, K_ARTIST, al.artist)
+        o.s("name", lib.artists[al.artist].name)
+        o.close("artist")
+        o.close("contributors")
+        o.end_list()
+    } else { o.no_lists(["isrc", "contributors"]) }
+    if has_label(s.album) { o.names("moods", [MOOD]) } else { o.no_lists(["moods"]) }
+    o.no_lists(["groupings", "works", "movements"])
+    o.close(name)
+}
+
+fn Out.child(mut o: Out, name: str, lib: Library, st: State, at: u64) {
+    o.child_start(name, lib, st, at)
+    o.child_end(name, lib, at)
+}
+
+/// An album as a folder, which `getAlbumList` and `search2` still speak.
+fn Out.album_child(mut o: Out, name: str, lib: Library, st: State, at: u64) {
+    let al: view Album = lib.albums[at]
+    let m = st.albums[at]
+    let artist = lib.artists[al.artist].name.clone()
+    o.item(name)
+    o.id("id", lib, K_ALBUM, at)
+    o.id("parent", lib, K_ARTIST, al.artist)
+    o.t("isDir", true)
+    o.s("title", al.name)
+    o.s("name", al.name)
+    o.s("album", al.name)
+    o.s("artist", artist)
+    o.n("year", al.year)
+    o.s("genre", GENRES[al.genre])
+    o.s_opt("coverArt", lib.album_cover(at))
+    o.time_opt("starred", m.starred)
+    o.n_opt("duration", al.ms / 1000)
+    o.n_opt("playCount", m.plays)
+    o.time("created", al.created)
+    o.id("artistId", lib, K_ARTIST, al.artist)
+    o.n_opt("userRating", m.rating)
+    o.n("songCount", al.count)
+    o.time_opt("played", m.played)
+    o.n_os("bpm", 0)
+    o.s_os("comment", "")
+    o.s_os("sortName", al.order)
+    o.s("mediaType", "album")
+    o.s_os("musicBrainzId", "")
+    o.n_os("channelCount", 0)
+    o.n_os("samplingRate", 0)
+    o.n_os("bitDepth", 0)
+    o.s_os("displayArtist", artist)
+    o.s_os("displayAlbumArtist", artist)
+    o.s_os("displayComposer", "")
+    o.s_os("explicitStatus", "")
+    o.genre_names(al)
+    if !o.xml {
+        o.open("replayGain")
+        o.close("replayGain")
+    }
+    o.who(lib, "artists", [al.artist])
+    o.who(lib, "albumArtists", [al.artist])
+    o.no_lists(["isrc", "moods", "contributors", "groupings", "works", "movements"])
+    o.close(name)
+}
+
+fn Out.day(mut o: Out, name: str, al: Album, known: bool) {
+    if o.xml && !known { return }
+    o.open(name)
+    if known {
+        o.n("year", al.year)
+        o.n_opt("month", al.month)
+        o.n_opt("day", al.day)
+    }
+    o.close(name)
+}
+
+/// Leaves the element open for the songs of `getAlbum`.
+fn Out.album_start(mut o: Out, name: str, lib: Library, st: State, at: u64) {
+    let al: view Album = lib.albums[at]
+    let m = st.albums[at]
+    o.item(name)
+    o.id("id", lib, K_ALBUM, at)
+    o.s("name", al.name)
+    o.s("artist", lib.artists[al.artist].name)
+    o.id("artistId", lib, K_ARTIST, al.artist)
+    o.s_opt("coverArt", lib.album_cover(at))
+    o.n("songCount", al.count)
+    o.n("duration", al.ms / 1000)
+    o.n_opt("playCount", m.plays)
+    o.time("created", al.created)
+    o.time_opt("starred", m.starred)
+    o.n_opt("year", al.year)
+    o.s("genre", GENRES[al.genre])
+    o.time_opt("played", m.played)
+    o.n_os("userRating", m.rating)
+    o.s_os("musicBrainzId", "")
+    o.t_os("isCompilation", al.mixed)
+    o.s_os("sortName", al.order)
+    o.s_os("displayArtist", lib.artists[al.artist].name)
+    o.s_os("explicitStatus", "")
+    o.s_os("version", "")
+    o.genre_names(al)
+    o.no_lists(["discTitles", "releaseTypes"])
+    if has_label(at) {
+        o.list("recordLabels")
+        o.item("recordLabels")
+        o.s("name", LABEL)
+        o.close("recordLabels")
+        o.end_list()
+        o.names("moods", [MOOD])
+    } else { o.no_lists(["recordLabels", "moods"]) }
+    o.day("originalReleaseDate", al, false)
+    o.day("releaseDate", al, true)
+    o.who(lib, "artists", [al.artist])
+}
+
+fn Out.album(mut o: Out, name: str, lib: Library, st: State, at: u64) {
+    o.album_start(name, lib, st, at)
+    o.close(name)
+}
+
+/// `rich` adds what only the ID3 kind of artist has. Leaves the element open.
+fn Out.artist_start(mut o: Out, name: str, lib: Library, st: State, at: u64, host: str, rich: bool) {
+    let a: view Artist = lib.artists[at]
+    let m = st.artists[at]
+    let cover = lib.artist_cover(at)
+    o.item(name)
+    o.id("id", lib, K_ARTIST, at)
+    o.s("name", a.name)
+    o.s("coverArt", cover)
+    if rich { o.n("albumCount", a.albums) }
+    o.time_opt("starred", m.starred)
+    o.n_opt("userRating", m.rating)
+    o.s("artistImageUrl", "http://$host/share/img/$cover?size=600")
+    if rich {
+        o.s_os("musicBrainzId", "")
+        o.s_os("sortName", a.order)
+        o.list("roles")
+        if a.albums > 0 { o.word("roles", "albumartist") }
+        if a.songs > 0 { o.word("roles", "artist") }
+        o.end_list()
+    }
+}
+
+fn Out.artist(mut o: Out, name: str, lib: Library, st: State, at: u64, host: str, rich: bool) {
+    o.artist_start(name, lib, st, at, host, rich)
+    o.close(name)
+}
+
+fn Out.playlist_start(mut o: Out, name: str, lib: Library, st: State, at: u64, user: str) {
+    let l: view List = st.lists[at]
+    o.item(name)
+    o.id("id", lib, K_LIST, at)
+    o.s("name", l.name)
+    o.s_opt("comment", l.note)
+    o.n("songCount", l.songs.len())
+    o.n("duration", l.ms(lib) / 1000)
+    if o.xml || l.open { o.t("public", l.open) }
+    o.s("owner", user)
+    o.time("created", l.created)
+    o.time("changed", l.changed)
+    if !l.songs.is_empty() { o.s("coverArt", cover_id(lib, "pl", K_LIST, at, lib.list_pic(at))) }
+    o.t_os("readonly", !l.rules.is_empty())
+    if !l.rules.is_empty() { o.time("validUntil", l.changed + DAY) }
+}

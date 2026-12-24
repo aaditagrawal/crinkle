@@ -1,0 +1,297 @@
+/// Sorting, filtering and paging, with the server's sort names.
+namespace mock
+
+struct Ask {
+    sort: str = ""
+    down: bool = false
+    from: u64 = 0
+    /// How many, 0 for all.
+    max: u64 = 0
+    seed: str = ""
+    text: str = ""
+    ids: Vec<str>
+    albums: Vec<str>
+    artists: Vec<str>
+    genres: Vec<str>
+    /// `true`, `false` or empty.
+    starred: str = ""
+    rated: str = ""
+    missing: str = ""
+    played: str = ""
+    mixed: str = ""
+    year: u64 = 0
+    year_to: u64 = 0
+}
+
+fn Ask.of(r: Req) -> Ask {
+    let from = r.num("_start", 0)
+    let end = std.num.parse_i64(r.get("_end")) ?? 0
+    let genres = r.all("genre_id")
+    genres.append_move(r.all("genre"))
+    Ask {
+        sort: r.get("_sort"), down: std.text.ascii_lower_str(r.get("_order")) == "desc", from,
+        max: if end > from.to_i64() { end.to_u64() - from } else { 0 }, seed: r.get("seed"), ids: r.all("id"), genres,
+        albums: r.all("album_id"), starred: r.get("starred"), rated: r.get("has_rating"), missing: r.get("missing"),
+        mixed: r.get("compilation"), year: r.num("year", 0), artists: [],
+    }
+}
+
+struct Rows { at: Vec<u64>, total: u64 }
+
+fn page(all: Vec<u64>, a: Ask) -> Rows {
+    let from = std.num.min(a.from, all.len())
+    let to = if a.max == 0 { all.len() } else { std.num.min(all.len(), from + a.max) }
+    Rows { at: all.view_of()[from..to].to_vec(), total: all.len() }
+}
+
+/// Every word of a search must be somewhere in one of the texts.
+fn has_words(words: Vec<str>, a: str, b: str, c: str) -> bool {
+    for w in words { if !a.contains(w) && !b.contains(w) && !c.contains(w) { return false } }
+    true
+}
+
+fn needles(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if text.trim().is_empty() { return out }
+    for w in fold(text.replace("\"", " "), plain_map()).split(" ") { if !w.is_empty() { out.push(w.clone()) } }
+    out
+}
+
+/// Which of an id list is wanted, as marks over the whole table. Empty when nothing was asked.
+fn marks_of(lib: Library, kind: u64, ids: Vec<str>, size: u64) -> Vec<bool> {
+    let out: Vec<bool> = []
+    if ids.is_empty() { return out }
+    out = Vec.filled(size, false)
+    for id in ids { if lib.find(kind, id) is .Some(i) { out[i] = true } }
+    out
+}
+
+/// Genre ids or names.
+fn genre_marks(lib: Library, ids: Vec<str>) -> Vec<bool> {
+    let out: Vec<bool> = []
+    for id in ids {
+        if id.is_empty() { continue }
+        if out.is_empty() { out = Vec.filled(GENRES.len(), false) }
+        for g in 0..GENRES.len() { if GENRES[g] == id || lib.id(K_GENRE, g) == id { out[g] = true } }
+    }
+    out
+}
+
+fn flag_ok(want: str, v: bool) -> bool { want.is_empty() || (want == "true") == v }
+
+fn cmp_u(a: u64, b: u64) -> Ordering { a.cmp(b) }
+
+fn then(a: Ordering, b: Ordering) -> Ordering { if a is .Equal { b } else { a } }
+
+/// Order of two songs under a sort that never changes while the server runs.
+fn song_order(lib: Library, sort: str, i: u64, k: u64) -> Ordering {
+    let a: view Song = lib.songs[i]
+    let b: view Song = lib.songs[k]
+    let in_album = then(cmp_u(a.album, b.album), cmp_u(i, k))
+    match sort {
+        "title" => then(a.order.cmp(b.order), cmp_u(i, k))
+        "album" => then(lib.albums[a.album].order.cmp(lib.albums[b.album].order), in_album)
+        "artist" => then(
+            lib.artists[a.artist].order.cmp(lib.artists[b.artist].order),
+            then(lib.albums[a.album].order.cmp(lib.albums[b.album].order), in_album),
+        )
+        "album_artist" => then(
+            lib.artists[lib.albums[a.album].artist].order.cmp(lib.artists[lib.albums[b.album].artist].order),
+            then(lib.albums[a.album].order.cmp(lib.albums[b.album].order), in_album),
+        )
+        "created_at" => then(cmp_u(a.created, b.created), cmp_u(i, k))
+        "year" => then(cmp_u(lib.albums[a.album].year, lib.albums[b.album].year), cmp_u(i, k))
+        "duration" => then(cmp_u(a.ms, b.ms), cmp_u(i, k))
+        "size" => then(cmp_u(a.size, b.size), cmp_u(i, k))
+        "bpm" => then(cmp_u(a.bpm, b.bpm), cmp_u(i, k))
+        "genre" => then(GENRES[lib.albums[a.album].genre].cmp(GENRES[lib.albums[b.album].genre]), cmp_u(i, k))
+        _ => cmp_u(i, k)
+    }
+}
+
+fn album_order(lib: Library, sort: str, i: u64, k: u64) -> Ordering {
+    let a: view Album = lib.albums[i]
+    let b: view Album = lib.albums[k]
+    match sort {
+        "name" => then(a.order.cmp(b.order), cmp_u(i, k))
+        "artist" => then(
+            cmp_u(if a.mixed { 1 } else { 0 }, if b.mixed { 1 } else { 0 }),
+            then(lib.artists[a.artist].order.cmp(lib.artists[b.artist].order), then(a.order.cmp(b.order), cmp_u(i, k))),
+        )
+        "created_at" => then(cmp_u(a.created, b.created), cmp_u(i, k))
+        "year" => then(cmp_u(a.year, b.year), then(cmp_u(a.month * 40 + a.day, b.month * 40 + b.day), cmp_u(i, k)))
+        "duration" => then(cmp_u(a.ms, b.ms), cmp_u(i, k))
+        "size" => then(cmp_u(a.size, b.size), cmp_u(i, k))
+        "song_count" => then(cmp_u(a.count, b.count), cmp_u(i, k))
+        "genre" => then(GENRES[a.genre].cmp(GENRES[b.genre]), cmp_u(i, k))
+        _ => cmp_u(i, k)
+    }
+}
+
+const SONG_SORTS: [str; 10] = [
+    "title", "album", "artist", "album_artist", "created_at", "year", "duration", "size", "bpm", "genre",
+]
+const ALBUM_SORTS: [str; 8] = ["name", "artist", "created_at", "year", "duration", "size", "song_count", "genre"]
+
+/// One name per order. Several of the server's names mean the same here.
+fn song_sort(name: str) -> str {
+    match name {
+        "order_title" => "title"
+        "albumArtist" | "order_album_artist_name" => "album_artist"
+        "recently_added" | "createdAt" | "birth_time" | "updated_at" | "updatedAt" => "created_at"
+        "playCount" => "play_count"
+        "playDate" => "play_date"
+        "release_date" | "original_date" => "year"
+        _ => name.clone()
+    }
+}
+
+fn album_sort(name: str) -> str {
+    match name {
+        "album_artist" | "albumArtist" => "artist"
+        "recently_added" | "createdAt" | "updated_at" | "updatedAt" => "created_at"
+        "max_year" | "min_year" | "release_date" | "original_date" => "year"
+        "songCount" => "song_count"
+        "playCount" => "play_count"
+        "playDate" => "play_date"
+        "order_album_name" => "name"
+        _ => name.clone()
+    }
+}
+
+/// Every fixed order, worked out at the start so the first request is as quick as the next.
+struct Orders { songs: Vec<Vec<u64>>, albums: Vec<Vec<u64>>, artists: Vec<u64> }
+
+fn sorted(lib: Library, n: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let count = if n < SONG_SORTS.len() { lib.songs.len() } else { lib.albums.len() }
+    for i in 0..count { out.push(i) }
+    if n < SONG_SORTS.len() {
+        out.sort_by { a, b => song_order(lib, SONG_SORTS[n], a, b) }
+    } else {
+        out.sort_by { a, b => album_order(lib, ALBUM_SORTS[n - SONG_SORTS.len()], a, b) }
+    }
+    out
+}
+
+fn Orders.new(lib: Library) -> Orders needs { std.tasks.Tasks } {
+    let jobs: Vec<u64> = []
+    for i in 0..SONG_SORTS.len() + ALBUM_SORTS.len() { jobs.push(i) }
+    let done = std.tasks.par_map_dynamic(jobs, 1, { n => sorted(lib, n) })
+    let o = Orders { songs: [], albums: [], artists: [] }
+    for d in move done { if o.songs.len() < SONG_SORTS.len() { o.songs.push(d) } else { o.albums.push(d) } }
+    for i in 0..lib.artists.len() { if lib.artists[i].songs + lib.artists[i].albums > 0 { o.artists.push(i) } }
+    o.artists.sort_by { a, b => then(lib.artists[a].order.cmp(lib.artists[b].order), cmp_u(a, b)) }
+    o
+}
+
+/// All rows in order: a fixed one, one by the clients' marks, or a shuffle that repeats for its seed.
+fn arrange(fixed: Vec<Vec<u64>>, names: [str], count: u64, sort: str, down: bool, seed: str, marks: Vec<Mark>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..names.len() { if names[i] == sort { out = fixed[i].clone() } }
+    if out.is_empty() { for i in 0..count { out.push(i) } }
+    if sort == "random" {
+        let salt: u64 = 9
+        for c in std.bytes.of_str(seed) { salt = mix(salt ^ c.to_u64()) }
+        out.sort_by { a, b => cmp_u(mix2(salt, a), mix2(salt, b)) }
+        return out
+    }
+    let by = mark_sort(sort)
+    if by > 0 && marks.len() == count { out.sort_by { a, b => then(cmp_u(marks[a].by(by), marks[b].by(by)), cmp_u(a, b)) } }
+    if down { out.reverse() }
+    out
+}
+
+fn mark_sort(sort: str) -> u64 {
+    match sort {
+        "play_count" => 1
+        "play_date" => 2
+        "rating" => 3
+        "rated_at" => 4
+        "starred_at" | "starred" => 5
+        _ => 0
+    }
+}
+
+fn Mark.by(m: Mark, what: u64) -> u64 {
+    match what {
+        1 => m.plays
+        2 => m.played
+        3 => m.rating
+        4 => m.rated
+        _ => m.starred
+    }
+}
+
+fn pick_songs(lib: Library, o: Orders, marks: Vec<Mark>, a: Ask) -> Rows {
+    let n = lib.songs.len()
+    let all = arrange(o.songs, SONG_SORTS, n, song_sort(a.sort), a.down, a.seed, marks)
+    let words = needles(a.text)
+    let ids = marks_of(lib, K_SONG, a.ids, n)
+    let albums = marks_of(lib, K_ALBUM, a.albums, lib.albums.len())
+    let artists = marks_of(lib, K_ARTIST, a.artists, lib.artists.len())
+    let genres = genre_marks(lib, a.genres)
+    all.retain { i =>
+        let s: view Song = lib.songs[i]
+        let al: view Album = lib.albums[s.album]
+        (ids.is_empty() || ids[i]) && (albums.is_empty() || albums[s.album])
+            && (artists.is_empty() || artists[s.artist] || artists[al.artist] || (s.guest != NONE && artists[s.guest]))
+            && (genres.is_empty() || genres[al.genre] || (al.second_genre != NONE && genres[al.second_genre]))
+            && flag_ok(a.missing, s.missing) && (a.starred.is_empty() || flag_ok(a.starred, marks[i].starred > 0))
+            && (a.rated.is_empty() || flag_ok(a.rated, marks[i].rating > 0))
+            && (a.year == 0 || (al.year >= a.year && al.year <= std.num.max(a.year, a.year_to)))
+            && (words.is_empty() || has_words(words, s.order, al.order, lib.artists[s.artist].order))
+    }
+    page(all, a)
+}
+
+fn pick_albums(lib: Library, o: Orders, marks: Vec<Mark>, a: Ask) -> Rows {
+    let n = lib.albums.len()
+    let all = arrange(o.albums, ALBUM_SORTS, n, album_sort(a.sort), a.down, a.seed, marks)
+    let words = needles(a.text)
+    let ids = marks_of(lib, K_ALBUM, a.ids, n)
+    let artists = marks_of(lib, K_ARTIST, a.artists, lib.artists.len())
+    let genres = genre_marks(lib, a.genres)
+    let by_guest: Vec<bool> = []
+    if !artists.is_empty() {
+        by_guest = Vec.filled(n, false)
+        for s in lib.songs { if artists[s.artist] || (s.guest != NONE && artists[s.guest]) { by_guest[s.album] = true } }
+    }
+    all.retain { i =>
+        let al: view Album = lib.albums[i]
+        (ids.is_empty() || ids[i]) && (artists.is_empty() || artists[al.artist] || by_guest[i])
+            && (genres.is_empty() || genres[al.genre] || (al.second_genre != NONE && genres[al.second_genre]))
+            && flag_ok(a.mixed, al.mixed) && flag_ok(a.missing, false)
+            && (a.starred.is_empty() || flag_ok(a.starred, marks[i].starred > 0))
+            && (a.rated.is_empty() || flag_ok(a.rated, marks[i].rating > 0))
+            && (a.played.is_empty() || flag_ok(a.played, marks[i].plays > 0))
+            && (a.year == 0 || (al.year >= a.year && al.year <= std.num.max(a.year, a.year_to)))
+            && (words.is_empty() || has_words(words, al.order, lib.artists[al.artist].order, ""))
+    }
+    page(all, a)
+}
+
+fn pick_artists(lib: Library, o: Orders, marks: Vec<Mark>, a: Ask) -> Rows {
+    let all = o.artists.clone()
+    let by = mark_sort(match a.sort { "playCount" => "play_count", _ => a.sort.clone() })
+    let size = a.sort.contains("ongCount") || a.sort.contains("ong_count")
+    let albums = a.sort.contains("lbumCount") || a.sort.contains("lbum_count")
+    if size || albums || by > 0 {
+        all.sort_by { x, y =>
+            let p = if by > 0 { marks[x].by(by) } else if size { lib.artists[x].songs } else { lib.artists[x].albums }
+            let q = if by > 0 { marks[y].by(by) } else if size { lib.artists[y].songs } else { lib.artists[y].albums }
+            then(cmp_u(p, q), cmp_u(x, y))
+        }
+    }
+    if a.down { all.reverse() }
+    let words = needles(a.text)
+    let ids = marks_of(lib, K_ARTIST, a.ids, lib.artists.len())
+    all.retain { i =>
+        (ids.is_empty() || ids[i]) && (a.starred.is_empty() || flag_ok(a.starred, marks[i].starred > 0))
+            && (a.mixed != "main" || lib.artists[i].albums > 0)
+            && (words.is_empty() || has_words(words, lib.artists[i].order, "", ""))
+    }
+    page(all, a)
+}
+
+fn ask_plain() -> Ask { Ask { ids: [], albums: [], artists: [], genres: [] } }

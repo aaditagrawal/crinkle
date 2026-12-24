@@ -1,0 +1,16 @@
+namespace mock
+
+test "numbers repeat for a seed and differ between seeds" {
+    let a = Rng { s: 7 }
+    let b = Rng { s: 7 }
+    let c = Rng { s: 8 }
+    let x = a.next()
+    assert x == b.next()
+    assert x != c.next()
+    for _ in 0..200 {
+        let v = a.span(3, 5)
+        assert v >= 3 && v <= 5
+        let u = a.unit()
+        assert u >= 0.0 && u < 1.0
+    }
+}

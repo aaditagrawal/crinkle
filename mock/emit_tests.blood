@@ -1,0 +1,27 @@
+namespace mock
+
+test "one document, two formats" {
+    assert sample_doc(false) == r#"{"name":"a \"b\" <c> & \\ é","n":7,"song":[{"ok":true},{"value":"hi"}]}"#
+    assert sample_doc(true) == r#"<top name="a &#34;b&#34; &lt;c&gt; &amp; \ é" n="7"><song ok="true"></song><song>hi</song></top>"#
+}
+
+test "an empty list can vanish" {
+    let o = Out.json()
+    o.item("")
+    o.list("gone")
+    o.end_opt("gone")
+    o.n("a", 1)
+    o.list("gone")
+    o.end_opt("gone")
+    o.list("kept")
+    o.word("", "x")
+    o.end_opt("kept")
+    o.close("")
+    assert (o.b.to_str() ?? "") == "{\"a\":1,\"kept\":[\"x\"]}"
+}
+
+test "time and decimals" {
+    assert time_str(1_767_225_600_000).starts_with("2026-01-01T00:00:00.000")
+    assert time_str(1_767_225_600_000).len() == 30
+    assert cents(12_304) == "123.04"
+}

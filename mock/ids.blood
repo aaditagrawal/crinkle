@@ -1,0 +1,90 @@
+/// 22-character base62 ids like Navidrome's. An id holds its own kind and index, so looking one up needs no table.
+namespace mock
+
+const DIGITS: [u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+const M40: u64 = 0xFF_FFFF_FFFF
+const ODD: u64 = 0x5D_588B_656D
+const ID_LEN: u64 = 22
+
+const K_SONG: u64 = 1
+const K_ALBUM: u64 = 2
+const K_ARTIST: u64 = 3
+const K_GENRE: u64 = 4
+const K_LIST: u64 = 5
+const K_FOLDER: u64 = 6
+const K_USER: u64 = 7
+const K_RADIO: u64 = 8
+const K_SHARE: u64 = 9
+const K_TAG: u64 = 10
+const K_PLAYER: u64 = 11
+
+@derive(Copy, Eq, Show)
+struct Ref { kind: u64, at: u64 }
+
+/// The inverse of an odd number modulo 2^40, by Newton's step.
+@overflow(wrap)
+fn inverse(odd: u64) -> u64 {
+    let x: u64 = odd
+    for _ in 0..6 { x = x * (2 - odd * x) }
+    x & M40
+}
+
+@overflow(wrap)
+fn scramble(x: u64, seed: u64) -> u64 {
+    let a: u64 = (x * ODD) & M40
+    let b: u64 = a ^ (a >> 20)
+    let c: u64 = (b * ODD) & M40
+    (c ^ (c >> 20)) ^ (mix(seed) & M40)
+}
+
+@overflow(wrap)
+fn unscramble(y: u64, seed: u64) -> u64 {
+    let inv = inverse(ODD)
+    let c: u64 = y ^ (mix(seed) & M40)
+    let b: u64 = ((c ^ (c >> 20)) * inv) & M40
+    ((b ^ (b >> 20)) * inv) & M40
+}
+
+fn push_id(mut out: std.bytes.Bytes, seed: u64, kind: u64, at: u64) {
+    let v = scramble((kind << 32) | at, seed)
+    for _ in 0..7 {
+        out.push_byte(DIGITS[v % 62])
+        v = v / 62
+    }
+    let h = mix2(seed ^ kind, at)
+    for i in 0..15 {
+        if i == 8 { h = mix(h) }
+        out.push_byte(DIGITS[h % 62])
+        h = h / 62
+    }
+}
+
+fn id_of(seed: u64, kind: u64, at: u64) -> str {
+    let b = std.bytes.Bytes.with_capacity(ID_LEN)
+    push_id(mut b, seed, kind, at)
+    b.to_str() ?? ""
+}
+
+fn digit(c: u8) -> u64 {
+    if c >= '0' && c <= '9' { return (c - '0').to_u64() }
+    if c >= 'A' && c <= 'Z' { return (c - 'A').to_u64() + 10 }
+    if c >= 'a' && c <= 'z' { return (c - 'a').to_u64() + 36 }
+    99
+}
+
+/// What an id names, or nothing when this library never made it.
+fn ref_of(seed: u64, id: str) -> Option<Ref> {
+    if id.len() != ID_LEN { return .None }
+    let v: u64 = 0
+    let i: u64 = 7
+    while i > 0 {
+        i -= 1
+        let d = digit(id.byte(i))
+        if d > 61 { return .None }
+        v = v * 62 + d
+    }
+    if v > M40 { return .None }
+    let x = unscramble(v, seed)
+    let r = Ref { kind: x >> 32, at: x & 0xFFFF_FFFF }
+    if id_of(seed, r.kind, r.at) == id { .Some(r) } else { .None }
+}

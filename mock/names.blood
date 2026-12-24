@@ -1,0 +1,149 @@
+/// Invented names. Syllables are drawn per script, so nothing here is a list of real artists or titles.
+namespace mock
+
+struct Script { heads: str, tails: str, ends: str, spaced: bool }
+
+fn script(i: u64) -> Script {
+    match i {
+        0 => Script {
+            heads: "Ba Ve Lo Mi Ta Zu Ora Kel Sin Dra Fen Hal Ivo Jun Mar Nol Pel Quo Rin Sol Tov Ulm Wen Yar"
+            tails: "la mo ri den sha ku vel no ta li ra so me bi dan fo gar he"
+            ends: "ra n lis m don ta s vi ne x lo r da m th wen"
+            spaced: true
+        }
+        1 => Script {
+            heads: "Bře Çal Dø Élo Fjæ Göl Hå Jül Křu Łę Mõ Ñan Ösk Øy Rå Šta Tě Ück Væ Žel"
+            tails: "vä nø lé rö mí tå dü sé kö ža ně"
+            ends: "ška n né r lö m ån să t dø x"
+            spaced: true
+        }
+        2 => Script {
+            heads: "Бар Вел Гор Дан Зор Кал Лим Мор Нев Рос Сол Тар Фим Хол Чер Яв"
+            tails: "ма ло ри не та ку ве до ши ла"
+            ends: "на к ров та м ск ля н да р"
+            spaced: true
+        }
+        3 => Script {
+            heads: "Αλ Βερ Γαλ Δορ Θελ Καλ Λαμ Μερ Νεφ Περ Ρον Σελ Ταρ Φιλ"
+            tails: "μα λο ρι νε τα κο δε"
+            ends: "ς νη ρα μος λα ξ"
+            spaced: true
+        }
+        4 => Script {
+            heads: "あ か さ た な は ま や ら わ ミ ト ヨ ハ ソ リ 雨 月 風 川"
+            tails: "い く し て の み る き り お ラ ン カ 音 道"
+            ends: "ま る な こ 夜 ン 空 り"
+            spaced: false
+        }
+        5 => Script {
+            heads: "가 나 다 라 마 바 사 하 별 달 솔 물"
+            tails: "람 리 무 빛 결 늘 온 이 소"
+            ends: "길 해 봄 내 울 새 결"
+            spaced: true
+        }
+        6 => Script {
+            heads: "अ क ग च त न प म र स ह व"
+            tails: "मा रा नि ला ता वी रो सु"
+            ends: "न र ली ना म या"
+            spaced: true
+        }
+        7 => Script {
+            heads: "با دا را سا كا ما نا ها ور"
+            tails: "ري لو مي نو سي بر"
+            ends: "ن ل م د ة ر"
+            spaced: true
+        }
+        _ => Script {
+            heads: "אל בר גל דר ים לב מר נר של תם"
+            tails: "ונ יר אב לי רו"
+            ends: "ן ם ה ית ר"
+            spaced: true
+        }
+    }
+}
+
+/// Six of ten are plain Latin, the rest is spread over eight more scripts.
+fn Rng.script(mut r: Rng) -> u64 {
+    let roll = r.below(100)
+    if roll < 62 { 0 } else if roll < 73 { 1 } else if roll < 80 { 2 } else if roll < 83 { 3 } else if roll < 90 {
+        4
+    } else if roll < 94 { 5 } else if roll < 96 { 6 } else if roll < 98 { 7 } else { 8 }
+}
+
+fn pick(mut r: Rng, words: str) -> str {
+    let all = words.split(" ")
+    all[r.below(all.len())].clone()
+}
+
+fn word(mut r: Rng, which: u64) -> str {
+    let s = script(which)
+    let out = pick(mut r, s.heads)
+    for _ in 0..r.below(3) { out.push(pick(mut r, s.tails)) }
+    out.push(pick(mut r, s.ends))
+    out
+}
+
+fn words(mut r: Rng, which: u64, count: u64) -> str {
+    let out = word(mut r, which)
+    let gap = if script(which).spaced { " " } else { "" }
+    for _ in 1..count {
+        out.push(gap)
+        out.push(word(mut r, which))
+    }
+    out
+}
+
+fn artist_name(mut r: Rng, which: u64) -> str {
+    let n = words(mut r, which, 1 + r.below(2))
+    if which < 2 && r.chance(12) { "The $n" } else { n }
+}
+
+/// One title in forty is far too long for any row.
+fn title_name(mut r: Rng, which: u64) -> str {
+    let count = if r.chance(97) { 1 + r.below(3) } else { 9 + r.below(6) }
+    let n = words(mut r, which, count)
+    if r.chance(6) { "$n (${r.span(2, 9)})" } else { n }
+}
+
+const PLAIN: str = "à=a á=a â=a ã=a ä=a å=a ă=a æ=ae ç=c è=e é=e ê=e ë=e ě=e ę=e í=i ñ=n ň=n ó=o ô=o õ=o ö=o ø=o ř=r š=s ü=u ú=u ý=y ž=z ł=l Å=a Ä=a Æ=ae Ç=c É=e Ö=o Ø=o Ñ=n Š=s Ü=u Ž=z Ł=l"
+
+/// Lower case without accents and without a leading "The ", as the server sorts and searches.
+fn fold(name: str, plain: Map<str, str>) -> str {
+    let out = std.bytes.Bytes.with_capacity(name.len())
+    let from: u64 = if name.starts_with("The ") { 4 } else { 0 }
+    let d: [u8] = name
+    let i = from
+    while i < d.len() {
+        let c = d[i]
+        if c < 128 {
+            out.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c })
+            i += 1
+            continue
+        }
+        let n: u64 = if c < 0xE0 { 2 } else if c < 0xF0 { 3 } else { 4 }
+        if n == 2 {
+            let u = ((c & 31).to_u64() << 6) | (d[i + 1] & 63).to_u64()
+            if (u >= 0x410 && u <= 0x42F) || (u >= 0x391 && u <= 0x3A9) {
+                out.push_byte((0xC0 | ((u + 32) >> 6)).to_u8())
+                out.push_byte((0x80 | ((u + 32) & 63)).to_u8())
+            } else if plain.get_view_str(name[i..i + 2]) is .Some(to) {
+                out.push_str(to)
+            } else {
+                out.push_bytes(d[i..i + n])
+            }
+        } else {
+            out.push_bytes(d[i..i + n])
+        }
+        i += n
+    }
+    out.to_str() ?? ""
+}
+
+fn plain_map() -> Map<str, str> {
+    let m: Map<str, str> = Map.new()
+    for pair in PLAIN.split(" ") {
+        let two = pair.split("=")
+        m.insert(two[0].clone(), two[1].clone())
+    }
+    m
+}

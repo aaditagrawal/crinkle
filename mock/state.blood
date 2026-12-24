@@ -1,0 +1,134 @@
+/// What clients change: stars, ratings, plays, playlists, the saved queue, bookmarks, faults, and the request log.
+namespace mock
+
+@derive(Copy, Eq, Show)
+struct Mark { plays: u64 = 0, played: u64 = 0, rating: u64 = 0, rated: u64 = 0, starred: u64 = 0 }
+
+struct List {
+    name: str
+    note: str = ""
+    open: bool = false
+    created: u64
+    changed: u64
+    songs: Vec<u64>
+    /// A smart playlist's rules, as JSON.
+    rules: str = ""
+    dead: bool = false
+}
+
+struct Queue { songs: Vec<u64>, current: u64 = 0, position: u64 = 0, by: str = "", created: u64 = 0, changed: u64 = 0 }
+
+struct Radio { name: str, url: str, home: str, dead: bool = false }
+
+struct Place { song: u64, position: u64, note: str, created: u64, changed: u64 }
+
+struct Seen { at: u64, method: str, target: str, code: u64, bytes: u64, us: u64, range: str }
+
+const LOG_MAX: u64 = 2000
+
+struct State {
+    songs: Vec<Mark>
+    albums: Vec<Mark>
+    artists: Vec<Mark>
+    lists: Vec<List>
+    queue: Queue
+    radios: Vec<Radio>
+    places: Vec<Place>
+    /// Song and time in seconds.
+    plays: Vec<(u64, u64)>
+    /// The song playing now, `NONE` for silence, and since when.
+    playing: u64 = NONE
+    playing_at: u64 = 0
+    faults: Vec<Fault>
+    rng: Rng
+    /// Wrong passwords seen, and the times in seconds of the logins and failures that count for the limits.
+    failed: u64 = 0
+    logins: Vec<u64>
+    misses: Vec<u64>
+    /// The shuffle that pages without a seed belong to.
+    shuffle: u64 = 0
+    /// Sessions from before the last `expire` are over.
+    era: u64 = 0
+    log: Vec<Seen>
+    requests: u64 = 0
+    bytes: u64 = 0
+}
+
+fn State.new(lib: Library, move faults: Vec<Fault>) -> State {
+    let r = Rng { s: mix2(lib.seed, 5) }
+    let st = State {
+        songs: Vec.filled(lib.songs.len(), Mark {}), albums: Vec.filled(lib.albums.len(), Mark {}),
+        artists: Vec.filled(lib.artists.len(), Mark {}), lists: [], queue: Queue { songs: [] }, radios: [], places: [],
+        plays: [], faults, rng: Rng { s: mix2(lib.seed, 6) }, log: [], logins: [], misses: [],
+    }
+    for i in 0..lib.songs.len() {
+        if !r.chance(34) { continue }
+        let u = r.unit()
+        let plays = 1 + (u * u * u * 90.0).to_u64()
+        let played = lib.now - (r.unit() * r.unit() * 400.0).to_u64() * DAY - r.below(DAY) - 1
+        st.count_play(lib, i, plays, played)
+    }
+    for i in 0..lib.songs.len() { if r.chance(5) { st.songs[i].starred = lib.now - r.below(700 * DAY) - 1 } }
+    for i in 0..lib.albums.len() { if r.chance(6) { st.albums[i].starred = lib.now - r.below(700 * DAY) - 1 } }
+    for i in 0..lib.artists.len() { if r.chance(8) { st.artists[i].starred = lib.now - r.below(700 * DAY) - 1 } }
+    for i in 0..lib.songs.len() {
+        if r.chance(3) {
+            st.songs[i].rating = r.span(1, 5)
+            st.songs[i].rated = lib.now - r.below(300 * DAY) - 1
+        }
+    }
+    // The history holds each song's last play, oldest first.
+    for i in 0..lib.songs.len() { if st.songs[i].played > 0 { st.plays.push((i, st.songs[i].played / 1000)) } }
+    st.plays.sort_unstable_by { a, b => then(cmp_u(a.1, b.1), cmp_u(a.0, b.0)) }
+    for k in 0..12 {
+        let songs: Vec<u64> = []
+        let count = if k == 0 { 1200 } else if k == 11 { 0 } else { r.span(9, 180) }
+        for _ in 0..std.num.min(count, lib.songs.len()) { songs.push(r.below(lib.songs.len())) }
+        let which = r.script()
+        st.lists.push(List {
+            name: title_name(mut r, which), note: if k == 2 { "Made by the mock" } else { "" }, open: k % 3 == 0, songs,
+            created: lib.now - r.span(100, 900) * DAY, changed: lib.now - r.span(1, 90) * DAY,
+            rules: if k == 4 { SMART.clone() } else { "" },
+        })
+    }
+    st.radios.push(Radio { name: "Station one", url: "http://127.0.0.1:1/live", home: "" })
+    st
+}
+
+const SMART: str = r#"{"all":[{"is":{"missing":false}}],"sort":"playCount","order":"desc","limit":100}"#
+
+fn State.count_play(mut st: State, lib: Library, song: u64, plays: u64, at: u64) {
+    let al = lib.songs[song].album
+    let ar = lib.songs[song].artist
+    st.songs[song].plays += plays
+    st.albums[al].plays += plays
+    st.artists[ar].plays += plays
+    st.songs[song].played = std.num.max(st.songs[song].played, at)
+    st.albums[al].played = std.num.max(st.albums[al].played, at)
+    st.artists[ar].played = std.num.max(st.artists[ar].played, at)
+}
+
+/// What the long lists read, copied so that they are written without holding the others up.
+fn State.snapshot(st: State) -> State {
+    State {
+        songs: st.songs.clone(), albums: st.albums.clone(), artists: st.artists.clone(), lists: [], queue: Queue { songs: [] },
+        radios: [], places: st.places.clone(), plays: [], faults: [], rng: st.rng, log: [], logins: [], misses: [], era: st.era,
+    }
+}
+
+/// Whether a door with at most `limit` in 20 seconds is still open. 0 is no limit.
+fn door_open(mut times: Vec<u64>, limit: u64, now: u64) -> bool {
+    times.retain { t => t + 20 > now / 1000 }
+    limit == 0 || times.len() < limit
+}
+
+fn State.note(mut st: State, move seen: Seen) {
+    st.requests += 1
+    st.bytes += seen.bytes
+    if st.log.len() >= LOG_MAX {
+        let keep: Vec<Seen> = []
+        for i in LOG_MAX / 2..LOG_MAX { keep.push(st.log[i].clone()) }
+        st.log = keep
+    }
+    st.log.push(seen)
+}

@@ -1,3 +1,11 @@
+/// Test only: a stand-in for Navidrome 0.65 with an invented library, synthesised audio and faults on demand.
 Package {
     name: "mock"
+    entry: "mock.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "flac", source: .Blood }
+        Dep { name: "image", source: .Blood }
+    ]
 }

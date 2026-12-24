@@ -1,0 +1,20 @@
+namespace mock
+
+test "a request is read apart" {
+    let head = "GET /rest/stream.view?id=a%20b&f=json&p=secret&genre_id[0]=x&genre_id[1]=y HTTP/1.1\r\nHost: h:1\r\nRange: bytes=5-\r\nX-ND-Authorization: Bearer q\r\nConnection: close\r\nContent-Length: 12\r\n\r\n"
+    let .Some(r) = parse_head(head) else { assert false }
+    assert r.method == "GET" && r.path == "/rest/stream.view" && r.get("id") == "a b"
+    assert r.target == "/rest/stream.view?id=a b&f=json&genre_id=x&genre_id=y"
+    assert r.all("genre_id").len() == 2 && r.range == "bytes=5-" && r.auth == "Bearer q" && !r.keep
+    assert r.num("\nlength", 0) == 12
+    assert parse_head("nonsense\r\n\r\n") is .None
+}
+
+test "ranges" {
+    assert range_of("", 100) == Option.Some((0, 99))
+    assert range_of("bytes=0-9", 100) == Option.Some((0, 9))
+    assert range_of("bytes=90-", 100) == Option.Some((90, 99))
+    assert range_of("bytes=-10", 100) == Option.Some((90, 99))
+    assert range_of("bytes=50-500", 100) == Option.Some((50, 99))
+    assert range_of("bytes=100-", 100) is .None
+}

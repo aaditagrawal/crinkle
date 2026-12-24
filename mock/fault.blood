@@ -1,0 +1,169 @@
+/// What goes wrong, where and how often. A fault is written `kind=stall,path=/rest/stream,at=100000,ms=5000,times=1`
+/// on the command line and `/_mock/fault?kind=stall&path=/rest/stream&...` while running.
+namespace mock
+
+const NEVER: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+@derive(Copy, Eq, Show)
+enum Trouble {
+    /// `ms` before the answer starts, plus up to `n` at random.
+    Latency
+    /// `n` bytes a second for the body.
+    Bandwidth
+    /// The body stops at byte `at` for `ms`, then goes on.
+    Stall
+    /// The connection closes at byte `at` of a body that promised more.
+    Cut
+    /// The body ends at byte `at` and the headers agree, like a file that lost its end.
+    Truncate
+    /// Status 200 with a Subsonic error `n` in place of the answer.
+    Error
+    /// 401, as for a session that ran out.
+    Expired
+    /// Status `n`, and `Retry-After: ms/1000` when `ms` is set.
+    Status
+    /// Content-Length is wrong: `n` bytes too many, or `at` bytes too few.
+    Length
+    /// 302 to `to`.
+    Redirect
+    /// The headers come one byte every `ms`.
+    Slow
+    /// The song is in the library but not on the disk.
+    Gone
+    /// `n` bytes from `at` on are wrong.
+    Corrupt
+    /// The connection closes without an answer.
+    Refuse
+    /// Status 200 and a web page, as from a hotel network or a proxy.
+    Html
+    /// The JSON field `to` is left out, or for `n` 1, 2, 3: null, an empty text, another type.
+    Field
+}
+
+fn trouble_of(name: str) -> Option<Trouble> {
+    match name {
+        "latency" => .Some(.Latency)
+        "bandwidth" => .Some(.Bandwidth)
+        "stall" => .Some(.Stall)
+        "cut" => .Some(.Cut)
+        "truncate" => .Some(.Truncate)
+        "error" => .Some(.Error)
+        "expired" => .Some(.Expired)
+        "status" => .Some(.Status)
+        "length" => .Some(.Length)
+        "redirect" => .Some(.Redirect)
+        "slow" => .Some(.Slow)
+        "gone" => .Some(.Gone)
+        "corrupt" => .Some(.Corrupt)
+        "refuse" => .Some(.Refuse)
+        "html" => .Some(.Html)
+        "field" => .Some(.Field)
+        _ => .None
+    }
+}
+
+struct Fault {
+    kind: Trouble
+    /// Part of the request's path and query. Empty is every request.
+    path: str = ""
+    at: u64 = 0
+    n: u64 = 0
+    ms: u64 = 0
+    to: str = ""
+    /// How often it strikes, 0 for always, after letting `after` requests pass.
+    times: u64 = 0
+    after: u64 = 0
+    /// How many in a hundred it strikes.
+    pct: u64 = 100
+    hits: u64 = 0
+}
+
+fn fault_of(pairs: Vec<(str, str)>) -> Option<Fault> {
+    let .Some(kind) = trouble_of(find_pair(pairs, "kind")) else { return .None }
+    .Some(Fault {
+        kind, path: find_pair(pairs, "path"), to: find_pair(pairs, "to"),
+        at: num_pair(pairs, "at", 0),
+        n: num_pair(pairs, "n", if kind is .Status { 500 } else if kind is .Corrupt { 64 } else { 0 }),
+        ms: num_pair(pairs, "ms", 0), times: num_pair(pairs, "times", 0), after: num_pair(pairs, "after", 0),
+        pct: num_pair(pairs, "pct", 100),
+    })
+}
+
+fn parse_fault(text: str) -> Option<Fault> {
+    let pairs: Vec<(str, str)> = []
+    for part in text.split(",") {
+        let cut = part.find("=") ?? part.len()
+        let v = if cut < part.len() { part[cut + 1..part.len()].clone() } else { "" }
+        pairs.push((part[0..cut].clone(), v))
+    }
+    fault_of(pairs)
+}
+
+/// Everything that applies to one answer.
+struct Harm {
+    delay: u64 = 0
+    rate: u64 = 0
+    stall_at: u64 = NEVER
+    stall_ms: u64 = 0
+    cut_at: u64 = NEVER
+    end_at: u64 = NEVER
+    error: u64 = NEVER
+    expired: bool = false
+    status: u64 = 0
+    retry: u64 = 0
+    more: u64 = 0
+    fewer: u64 = 0
+    to: str = ""
+    slow: u64 = 0
+    gone: bool = false
+    bad_at: u64 = NEVER
+    bad_len: u64 = 0
+    refuse: bool = false
+    html: bool = false
+    field: str = ""
+    how: u64 = 0
+}
+
+fn harm_for(mut faults: Vec<Fault>, target: str, mut r: Rng) -> Harm {
+    let h = Harm {}
+    for f in mut faults {
+        if !f.path.is_empty() && !target.contains(f.path) { continue }
+        f.hits += 1
+        if f.hits <= f.after || (f.times > 0 && f.hits > f.after + f.times) { continue }
+        if f.pct < 100 && !r.chance(f.pct) { continue }
+        match f.kind {
+            .Latency => h.delay += f.ms + r.below(f.n + 1)
+            .Bandwidth => h.rate = f.n
+            .Stall => {
+                h.stall_at = f.at
+                h.stall_ms = f.ms
+            }
+            .Cut => h.cut_at = f.at
+            .Truncate => h.end_at = f.at
+            .Error => h.error = f.n
+            .Expired => h.expired = true
+            .Status => {
+                h.status = f.n
+                h.retry = f.ms / 1000
+            }
+            .Length => {
+                h.more = f.n
+                h.fewer = f.at
+            }
+            .Redirect => h.to = f.to.clone()
+            .Slow => h.slow = f.ms
+            .Gone => h.gone = true
+            .Corrupt => {
+                h.bad_at = f.at
+                h.bad_len = f.n
+            }
+            .Refuse => h.refuse = true
+            .Html => h.html = true
+            .Field => {
+                h.field = f.to.clone()
+                h.how = f.n
+            }
+        }
+    }
+    h
+}

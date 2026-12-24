@@ -1,0 +1,507 @@
+/// Connections: reads requests, picks the answer, and sends it with whatever faults apply.
+namespace mock
+
+const SIDE_MAX: u64 = 600
+const COVER_CACHE: u64 = 96_000_000
+const CHUNK: u64 = 65_536
+const NO_ART: u64 = 0x31
+
+struct Covers { made: Map<u64, Vec<u8>>, bytes: u64 = 0 }
+
+struct Site {
+    world: World
+    /// The sound of the one WAV programme, decoded.
+    pcm: std.bytes.Bytes
+    boot: u64
+}
+
+/// The library's clock: it starts at a fixed day so that runs repeat, and goes at normal speed.
+fn Site.now(s: Site) -> u64 needs { std.sys.Clock } { s.world.lib.now + (wall_ms() - s.boot) }
+
+fn wall_ms() -> u64 needs { std.sys.Clock } { (std.time.wall_ns() / 1_000_000).to_u64() }
+
+/// A body on its way out. Offsets count body bytes from the start of this answer.
+struct Sender {
+    sent: u64 = 0
+    rate: u64
+    stall_at: u64
+    stall_ms: u64
+    cut_at: u64
+    bad_at: u64
+    bad_len: u64
+    timer: std.time.Timer
+    alive: bool = true
+}
+
+fn wait_ms(ms: u64) needs { std.sys.Clock } { if ms > 0 { std.time.sleep(std.time.millis(ms.to_i64())) } }
+
+fn Sender.push(mut s: Sender, fd: std.os.Fd, d: [u8]) needs { std.sys.Net, std.sys.Clock } {
+    let at: u64 = 0
+    // Small pieces keep a slow line smooth.
+    let step = if s.rate > 0 { std.num.clamp(s.rate / 40, 256, CHUNK) } else { CHUNK }
+    while s.alive && at < d.len() {
+        let end = std.num.min(d.len(), at + step)
+        let base = s.sent - at
+        for stop in [s.stall_at, s.cut_at] { if stop > s.sent && stop < base + end { end = stop - base } }
+        if s.sent == s.stall_at {
+            wait_ms(s.stall_ms)
+            s.stall_at = NEVER
+        }
+        if s.sent >= s.cut_at {
+            s.alive = false
+            return
+        }
+        let part = d[at..end]
+        let ok = if s.bad_at < s.sent + part.len() && s.bad_at + s.bad_len > s.sent {
+            let spoilt = part.to_vec()
+            for i in 0..spoilt.len() {
+                let p = s.sent + i
+                if p >= s.bad_at && p < s.bad_at + s.bad_len { spoilt[i] = spoilt[i] ^ 0x5A }
+            }
+            (try std.sys.Net.send(fd, spoilt)).is_ok()
+        } else { (try std.sys.Net.send(fd, part)).is_ok() }
+        if !ok { s.alive = false }
+        s.sent += part.len()
+        at = end
+        if s.rate > 0 {
+            let due = s.sent * 1000 / s.rate
+            let past = s.timer.elapsed_ms()
+            if due > past { wait_ms(due - past) }
+        }
+    }
+}
+
+/// `len` bytes of a song's file from `from`, appended to `out`.
+fn Site.read_song(
+    s: Site, file: Option<std.os.Fd>, head: std.bytes.Bytes, song: u64, from: u64, len: u64, mut out: std.bytes.Bytes,
+) needs { std.sys.Fs } {
+    let one: view Song = s.world.lib.songs[song]
+    if one.kind is .Mp3 { return mp3_read(from, len, mut out) }
+    let at = from
+    let end = from + len
+    if at < head.len() {
+        let stop = std.num.min(head.len(), end)
+        out.push_bytes(head.view_of()[at..stop])
+        at = stop
+    }
+    if at == end { return }
+    let body = at - head.len()
+    if one.kind is .Wav { return out.push_bytes(s.pcm.view_of()[body..body + end - at]) }
+    if file is .Some(fd) {
+        while at < end {
+            let got = std.sys.Fs.read_at(fd, HEADER + at - head.len(), end - at, mut out) ?? 0
+            if got == 0 { return }
+            at += got
+        }
+    }
+}
+
+fn Site.send_file(
+    s: Site, fd: std.os.Fd, mut tx: Sender, song: u64, from: u64, len: u64,
+) needs { std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    let lib: view Library = s.world.lib
+    let one: view Song = lib.songs[song]
+    let head = match one.kind {
+        .Flac => lib.head_of(song)
+        .Wav => wav_head(lib.tracks[one.sound])
+        .Mp3 => std.bytes.Bytes.new()
+    }
+    let file: Option<std.os.Fd> = if one.kind is .Flac { try std.sys.Fs.open(lib.tracks[one.sound].path, .Read) } else { .None }
+    let buf = std.bytes.Bytes.with_capacity(CHUNK * 4)
+    let at = from
+    let end = from + len
+    while tx.alive && at < end {
+        // A cut or a slow line must not read what it will never send.
+        let n = std.num.min(if tx.rate > 0 { CHUNK } else { CHUNK * 4 }, end - at)
+        buf.clear()
+        s.read_song(file, head, song, at, n, mut buf)
+        if buf.len() != n { tx.alive = false }
+        tx.push(fd, buf)
+        at += n
+    }
+    if move file is .Some(f) { std.sys.Fs.close_quiet(move f) }
+}
+
+fn chunked(d: [u8]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(d.len() + 16)
+    let shift: u64 = 60
+    while shift > 0 && d.len() >> shift == 0 { shift -= 4 }
+    loop {
+        b.push_byte(HEX[(d.len() >> shift) & 15])
+        if shift == 0 { break }
+        shift -= 4
+    }
+    b.push_str("\r\n")
+    b.push_bytes(d)
+    b.push_str("\r\n")
+    b
+}
+
+/// Encodes a song from `ms` on while sending it, as the server's transcoder would.
+fn Site.send_live(
+    s: Site, fd: std.os.Fd, mut tx: Sender, song: u64, ms: u64, end_at: u64, chunks: bool,
+) needs { std.sys.Net, std.sys.Clock } fails { flac.Error } {
+    let lib: view Library = s.world.lib
+    let one: view Song = lib.songs[song]
+    let silent = one.kind is .Mp3
+    let plan = if silent { Plan { rate: 44_100, bits: 16, ms: one.ms, seed: 1 } } else { lib.tracks[one.sound].plan }
+    let samples = if silent { one.ms * 441 / 10 } else { lib.tracks[one.sound].samples_in(one.blocks) }
+    let enc = flac.Encoder.new(flac.Format {
+        sample_rate: plan.rate.to_u32(), channels: plan.channels.to_u8(), bits_per_sample: plan.bits.to_u8(),
+    })?
+    let skip = std.num.min(ms * plan.rate / 1000, samples)
+    let left = samples - skip
+    let synth = Synth.new(plan.seed, plan.rate)
+    let first = one.sound
+    while !silent && PLANS[first].joined {
+        first -= 1
+        skip += PLANS[first].samples()
+    }
+    let pcm = std.bytes.Bytes.with_capacity(BLOCK * plan.stride())
+    while !silent && skip > 0 {
+        let n = std.num.min(BLOCK, skip)
+        pcm.clear()
+        synth.fill(n, plan.bits, plan.channels, mut pcm)
+        skip -= n
+    }
+    let head = enc.stream_header()[..].to_vec()
+    // A pipe can't go back to fill in the length and the checksum, so say the length now.
+    let info = short_info(head[8..42], left)
+    let out = std.bytes.Bytes.with_capacity(CHUNK)
+    out.push_bytes(head[0..8])
+    out.push_bytes(info)
+    let packet: Vec<u8> = Vec.with_capacity(enc.max_encoded_frame_bytes())
+    while tx.alive && tx.sent < end_at && (left > 0 || out.len() > 0) {
+        while left > 0 && out.len() < CHUNK / 2 {
+            let n = std.num.min(BLOCK, left)
+            pcm.clear()
+            if silent { for _ in 0..n * plan.stride() { pcm.push_byte(0) } } else {
+                synth.fill(n, plan.bits, plan.channels, mut pcm)
+            }
+            let _ = enc.encode_frame_into(pcm, mut packet)?
+            out.push_bytes(packet)
+            left -= n
+        }
+        if chunks { tx.push(fd, chunked(out)) } else { tx.push(fd, out) }
+        out.clear()
+    }
+    if tx.alive && chunks { tx.push(fd, "0\r\n\r\n") }
+}
+
+fn cover_ref(lib: Library, id: str) -> Option<Ref> {
+    let from = if id.len() > 3 && id[2..3] == "-" { 3 } else { 0 }
+    let end = std.num.min(id.find("_") ?? id.len(), id.find(":") ?? id.len())
+    if from >= end { return .None }
+    ref_of(lib.seed, id[from..end])
+}
+
+/// A thing without a picture gets a placeholder; an id that means nothing gets an error.
+fn names_something(lib: Library, id: str) -> bool {
+    let .Some(f) = cover_ref(lib, id) else { return false }
+    f.kind == K_LIST || lib.find(f.kind, lib.id(f.kind, f.at)) is .Some(_)
+}
+
+/// The picture an id names, with the hash part checked: no, stale, or right.
+fn picture_of(lib: Library, id: str) -> Option<(u64, bool)> {
+    let mark = id.find("_") ?? id.len()
+    let .Some(f) = cover_ref(lib, id) else { return .None }
+    let pic = match f.kind {
+        1 => {
+            if f.at >= lib.songs.len() { return .None }
+            if lib.songs[f.at].picture == 0 && !lib.albums[lib.songs[f.at].album].art { return .None }
+            lib.song_pic(f.at)
+        }
+        2 => {
+            if f.at >= lib.albums.len() || !lib.albums[f.at].art { return .None }
+            lib.album_pic(f.at)
+        }
+        3 => {
+            if f.at >= lib.artists.len() { return .None }
+            lib.artist_pic(f.at)
+        }
+        5 => lib.list_pic(f.at)
+        _ => return .None
+    }
+    .Some((pic, mark < id.len() && id[mark + 1..id.len()] == hash_text(pic)))
+}
+
+fn cover_bytes(covers: Mutex<Covers>, pic: u64, side: u64) -> Vec<u8> {
+    let key = mix2(pic, side)
+    let have: Option<Vec<u8>> = covers.with { mut c => (try c.made.get(key)).ok() }
+    if have is .Some(v) { return v }
+    let made: Option<Vec<u8>> = try cover_file(pic, side)
+    let file = made ?? []
+    let copy = file.clone()
+    covers.with { mut c =>
+        if c.bytes > COVER_CACHE {
+            c.made = Map.new()
+            c.bytes = 0
+        }
+        c.bytes += copy.len()
+        c.made.insert(key, copy)
+    }
+    file
+}
+
+fn cover(lib: Library, covers: Mutex<Covers>, r: Req, id: str) -> Resp {
+    let want = r.num("size", 0)
+    let side = if want == 0 { SIDE_MAX } else { std.num.min(want, SIDE_MAX) }
+    let found = picture_of(lib, id)
+    if found is .None && (id.is_empty() || !names_something(lib, id)) { return sub_error(r, 70, "Artwork not found") }
+    let pic = if found is .Some(p) { p.0 } else { NO_ART }
+    let tag = "\"${hash_text(pic)}\""
+    let a = Resp { kind: if is_png(pic) { "image/png" } else { "image/jpeg" }, body: std.bytes.Bytes.new() }
+    if found is .Some(p) {
+        a.head("Cache-Control", if p.1 { "public, max-age=31536000, immutable" } else { "public, no-cache" })
+        a.head("ETag", tag)
+        a.head("Last-Modified", http_date(lib.now - 800 * DAY))
+        if r.match_tag.contains(tag) {
+            a.code = 304
+            return a
+        }
+    } else { a.head("Cache-Control", "no-store") }
+    a.body.push_bytes(cover_bytes(covers, pic, side))
+    a
+}
+
+fn redirect(to: str) -> Resp {
+    let a = Resp { code: 302, kind: "text/html; charset=utf-8", body: std.bytes.Bytes.new() }
+    a.head("Location", to)
+    a
+}
+
+/// `/_mock/...`: change the faults, start over, look at what was asked.
+fn control(w: World, mut st: State, r: Req) -> Resp {
+    let what = r.path[7..r.path.len()].clone()
+    let o = Out.json()
+    match what {
+        "fault" => {
+            let .Some(f) = fault_of(r.query) else { return fault_text(400, "kind is missing or unknown") }
+            st.faults.push(f)
+        }
+        "clear" => st.faults = []
+        "expire" => st.era += 1
+        "reset" => {
+            let era = st.era
+            st = State.new(w.lib, [])
+            st.era = era
+        }
+        "faults" => {}
+        "stats" => {
+            o.item("")
+            o.n("requests", st.requests)
+            o.n("bytes", st.bytes)
+            o.n("failedLogins", st.failed)
+            o.close("")
+            return Resp.json(move o)
+        }
+        "log" => {
+            let all = Out.bare()
+            for e in st.log {
+                all.item("")
+                all.n("at", e.at)
+                all.s("method", e.method)
+                all.s("target", e.target)
+                all.s("range", e.range)
+                all.n("code", e.code)
+                all.n("bytes", e.bytes)
+                all.n("us", e.us)
+                all.close("")
+            }
+            all.end_bare()
+            if r.get("clear") == "1" { st.log = [] }
+            return Resp.json(move all)
+        }
+        "info" => {
+            o.item("")
+            o.n("songs", w.lib.songs.len())
+            o.n("albums", w.lib.albums.len())
+            o.n("artists", w.lib.artists.len())
+            o.n("seed", w.lib.seed)
+            o.n("now", w.lib.now)
+            o.s("user", w.conf.user)
+            o.s("firstAlbum", w.lib.id(K_ALBUM, 0))
+            o.s("firstSong", w.lib.id(K_SONG, 0))
+            o.close("")
+            return Resp.json(move o)
+        }
+        _ => return Resp.text(404, "text/plain", "")
+    }
+    o.item("")
+    o.n("faults", st.faults.len())
+    o.list("list")
+    for f in st.faults {
+        o.item("")
+        o.s("kind", "${f.kind}")
+        o.s("path", f.path)
+        o.n("hits", f.hits)
+        o.close("")
+    }
+    o.end_list()
+    o.close("")
+    Resp.json(move o)
+}
+
+fn signed_in(w: World, st: State, r: Req) -> bool {
+    let token = if r.auth.starts_with("Bearer ") { r.auth[7..r.auth.len()].clone() } else { r.auth.clone() }
+    if token.is_empty() { token = r.get("jwt") }
+    token_ok(w.conf, token, w.lib.id(K_USER, 0), st.era)
+}
+
+fn Site.answer(s: Site, state: Mutex<State>, covers: Mutex<Covers>, r: Req, harm: Harm, now: u64) -> Resp {
+    let w: view World = s.world
+    if r.method == "OPTIONS" {
+        let a = Resp { kind: "", body: std.bytes.Bytes.new() }
+        a.head("Access-Control-Allow-Methods", "HEAD, GET, POST, PUT, PATCH, DELETE")
+        a.head("Access-Control-Allow-Headers", "*")
+        a.head("Access-Control-Max-Age", "300")
+        return a
+    }
+    if r.path.starts_with("/_mock/") { return state.with { mut st => control(w, mut st, r) } }
+    if harm.status > 0 {
+        let a = Resp.text(harm.status, "text/plain; charset=utf-8", "${reason(harm.status)}\n")
+        if harm.retry > 0 { a.head("Retry-After", "${harm.retry}") }
+        return a
+    }
+    if harm.expired { return fault_text(401, "Not authenticated") }
+    if !harm.to.is_empty() { return redirect(harm.to) }
+    if harm.error != NEVER { return sub_error(r, harm.error, "Injected fault") }
+    if harm.html { return Resp.text(200, "text/html; charset=utf-8", PAGE) }
+    if r.path == "/auth/login" {
+        return state.with { mut st =>
+            if door_open(mut st.logins, w.conf.limit, now) {
+                st.logins.push(now / 1000)
+                let a = login(w.lib, w.conf, st.era, now, r)
+                if a.code == 401 { st.failed += 1 }
+                a
+            } else { Resp.text(429, "text/plain; charset=utf-8", "Too Many Requests\n") }
+        }
+    }
+    if r.path.starts_with("/share/img/") { return cover(w.lib, covers, r, r.path[11..r.path.len()]) }
+    if r.path.starts_with("/rest/") {
+        let what = endpoint(r.path)
+        if what != "getCoverArt" && what != "getAvatar" { return state.with { mut st => subsonic(w, mut st, r, now, harm) } }
+        let bad = state.with { mut st => sub_auth(w, mut st, r, now) }
+        if bad is .Some(no) { return no }
+        return cover(w.lib, covers, r, r.get("id"))
+    }
+    if r.path.starts_with("/api/") {
+        let long = r.method == "GET" && r.get("_sort") != "random"
+            && (r.path == "/api/song" || r.path == "/api/album" || r.path == "/api/artist")
+        if long {
+            let copy = state.with { mut st => if signed_in(w, st, r) { Option.Some(st.snapshot()) } else { Option.None } }
+            if move copy is .Some(st) {
+                let good = native(w, mut st, r, now)
+                good.head("X-ND-Authorization", make_token(w.conf, w.lib.id(K_USER, 0), st.era, now))
+                return good
+            }
+        }
+        let a = state.with { mut st =>
+            if signed_in(w, st, r) {
+                let good = native(w, mut st, r, now)
+                good.head("X-ND-Authorization", make_token(w.conf, w.lib.id(K_USER, 0), st.era, now))
+                good
+            } else { fault_text(401, "Not authenticated") }
+        }
+        return a
+    }
+    if r.path == "/ping" { return Resp.text(200, "text/plain", ".") }
+    if r.path == "/app/" { return Resp.text(200, "text/html; charset=utf-8", "<!DOCTYPE html><title>Mock</title>\n") }
+    redirect("/app/")
+}
+
+/// One connection until either side ends it.
+fn Site.serve(s: Site, state: Mutex<State>, covers: Mutex<Covers>, fd: std.os.Fd) needs { std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    let rx = std.bytes.Bytes.with_capacity(16_384)
+    loop {
+        let .Some(r) = read_req(fd, mut rx) else { return }
+        if !s.world.conf.base.is_empty() && r.path.starts_with(s.world.conf.base) {
+            r.path = r.path[s.world.conf.base.len()..r.path.len()].clone()
+            r.host.push(s.world.conf.base)
+        }
+        let timer = std.time.Timer.start()
+        let own = r.path.starts_with("/_mock/")
+        let harm = if own { Harm {} } else { state.with { mut st => harm_for(mut st.faults, r.target, mut st.rng) } }
+        if harm.refuse { return }
+        wait_ms(harm.delay)
+        let now = s.now()
+        let a = s.answer(state, covers, r, harm, now)
+        if !harm.field.is_empty() && a.kind == "application/json" { a.body = bend(a.body, harm.field, harm.how) }
+        let packed = false
+        if s.world.conf.gzip && r.gzip && a.body.len() > 1000 && (a.kind == "application/json" || a.kind == "application/xml") {
+            let small = std.compress.gzip.compress_level(a.body, 1)
+            a.body.clear()
+            a.body.push_bytes(small)
+            packed = true
+        }
+        // A transcoder that guesses the length: the size of the file plus the fault's error.
+        let guess = harm.more + harm.fewer > 0
+        let live = a.load is .Live { song: _, ms: _ } && !guess
+        let full = match a.load {
+            .Own => a.body.len()
+            .File { song: _, from: _, len } => len
+            .Live { song, ms: _ } => if guess { s.world.lib.songs[song].size } else { 0 }
+        }
+        let size = std.num.min(full, harm.end_at)
+        let told = size + harm.more - std.num.min(harm.fewer, size)
+        let keep = r.keep && told == size
+        let head = std.bytes.Bytes.with_capacity(900)
+        head.push_str("HTTP/1.1 ${a.code} ${reason(a.code)}\r\nDate: ${http_date(wall_ms())}\r\n")
+        if !a.kind.is_empty() { head.push_str("Content-Type: ${a.kind}\r\n") }
+        if packed { head.push_str("Content-Encoding: gzip\r\n") }
+        if live { head.push_str("Transfer-Encoding: chunked\r\n") } else if a.code != 204 && a.code != 304 {
+            head.push_str("Content-Length: $told\r\n")
+        }
+        head.push_str(a.more)
+        head.push_str(COMMON)
+        head.push_str(if keep { "\r\n" } else { "Connection: close\r\n\r\n" })
+        let tx = Sender {
+            rate: harm.rate, stall_at: harm.stall_at, stall_ms: harm.stall_ms, cut_at: harm.cut_at, bad_at: harm.bad_at,
+            bad_len: harm.bad_len, timer: std.time.Timer.start(),
+        }
+        if harm.slow > 0 {
+            for i in 0..head.len() {
+                if !(try std.sys.Net.send(fd, head.view_of()[i..i + 1])).is_ok() { return }
+                wait_ms(harm.slow)
+            }
+        } else {
+            // One packet for a small answer.
+            if a.load is .Own && a.body.len() < 16_000 && size == full && harm.rate == 0 && harm.stall_at == NEVER
+                && harm.cut_at == NEVER && harm.bad_at == NEVER && r.method != "HEAD" {
+                tx.sent = a.body.len()
+                head.push_bytes(a.body)
+            }
+            if !(try std.sys.Net.send(fd, head)).is_ok() { return }
+        }
+        if r.method != "HEAD" && tx.sent == 0 {
+            match a.load {
+                .Own => tx.push(fd, a.body.view_of()[0..size])
+                .File { song, from, len: _ } => s.send_file(fd, mut tx, song, from, size)
+                .Live { song, ms } => {
+                    let sent: Option<()> = try s.send_live(fd, mut tx, song, ms, harm.end_at, live)
+                    if sent is .None { tx.alive = false }
+                }
+            }
+        }
+        if !own {
+            let seen = Seen {
+                at: now - s.world.lib.now, method: r.method.clone(), target: r.target.clone(), code: a.code, bytes: tx.sent,
+                us: timer.elapsed_ns() / 1000, range: r.range.clone(),
+            }
+            state.with { mut st => st.note(seen) }
+        }
+        if !tx.alive || !keep { return }
+    }
+}
+
+const PAGE: str = "<!DOCTYPE html><html><head><title>Welcome</title></head><body><h1>Please sign in to the network</h1></body></html>\n"
+
+const COMMON: str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: x-content-duration, x-total-count, x-nd-authorization\r\nPermissions-Policy: autoplay=(), camera=(), microphone=(), usb=()\r\nReferrer-Policy: same-origin\r\nVary: Accept-Encoding\r\nVary: Origin\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n"
+
+fn Site.new(move world: World) -> Site needs { std.sys.Clock } {
+    let plan = PLANS[WAVE]
+    let pcm = std.bytes.Bytes.with_capacity(plan.samples() * plan.stride())
+    let synth = Synth.new(plan.seed, plan.rate)
+    synth.fill(plan.samples(), plan.bits, plan.channels, mut pcm)
+    Site { world, pcm, boot: wall_ms() }
+}

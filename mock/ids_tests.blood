@@ -1,0 +1,13 @@
+namespace mock
+
+test "an id leads back to its item" {
+    for at in 0..2000 {
+        let id = id_of(1, K_SONG, at)
+        assert id.len() == 22
+        assert ref_of(1, id) == Option.Some(Ref { kind: K_SONG, at })
+    }
+    assert ref_of(1, id_of(1, K_ARTIST, 99_999)) == Option.Some(Ref { kind: K_ARTIST, at: 99_999 })
+    assert ref_of(1, "0000000000000000000000") is .None
+    assert ref_of(1, "short") is .None
+    assert ref_of(2, id_of(1, K_SONG, 5)) is .None
+}

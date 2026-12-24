@@ -1,0 +1,238 @@
+/// HTTP/1.1 by hand, because the faults need to break it on purpose.
+namespace mock
+
+const MAX_HEAD: u64 = 65_536
+const MAX_BODY: u64 = 32_000_000
+
+struct Req {
+    method: str
+    path: str
+    /// The path and query as sent, without credentials.
+    target: str
+    query: Vec<(str, str)>
+    host: str = ""
+    range: str = ""
+    auth: str = ""
+    match_tag: str = ""
+    kind: str = ""
+    gzip: bool = false
+    keep: bool = true
+    body: Vec<u8>
+}
+
+fn find_pair(pairs: Vec<(str, str)>, key: str) -> str {
+    for p in pairs { if p.0 == key { return p.1.clone() } }
+    ""
+}
+
+fn num_pair(pairs: Vec<(str, str)>, key: str, other: u64) -> u64 { std.num.parse_u64(find_pair(pairs, key)) ?? other }
+
+fn Req.get(r: Req, key: str) -> str { find_pair(r.query, key) }
+
+fn Req.num(r: Req, key: str, other: u64) -> u64 { num_pair(r.query, key, other) }
+
+fn Req.all(r: Req, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in r.query { if p.0 == key { out.push(p.1.clone()) } }
+    out
+}
+
+fn hex_digit(c: u8) -> u8 {
+    if c >= '0' && c <= '9' { return c - '0' }
+    if c >= 'a' && c <= 'f' { return c - 'a' + 10 }
+    if c >= 'A' && c <= 'F' { return c - 'A' + 10 }
+    255
+}
+
+fn decode_part(d: [u8]) -> str {
+    let b = std.bytes.Bytes.with_capacity(d.len())
+    let i: u64 = 0
+    while i < d.len() {
+        if d[i] == '+' {
+            b.push_byte(' ')
+        } else if d[i] == '%' && i + 2 < d.len() && hex_digit(d[i + 1]) < 16 && hex_digit(d[i + 2]) < 16 {
+            b.push_byte(hex_digit(d[i + 1]) * 16 + hex_digit(d[i + 2]))
+            i += 2
+        } else {
+            b.push_byte(d[i])
+        }
+        i += 1
+    }
+    std.text.from_utf8_lossy(b)
+}
+
+fn index_of(d: [u8], c: u8, from: u64) -> u64 {
+    let i = from
+    while i < d.len() && d[i] != c { i += 1 }
+    i
+}
+
+fn parse_query(d: [u8], mut out: Vec<(str, str)>) {
+    let at: u64 = 0
+    while at < d.len() {
+        let end = index_of(d, '&', at)
+        let eq = std.num.min(index_of(d, '=', at), end)
+        if end > at {
+            let key = decode_part(d[at..eq])
+            let v = if eq < end { decode_part(d[eq + 1..end]) } else { "" }
+            // `key[0]=` and `key[]=` are lists in some clients.
+            let cut = key.find("[") ?? key.len()
+            out.push((key[0..cut].clone(), v))
+        }
+        at = end + 1
+    }
+}
+
+fn is_secret(key: str) -> bool {
+    key == "p" || key == "t" || key == "s" || key == "jwt" || key == "apiKey" || key == "transcodeParams"
+}
+
+/// Where the blank line after the head ends, or 0.
+fn head_end(d: [u8], from: u64) -> u64 {
+    let i = if from > 3 { from - 3 } else { 0 }
+    while i + 4 <= d.len() {
+        if d[i] == '\r' && d[i + 1] == '\n' && d[i + 2] == '\r' && d[i + 3] == '\n' { return i + 4 }
+        i += 1
+    }
+    0
+}
+
+/// One request off a connection. Nothing when the client left or sent something that isn't HTTP.
+fn read_req(fd: std.os.Fd, mut rx: std.bytes.Bytes) -> Option<Req> needs { std.sys.Net } {
+    let end: u64 = head_end(rx, 0)
+    while end == 0 {
+        if rx.len() > MAX_HEAD { return .None }
+        let before = rx.len()
+        let got = std.sys.Net.recv_upto(fd, mut rx, 16_384) ?? 0
+        if got == 0 { return .None }
+        end = head_end(rx, before)
+    }
+    let .Some(req) = parse_head(rx.view_of()[0..end]) else { return .None }
+    let length = num_pair(req.query, "\nlength", 0)
+    let _ = (try req.query.pop()).ok()
+    if length > MAX_BODY { return .None }
+    while rx.len() < end + length {
+        let got = std.sys.Net.recv_upto(fd, mut rx, std.num.min(65_536, end + length - rx.len())) ?? 0
+        if got == 0 { return .None }
+    }
+    req.body = rx.view_of()[end..end + length].to_vec()
+    if req.kind.starts_with("application/x-www-form-urlencoded") { parse_query(req.body, mut req.query) }
+    let rest = rx.view_of()[end + length..].to_vec()
+    rx.clear()
+    rx.push_bytes(rest)
+    .Some(req)
+}
+
+fn parse_head(d: [u8]) -> Option<Req> {
+    let line = index_of(d, '\r', 0)
+    let a = index_of(d, ' ', 0)
+    let b = index_of(d, ' ', a + 1)
+    if b >= line { return .None }
+    let full = d[a + 1..b]
+    let q = index_of(full, '?', 0)
+    let req = Req {
+        method: decode_part(d[0..a]), path: decode_part(full[0..q]), target: "", query: [], body: [],
+        keep: !std.bytes.eq(d[b + 1..line], "HTTP/1.0"),
+    }
+    if q < full.len() { parse_query(full[q + 1..], mut req.query) }
+    req.target = req.path.clone()
+    let first = true
+    for p in req.query {
+        if is_secret(p.0) { continue }
+        req.target.push(if first { "?" } else { "&" })
+        req.target.push(p.0)
+        req.target.push("=")
+        req.target.push(p.1)
+        first = false
+    }
+    let length = "0"
+    let at = line + 2
+    while at < d.len() {
+        let end = index_of(d, '\r', at)
+        let colon = std.num.min(index_of(d, ':', at), end)
+        if colon < end {
+            let v = std.text.from_utf8_lossy(d[colon + 1..end]).trim()
+            let key = std.text.ascii_lower_str(std.text.from_utf8_lossy(d[at..colon]))
+            if key == "content-length" { length = v.clone() }
+            if key == "range" { req.range = v.clone() }
+            if key == "x-nd-authorization" { req.auth = v.clone() }
+            if key == "if-none-match" { req.match_tag = v.clone() }
+            if key == "content-type" { req.kind = v.clone() }
+            if key == "host" { req.host = v.clone() }
+            if key == "accept-encoding" { req.gzip = v.contains("gzip") }
+            if key == "connection" { req.keep = std.text.ascii_lower_str(v) != "close" }
+        }
+        at = end + 2
+    }
+    req.query.push(("\nlength", length))
+    .Some(req)
+}
+
+@derive(Copy)
+enum Load {
+    /// The answer's own bytes.
+    Own
+    /// `len` bytes of a song's file from byte `from`.
+    File { song: u64, from: u64, len: u64 }
+    /// A song made into FLAC while it is sent, from `ms` on.
+    Live { song: u64, ms: u64 }
+}
+
+struct Resp {
+    code: u64 = 200
+    kind: str = "application/json"
+    /// Ready header lines, each ending in a line break.
+    more: str = ""
+    body: std.bytes.Bytes
+    load: Load = .Own
+}
+
+fn Resp.json(move o: Out) -> Resp { Resp { body: o.b } }
+
+fn Resp.text(code: u64, kind: str, body: str) -> Resp {
+    let b = std.bytes.Bytes.new()
+    b.push_str(body)
+    Resp { code, kind: kind.clone(), body: b }
+}
+
+fn Resp.head(mut r: Resp, name: str, v: str) { r.more.push("$name: $v\r\n") }
+
+fn reason(code: u64) -> str {
+    match code {
+        200 => "OK"
+        201 => "Created"
+        204 => "No Content"
+        206 => "Partial Content"
+        302 => "Found"
+        304 => "Not Modified"
+        400 => "Bad Request"
+        401 => "Unauthorized"
+        403 => "Forbidden"
+        404 => "Not Found"
+        405 => "Method Not Allowed"
+        410 => "Gone"
+        416 => "Requested Range Not Satisfiable"
+        429 => "Too Many Requests"
+        500 => "Internal Server Error"
+        501 => "Not Implemented"
+        502 => "Bad Gateway"
+        503 => "Service Unavailable"
+        _ => "Status"
+    }
+}
+
+/// First and last byte of a `Range` header. Nothing when it asks for bytes past the end; the whole file when unreadable.
+fn range_of(range: str, total: u64) -> Option<(u64, u64)> {
+    let all: Option<(u64, u64)> = .Some((0, total - 1))
+    if !range.starts_with("bytes=") || range.contains(",") { return all }
+    let dash = range.find("-") ?? return all
+    let from = range[6..dash].trim()
+    let to = range[dash + 1..range.len()].trim()
+    if from.is_empty() {
+        let n = std.num.min(std.num.parse_u64(to) ?? 0, total)
+        return if n == 0 { .None } else { .Some((total - n, total - 1)) }
+    }
+    let a = std.num.parse_u64(from) ?? return all
+    let b = if to.is_empty() { total - 1 } else { std.num.min(std.num.parse_u64(to) ?? total - 1, total - 1) }
+    if a > b { .None } else { .Some((a, b)) }
+}

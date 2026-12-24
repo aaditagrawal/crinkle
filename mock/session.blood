@@ -1,0 +1,95 @@
+/// Signing in, and the signed token that keeps a client signed in.
+namespace mock
+
+struct Conf {
+    user: str = "demo"
+    password: str = "demo"
+    admin: bool = false
+    gzip: bool = true
+    port: u64 = 4590
+    /// Sign-ins allowed in 20 seconds, as the server has it.
+    limit: u64 = 5
+    /// The path the server lives under, without the last slash.
+    base: str = ""
+}
+
+const KEY: str = "mock tokens protect nothing"
+
+fn sign(text: str) -> str {
+    let mac = std.crypto.hmac_sha256(KEY, text)
+    std.enc.base64_str(mac, .UrlNoPad)
+}
+
+/// The era is in the token so that `expire` can end every session at once.
+fn make_token(conf: Conf, uid: str, era: u64, now: u64) -> str {
+    let at = now / 1000
+    let head = std.enc.base64_str("{\"alg\":\"HS256\",\"typ\":\"JWT\"}", .UrlNoPad)
+    let o = Out.json()
+    o.item("")
+    o.t("adm", conf.admin)
+    o.n("exp", at + 86_400)
+    o.n("iat", at)
+    o.s("iss", "ND")
+    o.s("sub", conf.user)
+    o.s("uid", uid)
+    o.n("era", era)
+    o.close("")
+    let body = "$head.${std.enc.base64_str(o.b, .UrlNoPad)}"
+    "$body.${sign(body)}"
+}
+
+/// The part of a token between its dots, when the signature is right.
+fn token_ok(conf: Conf, token: str, uid: str, era: u64) -> bool {
+    let parts: Vec<str> = []
+    for p in token.split(".") { parts.push(p.clone()) }
+    if parts.len() != 3 || sign("${parts[0]}.${parts[1]}") != parts[2] { return false }
+    let body: Option<Vec<u8>> = try std.enc.base64_decode_vec(parts[1], .UrlNoPad)
+    let .Some(raw) = body else { return false }
+    let c = std.json.Cursor.new(raw)
+    let from: Option<u64> = try c.u64_or("era", 0)
+    let who: Option<str> = try c.str_or("uid", "")
+    (from ?? NEVER) == era && (who ?? "") == uid
+}
+
+fn hex_text(d: [u8]) -> str {
+    let b = std.bytes.Bytes.new()
+    for c in d {
+        b.push_byte(HEX[(c >> 4).to_u64()])
+        b.push_byte(HEX[(c & 15).to_u64()])
+    }
+    b.to_str() ?? ""
+}
+
+/// Password, `enc:` password, or token and salt.
+fn password_ok(conf: Conf, r: Req) -> bool {
+    let p = r.get("p")
+    if !p.is_empty() {
+        if p.starts_with("enc:") { return p[4..p.len()] == hex_text(conf.password) }
+        return p == conf.password
+    }
+    let t = r.get("t")
+    !t.is_empty() && std.text.ascii_lower_str(t) == hex_text(std.crypto.md5("${conf.password}${r.get("s")}"))
+}
+
+fn login(lib: Library, conf: Conf, era: u64, now: u64, r: Req) -> Resp {
+    let c = std.json.Cursor.new(r.body)
+    let user: Option<str> = try c.str_or("username", "")
+    let pass: Option<str> = try c.str_or("password", "")
+    let .Some(name) = user else { return Resp.text(422, "application/json", "{\"error\":\"invalid request payload\"}") }
+    if name != conf.user || pass != Option.Some(conf.password.clone()) {
+        return Resp.text(401, "application/json", "{\"error\":\"Invalid username or password\"}")
+    }
+    let salt = hash_text(now)[0..6]
+    let uid = lib.id(K_USER, 0)
+    let o = Out.json()
+    o.item("")
+    o.s("id", uid)
+    o.t("isAdmin", conf.admin)
+    o.s("name", conf.user)
+    o.s("subsonicSalt", salt)
+    o.s("subsonicToken", hex_text(std.crypto.md5("${conf.password}$salt")))
+    o.s("token", make_token(conf, uid, era, now))
+    o.s("username", conf.user)
+    o.close("")
+    Resp.json(move o)
+}

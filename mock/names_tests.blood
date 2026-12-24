@@ -1,0 +1,16 @@
+namespace mock
+
+test "names come in every script and fold for search" {
+    let m = plain_map()
+    let r = Rng { s: 1 }
+    let seen: [u64; 9] = [0; 9]
+    for _ in 0..3000 {
+        let w = r.script()
+        seen[w] += 1
+        let t = title_name(mut r, w)
+        assert !t.is_empty() && !fold(t, m).is_empty()
+    }
+    for n in seen { assert n > 10 }
+    assert fold("The Bařelo Žå", m) == "barelo za"
+    assert fold("Бар Αλ", m) == "бар αλ"
+}

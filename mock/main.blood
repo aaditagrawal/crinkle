@@ -1,0 +1,160 @@
+namespace mock
+
+const HELP: str = "mock: a stand-in for Navidrome 0.65 with an invented library
+
+  --songs N         library size (3400)
+  --seed N          another library of the same size (1)
+  --port N          port on 127.0.0.1 (4590)
+  --user NAME       (demo)
+  --password WORD   (demo)
+  --admin           the user may manage the server
+  --base PATH       live under a path such as /music
+  --logins N        sign-ins allowed in 20 seconds, 0 for any number (5)
+  --cache DIR       where the encoded sound is kept (~/.cache/chillifries-mock, 500 MB)
+  --now MS          the library's clock, in milliseconds since 1970
+  --other N         songs in a thousand that are WAV or MP3 (40)
+  --short           only songs of 1 to 24 seconds
+  --gone N          songs in a thousand that are missing on disk (0)
+  --latency MS      wait before every answer
+  --jitter MS       up to this much more, at random
+  --bandwidth N     bytes a second for every body
+  --fault SPEC      kind=...,path=...,at=...,n=...,ms=...,to=...,times=...,after=...,pct=... (may repeat)
+  --no-gzip         never compress
+"
+
+struct Args {
+    lib: Options
+    conf: Conf
+    /// Empty is `chillifries-mock` in the user's cache folder.
+    cache: str = ""
+    faults: Vec<Fault>
+}
+
+/// Nothing when a flag is unknown or a value is unreadable; the text says which.
+fn read_args(args: Vec<str>) -> Args fails { std.sys.IoError } {
+    let a = Args { lib: Options { now: FIRST_DAY }, conf: Conf {}, faults: [] }
+    let slow = Fault { kind: .Latency }
+    let i: u64 = 0
+    while i < args.len() {
+        let key = args[i].clone()
+        i += 1
+        if key == "--admin" {
+            a.conf.admin = true
+            continue
+        }
+        if key == "--short" {
+            a.lib.short = true
+            continue
+        }
+        if key == "--no-gzip" {
+            a.conf.gzip = false
+            continue
+        }
+        let v = if i < args.len() { args[i].clone() } else { "" }
+        i += 1
+        let n = std.num.parse_u64(v) ?? NEVER
+        let number = true
+        match key {
+            "--user" | "--password" | "--base" | "--cache" | "--fault" => number = false
+            _ => {}
+        }
+        if v.is_empty() || (number && n == NEVER) { fail std.sys.IoError { kind: .Invalid, path: key } }
+        match key {
+            "--songs" => a.lib.songs = std.num.max(n, 6)
+            "--seed" => a.lib.seed = n
+            "--port" => a.conf.port = n
+            "--user" => a.conf.user = v
+            "--password" => a.conf.password = v
+            "--base" => a.conf.base = v
+            "--logins" => a.conf.limit = n
+            "--cache" => a.cache = v
+            "--now" => a.lib.now = n
+            "--other" => a.lib.other = n
+            "--gone" => a.lib.gone = n
+            "--latency" => slow.ms = n
+            "--jitter" => slow.n = n
+            "--bandwidth" => a.faults.push(Fault { kind: .Bandwidth, n })
+            "--fault" => {
+                let .Some(f) = parse_fault(v) else { fail std.sys.IoError { kind: .Invalid, path: "--fault $v" } }
+                a.faults.push(f)
+            }
+            _ => fail std.sys.IoError { kind: .Invalid, path: key }
+        }
+    }
+    if slow.ms + slow.n > 0 { a.faults.push(slow) }
+    a
+}
+
+fn cache_dir() -> str needs { std.sys.Env } {
+    let set = std.os.env("XDG_CACHE_HOME") ?? ""
+    let base = if set.is_empty() { std.path.join(std.os.env("HOME") ?? ".", ".cache") } else { set }
+    std.path.join(base, "chillifries-mock")
+}
+
+/// Connections served at once. Browsers open six to a host.
+const WORKERS: u64 = 60
+
+fn run(move a: Args) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails {
+    std.sys.IoError, image.Error
+} {
+    let t = std.time.Timer.start()
+    let tracks = make_tracks(a.cache)?
+    let sound_ms = t.elapsed_ms()
+    let pictures: Vec<Vec<u8>> = []
+    for i in 0..24 { pictures.push(cover_file(file_pic(a.lib.seed, i), 600)?) }
+    let lib = build_library(a.lib, move tracks, move pictures)
+    let first = State.new(lib, a.faults)
+    let site = Site.new(World { orders: Orders.new(lib), lib, conf: a.conf })
+    let w: view World = site.world
+    let listener = std.sys.Net.listen(
+        .V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: w.conf.port.to_u16() },
+        std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 256 },
+    )?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    let state = Mutex.new(first)
+    let covers = Mutex.new(Covers { made: Map.new() })
+    std.sys.Stdio.eprintln("mock http://127.0.0.1:$port${w.conf.base} user ${w.conf.user} songs ${w.lib.songs.len()} albums ${w.lib.albums.len()} artists ${w.lib.artists.len()} hours ${w.lib.ms / 3_600_000} ready ${t.elapsed_ms()} ms (sound $sound_ms ms)")
+    let _ = std.tasks.run_workers(WORKERS, { _ =>
+        let failed: u64 = 0
+        while failed < 1000 {
+            let next: Option<std.os.Fd> = try std.sys.Net.accept(listener)
+            let .Some(fd) = move next else {
+                failed += 1
+                continue
+            }
+            failed = 0
+            site.serve(state, covers, fd)
+            let _ = (try std.sys.Net.close(move fd)).ok()
+        }
+    })
+    let _ = Mutex.into_inner(move covers)
+    let _ = Mutex.into_inner(move state)
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net } {
+    let args = std.os.args()
+    if args.contains("--help") || args.contains("-h") {
+        std.sys.Stdio.eprintln(HELP)
+        return 0
+    }
+    let read = try read_args(args)
+    match move read {
+        .Ok(a) => {
+            if a.cache.is_empty() { a.cache = cache_dir() }
+            provide { std.tasks.PoolTasks } {
+                let port = a.conf.port
+                let done: Option<()> = try run(move a)
+                if done is .None {
+                    std.sys.Stdio.eprintln("mock: can't start. Is port $port free and the --cache folder writable?")
+                    return 1
+                }
+            }
+            0
+        }
+        .Err(e) => {
+            std.sys.Stdio.eprintln("mock: can't use ${e.path}. Try --help.")
+            2
+        }
+    }
+}

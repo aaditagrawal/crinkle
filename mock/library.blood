@@ -1,0 +1,363 @@
+/// The invented library: artists, albums, songs. Built once from a seed, then only read.
+namespace mock
+
+const NONE: u64 = 0xFFFF_FFFF
+const DAY: u64 = 86_400_000
+const PAD: u64 = 1024
+const VENDOR: str = "chillifries mock 1"
+const GENRES: [str; 18] = [
+    "Ambient", "Electronic", "Jazz", "Folk", "Rock", "Classical", "Hip-Hop", "Soul", "Metal", "World", "Soundtrack",
+    "Pop", "Dub", "Choral", "Blues", "House", "Techno", "Country",
+]
+
+@derive(Copy, Eq, Show)
+enum Kind { Flac, Wav, Mp3 }
+
+@derive(Copy, Eq, Show)
+enum Words { Absent, Timed, Plain }
+
+struct Artist { name: str, order: str, songs: u64 = 0, albums: u64 = 0, size: u64 = 0 }
+
+struct Album {
+    name: str
+    order: str
+    artist: u64
+    year: u64
+    month: u64
+    day: u64
+    genre: u64
+    second_genre: u64
+    first: u64
+    count: u64 = 0
+    discs: u64 = 1
+    mixed: bool = false
+    created: u64
+    art: bool
+    /// Loudness in hundredths of a dB below zero, 0 when the files carry none.
+    gain: u64
+    ms: u64 = 0
+    size: u64 = 0
+}
+
+struct Song {
+    title: str
+    order: str
+    album: u64
+    artist: u64
+    guest: u64
+    track: u64
+    disc: u64
+    kind: Kind
+    sound: u64
+    /// Whole blocks played before the song stops, 0 for all of its programme.
+    blocks: u64
+    seek: bool
+    picture: u64
+    words: Words
+    bpm: u64
+    missing: bool = false
+    head: u64 = 0
+    size: u64 = 0
+    ms: u64 = 0
+    created: u64
+}
+
+@derive(Copy)
+struct Options {
+    songs: u64 = 3400
+    seed: u64 = 1
+    now: u64
+    /// Songs in a thousand that are not FLAC, and songs in a thousand whose file is gone.
+    other: u64 = 40
+    gone: u64 = 0
+    /// Only songs of 1 to 24 seconds.
+    short: bool = false
+}
+
+struct Library {
+    seed: u64
+    now: u64
+    songs: Vec<Song>
+    albums: Vec<Album>
+    artists: Vec<Artist>
+    tracks: Vec<Track>
+    /// Pictures embedded in files, shared by many songs.
+    pictures: Vec<Vec<u8>>
+    ms: u64 = 0
+    size: u64 = 0
+}
+
+fn Track.samples_in(t: Track, blocks: u64) -> u64 { if blocks == 0 { t.samples } else { blocks * BLOCK } }
+
+fn push_tag(mut b: std.bytes.Bytes, key: str, v: str) {
+    b.push_u32_le((key.len() + 1 + v.len()).to_u32())
+    b.push_str(key)
+    b.push_byte('=')
+    b.push_str(v)
+}
+
+fn push_tags(mut b: std.bytes.Bytes, s: Song, al: Album, artist: str, album_artist: str) {
+    b.push_u32_le(VENDOR.len().to_u32())
+    b.push_str(VENDOR)
+    b.push_u32_le(if al.gain > 0 { 10 } else { 8 })
+    push_tag(mut b, "TITLE", s.title)
+    push_tag(mut b, "ARTIST", artist)
+    push_tag(mut b, "ALBUMARTIST", album_artist)
+    push_tag(mut b, "ALBUM", al.name)
+    push_tag(mut b, "TRACKNUMBER", "${s.track}")
+    push_tag(mut b, "DISCNUMBER", "${s.disc}")
+    push_tag(mut b, "DATE", date_of(al))
+    push_tag(mut b, "GENRE", GENRES[al.genre])
+    if al.gain > 0 {
+        push_tag(mut b, "REPLAYGAIN_ALBUM_GAIN", "-${cents(al.gain)} dB")
+        push_tag(mut b, "REPLAYGAIN_ALBUM_PEAK", "0.7600")
+    }
+}
+
+fn date_of(al: Album) -> str {
+    let b = std.bytes.Bytes.new()
+    push_pad(mut b, al.year, 4)
+    if al.month > 0 {
+        b.push_byte('-')
+        push_pad(mut b, al.month, 2)
+        b.push_byte('-')
+        push_pad(mut b, al.day, 2)
+    }
+    b.to_str() ?? ""
+}
+
+fn Song.artist_text(s: Song, artists: Vec<Artist>) -> str {
+    let one = artists[s.artist].name
+    if s.guest == NONE { one.clone() } else { "$one • ${artists[s.guest].name}" }
+}
+
+fn seek_points(samples: u64, rate: u64) -> u64 { samples / (rate * 10) + 1 }
+
+/// Bytes in front of the first audio frame.
+fn head_len(s: Song, t: Track, tags: u64, pictures: Vec<Vec<u8>>) -> u64 {
+    let n: u64 = 42 + 4 + tags + 4 + PAD
+    if s.seek { n += 4 + 18 * seek_points(t.samples_in(s.blocks), t.plan.rate) }
+    if s.picture > 0 { n += 4 + 42 + pictures[s.picture - 1].len() }
+    n
+}
+
+fn push_block(mut b: std.bytes.Bytes, kind: u8, len: u64) {
+    b.push_byte(kind)
+    b.push_u24_be(len.to_u32())
+}
+
+/// The metadata blocks of one song's FLAC file.
+fn Library.head_of(lib: Library, at: u64) -> std.bytes.Bytes {
+    let s: view Song = lib.songs[at]
+    let t: view Track = lib.tracks[s.sound]
+    let al: view Album = lib.albums[s.album]
+    let b = std.bytes.Bytes.with_capacity(s.head)
+    b.push_str("fLaC")
+    push_block(mut b, 0, 34)
+    let samples = t.samples_in(s.blocks)
+    if s.blocks == 0 { b.push_bytes(t.info) } else { b.push_bytes(short_info(t.info, samples)) }
+    if s.seek {
+        let points = seek_points(samples, t.plan.rate)
+        push_block(mut b, 3, points * 18)
+        for i in 0..points {
+            let k = i * t.plan.rate * 10 / BLOCK
+            b.push_u64_be(k * BLOCK)
+            b.push_u64_be(t.at[k])
+            b.push_u16_be(BLOCK.to_u16())
+        }
+    }
+    let tags = std.bytes.Bytes.new()
+    push_tags(mut tags, s, al, s.artist_text(lib.artists), lib.artists[al.artist].name)
+    push_block(mut b, 4, tags.len())
+    b.push_bytes(tags)
+    if s.picture > 0 {
+        let pic: view Vec<u8> = lib.pictures[s.picture - 1]
+        push_block(mut b, 6, 42 + pic.len())
+        b.push_u32_be(3)
+        b.push_u32_be(10)
+        b.push_str("image/jpeg")
+        b.push_u32_be(0)
+        for n in [600u32, 600, 24, 0] { b.push_u32_be(n) }
+        b.push_u32_be(pic.len().to_u32())
+        b.push_bytes(pic.view_of())
+    }
+    push_block(mut b, 0x81, PAD)
+    for _ in 0..PAD { b.push_byte(0) }
+    b
+}
+
+/// STREAMINFO for a song that ends early: its own length, no checksum of the sound.
+fn short_info(info: [u8], samples: u64) -> Vec<u8> {
+    let v: Vec<u8> = info.to_vec()
+    v[13] = (v[13] & 0xF0) | ((samples >> 32) & 15).to_u8()
+    for i in 0..4 { v[14 + i] = (samples >> (24 - i * 8)).to_u8() }
+    for i in 18..34 { v[i] = 0 }
+    v
+}
+
+fn count_albums(songs: u64) -> u64 { std.num.max(1, songs / 9) }
+
+/// Real libraries have a few artists with many albums and many with one.
+fn some_artist(mut r: Rng, n: u64) -> u64 {
+    let u = r.unit()
+    std.num.min(n - 1, (u * u * n.to_f64()).to_u64())
+}
+
+fn build_library(o: Options, move tracks: Vec<Track>, move pictures: Vec<Vec<u8>>) -> Library {
+    let r = Rng { s: mix2(o.seed, 77) }
+    let plain = plain_map()
+    let artists: Vec<Artist> = []
+    let scripts: Vec<u64> = []
+    for _ in 0..std.num.max(4, o.songs / 26) {
+        let which = r.script()
+        let name = artist_name(mut r, which)
+        artists.push(Artist { order: fold(name, plain), name })
+        scripts.push(which)
+    }
+    let albums: Vec<Album> = []
+    let songs: Vec<Song> = Vec.with_capacity(o.songs)
+    let tags = std.bytes.Bytes.new()
+    while songs.len() < o.songs {
+        let n = albums.len()
+        let artist = if n == 0 { 0 } else { some_artist(mut r, artists.len()) }
+        let which = scripts[artist]
+        let left = o.songs - songs.len()
+        let name = title_name(mut r, which)
+        let want = if n == 0 { 6 } else if r.chance(22) { 1 } else if r.chance(8) { r.span(17, 34) } else { r.span(5, 14) }
+        // Dense near today: new music is what the client's New ring is about.
+        let age = (r.unit() * r.unit() * 1500.0).to_u64()
+        let dated = r.chance(80)
+        let al = Album {
+            order: fold(name, plain), name, artist, year: r.span(1968, 2026),
+            month: if dated { r.span(1, 12) } else { 0 }, day: if dated { r.span(1, 28) } else { 0 },
+            genre: r.below(18), second_genre: if r.chance(30) { r.below(18) } else { NONE },
+            first: songs.len(), count: std.num.min(want, left), mixed: n > 0 && r.chance(5),
+            created: o.now - age * DAY - r.below(DAY) - 1, art: n == 0 || r.chance(96),
+            gain: if r.chance(60) { r.span(120, 1150) } else { 0 },
+        }
+        if al.second_genre == al.genre { al.second_genre = NONE }
+        if al.count > 16 { al.discs = 2 }
+        let hires = r.below(100)
+        for k in 0..al.count {
+            let per = (al.count + al.discs - 1) / al.discs
+            let s = make_song(mut r, o, n, k, which, hires, plain)
+            s.track = k % per + 1
+            s.disc = k / per + 1
+            s.artist = if al.mixed { some_artist(mut r, artists.len()) } else { artist }
+            s.guest = if n > 0 && r.chance(12) { some_artist(mut r, artists.len()) } else { NONE }
+            if s.guest == s.artist { s.guest = NONE }
+            s.created = al.created + k * 137
+            s.album = n
+            if n > 0 && al.art && r.chance(20) { s.picture = 1 + r.below(pictures.len()) }
+            let t: view Track = tracks[s.sound]
+            tags.clear()
+            push_tags(mut tags, s, al, s.artist_text(artists), artists[artist].name)
+            s.head = head_len(s, t, tags.len(), pictures)
+            size_song(mut s, t)
+            al.ms += s.ms
+            al.size += s.size
+            artists[s.artist].songs += 1
+            artists[s.artist].size += s.size
+            songs.push(s)
+        }
+        artists[artist].albums += 1
+        albums.push(al)
+    }
+    // An artist nobody credits would not exist on a server.
+    let lib = Library { seed: o.seed, now: o.now, songs, albums, artists, tracks, pictures }
+    for i in 0..lib.albums.len() {
+        lib.ms += lib.albums[i].ms
+        lib.size += lib.albums[i].size
+    }
+    lib
+}
+
+fn make_song(mut r: Rng, o: Options, album: u64, k: u64, which: u64, hires: u64, plain: Map<str, str>) -> Song {
+    let title = title_name(mut r, which)
+    let s = Song {
+        order: fold(title, plain), title, album, artist: 0, guest: NONE, track: 1, disc: 1, kind: .Flac,
+        sound: r.below(HIRES_96), blocks: 0, seek: r.chance(88), picture: 0,
+        words: if r.chance(8) { .Timed } else if r.chance(4) { .Plain } else { .Absent },
+        bpm: if r.chance(30) { r.span(68, 180) } else { 0 }, created: 0,
+    }
+    if album == 0 {
+        // The first album is one piece in four tracks, then a second of sound, then a hi-res file.
+        s.sound = if k < 5 { JOINED + k } else { HIRES_192 }
+        s.words = if k == 0 { .Timed } else if k == 1 { .Plain } else { .Absent }
+        s.seek = k != 2
+        return s
+    }
+    if hires < 8 { s.sound = HIRES_96 + r.below(2) } else if hires < 11 { s.sound = HIRES_192 + r.below(2) } else if hires < 13 {
+        s.sound = MONO
+    } else if r.chance(7) { s.sound = WAVE + 1 }
+    let odd = r.below(1000)
+    if odd < o.other {
+        s.kind = if odd % 4 == 0 { .Wav } else { .Mp3 }
+        if s.kind is .Wav { s.sound = WAVE }
+        s.blocks = 0
+    }
+    if o.short {
+        s.sound = JOINED + r.below(5)
+        s.kind = .Flac
+    }
+    if r.below(1000) < o.gone { s.missing = true }
+    s
+}
+
+fn size_song(mut s: Song, t: Track) {
+    match s.kind {
+        .Flac => {
+            let all = t.blocks()
+            // Three of four songs stop early, so lengths differ even though programmes are shared.
+            let cut = mix2(s.created, s.track * 1000 + s.head) % 100
+            if s.album > 0 && cut < 75 && all > 40 { s.blocks = all - 1 - all * cut / 200 }
+            if s.seek { s.head -= 18 * (seek_points(t.samples, t.plan.rate) - seek_points(t.samples_in(s.blocks), t.plan.rate)) }
+            s.size = s.head + (if s.blocks == 0 { t.at[all] } else { t.at[s.blocks] })
+            s.ms = t.samples_in(s.blocks) * 1000 / t.plan.rate
+        }
+        .Wav => {
+            s.head = 44
+            s.size = 44 + t.samples * t.plan.stride()
+            s.ms = t.samples * 1000 / t.plan.rate
+        }
+        .Mp3 => {
+            let frames = t.samples * 44_100 / t.plan.rate / 1152
+            s.head = 0
+            s.size = mp3_len(frames)
+            s.ms = frames * 1152 * 1000 / 44_100
+        }
+    }
+}
+
+fn Library.id(lib: Library, kind: u64, at: u64) -> str { id_of(lib.seed, kind, at) }
+
+/// The index an id names when it is of this kind and inside the library.
+fn Library.find(lib: Library, kind: u64, id: str) -> Option<u64> {
+    let .Some(r) = ref_of(lib.seed, id) else { return .None }
+    if r.kind != kind { return .None }
+    let end = if kind == K_SONG { lib.songs.len() } else if kind == K_ALBUM { lib.albums.len() } else if kind == K_ARTIST {
+        lib.artists.len()
+    } else { NONE }
+    if r.at < end { .Some(r.at) } else { .None }
+}
+
+fn wav_head(t: Track) -> std.bytes.Bytes {
+    let data = t.samples * t.plan.stride()
+    let b = std.bytes.Bytes.with_capacity(44)
+    b.push_str("RIFF")
+    b.push_u32_le((36 + data).to_u32())
+    b.push_str("WAVEfmt ")
+    b.push_u32_le(16)
+    b.push_u16_le(1)
+    b.push_u16_le(t.plan.channels.to_u16())
+    b.push_u32_le(t.plan.rate.to_u32())
+    b.push_u32_le((t.plan.rate * t.plan.stride()).to_u32())
+    b.push_u16_le(t.plan.stride().to_u16())
+    b.push_u16_le(t.plan.bits.to_u16())
+    b.push_str("data")
+    b.push_u32_le(data.to_u32())
+    b
+}
+
+/// 25 December 2026, noon: where the clock starts when nobody says otherwise.
+const FIRST_DAY: u64 = 1_798_200_000_000

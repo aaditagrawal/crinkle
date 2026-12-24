@@ -1,0 +1,42 @@
+namespace mock
+
+test "cover ids lead to their picture" {
+    let lib = test_library(300, 1)
+    assert picture_of(lib, lib.album_cover(0)) == Option.Some((lib.album_pic(0), true))
+    assert picture_of(lib, "al-${lib.id(K_ALBUM, 0)}_0") == Option.Some((lib.album_pic(0), false))
+    assert picture_of(lib, lib.id(K_SONG, 0)) == Option.Some((lib.album_pic(0), false))
+    assert picture_of(lib, "dc-${lib.id(K_ALBUM, 0)}:1_x") == Option.Some((lib.album_pic(0), false))
+    assert picture_of(lib, "ar-nothing_1") is .None
+}
+
+test "chunks say their length in hex" {
+    let d: Vec<u8> = Vec.filled(300, 65)
+    assert (chunked(d).to_str() ?? "").starts_with("12c\r\nAAA")
+}
+
+test "answers and faults over a real connection" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let site = Site.new(test_world(3400))
+        let lib: view Library = site.world.lib
+        let mp3: u64 = 0
+        while !(lib.songs[mp3].kind is .Mp3) { mp3 += 1 }
+        let q = "u=demo&p=demo&v=1&c=t"
+        let state = Mutex.new(State.new(lib, []))
+        let covers = Mutex.new(Covers { made: Map.new() })
+        let ping = over_wire(site, state, covers, "GET /rest/ping?$q HTTP/1.1")
+        let part = over_wire(site, state, covers, "GET /rest/stream?$q&id=${lib.id(K_SONG, mp3)} HTTP/1.1\r\nRange: bytes=0-9999")
+        let _ = over_wire(site, state, covers, "GET /_mock/fault?kind=cut&at=5000&path=/rest/stream HTTP/1.1")
+        let cut = over_wire(site, state, covers, "GET /rest/stream?$q&id=${lib.id(K_SONG, mp3)} HTTP/1.1")
+        let _ = over_wire(site, state, covers, "GET /_mock/clear HTTP/1.1")
+        let _ = over_wire(site, state, covers, "GET /_mock/fault?kind=refuse HTTP/1.1")
+        let none = over_wire(site, state, covers, "GET /rest/ping?$q HTTP/1.1")
+        let cover = over_wire(site, state, covers, "GET /_mock/info HTTP/1.1")
+        let _ = Mutex.into_inner(move covers)
+        let _ = Mutex.into_inner(move state)
+        assert ping.starts_with("HTTP/1.1 200 OK\r\n") && ping.ends_with("</subsonic-response>")
+        assert part.starts_with("HTTP/1.1 206 ") && part.contains("Content-Length: 10000\r\n")
+        assert cut.contains("Content-Length: ${lib.songs[mp3].size}\r\n") && cut.len() < 5000 * 3 + 1000
+        assert none.is_empty()
+        assert cover.contains("\"songs\":3400")
+    }
+}

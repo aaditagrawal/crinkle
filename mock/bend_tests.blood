@@ -1,0 +1,13 @@
+namespace mock
+
+fn bent(text: str, name: str, how: u64) -> str { bend(text, name, how).to_str() ?? "" }
+
+test "one field is spoilt wherever it stands" {
+    let text = r#"{"a":1,"b":{"a":"x, \"a\":2","c":[1,{"a":[2,3]}]},"d":"a"}"#
+    assert bent(text, "a", 0) == r#"{"b":{"c":[1,{}]},"d":"a"}"#
+    assert bent(text, "a", 1) == r#"{"a":null,"b":{"a":null,"c":[1,{"a":null}]},"d":"a"}"#
+    assert bent(text, "a", 2) == r#"{"a":"","b":{"a":"","c":[1,{"a":""}]},"d":"a"}"#
+    assert bent(text, "a", 3) == r#"{"a":"odd","b":{"a":7,"c":[1,{"a":"odd"}]},"d":"a"}"#
+    assert bent(text, "d", 0) == r#"{"a":1,"b":{"a":"x, \"a\":2","c":[1,{"a":[2,3]}]}}"#
+    assert bent(text, "none", 0) == text
+}

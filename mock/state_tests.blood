@@ -1,0 +1,12 @@
+namespace mock
+
+test "a play counts for song, album and artist" {
+    let lib = test_library(300, 1)
+    let st = State.new(lib, [])
+    let before = st.albums[lib.songs[7].album].plays
+    let mine = st.songs[7].plays
+    st.count_play(lib, 7, 1, FIRST_DAY)
+    assert st.songs[7].plays == mine + 1 && st.songs[7].played == FIRST_DAY
+    assert st.albums[lib.songs[7].album].plays == before + 1
+    assert st.lists.len() == 12 && st.lists[0].songs.len() == 300
+}

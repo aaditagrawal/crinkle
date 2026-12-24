@@ -1,0 +1,29 @@
+namespace mock
+
+test "sorting, filtering and paging" {
+    provide { std.tasks.PoolTasks } {
+        let lib = test_library(3400, 1)
+        let o = Orders.new(lib)
+        let st = State.new(lib, [])
+        let a = pick_songs(lib, o, st.songs, Ask { sort: "title", from: 100, max: 50, ..ask_plain() })
+        assert a.at.len() == 50 && a.total == 3400
+        for i in 1..50 { assert !(lib.songs[a.at[i - 1]].order.cmp(lib.songs[a.at[i]].order) is .Greater) }
+        let b = pick_songs(lib, o, st.songs, Ask { sort: "play_count", down: true, max: 100, ..ask_plain() })
+        for i in 1..100 { assert st.songs[b.at[i - 1]].plays >= st.songs[b.at[i]].plays }
+        let c = pick_songs(lib, o, st.songs, Ask { albums: [lib.id(K_ALBUM, 3)], sort: "album", ..ask_plain() })
+        assert c.at.len() == lib.albums[3].count && c.at[0] == lib.albums[3].first
+        let d = pick_songs(lib, o, st.songs, Ask { text: lib.songs[9].title.clone(), ..ask_plain() })
+        assert d.at.contains(9)
+        let e = pick_songs(lib, o, st.songs, Ask { starred: "true", ..ask_plain() })
+        assert e.total > 50 && e.total < 400
+        for i in e.at { assert st.songs[i].starred > 0 }
+        let f = pick_albums(lib, o, st.albums, Ask { sort: "random", seed: "x", max: 20, ..ask_plain() })
+        let g = pick_albums(lib, o, st.albums, Ask { sort: "random", seed: "x", max: 20, ..ask_plain() })
+        let h = pick_albums(lib, o, st.albums, Ask { sort: "random", seed: "y", max: 20, ..ask_plain() })
+        assert f.at == g.at && f.at != h.at
+        let w = pick_artists(lib, o, st.artists, Ask { sort: "albumCount", down: true, max: 5, ..ask_plain() })
+        assert lib.artists[w.at[0]].albums >= lib.artists[w.at[4]].albums
+        let p = pick_albums(lib, o, st.albums, Ask { artists: [lib.id(K_ARTIST, 0)], ..ask_plain() })
+        assert p.at.contains(0)
+    }
+}

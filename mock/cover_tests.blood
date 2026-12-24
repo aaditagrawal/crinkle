@@ -1,0 +1,14 @@
+namespace mock
+
+test "covers differ, repeat and open as what they claim" {
+    for seed in 1..9 {
+        let file = cover_file(seed, 64)?
+        assert file == cover_file(seed, 64)?
+        if is_png(seed) { assert file[1] == 'P' } else { assert file[0] == 0xFF && file[1] == 0xD8 }
+        let back = image.decode(file, image.Caps.default())?
+        assert back.w == 64 && back.h == 64
+        assert file != cover_file(seed + 8, 64)?
+    }
+    assert thumb_text(5).len() == 32
+    assert art_of(5).top.hex().len() == 7
+}

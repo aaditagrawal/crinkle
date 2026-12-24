@@ -1,0 +1,23 @@
+namespace mock
+
+test "a fault strikes where, when and as often as told" {
+    let .Some(f) = parse_fault("kind=cut,path=/rest/stream,at=100,times=2,after=1") else { assert false }
+    let all: Vec<Fault> = [f]
+    let r = Rng { s: 1 }
+    assert harm_for(mut all, "/rest/ping", mut r).cut_at == NEVER
+    assert harm_for(mut all, "/rest/stream?id=1", mut r).cut_at == NEVER
+    assert harm_for(mut all, "/rest/stream?id=1", mut r).cut_at == 100
+    assert harm_for(mut all, "/rest/stream?id=1", mut r).cut_at == 100
+    assert harm_for(mut all, "/rest/stream?id=1", mut r).cut_at == NEVER
+    assert parse_fault("kind=nothing") is .None
+    assert parse_fault("kind=latency,ms=40,n=20") is .Some(_)
+}
+
+test "a fault can strike now and then" {
+    let .Some(f) = parse_fault("kind=refuse,pct=5") else { assert false }
+    let all: Vec<Fault> = [f]
+    let r = Rng { s: 1 }
+    let n: u64 = 0
+    for _ in 0..10_000 { if harm_for(mut all, "/x", mut r).refuse { n += 1 } }
+    assert n > 400 && n < 600
+}

@@ -1,0 +1,920 @@
+/// `/rest`, the Subsonic API with the OpenSubsonic additions. Errors come with status 200, as clients expect.
+namespace mock
+
+const SERVER: str = "0.65.0 (mock)"
+const ARTICLES: str = "The El La Los Las Le Les Os As O A"
+
+fn begin(r: Req, ok: bool) -> Out {
+    let f = r.get("f")
+    let xml = f != "json" && f != "jsonp"
+    let o = Out.new(xml)
+    if xml { o.item("subsonic-response") } else {
+        o.b.push_byte('{')
+        o.open("subsonic-response")
+    }
+    if xml { o.s("xmlns", "http://subsonic.org/restapi") }
+    o.s("status", if ok { "ok" } else { "failed" })
+    o.s("version", "1.16.1")
+    o.s("type", "navidrome")
+    o.s("serverVersion", SERVER)
+    o.t("openSubsonic", true)
+    o
+}
+
+fn finish(r: Req, move o: Out) -> Resp {
+    o.close("subsonic-response")
+    if o.xml { return Resp { kind: "application/xml", body: o.b } }
+    o.b.push_byte('}')
+    if r.get("f") != "jsonp" { return Resp { body: o.b } }
+    let b = std.bytes.Bytes.with_capacity(o.b.len() + 40)
+    b.push_str(r.get("callback"))
+    b.push_byte('(')
+    b.push_bytes(o.b)
+    b.push_byte(')')
+    Resp { kind: "application/javascript", body: b }
+}
+
+fn sub_error(r: Req, code: u64, text: str) -> Resp {
+    let o = begin(r, false)
+    o.open("error")
+    o.n("code", code)
+    o.s("message", text)
+    o.close("error")
+    finish(r, move o)
+}
+
+fn sub_ok(r: Req) -> Resp { finish(r, begin(r, true)) }
+
+fn not_found(r: Req) -> Resp { sub_error(r, 70, "The requested data was not found") }
+
+fn lacking(r: Req, name: str) -> Resp { sub_error(r, 10, "missing parameter: '$name'") }
+
+fn endpoint(path: str) -> str {
+    let from = "/rest/".len()
+    if path.len() <= from { return "" }
+    let end = if path.ends_with(".view") { path.len() - 5 } else { path.len() }
+    path[from..end].clone()
+}
+
+/// What is wrong with the caller, if anything.
+fn sub_auth(w: World, mut st: State, r: Req, now: u64) -> Option<Resp> {
+    for key in ["u", "v", "c"] {
+        if r.get(key).is_empty() && !(key == "u" && !r.get("apiKey").is_empty()) { return .Some(lacking(r, key)) }
+    }
+    let jwt = r.get("jwt")
+    let good = if jwt.is_empty() { password_ok(w.conf, r) } else { token_ok(w.conf, jwt, w.lib.id(K_USER, 0), st.era) }
+    let open = door_open(mut st.misses, w.conf.limit, now)
+    if open && r.get("u") == w.conf.user && good { return .None }
+    // Every try with a wrong password counts; past the limit the right one fails too.
+    if !good || r.get("u") != w.conf.user {
+        st.failed += 1
+        st.misses.push(now / 1000)
+    }
+    .Some(sub_error(r, 40, "Wrong username or password"))
+}
+
+fn Out.children(mut o: Out, name: str, w: World, st: State, all: [u64]) {
+    o.list(name)
+    for i in all { o.child(name, w.lib, st, i) }
+    o.end_opt(name)
+}
+
+fn span_of(r: Req, size: str, offset: str, usual: u64) -> Ask {
+    Ask { from: r.num(offset, 0), max: std.num.min(r.num(size, usual), 500), ..ask_plain() }
+}
+
+/// The album ids of `getAlbumList` in the order its type names.
+fn album_list(w: World, st: State, r: Req) -> Option<Rows> {
+    let a = span_of(r, "size", "offset", 10)
+    if a.max == 0 { a.max = 10 }
+    match r.get("type") {
+        "newest" => {
+            a.sort = "created_at"
+            a.down = true
+        }
+        "recent" => {
+            a.sort = "play_date"
+            a.down = true
+            a.played = "true"
+        }
+        "frequent" => {
+            a.sort = "play_count"
+            a.down = true
+            a.played = "true"
+        }
+        "random" => {
+            a.sort = "random"
+            a.seed = "${st.requests}"
+        }
+        "starred" => {
+            a.sort = "starred_at"
+            a.down = true
+            a.starred = "true"
+        }
+        "highest" => {
+            a.sort = "rating"
+            a.down = true
+            a.rated = "true"
+        }
+        "alphabeticalByName" => a.sort = "name"
+        "alphabeticalByArtist" => a.sort = "artist"
+        "byGenre" => {
+            a.sort = "name"
+            a.genres = r.all("genre")
+        }
+        "byYear" => {
+            let x = r.num("fromYear", 0)
+            let y = r.num("toYear", 9999)
+            a.sort = "year"
+            a.down = x > y
+            a.year = std.num.max(1, std.num.min(x, y))
+            a.year_to = std.num.max(x, y)
+        }
+        _ => return .None
+    }
+    .Some(pick_albums(w.lib, w.orders, st.albums, a))
+}
+
+fn first_letter(name: str) -> str {
+    let c = std.bytes.of_str(name)
+    if c.is_empty() { return "#" }
+    if c[0] >= 'a' && c[0] <= 'z' { return std.text.from_utf8_lossy([c[0] - 32]) }
+    "#"
+}
+
+/// Artists with an album of their own, by first letter, the odd ones first.
+fn Out.index(mut o: Out, w: World, st: State, host: str, rich: bool) {
+    let letters: Vec<str> = []
+    let groups: Vec<Vec<u64>> = []
+    for i in w.orders.artists {
+        if w.lib.artists[i].albums == 0 { continue }
+        let l = first_letter(w.lib.artists[i].order)
+        let at: u64 = 0
+        while at < letters.len() && letters[at] != l { at += 1 }
+        if at == letters.len() {
+            letters.push(l)
+            groups.push([])
+        }
+        groups[at].push(i)
+    }
+    o.n("lastModified", w.lib.now - DAY)
+    o.s("ignoredArticles", ARTICLES)
+    o.list("index")
+    let order: Vec<u64> = []
+    for i in 0..letters.len() { order.push(i) }
+    order.sort_by { a, b => letters[a].cmp(letters[b]) }
+    for g in order {
+        o.item("index")
+        o.s("name", letters[g])
+        o.list("artist")
+        for i in groups[g] { o.artist("artist", w.lib, st, i, host, rich) }
+        o.end_opt("artist")
+        o.close("index")
+    }
+    o.end_list()
+}
+
+/// A few songs like one: the same genre, always the same for the same seed.
+fn similar(w: World, salt: u64, genre: u64, count: u64) -> Vec<u64> {
+    let r = Rng { s: salt }
+    let out: Vec<u64> = []
+    for _ in 0..count * 40 {
+        if out.len() >= count { break }
+        let i = r.below(w.lib.songs.len())
+        if w.lib.albums[w.lib.songs[i].album].genre == genre && !out.contains(i) { out.push(i) }
+    }
+    out
+}
+
+fn top_songs(w: World, st: State, artist: u64, count: u64) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for i in 0..w.lib.songs.len() { if w.lib.songs[i].artist == artist { all.push(i) } }
+    all.sort_by { a, b => then(cmp_u(st.songs[b].plays, st.songs[a].plays), cmp_u(a, b)) }
+    if all.len() > count { all[0..count].to_vec() } else { all }
+}
+
+fn Out.cover_links(mut o: Out, host: str, cover: str) {
+    if cover.is_empty() { return }
+    for p in [("smallImageUrl", 300u64), ("mediumImageUrl", 600), ("largeImageUrl", 1200)] {
+        o.elem(p.0, "http://$host/share/img/$cover?size=${p.1}")
+    }
+}
+
+fn Out.lines(mut o: Out, s: Song, timed: bool) {
+    o.list("line")
+    for k in 0..line_count(s.ms) {
+        o.item("line")
+        if timed { o.n("start", line_at(k)) }
+        o.text("Line ${k + 1}")
+        o.close("line")
+    }
+    o.end_list()
+}
+
+fn set_star(w: World, mut st: State, r: Req, at: u64) -> Resp {
+    let n: u64 = 0
+    for key in ["id", "albumId", "artistId"] {
+        for id in r.all(key) {
+            n += 1
+            let .Some(f) = ref_of(w.lib.seed, id) else { return not_found(r) }
+            if w.lib.find(f.kind, id) is .None { return not_found(r) }
+            match f.kind {
+                1 => st.songs[f.at].starred = at
+                2 => st.albums[f.at].starred = at
+                3 => st.artists[f.at].starred = at
+                _ => return not_found(r)
+            }
+        }
+    }
+    if n == 0 { sub_error(r, 10, "Required id parameter is missing") } else { sub_ok(r) }
+}
+
+fn save_queue(w: World, mut st: State, r: Req, now: u64, by_index: bool) -> Resp {
+    let songs = songs_of(w.lib, r.all("id"), [], [])
+    let at = r.num("currentIndex", 0)
+    if !by_index {
+        let want = r.get("current")
+        for i in 0..songs.len() { if w.lib.id(K_SONG, songs[i]) == want { at = i } }
+    } else if !songs.is_empty() && at >= songs.len() { return sub_error(r, 0, "currentIndex out of range") }
+    st.queue = Queue {
+        songs, current: at, position: r.num("position", 0), by: r.get("c"), changed: now,
+        created: if st.queue.created == 0 { now } else { st.queue.created },
+    }
+    sub_ok(r)
+}
+
+/// Takes what a client can play from the body and says whether the file is among it.
+fn decide(w: World, r: Req) -> Resp {
+    if r.method != "POST" { return Resp.text(405, "text/plain; charset=utf-8", "Method Not Allowed\n") }
+    let .Some(at) = w.lib.find(K_SONG, r.get("mediaId")) else { return not_found(r) }
+    let s: view Song = w.lib.songs[at]
+    let kind = s.suffix()
+    let direct = false
+    let flac_ok = false
+    let codec = if s.kind is .Wav { "pcm" } else { kind.clone() }
+    let root = std.json.Cursor.new(r.body)
+    let profiles: Option<Option<std.json.Cursor>> = try root.opt_field("directPlayProfiles")
+    if profiles is .Some(.Some(list)) {
+        let all = list
+        loop {
+            let next: Option<Option<std.json.Cursor>> = try all.next_elem()
+            let .Some(.Some(p)) = next else { break }
+            let boxes = json_ids(p, "containers")
+            let codecs = json_ids(p, "audioCodecs")
+            let ways = json_ids(p, "protocols")
+            let most = json_u64(p, "maxAudioChannels") ?? 0
+            let fits = (boxes.is_empty() || boxes.contains(kind)) && (ways.is_empty() || ways.contains("http"))
+                && (codecs.is_empty() || codecs.contains(codec) || (codec == "pcm" && codecs.contains("wav")))
+                && (most == 0 || w.lib.channels(s) <= most)
+            if fits { direct = true }
+        }
+    }
+    let ways: Option<Option<std.json.Cursor>> = try root.opt_field("transcodingProfiles")
+    if ways is .Some(.Some(list)) {
+        let all = list
+        loop {
+            let next: Option<Option<std.json.Cursor>> = try all.next_elem()
+            let .Some(.Some(p)) = next else { break }
+            if (json_str(p, "audioCodec") ?? "") == "flac" { flac_ok = true }
+        }
+    }
+    let o = begin(r, true)
+    o.open("transcodeDecision")
+    o.t("canDirectPlay", direct)
+    o.t("canTranscode", !direct && flac_ok)
+    if !direct && flac_ok { o.s("transcodeParams", "flac:${w.lib.id(K_SONG, at)}") }
+    if !direct {
+        if !flac_ok { o.s("errorReason", "no compatible playback profile found") }
+        o.names("transcodeReason", ["audio codec '$codec' not supported by any profile"])
+    }
+    o.open("sourceStream")
+    o.s("protocol", "http")
+    o.s("container", kind)
+    o.s("codec", codec)
+    o.n("audioChannels", w.lib.channels(s))
+    o.n("audioBitrate", s.kbps() * 1000)
+    o.n("audioSamplerate", w.lib.rate(s))
+    o.n_opt("audioBitdepth", w.lib.bits(s))
+    o.close("sourceStream")
+    if !direct && flac_ok {
+        o.open("transcodeStream")
+        o.s("protocol", "http")
+        o.s("container", "flac")
+        o.s("codec", "flac")
+        o.n("audioChannels", w.lib.channels(s))
+        o.n("audioSamplerate", w.lib.rate(s))
+        o.close("transcodeStream")
+    }
+    o.close("transcodeDecision")
+    finish(r, move o)
+}
+
+/// The answer for a song's sound. The bytes come later, straight from the disk.
+fn sound(w: World, r: Req, at: u64, gone: bool) -> Resp {
+    let s: view Song = w.lib.songs[at]
+    if s.missing || gone {
+        return sub_error(r, 0, "Internal Server Error: open /music/${w.lib.path(at)}: no such file or directory")
+    }
+    let format = r.get("format")
+    let ms = r.num("timeOffset", 0) * 1000
+    // The real server sends the whole file when the format asked for is the file's own, and `timeOffset` does nothing.
+    let whole = endpoint(r.path) == "download" || format.is_empty() || format == "raw" || format == s.suffix()
+    let none = std.bytes.Bytes.new()
+    if !whole {
+        let a = Resp { kind: "audio/flac", body: none, load: .Live { song: at, ms: std.num.min(ms, s.ms) } }
+        a.head("Accept-Ranges", "none")
+        a.head("X-Content-Duration", cents(s.ms / 10))
+        return a
+    }
+    let span = range_of(r.range, s.size)
+    let .Some(part) = span else {
+        let bad = Resp.text(416, "text/plain; charset=utf-8", "invalid range: failed to overlap\n")
+        bad.head("Content-Range", "bytes */${s.size}")
+        bad.head("X-Content-Duration", cents(s.ms / 10))
+        return bad
+    }
+    let a = Resp { kind: s.mime(), body: none, load: .File { song: at, from: part.0, len: part.1 - part.0 + 1 } }
+    if r.range.starts_with("bytes=") {
+        a.code = 206
+        a.head("Content-Range", "bytes ${part.0}-${part.1}/${s.size}")
+    }
+    a.head("Accept-Ranges", "bytes")
+    a.head("Last-Modified", http_date(s.created))
+    if endpoint(r.path) != "download" { a.head("X-Content-Duration", cents(s.ms / 10)) } else {
+        a.head("Content-Disposition", "attachment; filename=\"${w.lib.id(K_SONG, at)}.${s.suffix()}\"")
+    }
+    a
+}
+
+fn http_date(ms: u64) -> str {
+    let days = ms / DAY
+    let d = std.time.civil_from_days(days.to_i64())
+    let names = "ThuFriSatSunMonTueWed"
+    let months = "JanFebMarAprMayJunJulAugSepOctNovDec"
+    let b = std.bytes.Bytes.new()
+    b.push_str(names[days % 7 * 3..days % 7 * 3 + 3])
+    b.push_str(", ")
+    push_pad(mut b, d.day.to_u64(), 2)
+    b.push_byte(' ')
+    let m = (d.month.to_u64() - 1) * 3
+    b.push_str(months[m..m + 3])
+    b.push_byte(' ')
+    b.push_u64(d.year.to_u64())
+    b.push_byte(' ')
+    push_pad(mut b, ms / 3_600_000 % 24, 2)
+    b.push_byte(':')
+    push_pad(mut b, ms / 60_000 % 60, 2)
+    b.push_byte(':')
+    push_pad(mut b, ms / 1000 % 60, 2)
+    b.push_str(" GMT")
+    b.to_str() ?? ""
+}
+
+fn Out.playlist(mut o: Out, name: str, w: World, st: State, at: u64) {
+    o.playlist_start(name, w.lib, st, at, w.conf.user)
+    if !st.lists[at].songs.is_empty() { o.children("entry", w, st, st.lists[at].songs) }
+    o.close(name)
+}
+
+fn Out.queue(mut o: Out, name: str, w: World, st: State, by_index: bool) {
+    let q: view Queue = st.queue
+    o.open(name)
+    if !q.songs.is_empty() {
+        if by_index { o.n("currentIndex", q.current) } else { o.s("current", w.lib.id(K_SONG, q.songs[q.current])) }
+        o.n_opt("position", q.position)
+    }
+    o.s("username", w.conf.user)
+    o.time("changed", q.changed)
+    o.s("changedBy", q.by)
+    if !q.songs.is_empty() { o.children("entry", w, st, q.songs) }
+    o.close(name)
+}
+
+fn Out.search(mut o: Out, name: str, w: World, st: State, r: Req, rich: bool) {
+    let text = r.get("query")
+    if text == "\"\"" || text == "*" { text = "" }
+    let artists = Ask { text, mixed: "main", ..span_of(r, "artistCount", "artistOffset", 20) }
+    let albums = Ask { text: artists.text.clone(), sort: "name", ..span_of(r, "albumCount", "albumOffset", 20) }
+    let songs = Ask { text: artists.text.clone(), sort: "title", ..span_of(r, "songCount", "songOffset", 20) }
+    o.open(name)
+    if artists.max > 0 {
+        o.list("artist")
+        for i in pick_artists(w.lib, w.orders, st.artists, artists).at { o.artist("artist", w.lib, st, i, r.host, rich) }
+        o.end_opt("artist")
+    }
+    if albums.max > 0 {
+        o.list("album")
+        for i in pick_albums(w.lib, w.orders, st.albums, albums).at {
+            if rich { o.album("album", w.lib, st, i) } else { o.album_child("album", w.lib, st, i) }
+        }
+        o.end_opt("album")
+    }
+    if songs.max > 0 { o.children("song", w, st, pick_songs(w.lib, w.orders, st.songs, songs).at) }
+    o.close(name)
+}
+
+const EXTENSIONS: [(str, str); 8] = [
+    ("transcodeOffset", "1"), ("formPost", "1"), ("songLyrics", "1 2"), ("indexBasedQueue", "1"), ("transcoding", "1"),
+    ("playbackReport", "1"), ("topSongsByArtistId", "1"), ("apiKeyAuthentication", "1"),
+]
+
+fn extensions(r: Req) -> Resp {
+    let o = begin(r, true)
+    o.list("openSubsonicExtensions")
+    for e in EXTENSIONS {
+        o.item("openSubsonicExtensions")
+        o.s("name", e.0)
+        o.list("versions")
+        for v in e.1.split(" ") {
+            if o.xml { o.elem("versions", v) } else {
+                o.sep()
+                o.b.push_str(v)
+            }
+        }
+        o.end_list()
+        o.close("openSubsonicExtensions")
+    }
+    o.end_opt("openSubsonicExtensions")
+    finish(r, move o)
+}
+
+fn subsonic(w: World, mut st: State, r: Req, now: u64, harm: Harm) -> Resp {
+    let lib: view Library = w.lib
+    let what = endpoint(r.path)
+    if what == "getOpenSubsonicExtensions" { return extensions(r) }
+    if sub_auth(w, mut st, r, now) is .Some(bad) { return bad }
+    let id = r.get("id")
+    let o = begin(r, true)
+    match what {
+        "ping" => {}
+        "getLicense" => {
+            o.open("license")
+            o.t("valid", true)
+            o.close("license")
+        }
+        "tokenInfo" => {
+            o.open("tokenInfo")
+            o.s("username", w.conf.user)
+            o.close("tokenInfo")
+        }
+        "getMusicFolders" => {
+            o.open("musicFolders")
+            o.list("musicFolder")
+            o.item("musicFolder")
+            o.n("id", 1)
+            o.s("name", "Music Library")
+            o.close("musicFolder")
+            o.end_opt("musicFolder")
+            o.close("musicFolders")
+        }
+        "getIndexes" => {
+            o.open("indexes")
+            o.index(w, st, r.host, false)
+            o.close("indexes")
+        }
+        "getArtists" => {
+            o.open("artists")
+            o.index(w, st, r.host, true)
+            o.close("artists")
+        }
+        "getGenres" => {
+            let counts = genre_counts(lib)
+            o.open("genres")
+            o.list("genre")
+            for g in 0..GENRES.len() {
+                if counts[g].0 == 0 { continue }
+                o.item("genre")
+                o.n("songCount", counts[g].0)
+                o.n("albumCount", counts[g].1)
+                o.text(GENRES[g])
+                o.close("genre")
+            }
+            o.end_opt("genre")
+            o.close("genres")
+        }
+        "getMusicDirectory" => {
+            o.open("directory")
+            if lib.find(K_ARTIST, id) is .Some(at) {
+                o.s("id", id)
+                o.s("name", lib.artists[at].name)
+                o.n("albumCount", lib.artists[at].albums)
+                o.list("child")
+                for i in pick_albums(lib, w.orders, st.albums, Ask { artists: [id.clone()], sort: "year", ..ask_plain() }).at {
+                    if lib.albums[i].artist == at { o.album_child("child", lib, st, i) }
+                }
+                o.end_opt("child")
+            } else if lib.find(K_ALBUM, id) is .Some(at) {
+                let al: view Album = lib.albums[at]
+                o.s("id", id)
+                o.s("name", al.name)
+                o.id("parent", lib, K_ARTIST, al.artist)
+                o.n("songCount", al.count)
+                o.s_opt("coverArt", lib.album_cover(at))
+                o.list("child")
+                for i in al.first..al.first + al.count { o.child("child", lib, st, i) }
+                o.end_opt("child")
+            } else { return sub_error(r, 70, "Directory not found") }
+            o.close("directory")
+        }
+        "getArtist" => {
+            let .Some(at) = lib.find(K_ARTIST, id) else { return sub_error(r, 70, "Artist not found") }
+            o.artist_start_as("artist", w, st, at, r.host)
+            o.list("album")
+            for i in pick_albums(lib, w.orders, st.albums, Ask { artists: [id.clone()], sort: "year", ..ask_plain() }).at {
+                if lib.albums[i].artist == at { o.album("album", lib, st, i) }
+            }
+            o.end_opt("album")
+            o.close("artist")
+        }
+        "getAlbum" => {
+            let .Some(at) = lib.find(K_ALBUM, id) else { return sub_error(r, 70, "Album not found") }
+            o.named("album")
+            o.album_start("album", lib, st, at)
+            o.list("song")
+            for i in lib.albums[at].first..lib.albums[at].first + lib.albums[at].count { o.child("song", lib, st, i) }
+            o.end_opt("song")
+            o.close("album")
+        }
+        "getSong" => {
+            let .Some(at) = lib.find(K_SONG, id) else { return sub_error(r, 70, "Song not found") }
+            o.named("song")
+            o.child("song", lib, st, at)
+        }
+        "getAlbumInfo" | "getAlbumInfo2" => {
+            let at = lib.find(K_ALBUM, id) ?? {
+                let .Some(song) = lib.find(K_SONG, id) else { return not_found(r) }
+                lib.songs[song].album
+            }
+            o.open("albumInfo")
+            o.elem("notes", "Placeholder notes for album ${at + 1}.")
+            o.cover_links(r.host, lib.album_cover(at))
+            o.close("albumInfo")
+        }
+        "getArtistInfo" | "getArtistInfo2" => {
+            let .Some(at) = lib.find(K_ARTIST, id) else { return not_found(r) }
+            let two = what == "getArtistInfo2"
+            o.open(if two { "artistInfo2" } else { "artistInfo" })
+            o.elem("biography", "Placeholder words about artist ${at + 1}.")
+            o.cover_links(r.host, lib.artist_cover(at))
+            o.list("similarArtist")
+            let pick = Rng { s: mix2(lib.seed, at) }
+            for _ in 0..std.num.min(r.num("count", 20), 8) {
+                let other = w.orders.artists[pick.below(w.orders.artists.len())]
+                if other != at { o.artist("similarArtist", lib, st, other, r.host, two) }
+            }
+            o.end_opt("similarArtist")
+            o.close(if two { "artistInfo2" } else { "artistInfo" })
+        }
+        "getTopSongs" => {
+            let at = lib.find(K_ARTIST, id)
+            if at is .None {
+                let name = r.get("artist")
+                if name.is_empty() { return lacking(r, "artist") }
+                for i in 0..lib.artists.len() { if lib.artists[i].name == name { at = .Some(i) } }
+            }
+            o.open("topSongs")
+            if at is .Some(a) { o.children("song", w, st, top_songs(w, st, a, r.num("count", 50))) }
+            o.close("topSongs")
+        }
+        "getSimilarSongs" | "getSimilarSongs2" => {
+            let .Some(f) = ref_of(lib.seed, id) else { return not_found(r) }
+            if lib.find(f.kind, id) is .None { return not_found(r) }
+            let genre = if f.kind == K_SONG { lib.albums[lib.songs[f.at].album].genre } else if f.kind == K_ALBUM {
+                lib.albums[f.at].genre
+            } else { f.at % GENRES.len() }
+            let name = if what == "getSimilarSongs" { "similarSongs" } else { "similarSongs2" }
+            o.open(name)
+            o.children("song", w, st, similar(w, mix2(f.kind, f.at), genre, std.num.min(r.num("count", 50), 500)))
+            o.close(name)
+        }
+        "getAlbumList" | "getAlbumList2" => {
+            if r.get("type").is_empty() { return lacking(r, "type") }
+            let .Some(rows) = album_list(w, st, r) else { return sub_error(r, 0, "type '${r.get("type")}' not implemented") }
+            let two = what == "getAlbumList2"
+            o.open(if two { "albumList2" } else { "albumList" })
+            o.list("album")
+            for i in rows.at { if two { o.album("album", lib, st, i) } else { o.album_child("album", lib, st, i) } }
+            o.end_opt("album")
+            o.close(if two { "albumList2" } else { "albumList" })
+            let a = finish(r, move o)
+            a.head("X-Total-Count", "${rows.total}")
+            return a
+        }
+        "getStarred" | "getStarred2" => {
+            let two = what == "getStarred2"
+            let a = Ask { starred: "true", sort: "starred_at", down: true, ..ask_plain() }
+            o.open(if two { "starred2" } else { "starred" })
+            o.list("artist")
+            for i in pick_artists(lib, w.orders, st.artists, a).at { o.artist("artist", lib, st, i, r.host, two) }
+            o.end_opt("artist")
+            o.list("album")
+            for i in pick_albums(lib, w.orders, st.albums, a).at {
+                if two { o.album("album", lib, st, i) } else { o.album_child("album", lib, st, i) }
+            }
+            o.end_opt("album")
+            o.children("song", w, st, pick_songs(lib, w.orders, st.songs, a).at)
+            o.close(if two { "starred2" } else { "starred" })
+        }
+        "getNowPlaying" => {
+            o.open("nowPlaying")
+            if st.playing != NONE {
+                o.list("entry")
+                o.child_start("entry", lib, st, st.playing)
+                o.s("username", w.conf.user)
+                o.n("minutesAgo", (now - std.num.min(now, st.playing_at)) / 60_000)
+                o.n("playerId", 1)
+                o.s("playerName", "mock")
+                o.s("state", "playing")
+                o.n("positionMs", now - std.num.min(now, st.playing_at))
+                o.raw("playbackRate", "1")
+                o.child_end("entry", lib, st.playing)
+                o.end_opt("entry")
+            }
+            o.close("nowPlaying")
+        }
+        "getRandomSongs" => {
+            let a = span_of(r, "size", "offset", 10)
+            a.sort = "random"
+            a.seed = "${st.requests}"
+            a.genres = r.all("genre")
+            a.year = r.num("fromYear", 0)
+            a.year_to = r.num("toYear", 9999)
+            o.open("randomSongs")
+            o.children("song", w, st, pick_songs(lib, w.orders, st.songs, a).at)
+            o.close("randomSongs")
+        }
+        "getSongsByGenre" => {
+            let a = span_of(r, "count", "offset", 10)
+            a.sort = "title"
+            a.genres = r.all("genre")
+            o.open("songsByGenre")
+            o.children("song", w, st, pick_songs(lib, w.orders, st.songs, a).at)
+            o.close("songsByGenre")
+        }
+        "search2" => o.search("searchResult2", w, st, r, false)
+        "search3" => o.search("searchResult3", w, st, r, true)
+        "star" => return set_star(w, mut st, r, now)
+        "unstar" => return set_star(w, mut st, r, 0)
+        "setRating" => {
+            let .Some(f) = ref_of(lib.seed, id) else { return not_found(r) }
+            if lib.find(f.kind, id) is .None { return not_found(r) }
+            let v = r.num("rating", 99)
+            if v > 5 { return lacking(r, "rating") }
+            match f.kind {
+                1 => {
+                    st.songs[f.at].rating = v
+                    st.songs[f.at].rated = now
+                }
+                2 => {
+                    st.albums[f.at].rating = v
+                    st.albums[f.at].rated = now
+                }
+                _ => {
+                    st.artists[f.at].rating = v
+                    st.artists[f.at].rated = now
+                }
+            }
+        }
+        "scrobble" => {
+            let ids = r.all("id")
+            let times = r.all("time")
+            if ids.is_empty() { return lacking(r, "id") }
+            if !times.is_empty() && times.len() != ids.len() {
+                return sub_error(r, 0, "Wrong number of timestamps: ${times.len()}, should be ${ids.len()}")
+            }
+            for i in 0..ids.len() {
+                let .Some(at) = lib.find(K_SONG, ids[i]) else { continue }
+                if r.get("submission") == "false" {
+                    st.playing = at
+                    st.playing_at = now
+                    break
+                }
+                let when = if times.is_empty() { now } else { std.num.parse_u64(times[i]) ?? now }
+                st.count_play(lib, at, 1, when)
+                st.plays.push((at, when / 1000))
+            }
+        }
+        "reportPlayback" => {
+            for key in ["mediaId", "mediaType", "positionMs", "state"] { if r.get(key).is_empty() { return lacking(r, key) } }
+            let state = r.get("state")
+            let .Some(at) = lib.find(K_SONG, r.get("mediaId")) else { return not_found(r) }
+            let ms = r.num("positionMs", 0)
+            if state == "stopped" {
+                if r.get("ignoreScrobble") != "true" && ms >= std.num.min(lib.songs[at].ms / 2, 240_000) {
+                    st.count_play(lib, at, 1, now)
+                    st.plays.push((at, now / 1000))
+                }
+                if st.playing == at { st.playing = NONE }
+            } else if state == "starting" || state == "playing" || state == "paused" {
+                st.playing = at
+                st.playing_at = now - std.num.min(now, ms)
+            } else { return sub_error(r, 0, "Invalid state: $state") }
+        }
+        "getPlaylists" => {
+            o.open("playlists")
+            o.list("playlist")
+            for i in 0..st.lists.len() {
+                if st.lists[i].dead { continue }
+                st.fill_smart(w, i)
+                o.playlist_start("playlist", lib, st, i, w.conf.user)
+                o.close("playlist")
+            }
+            o.end_opt("playlist")
+            o.close("playlists")
+        }
+        "getPlaylist" => {
+            let .Some(at) = st.find_list(lib, id) else { return not_found(r) }
+            st.fill_smart(w, at)
+            o.named("playlist")
+            o.playlist("playlist", w, st, at)
+        }
+        "createPlaylist" => {
+            let songs = songs_of(lib, r.all("songId"), [], [])
+            let list = r.get("playlistId")
+            let at: u64 = 0
+            if list.is_empty() {
+                if r.get("name").is_empty() { return sub_error(r, 10, "Required parameter name is missing") }
+                at = st.add_list(r.get("name"), "", false, songs, now)
+            } else {
+                let .Some(have) = st.find_list(lib, list) else { return not_found(r) }
+                at = have
+                st.lists[at].songs = songs
+                st.lists[at].changed = now
+                if !r.get("name").is_empty() { st.lists[at].name = r.get("name") }
+            }
+            o.named("playlist")
+            o.playlist("playlist", w, st, at)
+        }
+        "updatePlaylist" => {
+            let .Some(at) = st.find_list(lib, r.get("playlistId")) else { return not_found(r) }
+            let gone = r.all("songIndexToRemove")
+            let out: Vec<u64> = []
+            for i in 0..st.lists[at].songs.len() { if !gone.contains("$i") { out.push(st.lists[at].songs[i]) } }
+            out.append_move(songs_of(lib, r.all("songIdToAdd"), [], []))
+            st.lists[at].songs = out
+            for p in r.query {
+                if p.0 == "name" { st.lists[at].name = p.1.clone() }
+                if p.0 == "comment" { st.lists[at].note = p.1.clone() }
+                if p.0 == "public" { st.lists[at].open = p.1 == "true" }
+            }
+            st.lists[at].changed = now
+        }
+        "deletePlaylist" => {
+            let .Some(at) = st.find_list(lib, id) else { return not_found(r) }
+            st.lists[at].dead = true
+        }
+        "getBookmarks" => {
+            o.open("bookmarks")
+            o.list("bookmark")
+            for p in st.places {
+                o.item("bookmark")
+                o.n("position", p.position)
+                o.s("username", w.conf.user)
+                o.s("comment", p.note)
+                o.time("created", p.created)
+                o.time("changed", p.changed)
+                o.named("entry")
+                o.child("entry", lib, st, p.song)
+                o.close("bookmark")
+            }
+            o.end_opt("bookmark")
+            o.close("bookmarks")
+        }
+        "createBookmark" | "deleteBookmark" => {
+            let .Some(at) = lib.find(K_SONG, id) else { return not_found(r) }
+            st.places.retain { p => p.song != at }
+            if what == "createBookmark" {
+                st.places.push(Place { song: at, position: r.num("position", 0), note: r.get("comment"), created: now, changed: now })
+            }
+        }
+        "getPlayQueue" => o.queue("playQueue", w, st, false)
+        "getPlayQueueByIndex" => o.queue("playQueueByIndex", w, st, true)
+        "savePlayQueue" => return save_queue(w, mut st, r, now, false)
+        "savePlayQueueByIndex" => return save_queue(w, mut st, r, now, true)
+        "getUser" => {
+            if r.get("username") != w.conf.user { return sub_error(r, 50, "User is not authorized for the given operation") }
+            o.open("user")
+            o.user_fields(w.conf)
+            o.close("user")
+        }
+        "getUsers" => {
+            if !w.conf.admin { return sub_error(r, 50, "User is not authorized for the given operation") }
+            o.open("users")
+            o.list("user")
+            o.item("user")
+            o.user_fields(w.conf)
+            o.close("user")
+            o.end_opt("user")
+            o.close("users")
+        }
+        "getScanStatus" | "startScan" => {
+            if what == "startScan" && !w.conf.admin { return sub_error(r, 50, "User is not authorized for the given operation") }
+            o.open("scanStatus")
+            o.t("scanning", false)
+            o.n("count", lib.songs.len())
+            o.n("folderCount", lib.albums.len())
+            o.time("lastScan", lib.now - DAY / 24)
+            o.s("scanType", "quick")
+            o.n("elapsedTime", 1_500_000_000)
+            o.close("scanStatus")
+        }
+        "getLyrics" => {
+            let title = r.get("title")
+            o.open("lyrics")
+            for i in 0..lib.songs.len() {
+                let s: view Song = lib.songs[i]
+                if s.words is .Absent || s.title != title { continue }
+                o.s("artist", s.artist_text(lib.artists))
+                o.s("title", s.title)
+                let text: str = ""
+                for k in 0..line_count(s.ms) { text.push("Line ${k + 1}\n") }
+                o.text(text)
+                break
+            }
+            o.close("lyrics")
+        }
+        "getLyricsBySongId" => {
+            let .Some(at) = lib.find(K_SONG, id) else { return not_found(r) }
+            let s: view Song = lib.songs[at]
+            o.open("lyricsList")
+            if !(s.words is .Absent) {
+                let timed = s.words is .Timed
+                o.list("structuredLyrics")
+                o.item("structuredLyrics")
+                o.s("displayArtist", s.artist_text(lib.artists))
+                o.s("displayTitle", s.title)
+                if r.get("enhanced") == "true" { o.s("kind", "main") }
+                o.s("lang", "xxx")
+                o.t("synced", timed)
+                o.lines(s, timed)
+                o.close("structuredLyrics")
+                o.end_opt("structuredLyrics")
+            }
+            o.close("lyricsList")
+        }
+        "getTranscodeDecision" => return decide(w, r)
+        "stream" | "download" => {
+            if id.is_empty() { return lacking(r, "id") }
+            let .Some(at) = lib.find(K_SONG, id) else { return sub_error(r, 70, "data not found") }
+            return sound(w, r, at, harm.gone)
+        }
+        "getTranscodeStream" => {
+            let .Some(at) = lib.find(K_SONG, r.get("mediaId")) else { return not_found(r) }
+            let live = Resp {
+                kind: "audio/flac", body: std.bytes.Bytes.new(),
+                load: .Live { song: at, ms: std.num.min(r.num("offset", 0) * 1000, lib.songs[at].ms) },
+            }
+            live.head("Accept-Ranges", "none")
+            return live
+        }
+        "getInternetRadioStations" => {
+            o.open("internetRadioStations")
+            o.list("internetRadioStation")
+            for i in 0..st.radios.len() {
+                if st.radios[i].dead { continue }
+                o.item("internetRadioStation")
+                o.id("id", lib, K_RADIO, i)
+                o.s("name", st.radios[i].name)
+                o.s("streamUrl", st.radios[i].url)
+                o.s_opt("homePageUrl", st.radios[i].home)
+                o.close("internetRadioStation")
+            }
+            o.end_opt("internetRadioStation")
+            o.close("internetRadioStations")
+        }
+        "getShares" => {
+            o.open("shares")
+            o.close("shares")
+        }
+        "createShare" | "updateShare" | "deleteShare" | "getPodcasts" | "getNewestPodcasts" | "refreshPodcasts"
+        | "createPodcastChannel" | "deletePodcastChannel" | "deletePodcastEpisode" | "downloadPodcastEpisode" | "createUser"
+        | "updateUser" | "deleteUser" | "changePassword" | "jukeboxControl" => {
+            return Resp.text(501, "text/plain; charset=utf-8", "This endpoint is not implemented, but may be in future releases")
+        }
+        "search" | "getChatMessages" | "addChatMessage" | "getVideos" | "getVideoInfo" | "getCaptions" | "hls" => {
+            return Resp.text(410, "text/plain; charset=utf-8", "This endpoint will not be implemented")
+        }
+        _ => return Resp.text(404, "text/plain; charset=utf-8", "404 page not found\n")
+    }
+    finish(r, move o)
+}
+
+fn Out.artist_start_as(mut o: Out, name: str, w: World, st: State, at: u64, host: str) {
+    o.named(name)
+    o.artist_start(name, w.lib, st, at, host, true)
+}
+
+fn Out.user_fields(mut o: Out, conf: Conf) {
+    o.s("username", conf.user)
+    o.t("scrobblingEnabled", true)
+    o.t("adminRole", conf.admin)
+    for key in ["settingsRole", "downloadRole", "uploadRole", "playlistRole", "coverArtRole", "commentRole", "podcastRole", "streamRole", "jukeboxRole", "shareRole", "videoConversionRole"] {
+        o.t(key, key == "settingsRole" || key == "downloadRole" || key == "streamRole")
+    }
+    o.list("folder")
+    if o.xml { o.elem("folder", "1") } else {
+        o.sep()
+        o.b.push_byte('1')
+    }
+    o.end_list()
+}

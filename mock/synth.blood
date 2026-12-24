@@ -1,0 +1,111 @@
+/// The music: generated chords, plucked notes, a soft kick and a brushed noise. Nothing here is a recording.
+namespace mock
+
+/// A sine kept by rotating a vector, with its loudness falling by `fall` each sample.
+@derive(Copy)
+struct Osc { re: f64 = 1.0, im: f64 = 0.0, cr: f64 = 1.0, ci: f64 = 0.0, amp: f64 = 0.0, fall: f64 = 1.0 }
+
+fn Osc.at(hz: f64, rate: f64, amp: f64, fall: f64) -> Osc {
+    let w = hz * std.f64.TAU / rate
+    Osc { cr: w.cos(), ci: w.sin(), amp, fall }
+}
+
+@inline
+fn Osc.step(mut o: Osc) -> f64 {
+    let re = o.re * o.cr - o.im * o.ci
+    o.im = o.re * o.ci + o.im * o.cr
+    o.re = re
+    o.amp *= o.fall
+    o.im * o.amp
+}
+
+const SCALE: [f64; 5] = [1.0, 1.125, 1.25, 1.5, 1.6875]
+const CHORDS: [f64; 4] = [1.0, 0.75, 0.84375, 1.125]
+
+struct Synth {
+    rate: f64
+    root: f64
+    rng: Rng
+    /// Samples in one step, eight steps to a bar.
+    step: u64
+    at: u64 = 0
+    pads: [Osc; 3]
+    notes: [Osc; 4]
+    kick: Osc
+    hat: f64 = 0.0
+    noise: u64
+    low: f64 = 0.0
+}
+
+fn Synth.new(seed: u64, rate: u64) -> Synth {
+    let r = Rng { s: seed }
+    let hz = rate.to_f64()
+    let step = hz * 60.0 / (r.span(68, 128).to_f64() * 2.0)
+    Synth {
+        rate: hz,
+        root: 98.0 * (r.below(12).to_f64() / 12.0).exp2(),
+        noise: r.next() | 1,
+        rng: r,
+        step: step.to_u64(),
+        pads: [Osc {}; 3],
+        notes: [Osc {}; 4],
+        kick: Osc {},
+    }
+}
+
+fn Synth.beat(mut s: Synth) {
+    let n = s.at / s.step
+    if n % 32 == 0 {
+        let base = s.root * CHORDS[n / 32 % 4]
+        s.pads = [
+            Osc.at(base, s.rate, 0.13, 1.0),
+            Osc.at(base * 1.5, s.rate, 0.09, 1.0),
+            Osc.at(base * 2.5, s.rate, 0.05, 1.0),
+        ]
+    }
+    if s.rng.chance(70) {
+        let up = if s.rng.chance(30) { 8.0 } else { 4.0 }
+        let hz = s.root * up * SCALE[s.rng.below(5)]
+        s.notes[n % 4] = Osc.at(hz, s.rate, 0.16, (0.0 - 5.0 / s.rate).exp())
+    }
+    if n % 4 == 0 { s.kick = Osc.at(52.0, s.rate, 0.4, (0.0 - 11.0 / s.rate).exp()) }
+    s.hat = if n % 2 == 1 { 0.05 } else { 0.02 }
+}
+
+/// Appends `frames` samples of little-endian PCM.
+@overflow(wrap)
+fn Synth.fill(mut s: Synth, frames: u64, bits: u64, channels: u64, mut pcm: std.bytes.Bytes) {
+    let full = if bits == 24 { 8_388_607.0 } else { 32_767.0 }
+    let calm = (0.0 - 18.0 / s.rate).exp()
+    let x = s.noise
+    let floor = 0.006
+    for _ in 0..frames {
+        if s.at % s.step == 0 { s.beat() }
+        s.at += 1
+        x = x ^ (x << 13)
+        x = x ^ (x >> 7)
+        x = x ^ (x << 17)
+        s.hat *= calm
+        let air = s.hat + floor
+        let na = (x >> 32).to_u32().to_i32().to_f64() / 2_147_483_648.0
+        let nb = x.to_u32().to_i32().to_f64() / 2_147_483_648.0
+        s.low += (na - s.low) * 0.4
+        let mid = s.pads[0].step() + s.pads[1].step() + s.kick.step()
+        let a = s.notes[0].step() + s.pads[2].step()
+        let b = s.notes[1].step()
+        let c = s.notes[2].step()
+        let d = s.notes[3].step()
+        let left = mid + a * 0.9 + b * 0.3 + c * 0.7 + d * 0.5 + (s.low * 0.7 + nb * 0.3) * air
+        let right = mid + a * 0.4 + b * 0.9 + c * 0.6 + d * 0.8 + (s.low * 0.3 - nb * 0.6) * air
+        let l = (left.max(0.0 - 0.98).min(0.98) * full).to_i32().to_u32()
+        let r = (right.max(0.0 - 0.98).min(0.98) * full).to_i32().to_u32()
+        if bits == 24 {
+            pcm.push_u24_le(l & 0xFF_FFFF)
+            if channels == 2 { pcm.push_u24_le(r & 0xFF_FFFF) }
+        } else {
+            pcm.push_u16_le(l.to_u16())
+            if channels == 2 { pcm.push_u16_le(r.to_u16()) }
+        }
+    }
+    s.noise = x
+}

@@ -1,0 +1,34 @@
+namespace mock
+
+test "rows are well formed in both formats" {
+    let lib = test_library(300, 1)
+    let st = State.new(lib, [])
+    let o = Out.json()
+    o.list("a")
+    for i in 0..40 {
+        o.song_row(lib, st, i)
+        o.entry_row(lib, st, 0, i, i)
+        o.child("song", lib, st, i)
+    }
+    for i in 0..lib.albums.len() {
+        o.album_row(lib, st, i)
+        o.album("album", lib, st, i)
+        o.album_child("album", lib, st, i)
+    }
+    for i in 0..lib.artists.len() {
+        o.artist_row(lib, st, i)
+        o.artist("artist", lib, st, i, "h", true)
+    }
+    for i in 0..st.lists.len() { o.list_row(lib, st, i, "demo") }
+    o.end_list()
+    let text = "{${o.b.to_str() ?? ""}}"
+    let c = std.json.Cursor.new(text)
+    c.skip_value()?
+    assert c.at_end()
+    let song = std.json.Cursor.new(text).field("a")?.index(0)?
+    assert song.field("lyrics")?.as_str()?.starts_with("[{\"lang\"") && song.field("title")?.as_str()? == lib.songs[0].title
+    let x = Out.new(true)
+    x.child("song", lib, st, 0)
+    let xml = x.b.to_str() ?? ""
+    assert xml.starts_with("<song id=\"") && xml.ends_with("</song>") && xml.contains("><genres name=\"")
+}

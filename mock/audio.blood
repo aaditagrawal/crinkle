@@ -1,0 +1,198 @@
+/// Encoded sound on disk. A library of any size shares these few programmes; each song puts its own header in
+/// front and may stop early, so every song is a different, valid file.
+namespace mock
+
+const BLOCK: u64 = 4096
+const HEADER: u64 = 42
+/// Part of the cache file names. Raise it when the sound changes.
+const SOUND: str = "s1"
+
+@derive(Copy, Eq, Show)
+struct Plan {
+    rate: u64
+    bits: u64
+    channels: u64 = 2
+    /// Length in milliseconds.
+    ms: u64
+    seed: u64
+    /// Joined programmes go on from the one before without a break.
+    joined: bool = false
+}
+
+/// What gets made. The first `COMMON` are the everyday ones, the four `JOINED` are one piece cut in four.
+const PLANS: [Plan; 20] = [
+    Plan { rate: 44_100, bits: 16, ms: 187_400, seed: 101 },
+    Plan { rate: 44_100, bits: 16, ms: 243_120, seed: 102 },
+    Plan { rate: 44_100, bits: 16, ms: 221_730, seed: 103 },
+    Plan { rate: 44_100, bits: 16, ms: 305_550, seed: 104 },
+    Plan { rate: 44_100, bits: 16, ms: 158_910, seed: 105 },
+    Plan { rate: 44_100, bits: 16, ms: 264_280, seed: 106 },
+    Plan { rate: 48_000, bits: 16, ms: 199_990, seed: 107 },
+    Plan { rate: 48_000, bits: 24, ms: 176_300, seed: 108 },
+    Plan { rate: 96_000, bits: 24, ms: 142_800, seed: 109 },
+    Plan { rate: 96_000, bits: 24, ms: 171_250, seed: 110 },
+    Plan { rate: 192_000, bits: 24, ms: 96_400, seed: 111 },
+    Plan { rate: 192_000, bits: 24, ms: 81_700, seed: 112 },
+    Plan { rate: 44_100, bits: 16, channels: 1, ms: 124_600, seed: 113 },
+    Plan { rate: 44_100, bits: 16, ms: 21_337, seed: 114 },
+    Plan { rate: 44_100, bits: 16, ms: 18_011, seed: 114, joined: true },
+    Plan { rate: 44_100, bits: 16, ms: 23_503, seed: 114, joined: true },
+    Plan { rate: 44_100, bits: 16, ms: 19_999, seed: 114, joined: true },
+    Plan { rate: 44_100, bits: 16, ms: 1_000, seed: 115 },
+    Plan { rate: 44_100, bits: 16, ms: 61_250, seed: 116 },
+    Plan { rate: 44_100, bits: 16, ms: 93_400, seed: 117 },
+]
+const HIRES_96: u64 = 8
+const HIRES_192: u64 = 10
+const MONO: u64 = 12
+const JOINED: u64 = 13
+const BLIP: u64 = 17
+const WAVE: u64 = 18
+
+fn Plan.samples(p: Plan) -> u64 { p.rate * p.ms / 1000 }
+
+fn Plan.stride(p: Plan) -> u64 { p.channels * p.bits / 8 }
+
+/// One encoded programme: a FLAC file on disk and where each of its frames starts.
+struct Track {
+    plan: Plan
+    path: str
+    samples: u64
+    info: Vec<u8>
+    /// Frame starts counted from the first frame, then the end.
+    at: Vec<u64>
+}
+
+fn Track.blocks(t: Track) -> u64 { t.at.len() - 1 }
+
+fn put_u64s(xs: [u64]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(xs.len() * 8)
+    for x in xs { b.push_u64_le(x) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn get_u64s(d: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(d.len() / 8)
+    for i in 0..d.len() / 8 {
+        let v: u64 = 0
+        for k in 0..8 { v = v | (d[i * 8 + k].to_u64() << (k * 8)) }
+        out.push(v)
+    }
+    out
+}
+
+fn sound_path(dir: str, i: u64) -> str { std.path.join(dir, "$SOUND-$i.flac") }
+
+fn load_track(dir: str, i: u64) -> Track needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = sound_path(dir, i)
+    let raw = std.sys.Fs.read("$path.at")?
+    let head: Vec<u8> = raw[0..34].to_vec()
+    let at = get_u64s(raw[34..])
+    let want = HEADER + (if at.is_empty() { 0 } else { at[at.len() - 1] })
+    if at.is_empty() || std.sys.Fs.stat(path)?.len != want {
+        fail std.sys.IoError { kind: .NotFound, path }
+    }
+    Track { plan: PLANS[i], path, samples: PLANS[i].samples(), info: head, at }
+}
+
+fn encode_track(
+    mut synth: Synth, dir: str, i: u64,
+) -> Track needs { std.sys.Fs } fails { std.sys.IoError, flac.Error } {
+    let plan = PLANS[i]
+    let path = sound_path(dir, i)
+    let part = "$path.part"
+    let format = flac.Format {
+        sample_rate: plan.rate.to_u32(), channels: plan.channels.to_u8(), bits_per_sample: plan.bits.to_u8(),
+    }
+    let enc = flac.Encoder.new(format)?
+    let fd = std.sys.Fs.open(part, .Truncate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let samples = plan.samples()
+    let at: Vec<u64> = [0]
+    let pcm = std.bytes.Bytes.with_capacity(BLOCK * plan.stride())
+    let packet: Vec<u8> = Vec.with_capacity(enc.max_encoded_frame_bytes())
+    let out = std.bytes.Bytes.with_capacity(1 << 20)
+    out.push_bytes(enc.stream_header())
+    let done: u64 = 0
+    let bytes: u64 = 0
+    while done < samples {
+        let n = std.num.min(BLOCK, samples - done)
+        pcm.clear()
+        synth.fill(n, plan.bits, plan.channels, mut pcm)
+        let _ = enc.encode_frame_into(pcm, mut packet)?
+        out.push_bytes(packet)
+        bytes += packet.len()
+        at.push(bytes)
+        done += n
+        if out.len() > 900_000 {
+            std.sys.Fs.write_all(fd, out)?
+            out.clear()
+        }
+    }
+    std.sys.Fs.write_all(fd, out)?
+    let _ = std.sys.Fs.write_at(fd, 0, enc.stream_header())?
+    let info: Vec<u8> = enc.streaminfo()[..].to_vec()
+    let side: Vec<u8> = info.clone()
+    side.append_copy(put_u64s(at))
+    std.sys.Fs.write("$path.at", side)?
+    std.sys.Fs.rename(part, path)?
+    Track { plan, path, samples, info, at }
+}
+
+/// Makes or loads one programme. Joined ones replay the piece up to their start, so any can be made alone.
+fn make_track(dir: str, i: u64) -> Track needs { std.sys.Fs } fails { std.sys.IoError, flac.Error } {
+    if (try load_track(dir, i)).ok() is .Some(have) { return have }
+    let synth = Synth.new(PLANS[i].seed, PLANS[i].rate)
+    if PLANS[i].joined {
+        let first = i
+        while PLANS[first].joined { first -= 1 }
+        let skip = std.bytes.Bytes.new()
+        for k in first..i {
+            skip.clear()
+            synth.fill(PLANS[k].samples(), PLANS[k].bits, PLANS[k].channels, mut skip)
+        }
+    }
+    encode_track(mut synth, dir, i)?
+}
+
+/// Every programme, made on all cores the first time and read back later.
+fn make_tracks(dir: str) -> Vec<Track> needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let order: Vec<u64> = []
+    for i in 0..PLANS.len() { order.push(i) }
+    let made = std.tasks.par_map_dynamic(order, 1, { i => try_track(dir, i) })
+    let out: Vec<Track> = []
+    for m in move made {
+        match move m {
+            .Some(t) => out.push(t)
+            .None => fail std.sys.IoError { kind: .Invalid, path: dir.clone() }
+        }
+    }
+    out
+}
+
+fn try_track(dir: str, i: u64) -> Option<Track> needs { std.sys.Fs } {
+    let made: Option<Track> = try make_track(dir, i)
+    made
+}
+
+/// An MPEG-1 Layer III stream of silent 128 kbit/s frames: real MP3 without an encoder.
+fn mp3_len(frames: u64) -> u64 { frames * 18_432_000 / 44_100 }
+
+fn mp3_read(from: u64, len: u64, mut out: std.bytes.Bytes) {
+    let end = from + len
+    let k = from * 44_100 / 18_432_000
+    if k > 0 { k -= 1 }
+    while mp3_len(k + 1) <= from { k += 1 }
+    let at = from
+    while at < end {
+        let a = mp3_len(k)
+        let b = mp3_len(k + 1)
+        let head: [u8; 4] = [0xFF, 0xFB, if b - a == 418 { 0x92 } else { 0x90 }, 0x00]
+        while at < end && at < b {
+            out.push_byte(if at - a < 4 { head[at - a] } else { 0 })
+            at += 1
+        }
+        k += 1
+    }
+}

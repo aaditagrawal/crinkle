@@ -1,0 +1,9 @@
+namespace mock
+
+test "flags are read" {
+    let a = read_args(["--songs", "100000", "--latency", "40", "--jitter", "10", "--fault", "kind=cut,at=5", "--admin"])?
+    assert a.lib.songs == 100_000 && a.conf.admin && a.faults.len() == 2
+    assert !(try read_args(["--songs"])).is_ok()
+    assert !(try read_args(["--what", "1"])).is_ok()
+    assert !(try read_args(["--fault", "kind=x"])).is_ok()
+}

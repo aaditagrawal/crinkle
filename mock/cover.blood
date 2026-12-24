@@ -1,0 +1,128 @@
+/// Covers drawn from a seed: rings, bars, wedges and grids in a few flat colours. Original, abstract, any size.
+namespace mock
+
+@derive(Copy)
+struct Rgb { r: f64, g: f64, b: f64 }
+
+/// A colour from hue, chroma and lightness, all 0 up to 1.
+fn hue(h: f64, c: f64, l: f64) -> Rgb {
+    let a = h * std.f64.TAU
+    Rgb {
+        r: (l + c * a.cos() * 0.5).clamp(0.0, 1.0),
+        g: (l + c * (a - 2.094_395).cos() * 0.5).clamp(0.0, 1.0),
+        b: (l + c * (a + 2.094_395).cos() * 0.5).clamp(0.0, 1.0),
+    }
+}
+
+fn Rgb.toward(a: Rgb, b: Rgb, t: f64) -> Rgb {
+    Rgb { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t }
+}
+
+fn Rgb.hex(c: Rgb) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_byte('#')
+    for v in [c.r, c.g, c.b] {
+        let n = (v * 255.0 + 0.5).to_u64()
+        b.push_byte(HEX[n >> 4])
+        b.push_byte(HEX[n & 15])
+    }
+    b.to_str() ?? ""
+}
+
+struct Shape { kind: u64 = 0, x: f64 = 0.0, y: f64 = 0.0, size: f64 = 0.0, c: f64 = 1.0, s: f64 = 0.0, rep: f64 = 1.0, ink: Rgb = Rgb { r: 0.0, g: 0.0, b: 0.0 } }
+
+struct Art { top: Rgb, low: Rgb, shapes: Vec<Shape> }
+
+fn art_of(seed: u64) -> Art {
+    let r = Rng { s: seed }
+    let h = r.unit()
+    let dark = r.chance(55)
+    let base = if dark { 0.18 } else { 0.78 }
+    let shapes: Vec<Shape> = []
+    for _ in 0..r.span(2, 5) {
+        let turn = r.unit() * std.f64.TAU
+        shapes.push(Shape {
+            kind: r.below(5), x: r.unit(), y: r.unit(), size: 0.12 + r.unit() * 0.42, c: turn.cos(), s: turn.sin(),
+            rep: 4.0 + r.below(9).to_f64(),
+            ink: hue(h + r.unit() * 0.45, 0.35 + r.unit() * 0.6, if dark { 0.45 + r.unit() * 0.4 } else { 0.15 + r.unit() * 0.5 }),
+        })
+    }
+    Art { top: hue(h, 0.35, base), low: hue(h + 0.12, 0.45, base * 0.7), shapes }
+}
+
+/// How far a point is outside a shape, in cover widths. Below zero is inside.
+fn Shape.away(k: Shape, px: f64, py: f64) -> f64 {
+    let dx = px - k.x
+    let dy = py - k.y
+    let u = dx * k.c + dy * k.s
+    let v = dy * k.c - dx * k.s
+    match k.kind {
+        0 => (dx * dx + dy * dy).sqrt() - k.size
+        1 => ((dx * dx + dy * dy).sqrt() - k.size).abs() - k.size * 0.16
+        2 => v.abs() - k.size * 0.3
+        3 => (v.abs() - k.size * 0.9).max(((u * k.rep).fract().abs() - 0.5).abs() / k.rep - 0.25 / k.rep)
+        _ => (v - k.size * 0.6).max(0.0 - v - u.abs() * 1.2 + 0.0).max(u.abs() - k.size)
+    }
+}
+
+fn Art.at(a: Art, px: f64, py: f64, edge: f64) -> Rgb {
+    let c = a.top.toward(a.low, py)
+    for i in 0..a.shapes.len() {
+        let d = a.shapes[i].away(px, py)
+        if d < edge { c = c.toward(a.shapes[i].ink, ((edge - d) / (2.0 * edge)).min(1.0) * 0.92) }
+    }
+    c
+}
+
+fn draw(seed: u64, side: u64) -> image.Image {
+    let a = art_of(seed)
+    let px: Vec<u8> = Vec.with_capacity(side * side * 4)
+    let step = 1.0 / side.to_f64()
+    for y in 0..side {
+        for x in 0..side {
+            let c = a.at((x.to_f64() + 0.5) * step, (y.to_f64() + 0.5) * step, step * 0.7)
+            px.push((c.r * 255.0 + 0.5).to_u8())
+            px.push((c.g * 255.0 + 0.5).to_u8())
+            px.push((c.b * 255.0 + 0.5).to_u8())
+            px.push(255)
+        }
+    }
+    image.Image { w: side.to_u32(), h: side.to_u32(), pixels: px }
+}
+
+/// Odd seeds are PNG, even ones JPEG, as libraries have both.
+fn is_png(seed: u64) -> bool { seed % 2 == 1 }
+
+fn cover_file(seed: u64, side: u64) -> Vec<u8> fails { image.Error } {
+    let pic = draw(seed, side)
+    if is_png(seed) { image.png_encode(pic)? } else { image.jpeg_encode(pic, 86)? }
+}
+
+fn hash_text(seed: u64) -> str {
+    let b = std.bytes.Bytes.new()
+    let v = mix(seed ^ 0x51)
+    for i in 0..16 { b.push_byte(HEX[(v >> (60 - i * 4)) & 15]) }
+    b.to_str() ?? ""
+}
+
+/// A valid square thumbhash: the cover's middle colour and a quiet gradient.
+fn thumb_text(seed: u64) -> str {
+    let a = art_of(seed)
+    let c = a.top.toward(a.low, 0.5)
+    let l = (c.r + c.g + c.b) / 3.0
+    let p = (c.r + c.g) / 2.0 - c.b
+    let q = c.r - c.g
+    let b: Vec<u8> = []
+    let head = (l * 63.0 + 0.5).to_u64() | ((31.5 + 31.5 * p + 0.5).to_u64() << 6)
+        | ((31.5 + 31.5 * q + 0.5).to_u64() << 12) | (7 << 18)
+    for i in 0..3 { b.push((head >> (i * 8)).to_u8()) }
+    let more: u64 = 7 | (10 << 3) | (10 << 9)
+    b.push(more.to_u8())
+    b.push((more >> 8).to_u8())
+    let v = mix(seed)
+    for i in 0..19 {
+        if i % 8 == 0 { v = mix(v) }
+        b.push(0x66 + ((v >> (i % 8 * 8)) & 0x33).to_u8())
+    }
+    std.enc.base64_str(b, .Standard)
+}

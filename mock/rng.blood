@@ -1,0 +1,33 @@
+/// Deterministic numbers. Everything invented here is a function of a seed.
+namespace mock
+
+@overflow(wrap)
+fn mix(x: u64) -> u64 {
+    let z: u64 = x + 0x9E37_79B9_7F4A_7C15
+    let a: u64 = (z ^ (z >> 30)) * 0xBF58_476D_1CE4_E5B9
+    let b: u64 = (a ^ (a >> 27)) * 0x94D0_49BB_1331_11EB
+    b ^ (b >> 31)
+}
+
+/// One value from two, for "item n of stream k".
+@overflow(wrap)
+fn mix2(a: u64, b: u64) -> u64 { mix(mix(a) + b * 0xD6E8_FEB8_6659_FD93) }
+
+@derive(Copy)
+struct Rng { s: u64 }
+
+@overflow(wrap)
+fn Rng.next(mut r: Rng) -> u64 {
+    r.s = r.s + 0x9E37_79B9_7F4A_7C15
+    mix(r.s)
+}
+
+fn Rng.below(mut r: Rng, n: u64) -> u64 { if n == 0 { 0 } else { r.next() % n } }
+
+fn Rng.span(mut r: Rng, lo: u64, hi: u64) -> u64 { lo + r.below(hi - lo + 1) }
+
+/// True `pct` times in a hundred.
+fn Rng.chance(mut r: Rng, pct: u64) -> bool { r.below(100) < pct }
+
+/// 0 up to 1.
+fn Rng.unit(mut r: Rng) -> f64 { (r.next() >> 11).to_f64() / 9_007_199_254_740_992.0 }

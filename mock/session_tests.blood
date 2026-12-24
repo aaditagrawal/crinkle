@@ -1,0 +1,34 @@
+namespace mock
+
+test "tokens hold until their era ends" {
+    let conf = Conf {}
+    let t = make_token(conf, "u", 3, FIRST_DAY)
+    assert token_ok(conf, t, "u", 3)
+    assert !token_ok(conf, t, "u", 4)
+    assert !token_ok(conf, "${t}x", "u", 3)
+    assert !token_ok(conf, "", "u", 3)
+}
+
+test "both ways to sign in" {
+    let lib = test_library(30, 1)
+    let conf = Conf {}
+    assert login(lib, conf, 0, FIRST_DAY, test_req("POST /auth/login", "{\"username\":\"demo\",\"password\":\"demo\"}")).code == 200
+    assert login(lib, conf, 0, FIRST_DAY, test_req("POST /auth/login", "{\"username\":\"demo\",\"password\":\"no\"}")).code == 401
+    assert login(lib, conf, 0, FIRST_DAY, test_req("POST /auth/login", "nope")).code == 422
+    assert password_ok(conf, test_req("GET /rest/ping?p=demo", ""))
+    assert password_ok(conf, test_req("GET /rest/ping?p=enc:64656d6f", ""))
+    let t = hex_text(std.crypto.md5("demoabc"))
+    assert password_ok(conf, test_req("GET /rest/ping?t=$t&s=abc", ""))
+    assert !password_ok(conf, test_req("GET /rest/ping?t=$t&s=abd", ""))
+    assert !password_ok(conf, test_req("GET /rest/ping", ""))
+}
+
+test "a door shuts after its limit and opens again" {
+    let times: Vec<u64> = []
+    for _ in 0..5 {
+        assert door_open(mut times, 5, FIRST_DAY)
+        times.push(FIRST_DAY / 1000)
+    }
+    assert !door_open(mut times, 5, FIRST_DAY + 10_000)
+    assert door_open(mut times, 5, FIRST_DAY + 21_000)
+}

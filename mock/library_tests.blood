@@ -1,0 +1,39 @@
+namespace mock
+
+test "a library has the size asked for and repeats for a seed" {
+    let a = test_library(3400, 1)
+    let b = test_library(3400, 1)
+    assert a.songs.len() == 3400
+    assert a.albums.len() > 250 && a.artists.len() == 130
+    assert a.songs[1234].title == b.songs[1234].title && a.size == b.size
+    let songs: u64 = 0
+    for al in a.albums {
+        assert al.first == songs && al.count > 0 && al.created < FIRST_DAY
+        songs += al.count
+    }
+    assert songs == 3400
+}
+
+test "the size told is the size of the file" {
+    let lib = test_library(3400, 3)
+    let kinds: [u64; 3] = [0; 3]
+    for i in 0..lib.songs.len() {
+        let s: view Song = lib.songs[i]
+        if s.kind is .Mp3 { kinds[2] += 1 }
+        if s.kind is .Wav { kinds[1] += 1 }
+        if !(s.kind is .Flac) { continue }
+        kinds[0] += 1
+        let t: view Track = lib.tracks[s.sound]
+        assert lib.head_of(i).len() == s.head
+        assert s.size == s.head + t.at[if s.blocks == 0 { t.blocks() } else { s.blocks }]
+        assert s.ms > 0
+    }
+    assert kinds[0] > 3000 && kinds[1] > 10 && kinds[2] > 50
+}
+
+test "ids find only their own kind" {
+    let lib = test_library(50, 1)
+    assert lib.find(K_SONG, lib.id(K_SONG, 49)) == Option.Some(49)
+    assert lib.find(K_SONG, lib.id(K_SONG, 50)) is .None
+    assert lib.find(K_ALBUM, lib.id(K_SONG, 1)) is .None
+}

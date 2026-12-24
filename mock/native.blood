@@ -1,0 +1,528 @@
+/// `/api`, the server's own interface.
+namespace mock
+
+struct World { lib: Library, orders: Orders, conf: Conf }
+
+fn fault_text(code: u64, text: str) -> Resp {
+    let o = Out.json()
+    o.item("")
+    o.s("error", text)
+    o.close("")
+    Resp { code, body: o.b }
+}
+
+fn no_such(what: str, id: str) -> Resp { fault_text(404, "$what(id:$id) not found") }
+
+fn denied() -> Resp { Resp.text(403, "text/plain; charset=utf-8", "Access denied: admin privileges required\n") }
+
+fn listed(move o: Out, total: u64) -> Resp {
+    o.end_bare()
+    let r = Resp.json(move o)
+    r.head("X-Total-Count", "$total")
+    r
+}
+
+/// A list that is the whole answer.
+fn Out.bare() -> Out {
+    let o = Out.json()
+    o.b.push_byte('[')
+    o
+}
+
+fn Out.end_bare(mut o: Out) { o.b.push_byte(']') }
+
+fn only_id(id: str) -> Resp {
+    let o = Out.json()
+    o.item("")
+    o.s("id", id)
+    o.close("")
+    Resp.json(move o)
+}
+
+fn json_ids(c: std.json.Cursor, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let found: Option<Option<std.json.Cursor>> = try c.opt_field(key)
+    if found is .Some(.Some(list)) {
+        let all = list
+        loop {
+            let next: Option<Option<std.json.Cursor>> = try all.next_elem()
+            let .Some(.Some(e)) = next else { break }
+            let s: Option<str> = try e.as_str()
+            if s is .Some(v) { out.push(v) }
+        }
+    }
+    out
+}
+
+fn json_str(c: std.json.Cursor, key: str) -> Option<str> {
+    let v: Option<Option<str>> = try c.opt_str(key)
+    v ?? .None
+}
+
+fn json_u64(c: std.json.Cursor, key: str) -> Option<u64> {
+    let v: Option<Option<u64>> = try c.opt_u64(key)
+    v ?? .None
+}
+
+fn json_bool(c: std.json.Cursor, key: str) -> Option<bool> {
+    let v: Option<Option<bool>> = try c.opt_bool(key)
+    v ?? .None
+}
+
+/// Songs, albums and artists named in a request, as songs.
+fn songs_of(lib: Library, songs: Vec<str>, albums: Vec<str>, artists: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for id in songs { if lib.find(K_SONG, id) is .Some(i) { out.push(i) } }
+    for id in albums {
+        if lib.find(K_ALBUM, id) is .Some(a) {
+            for i in lib.albums[a].first..lib.albums[a].first + lib.albums[a].count { out.push(i) }
+        }
+    }
+    for id in artists {
+        if lib.find(K_ARTIST, id) is .Some(a) { for i in 0..lib.songs.len() { if lib.songs[i].artist == a { out.push(i) } } }
+    }
+    out
+}
+
+fn State.find_list(st: State, lib: Library, id: str) -> Option<u64> {
+    let .Some(at) = lib.find(K_LIST, id) else { return .None }
+    if at < st.lists.len() && !st.lists[at].dead { .Some(at) } else { .None }
+}
+
+/// A smart playlist fills itself, so it can't be edited.
+fn State.fill_smart(mut st: State, w: World, at: u64) {
+    if st.lists[at].rules.is_empty() { return }
+    let rows = pick_songs(w.lib, w.orders, st.songs, Ask { sort: "play_count", down: true, max: 100, ..ask_plain() })
+    st.lists[at].songs = rows.at
+}
+
+fn State.add_list(mut st: State, name: str, note: str, open: bool, move songs: Vec<u64>, now: u64) -> u64 {
+    st.lists.push(List { name: name.clone(), note: note.clone(), open, songs, created: now, changed: now })
+    st.lists.len() - 1
+}
+
+fn genre_counts(lib: Library) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = Vec.filled(GENRES.len(), (0, 0))
+    for al in lib.albums {
+        for g in [al.genre, al.second_genre] {
+            if g != NONE { out[g] = (out[g].0 + al.count, out[g].1 + 1) }
+        }
+    }
+    out
+}
+
+fn genres_by_name(down: bool) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for g in 0..GENRES.len() { all.push(g) }
+    all.sort_by { a, b => GENRES[a].cmp(GENRES[b]) }
+    if down { all.reverse() }
+    all
+}
+
+fn Out.genre_row(mut o: Out, lib: Library, g: u64) {
+    o.item("")
+    o.id("id", lib, K_GENRE, g)
+    o.s("name", GENRES[g])
+    o.close("")
+}
+
+fn Out.user_row(mut o: Out, w: World, now: u64) {
+    o.item("")
+    o.id("id", w.lib, K_USER, 0)
+    o.s("userName", w.conf.user)
+    o.s("name", w.conf.user)
+    o.s("email", "")
+    o.t("isAdmin", w.conf.admin)
+    o.time("lastLoginAt", now)
+    o.time("lastAccessAt", now)
+    o.time("createdAt", w.lib.now - 1000 * DAY)
+    o.time("updatedAt", now)
+    o.s("scrobbleFilter", "")
+    o.list("libraries")
+    o.item("")
+    o.n("id", 1)
+    o.s("name", "Music Library")
+    o.close("")
+    o.end_list()
+    o.close("")
+}
+
+fn Out.radio_row(mut o: Out, lib: Library, r: Radio, at: u64) {
+    o.item("")
+    o.id("id", lib, K_RADIO, at)
+    o.s("streamUrl", r.url)
+    o.s("name", r.name)
+    o.s("homePageUrl", r.home)
+    o.time("createdAt", lib.now - 30 * DAY)
+    o.time("updatedAt", lib.now - 30 * DAY)
+    o.close("")
+}
+
+fn native(w: World, mut st: State, r: Req, now: u64) -> Resp {
+    let lib: view Library = w.lib
+    let parts: Vec<str> = []
+    for p in r.path.split("/") { if !p.is_empty() { parts.push(p.clone()) } }
+    if parts.len() < 2 { return Resp.text(404, "text/plain; charset=utf-8", "404 page not found\n") }
+    let id = if parts.len() > 2 { parts[2].clone() } else { "" }
+    let get = r.method == "GET"
+    let ask = Ask.of(r)
+    if ask.sort == "random" && ask.seed.is_empty() {
+        if ask.from == 0 { st.shuffle = st.requests }
+        ask.seed = "${st.shuffle}"
+    }
+    match parts[1] {
+        "song" => {
+            if !get { return Resp.text(405, "text/plain", "") }
+            if parts.len() > 3 {
+                let .Some(at) = lib.find(K_SONG, id) else { return no_such("MediaFile", id) }
+                let o = Out.bare()
+                for i in 0..st.lists.len() {
+                    if st.lists[i].dead || !st.lists[i].songs.contains(at) { continue }
+                    o.list_row(lib, st, i, w.conf.user)
+                }
+                o.end_bare()
+                return Resp { kind: "text/plain; charset=utf-8", body: o.b }
+            }
+            if !id.is_empty() {
+                let .Some(at) = lib.find(K_SONG, id) else { return no_such("MediaFile", id) }
+                let o = Out.json()
+                o.song_row(lib, st, at)
+                return Resp.json(move o)
+            }
+            ask.text = r.get("title")
+            ask.artists = r.all("artists_id")
+            ask.artists.append_move(r.all("artist_id"))
+            let rows = pick_songs(lib, w.orders, st.songs, ask)
+            let o = Out.bare()
+            for i in rows.at { o.song_row(lib, st, i) }
+            listed(move o, rows.total)
+        }
+        "album" => {
+            if !id.is_empty() {
+                let .Some(at) = lib.find(K_ALBUM, id) else { return no_such("Album", id) }
+                let o = Out.json()
+                o.album_row(lib, st, at)
+                return Resp.json(move o)
+            }
+            ask.text = r.get("name")
+            ask.played = if r.get("recently_played") == "true" { "true" } else { r.get("played") }
+            for key in ["artist_id", "role_total_id", "role_albumartist_id", "role_artist_id", "role_maincredit_id"] {
+                ask.artists.append_move(r.all(key))
+            }
+            let rows = pick_albums(lib, w.orders, st.albums, ask)
+            let o = Out.bare()
+            for i in rows.at { o.album_row(lib, st, i) }
+            listed(move o, rows.total)
+        }
+        "artist" => {
+            if !id.is_empty() {
+                let .Some(at) = lib.find(K_ARTIST, id) else { return no_such("Artist", id) }
+                let o = Out.json()
+                o.artist_row(lib, st, at)
+                return Resp.json(move o)
+            }
+            ask.text = r.get("name")
+            let role = r.get("role")
+            ask.mixed = if role == "albumartist" || role == "maincredit" { "main" } else { "" }
+            let rows = pick_artists(lib, w.orders, st.artists, ask)
+            let o = Out.bare()
+            for i in rows.at { o.artist_row(lib, st, i) }
+            listed(move o, rows.total)
+        }
+        "genre" => {
+            if !id.is_empty() {
+                let .Some(at) = lib.find(K_GENRE, id) else { return no_such("Genre", id) }
+                if at >= GENRES.len() { return no_such("Genre", id) }
+                let o = Out.json()
+                o.genre_row(lib, at)
+                return Resp.json(move o)
+            }
+            let o = Out.bare()
+            let rows = page(genres_by_name(ask.down), ask)
+            for g in rows.at { o.genre_row(lib, g) }
+            listed(move o, rows.total)
+        }
+        "tag" => {
+            let o = Out.bare()
+            let want = r.get("tag_name")
+            let n: u64 = 0
+            if want.is_empty() || want == "genre" {
+                let counts = genre_counts(lib)
+                for g in genres_by_name(ask.down) {
+                    n += 1
+                    if n <= ask.from || (ask.max > 0 && n > ask.from + ask.max) { continue }
+                    o.item("")
+                    o.id("id", lib, K_GENRE, g)
+                    o.s("tagName", "genre")
+                    o.s("tagValue", GENRES[g])
+                    o.n_opt("albumCount", counts[g].1)
+                    o.n_opt("songCount", counts[g].0)
+                    o.close("")
+                }
+            }
+            listed(move o, n)
+        }
+        "playlist" => native_list(w, mut st, r, parts, now)
+        "queue" => native_queue(w, mut st, r, now)
+        "scrobble" => {
+            let o = Out.bare()
+            let n = st.plays.len()
+            let to = if ask.max == 0 { n } else { std.num.min(n, ask.from + ask.max) }
+            for k in std.num.min(ask.from, n)..to {
+                let i = if ask.down { n - 1 - k } else { k }
+                o.item("")
+                o.n("id", i + 1)
+                o.id("mediaFileId", lib, K_SONG, st.plays[i].0)
+                o.n("submissionTime", st.plays[i].1)
+                o.close("")
+            }
+            listed(move o, n)
+        }
+        "user" => {
+            if id.is_empty() && !w.conf.admin { return fault_text(403, "Error reading User: Permission denied") }
+            if !id.is_empty() && id != lib.id(K_USER, 0) { return no_such("User", id) }
+            let o = if id.is_empty() { Out.bare() } else { Out.json() }
+            o.user_row(w, now)
+            if id.is_empty() { listed(move o, 1) } else { Resp.json(move o) }
+        }
+        "player" => {
+            let o = Out.bare()
+            o.item("")
+            o.id("id", lib, K_PLAYER, 0)
+            o.s("name", "mock [client]")
+            o.s("userAgent", "")
+            o.id("userId", lib, K_USER, 0)
+            o.s("userName", w.conf.user)
+            o.t("hasApiKey", false)
+            o.s("client", "mock")
+            o.s("ip", "127.0.0.1")
+            o.time("lastSeen", now)
+            o.s("transcodingId", "")
+            o.n("maxBitRate", 0)
+            o.t("reportRealPath", false)
+            o.t("scrobbleEnabled", true)
+            o.close("")
+            listed(move o, 1)
+        }
+        "transcoding" => {
+            let o = Out.bare()
+            o.item("")
+            o.s("id", "flac")
+            o.s("name", "flac audio")
+            o.s("targetFormat", "flac")
+            o.s("command", "")
+            o.n("defaultBitRate", 0)
+            o.close("")
+            listed(move o, 1)
+        }
+        "radio" => native_radio(w, mut st, r, id)
+        "share" => {
+            if r.method == "POST" { return only_id(id_of(lib.seed, K_SHARE, st.requests)) }
+            listed(Out.bare(), 0)
+        }
+        "keepalive" => Resp.text(200, "text/plain; charset=utf-8", "{\"response\":\"ok\", \"id\":\"keepalive\"}")
+        "insights" => Resp.text(200, "text/plain; charset=utf-8", "{\"id\":\"insights_status\", \"lastRun\":\"disabled\", \"success\":false}")
+        "translation" | "missing" => listed(Out.bare(), 0)
+        "library" | "config" | "plugin" => if w.conf.admin { listed(Out.bare(), 0) } else { denied() }
+        _ => Resp.text(404, "text/plain; charset=utf-8", "404 page not found\n")
+    }
+}
+
+fn native_radio(w: World, mut st: State, r: Req, id: str) -> Resp {
+    let lib: view Library = w.lib
+    if r.method != "GET" {
+        if !w.conf.admin { return denied() }
+        let c = std.json.Cursor.new(r.body)
+        let made = Radio {
+            name: json_str(c, "name") ?? "", url: json_str(c, "streamUrl") ?? "", home: json_str(c, "homePageUrl") ?? "",
+        }
+        if id.is_empty() {
+            st.radios.push(made)
+            return only_id(lib.id(K_RADIO, st.radios.len() - 1))
+        }
+        let .Some(at) = lib.find(K_RADIO, id) else { return no_such("Radio", id) }
+        if at >= st.radios.len() { return no_such("Radio", id) }
+        if r.method == "DELETE" { st.radios[at].dead = true } else { st.radios[at] = made }
+        return only_id(id)
+    }
+    if !id.is_empty() {
+        let .Some(at) = lib.find(K_RADIO, id) else { return no_such("Radio", id) }
+        if at >= st.radios.len() || st.radios[at].dead { return no_such("Radio", id) }
+        let o = Out.json()
+        o.radio_row(lib, st.radios[at], at)
+        return Resp.json(move o)
+    }
+    let o = Out.bare()
+    let n: u64 = 0
+    for i in 0..st.radios.len() {
+        if st.radios[i].dead { continue }
+        o.radio_row(lib, st.radios[i], i)
+        n += 1
+    }
+    listed(move o, n)
+}
+
+fn native_list(w: World, mut st: State, r: Req, parts: Vec<str>, now: u64) -> Resp {
+    let lib: view Library = w.lib
+    let c = std.json.Cursor.new(r.body)
+    if parts.len() == 2 {
+        if r.method == "POST" {
+            let name = json_str(c, "name") ?? return fault_text(400, "name is required")
+            let at = st.add_list(name, json_str(c, "comment") ?? "", json_bool(c, "public") ?? false, [], now)
+            return only_id(lib.id(K_LIST, at))
+        }
+        let ask = Ask.of(r)
+        let words = needles(r.get("q"))
+        let smart = r.get("smart")
+        let all: Vec<u64> = []
+        for i in 0..st.lists.len() {
+            let l: view List = st.lists[i]
+            if l.dead || !has_words(words, fold(l.name, plain_map()), "", "") || !flag_ok(smart, !l.rules.is_empty()) { continue }
+            all.push(i)
+        }
+        all.sort_by { a, b =>
+            let x: view List = st.lists[a]
+            let y: view List = st.lists[b]
+            match ask.sort {
+                "songCount" | "song_count" => x.songs.len().cmp(y.songs.len())
+                "duration" => x.ms(lib).cmp(y.ms(lib))
+                "createdAt" | "created_at" => x.created.cmp(y.created)
+                "updatedAt" | "updated_at" => x.changed.cmp(y.changed)
+                "public" => cmp_u(if x.open { 1 } else { 0 }, if y.open { 1 } else { 0 })
+                _ => x.name.cmp(y.name)
+            }
+        }
+        if ask.down { all.reverse() }
+        let rows = page(all, ask)
+        let o = Out.bare()
+        for i in rows.at {
+            st.fill_smart(w, i)
+            o.list_row(lib, st, i, w.conf.user)
+        }
+        return listed(move o, rows.total)
+    }
+    let .Some(at) = st.find_list(lib, parts[2]) else { return no_such("Playlist", parts[2]) }
+    st.fill_smart(w, at)
+    if parts.len() > 3 { return native_entries(w, mut st, r, parts, at, now) }
+    if r.method == "DELETE" {
+        st.lists[at].dead = true
+        return Resp.text(200, "application/json", "{}")
+    }
+    if r.method == "PUT" {
+        if json_str(c, "name") is .Some(v) { st.lists[at].name = v }
+        if json_str(c, "comment") is .Some(v) { st.lists[at].note = v }
+        if json_bool(c, "public") is .Some(v) { st.lists[at].open = v }
+        st.lists[at].changed = now
+    }
+    let o = Out.json()
+    o.list_row(lib, st, at, w.conf.user)
+    Resp.json(move o)
+}
+
+/// Entries are named by their place in the list, from 1.
+fn native_entries(w: World, mut st: State, r: Req, parts: Vec<str>, at: u64, now: u64) -> Resp {
+    let lib: view Library = w.lib
+    let c = std.json.Cursor.new(r.body)
+    let place = if parts.len() > 4 { std.num.parse_u64(parts[4]) ?? 0 } else { 0 }
+    let count = st.lists[at].songs.len()
+    if r.method != "GET" && !st.lists[at].rules.is_empty() { return fault_text(403, "playlist is not editable") }
+    if parts.len() > 4 && (place == 0 || place > count) { return no_such("PlaylistTrack", parts[4]) }
+    if r.method == "POST" {
+        let more = songs_of(lib, json_ids(c, "ids"), json_ids(c, "albumIds"), json_ids(c, "artistIds"))
+        let added = more.len()
+        st.lists[at].songs.append_move(more)
+        st.lists[at].changed = now
+        return Resp.text(200, "application/json", "{\"added\":$added}")
+    }
+    if r.method == "PUT" {
+        let to = std.num.parse_u64(json_str(c, "insert_before") ?? "") ?? return fault_text(400, "insert_before is missing")
+        let song = st.lists[at].songs[place - 1]
+        let out: Vec<u64> = []
+        for i in 0..count {
+            if i + 1 == to { out.push(song) }
+            if i + 1 != place { out.push(st.lists[at].songs[i]) }
+        }
+        if to == 0 || to > count { out.push(song) }
+        st.lists[at].songs = out
+        st.lists[at].changed = now
+        return only_id("$place")
+    }
+    if r.method == "DELETE" {
+        let ids = r.all("id")
+        if place > 0 { ids.push("$place") }
+        let out: Vec<u64> = []
+        for i in 0..count { if !ids.contains("${i + 1}") { out.push(st.lists[at].songs[i]) } }
+        st.lists[at].songs = out
+        st.lists[at].changed = now
+        if ids.len() == 1 { return only_id(ids[0]) }
+        let o = Out.json()
+        o.item("")
+        o.names("ids", ids)
+        o.close("")
+        return Resp.json(move o)
+    }
+    if place > 0 {
+        let o = Out.json()
+        o.entry_row(lib, st, at, place - 1, st.lists[at].songs[place - 1])
+        return Resp.json(move o)
+    }
+    let ask = Ask.of(r)
+    let sort = song_sort(ask.sort)
+    let all: Vec<u64> = []
+    let words = needles(r.get("title"))
+    for i in 0..count {
+        let s = st.lists[at].songs[i]
+        if words.is_empty() || has_words(words, lib.songs[s].order, lib.artists[lib.songs[s].artist].order, "") { all.push(i) }
+    }
+    if SONG_SORTS[..].to_vec().contains(sort) {
+        let l: view List = st.lists[at]
+        all.sort_by { a, b => then(song_order(lib, sort, l.songs[a], l.songs[b]), cmp_u(a, b)) }
+    }
+    if ask.down { all.reverse() }
+    let rows = page(all, ask)
+    let o = Out.bare()
+    for i in rows.at { o.entry_row(lib, st, at, i, st.lists[at].songs[i]) }
+    listed(move o, rows.total)
+}
+
+fn native_queue(w: World, mut st: State, r: Req, now: u64) -> Resp {
+    let lib: view Library = w.lib
+    if r.method == "GET" {
+        let set = st.queue.changed > 0
+        let o = Out.json()
+        o.item("")
+        o.s("id", if set { lib.id(K_USER, 1) } else { "" })
+        o.s("userId", if set { lib.id(K_USER, 0) } else { "" })
+        o.n("current", st.queue.current)
+        o.n("position", st.queue.position)
+        o.s("changedBy", st.queue.by)
+        if !st.queue.songs.is_empty() {
+            o.list("items")
+            for s in st.queue.songs { o.song_row(lib, st, s) }
+            o.end_list()
+        }
+        o.time("createdAt", st.queue.created)
+        o.time("updatedAt", st.queue.changed)
+        o.close("")
+        return Resp.json(move o)
+    }
+    let gone = Resp { code: 204, kind: "", body: std.bytes.Bytes.new() }
+    if r.method == "DELETE" {
+        st.queue = Queue { songs: [] }
+        return gone
+    }
+    let c = std.json.Cursor.new(r.body)
+    let songs = songs_of(lib, json_ids(c, "ids"), [], [])
+    let has: Option<Option<std.json.Cursor>> = try c.opt_field("ids")
+    let replace = r.method == "POST" || has is .Some(.Some(_))
+    let count = if replace { songs.len() } else { st.queue.songs.len() }
+    let current = json_u64(c, "current") ?? if replace { 0 } else { st.queue.current }
+    if count > 0 && current >= count { return Resp.text(400, "text/plain; charset=utf-8", "current index out of bounds\n") }
+    if replace { st.queue.songs = songs }
+    st.queue.current = current
+    st.queue.position = json_u64(c, "position") ?? if replace { 0 } else { st.queue.position }
+    st.queue.by = "NavidromeUI"
+    if st.queue.created == 0 { st.queue.created = now }
+    st.queue.changed = now
+    gone
+}

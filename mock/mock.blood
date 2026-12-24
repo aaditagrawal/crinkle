@@ -1,6 +1,0 @@
-namespace mock
-
-/// Placeholder until this package lands.
-pub fn ready() -> bool { true }
-
-test "mock loads" { assert ready() }

@@ -1,0 +1,72 @@
+namespace mock
+
+test "every answer is one well formed document" {
+    provide { std.tasks.PoolTasks } {
+        let w = test_world(300)
+        let st = State.new(w.lib, [])
+        let song = w.lib.id(K_SONG, 0)
+        let album = w.lib.id(K_ALBUM, 1)
+        let artist = w.lib.id(K_ARTIST, 0)
+        for call in [
+            "ping", "getLicense", "tokenInfo", "getMusicFolders", "getIndexes", "getArtists", "getGenres",
+            "getMusicDirectory?id=$album", "getMusicDirectory?id=$artist", "getArtist?id=$artist", "getAlbum?id=$album",
+            "getSong?id=$song", "getAlbumInfo2?id=$album", "getArtistInfo2?id=$artist", "getArtistInfo?id=$artist",
+            "getTopSongs?id=$artist", "getSimilarSongs2?id=$song", "getAlbumList2?type=newest", "getAlbumList?type=random",
+            "getStarred", "getStarred2", "scrobble?id=$song&submission=false", "getNowPlaying", "getRandomSongs?size=5",
+            "getSongsByGenre?genre=Jazz", "search2?query=a", "search3?query=\"\"&songCount=100", "star?id=$song",
+            "unstar?albumId=$album", "setRating?id=$song&rating=4", "getPlaylists", "createPlaylist?name=x&songId=$song",
+            "getPlaylist?id=${w.lib.id(K_LIST, 4)}", "createBookmark?id=$song&position=5", "getBookmarks",
+            "savePlayQueue?id=$song&current=$song&position=9", "getPlayQueue", "getPlayQueueByIndex", "getUser?username=demo",
+            "getUsers", "getScanStatus", "getLyricsBySongId?id=$song", "getInternetRadioStations", "getShares",
+            "getOpenSubsonicExtensions", "getSong?id=nothing", "getAlbumList2?type=odd",
+        ] {
+            let mark = if call.contains("?") { "&" } else { "?" }
+            let text = rest(w, mut st, "$call${mark}f=json").str()
+            let c = std.json.Cursor.new(text)
+            c.skip_value()?
+            assert c.at_end()
+            let failed = call.ends_with("nothing") || call.ends_with("odd") || call == "getUsers"
+            assert text.contains("\"status\":\"ok\"") != failed
+            let xml = rest(w, mut st, call).str()
+            assert xml.starts_with("<subsonic-response xmlns=") && xml.ends_with("</subsonic-response>")
+        }
+    }
+}
+
+test "plays, stars and errors reach the state" {
+    provide { std.tasks.PoolTasks } {
+        let w = test_world(300)
+        let st = State.new(w.lib, [])
+        let song = w.lib.id(K_SONG, 9)
+        let before = st.songs[9].plays
+        let history = st.plays.len()
+        let _ = rest(w, mut st, "scrobble?id=$song&time=1700000000000")
+        assert st.songs[9].plays == before + 1 && st.plays.len() == history + 1
+        let _ = rest(w, mut st, "reportPlayback?mediaId=$song&mediaType=song&positionMs=1000&state=stopped")
+        assert st.songs[9].plays == before + 1
+        let _ = rest(w, mut st, "reportPlayback?mediaId=$song&mediaType=song&positionMs=400000&state=stopped")
+        assert st.songs[9].plays == before + 2
+        let _ = rest(w, mut st, "star?id=$song")
+        assert st.songs[9].starred == FIRST_DAY
+        let bad = subsonic(w, mut st, test_req("GET /rest/ping?u=demo&p=no&v=1&c=t&f=json", ""), FIRST_DAY, Harm {})
+        assert bad.code == 200 && bad.str().contains("\"code\":40")
+        assert http_date(0) == "Thu, 01 Jan 1970 00:00:00 GMT"
+    }
+}
+
+test "a stream answers with ranges" {
+    provide { std.tasks.PoolTasks } {
+        let w = test_world(300)
+        let st = State.new(w.lib, [])
+        let r = test_req("GET /rest/stream?u=demo&p=demo&v=1&c=t&id=${w.lib.id(K_SONG, 0)}", "")
+        let size = w.lib.songs[0].size
+        assert subsonic(w, mut st, r, FIRST_DAY, Harm {}).code == 200
+        r.range = "bytes=10-19"
+        let a = subsonic(w, mut st, r, FIRST_DAY, Harm {})
+        assert a.code == 206 && a.more.contains("Content-Range: bytes 10-19/$size\r\n")
+        assert a.load is .File { song: 0, from: 10, len: 10 }
+        r.range = "bytes=$size-"
+        assert subsonic(w, mut st, r, FIRST_DAY, Harm {}).code == 416
+        assert subsonic(w, mut st, r, FIRST_DAY, Harm { gone: true }).str().contains("no such file")
+    }
+}
