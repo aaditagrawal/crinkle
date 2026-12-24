@@ -16,6 +16,17 @@ We call those through `extern service` from Blood; we add no C, no Objective-C, 
 | `mock`  | Test only: a Navidrome stand-in with an invented library, generated audio and faults on demand | http, flac |
 | `app`   | View state, messages, views, image pipeline, `main`. Talks to `core` only | core, viz, ui, image |
 
+**Open, and it blocks the release:** `app/keys_linux.c` and `app/board_linux.c` break the rule above. Both must become Blood
+(`@export("symbol") pub fn` for the functions the toolkit calls, `dlsym(RTLD_NEXT, ..)` with an `@indirect` extern service for the
+library's own ones, XCB calls through `extern service`), with the same tests and the same behaviour, and the `c_sources` lines go.
+The last lane that joins everything does this first. If one of the two cannot be done in Blood, find another way to the same result
+and say why; no C file ships.
+
+## Polish still owed
+- Now playing for a song without lyrics leaves the right half empty: the visualiser belongs there, under the title.
+- An empty playlist shows a blank dark tile: draw a quiet sign (the note, in the line tone) so it does not look like a cover that failed.
+- One underrun was seen on a real device with the new quick skips: prove it gone, or make the skip a little slower.
+
 ## Threads
 UI thread draws and runs `on`, never blocks, never decodes, never touches the network. Workers get jobs by channel and answer by
 channel plus a wake. Audio output thread only copies from a lock-free ring: no locks, no allocation, no I/O. Decoder thread fills it.
