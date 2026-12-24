@@ -1,0 +1,164 @@
+/// Covers made up for looking at the designs: shapes, light and a few colours, like covers have.
+namespace viz
+
+pub const ARTS: u64 = 7
+
+/// A square cover of `side` pixels, RGBA.
+pub fn art(which: u64, side: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(side * side * 4)
+    for j in 0..side {
+        for i in 0..side {
+            let x = (i.to_f32() + 0.5) / side.to_f32()
+            let y = (j.to_f32() + 0.5) / side.to_f32()
+            let c = match which % ARTS {
+                0 => dunes(x, y)
+                1 => arches(x, y)
+                2 => bust(x, y)
+                3 => slabs(x, y)
+                4 => words(x, y)
+                5 => dusk(x, y)
+                _ => crowd(x, y)
+            }
+            let grain = 0.03 * (hash(9, i, j) - 0.5)
+            out.push(byte_of(c.0 + grain).to_u8())
+            out.push(byte_of(c.1 + grain).to_u8())
+            out.push(byte_of(c.2 + grain).to_u8())
+            out.push(255)
+        }
+    }
+    out
+}
+
+priv fn blend(a: (f32, f32, f32), b: (f32, f32, f32), t: f32) -> (f32, f32, f32) { (mix(a.0, b.0, t), mix(a.1, b.1, t), mix(a.2, b.2, t)) }
+
+/// Smooth noise, about one bump to the unit.
+priv fn cloud(seed: u64, x: f32, y: f32) -> f32 {
+    let i = std.f32.floor(x + 100.0)
+    let j = std.f32.floor(y + 100.0)
+    let u = ramp(0.0, 1.0, x + 100.0 - i)
+    let v = ramp(0.0, 1.0, y + 100.0 - j)
+    let a = i.to_u64()
+    let b = j.to_u64()
+    mix(mix(hash(seed, a, b), hash(seed, a + 1, b), u), mix(hash(seed, a, b + 1), hash(seed, a + 1, b + 1), u), v)
+}
+
+priv fn dunes(x: f32, y: f32) -> (f32, f32, f32) {
+    let c = blend((0.05, 0.13, 0.22), (0.95, 0.52, 0.25), ramp(0.0, 0.62, y))
+    let dx = x - 0.64
+    let dy = y - 0.36
+    let sun = 1.0 - ramp(0.150, 0.155, std.f32.sqrt(dx * dx + dy * dy))
+    c = blend(c, (1.0, 0.92, 0.72), sun)
+    for k in 0..5 {
+        let kf = k.to_f32()
+        let top = 0.46 + 0.11 * kf + 0.05 * std.f32.sin(x * (5.0 + kf * 1.7) + kf * 2.1) + 0.03 * cloud(k, x * 6.0, kf)
+        if y > top {
+            let deep = std.f32.exp(-(y - top) * 9.0)
+            c = blend((0.10 - 0.015 * kf, 0.10, 0.16 - 0.02 * kf), (0.93 - 0.12 * kf, 0.38, 0.20 + 0.05 * kf), deep * (0.95 - 0.12 * kf))
+        }
+    }
+    c
+}
+
+priv fn arches(x: f32, y: f32) -> (f32, f32, f32) {
+    let c: (f32, f32, f32) = blend((0.93, 0.88, 0.78), (0.86, 0.76, 0.66), y)
+    for k in 0..7 {
+        let kf = k.to_f32()
+        let r = 0.44 - 0.062 * kf
+        let cx = 0.5 + 0.018 * kf
+        let cy = 0.50 + 0.03 * kf
+        let dx = x - cx
+        let inside = if y < cy { std.f32.sqrt(dx * dx + (y - cy) * (y - cy)) < r } else { std.f32.abs(dx) < r }
+        if inside {
+            let shade = 0.55 + 0.45 * unit((dx / r + 1.0) * 0.5)
+            let paint: (f32, f32, f32) = if k % 3 == 0 { (0.10, 0.16, 0.42) } else if k % 3 == 1 { (0.90, 0.42, 0.48) } else { (0.96, 0.80, 0.52) }
+            c = (paint.0 * shade, paint.1 * shade, paint.2 * shade)
+        }
+    }
+    if y > 0.93 { c = (0.08, 0.10, 0.24) }
+    c
+}
+
+priv fn bust(x: f32, y: f32) -> (f32, f32, f32) {
+    let c = blend((0.12, 0.30, 0.27), (0.04, 0.10, 0.11), y)
+    // Slats of light behind.
+    if std.f32.fract((x * 0.9 + y * 0.35) * 9.0) < 0.42 && y < 0.8 { c = (c.0 * 1.9, c.1 * 1.9, c.2 * 1.8) }
+    let head = lump(x, y, 0.52, 0.40, 0.17, 0.225)
+    let neck = lump(x, y, 0.50, 0.64, 0.085, 0.16)
+    let body = lump(x, y, 0.50, 1.06, 0.40, 0.36)
+    let z = std.f32.max(head, std.f32.max(neck * 0.6, body))
+    if z > 0.0 {
+        // Light from the left, by the slope of the lumps.
+        let e: f32 = 0.004
+        let z2 = std.f32.max(lump(x + e, y, 0.52, 0.40, 0.17, 0.225), std.f32.max(lump(x + e, y, 0.50, 0.64, 0.085, 0.16) * 0.6, lump(x + e, y, 0.50, 1.06, 0.40, 0.36)))
+        let lit = unit(0.42 + (z2 - z) / e * 0.12)
+        let skin = if y > 0.74 { blend((0.22, 0.03, 0.06), (0.86, 0.16, 0.16), lit) } else { blend((0.20, 0.09, 0.08), (0.98, 0.80, 0.62), lit) }
+        c = skin
+        // Hair, eyes and mouth as dark bands.
+        if y < 0.30 + 0.05 * std.f32.sin(x * 20.0) && head > 0.0 { c = blend((0.05, 0.03, 0.05), (0.45, 0.22, 0.14), lit * lit) }
+        if std.f32.abs(y - 0.395) < 0.014 && (std.f32.abs(x - 0.455) < 0.032 || std.f32.abs(x - 0.575) < 0.032) { c = (0.05, 0.04, 0.06) }
+        if std.f32.abs(y - 0.515) < 0.012 && std.f32.abs(x - 0.515) < 0.045 { c = (0.55, 0.10, 0.12) }
+    }
+    c
+}
+
+/// Height of a half ball stretched to `rx` by `ry`, 0 outside.
+priv fn lump(x: f32, y: f32, cx: f32, cy: f32, rx: f32, ry: f32) -> f32 {
+    let dx = (x - cx) / rx
+    let dy = (y - cy) / ry
+    let q = 1.0 - dx * dx - dy * dy
+    if q <= 0.0 { 0.0 } else { std.f32.sqrt(q) * rx * 3.0 }
+}
+
+priv fn slabs(x: f32, y: f32) -> (f32, f32, f32) {
+    let c: (f32, f32, f32) = (0.07, 0.07, 0.08)
+    for k in 0..6 {
+        let kf = k.to_f32()
+        let a = 0.5 + 0.36 * kf
+        let cs = std.f32.cos(a)
+        let sn = std.f32.sin(a)
+        let px = x - 0.30 - 0.09 * kf
+        let py = y - 0.34 - 0.07 * kf * (if k % 2 == 0 { 1.0 } else { 0.2 })
+        let u = px * cs + py * sn
+        let v = py * cs - px * sn
+        if std.f32.abs(u) < 0.31 - 0.03 * kf && std.f32.abs(v) < 0.085 {
+            let t = unit(u / 0.6 + 0.5)
+            c = match k {
+                0 => (0.98 * t + 0.02, 0.78 * t, 0.10)
+                1 => (0.10, 0.28 + 0.3 * t, 0.85 * t + 0.1)
+                2 => (0.95 * t + 0.04, 0.95 * t + 0.03, 0.90 * t + 0.03)
+                3 => (0.80 * (1.0 - t) + 0.05, 0.10, 0.22)
+                4 => (0.97 * (1.0 - t), 0.60 * (1.0 - t), 0.08)
+                _ => (0.12, 0.62 * t + 0.08, 0.55 * t + 0.1)
+            }
+        }
+    }
+    c
+}
+
+/// Nothing but type: three lines of heavy bars and strokes on a plain ground.
+priv fn words(x: f32, y: f32) -> (f32, f32, f32) {
+    let paper: (f32, f32, f32) = (0.93, 0.92, 0.88)
+    let line = std.f32.floor((y - 0.12) / 0.20)
+    let v = std.f32.fract((y - 0.12) / 0.20)
+    if line < 0.0 || line > 2.0 || x < 0.10 || x > 0.88 || v > 0.72 { return paper }
+    let k = std.f32.floor((x - 0.10) / 0.13)
+    let u = std.f32.fract((x - 0.10) / 0.13)
+    let kind = (hash(line.to_u64() + 3, k.to_u64(), 5) * 4.0).to_u64()
+    let ink = if u > 0.80 { false } else if u < 0.24 { true } else if kind == 0 { v < 0.16 || v > 0.56 } else if kind == 1 { v > 0.28 && v < 0.44 } else if kind == 2 { u > 0.56 } else { v < 0.16 }
+    if ink { (0.07, 0.07, 0.09) } else { paper }
+}
+
+/// Nearly black, with a faint thing in it.
+priv fn dusk(x: f32, y: f32) -> (f32, f32, f32) {
+    let r = std.f32.sqrt((x - 0.38) * (x - 0.38) + (y - 0.58) * (y - 0.58))
+    let v = 0.02 + 0.05 * std.f32.exp(-r * r * 14.0) + (if std.f32.abs(r - 0.22) < 0.012 { 0.07 } else { 0.0 })
+    (v, v * 0.95, v * 1.3)
+}
+
+/// A photograph of too many things.
+priv fn crowd(x: f32, y: f32) -> (f32, f32, f32) {
+    let v = 0.45 * cloud(1, x * 7.0, y * 7.0) + 0.35 * cloud(2, x * 17.0, y * 15.0) + 0.30 * cloud(3, x * 37.0, y * 41.0)
+    let lit = unit((v - 0.30) * 1.9) * (0.65 + 0.35 * y)
+    let hue = cloud(4, x * 5.0, y * 5.0)
+    (lit * (0.7 + 0.5 * hue), lit * 0.85, lit * (1.15 - 0.5 * hue))
+}

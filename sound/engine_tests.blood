@@ -105,6 +105,24 @@ test "songs of different rates follow each other whole, the device opening anew"
     }
 }
 
+test "a skip to a song of another rate does not wait for the old one to play out" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        // A device that holds four tenths of a second.
+        assert with_engine(EngineOptions { output: .Null, buffer_ms: 400 }, { d =>
+            let _ = d.load(tone(1, 0, 400000))
+            d.play()
+            assert settle(d, { s => s.phase == .Playing && s.position_ms > 600 })
+            let next = tone(2, 0, 400000, 96000, 24)
+            let t = std.perf.now_ns()
+            let g = d.load(next)
+            assert await(d, { e => e == .Started { key: 2, generation: g } })
+            let took = (std.perf.now_ns() - t) / 1_000_000
+            assert took < 200
+            assert settle(d, { s => s.key == 2 && s.rate == 96000 && s.position_ms > 300 && s.xruns == 0 })
+        })
+    }
+}
+
 test "pause holds the place and play goes on from it" {
     provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
         assert with_engine(memory(200000), { d =>

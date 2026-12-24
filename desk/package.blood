@@ -8,7 +8,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "socket", "connect", "getuid", "getpid", "_NSGetExecutablePath",
-            "FcConfigAppFontAddFile", "FcNameParse", "FcConfigSubstitute", "FcDefaultSubstitute", "FcFontMatch",
+            "FcInit", "FcConfigAppFontAddFile", "FcNameParse", "FcConfigSubstitute", "FcDefaultSubstitute", "FcFontMatch",
             "FcPatternGetString", "FcPatternGetCharSet", "FcCharSetHasChar", "FcPatternDestroy",
             "MPNowPlayingInfoCenter", "defaultCenter", "nowPlayingInfo", "setNowPlayingInfo:", "setPlaybackState:",
             "MPRemoteCommandCenter", "sharedCommandCenter", "playCommand", "pauseCommand", "stopCommand",

@@ -1,10 +1,10 @@
 #!/bin/bash
 # Builds Chillifries for Linux on x86-64: scripts/build-linux.sh [OUTDIR]     (default build)
-# Writes OUTDIR/chillifries-linux/{bin,lib,share}, which runs from any folder or copied into /usr or ~/.local.
+# Writes OUTDIR/chillifries-linux/{bin,share}, which runs from any folder or copied into /usr or ~/.local.
 # Needs Blood 0.0.22, git, clang, binutils and the headers named in docs/BUILD.md. No root.
 #   ENTRY=app.main        what to build, for example app.demo.main for the window on invented songs
 #   VERSION=1.2.3         default: `version` in app/package.blood, else 0.1.0
-#   WGPU=DIR              folder with include/webgpu and lib/libwgpu_native.so (default: what build-wgpu.sh made)
+#   WGPU=DIR              folder with include/webgpu and static/libwgpu_native.a (default: what build-wgpu.sh made)
 #   DEV=DIR               prefix with the development headers and libraries (default /usr)
 #   CLANG=PATH            default: clang in DEV/bin or on PATH
 #   DB=DIR                Blood's store (default .blood-linux)
@@ -26,9 +26,9 @@ command -v blood >/dev/null || die "no blood on PATH or in ~/.blood/bin"
 command -v git >/dev/null || die "no git, which Blood fetches its packages with"
 if [ -z "${CLANG:-}" ]; then CLANG=$DEV/bin/clang; [ -x "$CLANG" ] || CLANG=$(command -v clang) || die "no clang"; fi
 OBJCOPY=$(command -v objcopy) && command -v objdump >/dev/null || die "no objcopy and objdump: install binutils"
-for d in "${WGPU:-build/wgpu-lean}" "$home/wgpu-lean" "$home/wgpu"; do
-  if [ -f "$d/lib/libwgpu_native.so" ] && [ -f "$d/include/webgpu/wgpu.h" ]; then found=$(cd "$d" && pwd); break; fi
-  [ -z "${WGPU:-}" ] || die "$WGPU has no lib/libwgpu_native.so or include/webgpu/wgpu.h"
+for d in "${WGPU:-build/wgpu-lean}" "$home/wgpu-lean"; do
+  if [ -f "$d/static/libwgpu_native.a" ] && [ -f "$d/include/webgpu/wgpu.h" ]; then found=$(cd "$d" && pwd); break; fi
+  [ -z "${WGPU:-}" ] || die "$WGPU has no static/libwgpu_native.a or include/webgpu/wgpu.h"
 done
 WGPU=${found:-}
 [ -n "$WGPU" ] || die "no wgpu-native: run scripts/build-wgpu.sh first, or set WGPU"
@@ -72,8 +72,9 @@ for a in "$@"; do
   args+=("$a")
 done
 if [ -n "$link" ]; then
-  exec "$CLANG" -L"$WGPU/lib" -L"$LIBS" -Wl,-rpath,'$ORIGIN/../lib/chillifries' \
-    -Wl,--no-as-needed -lwayland-client -lxkbcommon -lxcb -lxcb-randr -lwgpu_native -lharfbuzz -lfontconfig -lfreetype -Wl,--as-needed "${args[@]}"
+  # The graphics library goes into the program: one file to start, and what `ui` never calls is left out.
+  exec "$CLANG" -L"$WGPU/static" -L"$LIBS" -Wl,--gc-sections,-O1,--build-id=none,-s "${args[@]}" \
+    -lwgpu_native -lwayland-client -lxkbcommon -lxcb -lxcb-randr -lharfbuzz -lfontconfig -lfreetype -lm -ldl -lpthread
 fi
 # `ui` names its libraries with inline assembly, which Blood refuses in a package from outside. They are named above instead.
 inc=$DEV/include; [ "$DEV" = /usr ] || inc=$here/include
@@ -88,12 +89,11 @@ chmod +x "$cc/bin/cc"
 work=$(mktemp -d "$OUT/.linux.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 tree=$work/chillifries-linux
-mkdir -p "$tree/bin" "$tree/lib/chillifries" "$tree/share/chillifries" "$tree/share/licenses/chillifries"
+mkdir -p "$tree/bin" "$tree/share/chillifries" "$tree/share/licenses/chillifries"
 
 blood pkg fetch >/dev/null # the packages package.lock names, on a fresh checkout
 BLOOD_CC=$cc/bin/cc blood --db "$DB" build "${ENTRY:-app.main}" -o "$tree/bin/chillifries"
 
-install -m755 "$WGPU/lib/libwgpu_native.so" "$tree/lib/chillifries/"
 if [ -d "$WGPU/licenses" ]; then cp -R "$WGPU/licenses" "$tree/share/licenses/chillifries/wgpu-native"; fi
 install -Dm644 -t "$tree/share/applications" packaging/linux/chillifries.desktop
 install -Dm644 -t "$tree/share/metainfo" packaging/linux/com.chillifries.player.metainfo.xml
@@ -103,9 +103,9 @@ if command -v desktop-file-validate >/dev/null; then desktop-file-validate "$tre
 
 # Nothing in the result may point back at this machine.
 dyn=$(objdump -p "$tree/bin/chillifries")
-[ "$(awk '$1 == "RUNPATH" || $1 == "RPATH" { print $2 }' <<<"$dyn")" = '$ORIGIN/../lib/chillifries' ] || die "the binary has another library path: $(grep -E 'R(UN)?PATH' <<<"$dyn")"
-awk '$1 == "NEEDED" { print $2 }' <<<"$dyn" | grep -qx libwgpu_native.so || die "the binary does not ask for libwgpu_native.so by name"
-glibc=$(cat <(objdump -T "$tree/bin/chillifries") <(objdump -T "$tree/lib/chillifries/libwgpu_native.so") | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+if grep -E 'R(UN)?PATH' <<<"$dyn"; then die "the binary looks for libraries in a folder of its own"; fi
+if grep -q 'NEEDED.*wgpu' <<<"$dyn"; then die "the binary asks for a wgpu library"; fi
+glibc=$(objdump -T "$tree/bin/chillifries" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
 
 rm -rf "$OUT/chillifries-linux"
 mv "$tree" "$OUT/chillifries-linux"

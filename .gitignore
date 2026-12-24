@@ -2,3 +2,5 @@
 .blood-*/
 /build/
 *.png.tmp
+__pycache__/
+bench/results/

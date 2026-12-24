@@ -1,0 +1,84 @@
+/// What a design gets to know about the music at one moment.
+namespace viz
+
+pub const BANDS: u64 = 64
+
+/// Strikes in one of the three ranges.
+@derive(Copy)
+pub struct Hit {
+    /// Seconds since the last one.
+    pub age: f32 = 1000.0
+    /// 0 to 1, against the strongest of the last seconds.
+    pub force: f32 = 0.0
+    /// It fell between the last frame and this one.
+    pub fresh: bool = false
+}
+
+/// The force, dying away with time constant `tau`.
+pub fn Hit.pulse(h: Hit, tau: f32) -> f32 { h.force * std.f32.exp(-h.age / tau) }
+
+/// All heights are 0 to 1 after the slow gain that makes quiet songs move as much as loud ones.
+pub struct Frame {
+    /// Per band, 32 Hz to 16 kHz: up at once, down in a tenth of a second or two.
+    pub level: Vec<f32>
+    /// Per band, -1 left to 1 right.
+    pub pan: Vec<f32>
+    /// How much of each pitch class sounds, C first, the strongest 1.
+    pub chroma: Vec<f32>
+    pub low: Hit = Hit {}
+    pub mid: Hit = Hit {}
+    pub high: Hit = Hit {}
+    /// Mean heights below 115 Hz, up to 2 kHz, and above.
+    pub bass: f32 = 0.0
+    pub middle: f32 = 0.0
+    pub treble: f32 = 0.0
+    /// Loudness over 400 ms against the loudest there was, or that was foretold.
+    pub loud: f32 = 0.0
+    /// How large this part of the song is: loudness again, but slower to fall and with a sharper eye for the difference.
+    /// A quiet verse is near 0, a drop near 1.
+    pub stage: f32 = 0.0
+    /// 0 a clear tone, 1 noise.
+    pub noise: f32 = 0.0
+    pub balance: f32 = 0.0
+    /// Counts the sections of the song. A new one is noticed some seconds late.
+    pub section: u64 = 0
+    /// Seconds into the song, and its length.
+    pub at: f32 = 0.0
+    pub length: f32 = 240.0
+    /// Seconds since the music was paused, 0 while it plays.
+    pub rest: f32 = 0.0
+}
+
+pub fn Frame.new() -> Frame {
+    Frame { level: plane(BANDS, 0.0), pan: plane(BANDS, 0.0), chroma: plane(12, 0.0) }
+}
+
+/// The stage with the top spread out: a build is well below 1 and only a drop comes near.
+@inline
+pub fn Frame.crest(f: Frame) -> f32 { f.stage * f.stage * f.stage }
+
+/// Seconds that the song lasts. A stream that doesn't say gets ten minutes.
+pub fn whole(length: f32) -> f32 { if length > 1.0 { length } else { 600.0 } }
+
+/// The mean level of the bands from `a` up to `b`.
+pub fn Frame.span(f: Frame, a: u64, b: u64) -> f32 { mean(f.level, a, b) }
+
+/// The level at a place between bands, `x` from 0 to 1 over the whole range.
+@inline
+pub fn sample(xs: [f32], x: f32) -> f32 {
+    let p = unit(x) * (xs.len() - 1).to_f32()
+    let i = std.num.min(p.to_u64(), xs.len() - 2)
+    mix(xs[i], xs[i + 1], p - i.to_f32())
+}
+
+/// What a channel has of a band: all of it when the sound is in the middle or on its side. `side` is -1 or 1.
+@inline
+pub fn Frame.ear(f: Frame, x: f32, side: f32) -> f32 {
+    sample(f.level, x) * std.f32.min(1.0, 1.0 + side * sample(f.pan, x))
+}
+
+priv fn mean(xs: [f32], a: u64, b: u64) -> f32 {
+    let s: f32 = 0.0
+    for i in a..b { s += xs[i] }
+    s / (b - a).to_f32()
+}

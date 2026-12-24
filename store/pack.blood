@@ -108,6 +108,7 @@ priv fn Pack.parse_index(mut p: Pack, file: [u8]) fails { Damaged } {
     let r = std.bytes.Reader.new(file[HEADER..])
     p.cursor = get_u64(mut r)?
     p.seq = get_u64(mut r)?
+    if p.seq > COUNT_MAX { fail Damaged {} }
     let n = get_count(mut r, INDEX_ENTRY)?
     p.items.reserve(n)
     for _ in 0..n {
@@ -146,9 +147,10 @@ priv fn Pack.read_head(mut p: Pack, at: u64) -> Option<(u64, Key, Item)> needs {
         return .None
     }
     let len = std.bytes.load_u32_le(d, 4)
-    if item_size(len.to_u64()) > p.limit - at { return .None }
+    let seq = std.bytes.load_u64_le(d, 8)
+    if item_size(len.to_u64()) > p.limit - at || seq > COUNT_MAX { return .None }
     .Some((
-        std.bytes.load_u64_le(d, 8),
+        seq,
         Key { a: std.bytes.load_u64_le(d, 16), b: std.bytes.load_u64_le(d, 24) },
         Item { at, len, sum: std.bytes.load_u32_le(d, 32) },
     ))

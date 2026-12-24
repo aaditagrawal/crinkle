@@ -10,11 +10,20 @@ pub struct Host {
     priv sent: u64 = 0
     priv faults: Map<u32, Fault> = Map.new()
     priv shuffled: bool = false
+    /// Whether there is something after and before the current song.
+    priv can_next: bool = false
+    priv can_previous: bool = false
+    /// Steps the last edit of the queue takes to undo.
+    priv steps: u64 = 1
     /// The playlist the queue came from, by its id, until a library knows its row.
     priv source: str = ""
     /// A library is being made ready, so what came after it waits: it speaks of rows the window does not have yet.
     priv shelving: bool = false
     priv held: Vec<core.Event> = []
+    /// Signed out here and not yet there: what still comes is another listener's.
+    priv leaving: bool = false
+    /// The library being made ready is of a listener who left.
+    priv stale: bool = false
     /// Pictures on their way from the player.
     priv flights: Vec<Art> = []
     /// Somebody is signed in.
@@ -28,9 +37,14 @@ pub struct Host {
     /// The window's size in points as the player last heard it, or zeros before the first frame.
     priv w: u32 = 0
     priv h: u32 = 0
+    /// The visualiser it was chosen last, as the player last heard it.
+    priv noted: str = ""
     /// The cover media panels show, and the file it lies in once there is one.
     priv art: u32 = 0
     priv art_file: str = ""
+    /// Scripts whose faces were asked for, and the faces that came and are not installed yet.
+    priv scripts: Scripts = Scripts {}
+    priv families: Vec<Family> = []
     /// Everything is written: the window may go.
     pub over: bool = false
 }
@@ -45,9 +59,17 @@ pub fn State.blank() -> State { State {} }
 /// Turns what the window asked for into commands, in order. Of a drag only the last place counts.
 pub fn Host.obey(mut h: Host, mut s: State, mut out: Vec<core.Command>) {
     let before = out.len()
+    // A queue sent whole holds the edits of this turn already.
+    let whole = false
     for ask in move std.mem.take(mut s.asks) {
+        if whole && ask is .Insert { .. } | .Remove { .. } | .Move { .. } { continue }
+        if ask is .Start | .Shuffle { .. } | .Radio { .. } | .Remove { .. } | .Move { .. } { h.steps = 1 }
         match move ask {
-            .Start => out.push(h.start(s))
+            .Start => {
+                let one = h.start(s)
+                whole = one is .Play { .. }
+                out.push(move one)
+            }
             .Pause => out.push(.Pause)
             .Resume => out.push(.Resume)
             .Seek { ms } => {
@@ -69,10 +91,93 @@ pub fn Host.obey(mut h: Host, mut s: State, mut out: Vec<core.Command>) {
                 out.push(.Search(s.query.clone()))
             }
             .SignIn => out.push(.SignIn { server: s.server.clone(), user: s.user.clone(), password: s.password.value.clone() })
+            .SignOut => {
+                h.leave()
+                out.push(.SignOut)
+            }
+            .Insert { songs, to } => h.insert(s, move songs, to, mut out)
+            // An entry without a key has not come back from the player yet. Its queue is on the way and sets this right.
+            .Remove { place } => if h.key_at(place) is .Some(key) {
+                let _ = h.list.try_remove(place)
+                out.push(.Remove(key))
+            }
+            .Move { from, to } => if h.key_at(from) is .Some(key) && to < h.list.len() {
+                let one = h.list[from]
+                let _ = h.list.try_remove(from)
+                h.put([one], to)
+                out.push(.Move { key, to })
+            }
+            .Undo => {
+                for _ in 0..h.steps { out.push(.Undo) }
+                h.steps = 1
+            }
+            .Repeat { on } => out.push(.Repeat(on))
+            .NewList { name, songs } => out.push(.NewPlaylist { name: move name, songs: move songs })
+            .AddTo { list, songs } => {
+                let id = s.lib.source_id(list)
+                if !id.is_empty() { out.push(.AddToPlaylist { list: move id, songs: move songs }) }
+            }
+            .TakeOut { list, at, song } => {
+                let id = s.lib.source_id(list)
+                if !id.is_empty() { out.push(.RemoveFromPlaylist { list: move id, at, song }) }
+            }
             .Quit => out.push(.Quit)
         }
     }
     h.sent += out.len() - before
+}
+
+priv fn Host.key_at(h: Host, place: u64) -> Option<u64> {
+    if place < h.list.len() && h.list[place].key != 0 { .Some(h.list[place].key) } else { .None }
+}
+
+priv fn Host.put(mut h: Host, entries: Vec<core.Entry>, to: u64) {
+    let tail = h.list.slice(to, h.list.len())
+    h.list.truncate(to)
+    h.list.append_copy(entries)
+    h.list.append_copy(tail)
+}
+
+/// Puts songs before the entry at `to`. The player knows two places by name, right after the current song and behind
+/// all that was asked for. Anywhere else what stands before `to` moves back in front of them.
+priv fn Host.insert(mut h: Host, s: State, move songs: Vec<u32>, to: u64, mut out: Vec<core.Command>) {
+    let first = if h.list.is_empty() { 0 } else { s.at + 1 }
+    let wanted = h.list.len()
+    while wanted > first && h.list[wanted - 1].auto { wanted -= 1 }
+    h.steps = 1
+    if to > h.list.len() || to < first {
+        // The player's own queue is on the way.
+        out.push(.PlayNext(move songs))
+        return
+    }
+    let entries: Vec<core.Entry> = []
+    for song in songs { entries.push(core.Entry { key: 0, song, nth: 0 }) }
+    if to == wanted && to != first {
+        out.push(.Append(move songs))
+    } else {
+        out.push(.PlayNext(move songs))
+        for i in first..to { if h.key_at(i) is .Some(key) {
+            out.push(.Move { key, to: i })
+            h.steps += 1
+        } }
+    }
+    h.put(entries, to)
+}
+
+/// Forgets the listener who signed out.
+priv fn Host.leave(mut h: Host) {
+    h.list.clear()
+    h.faults.clear()
+    h.source = ""
+    h.shuffled = false
+    h.steps = 1
+    h.asked = NONE
+    h.instead = NONE
+    h.art = 0
+    h.art_file = ""
+    h.held.clear()
+    h.stale = h.shelving
+    h.leaving = true
 }
 
 /// Asks for the files of the covers in `orders`, the latest first: they are on screen now.
@@ -105,7 +210,7 @@ pub fn Host.landed(mut h: Host, ask: core.CoverAsk) -> Vec<Art> {
 priv fn Host.start(mut h: Host, s: State) -> core.Command {
     h.asked = s.queue[s.at]
     h.instead = NONE
-    if same_songs(h.list, s.queue) && s.at < h.list.len() { return .Jump(h.list[s.at].key) }
+    if same_songs(h.list, s.queue) && h.key_at(s.at) is .Some(_) { return .Jump(h.list[s.at].key) }
     // Its entries have no keys until the player tells the new queue.
     h.list.clear()
     .Play { songs: s.queue.clone(), at: s.at.to_u32(), source: s.lib.source_id(s.source) }
@@ -149,16 +254,59 @@ pub fn library_of(move from: core.Library) -> Library {
         let core.Artist { id, name, cover, albums, songs } = move one
         l.artists.push(Artist { id: move id, name: move name, cover, albums: move albums, songs: move songs })
     }
-    for one in move playlists {
-        let core.Playlist { id, name, cover, songs } = move one
-        l.playlists.push(Playlist { id: move id, name: move name, cover, songs: move songs })
-    }
+    for one in move playlists { l.playlists.push(playlist_of(move one)) }
     l.rings = move rings
     l.recent = move recent
     l.newest = move newest
     l.order = move order
     l.seal()
     l
+}
+
+priv fn playlist_of(move from: core.Playlist) -> Playlist {
+    let core.Playlist { id, name, cover, songs, fixed, .. } = move from
+    Playlist { id: move id, name: move name, cover, songs: move songs, fixed }
+}
+
+/// Puts new playlists on show. Their rows move, and one that was just made gets its real id: everything that pointed at
+/// a row points at the same playlist afterwards.
+priv fn Host.take_lists(mut h: Host, mut s: State, move lists: Vec<core.Playlist>) {
+    let rows: Vec<u32> = []
+    for old in s.lib.playlists {
+        let to = NONE
+        for i in 0..lists.len() { if lists[i].id == old.id || lists[i].was == old.id { to = i.to_u32() } }
+        rows.push(to)
+    }
+    for one in lists { if !one.was.is_empty() && one.was == h.source { h.source = one.id.clone() } }
+    let gone = false
+    if s.page is .Playlist { ix } && ix < rows.len() {
+        gone = rows[ix.to_u64()] == NONE
+        s.page = .Playlist { ix: rows[ix.to_u64()] }
+    }
+    let kept: Vec<Visit> = []
+    for v in move std.mem.take(mut s.back) {
+        if v.page is .Playlist { ix } {
+            if ix >= rows.len() || rows[ix.to_u64()] == NONE { continue }
+            v.page = .Playlist { ix: rows[ix.to_u64()] }
+        }
+        kept.push(move v)
+    }
+    s.back = move kept
+    if gone { go_home(mut s) }
+    let found: Vec<u32> = []
+    for ix in s.found.playlists { if ix < rows.len() && rows[ix.to_u64()] != NONE { found.push(rows[ix.to_u64()]) } }
+    s.found.playlists = move found
+    s.lib.playlists.clear()
+    for one in move lists { s.lib.playlists.push(playlist_of(move one)) }
+    s.source = s.lib.source_row(h.source)
+    s.refresh()
+}
+
+priv fn go_home(mut s: State) {
+    s.page = .Home
+    s.scroll = 0.0
+    s.cursor = .None
+    s.jump += 1
 }
 
 /// Where a page went in the new library. Songs keep their rows, but albums, artists and playlists stand by name and move.
@@ -186,12 +334,7 @@ priv fn follow_page(p: Page, was: Library, now: Library) -> Option<Page> {
 priv fn follow_pages(mut s: State, was: Library) {
     match follow_page(s.page, was, s.lib) {
         .Some(p) => s.page = p
-        .None => {
-            s.page = .Home
-            s.scroll = 0.0
-            s.cursor = .None
-            s.jump += 1
-        }
+        .None => go_home(mut s)
     }
     let kept: Vec<Visit> = []
     for v in move std.mem.take(mut s.back) {
@@ -210,6 +353,8 @@ pub enum Errand {
     None
     /// Make this library ready on a worker with `library_of`, then give it to `shelve`.
     Shelve(core.Library)
+    /// Find faces for these scripts on a worker.
+    Fit(Scripts)
     /// Make these pictures from the file, or none of them.
     Paint { arts: Vec<Art>, file: Option<Vec<u8>> }
 }
@@ -217,6 +362,9 @@ pub enum Errand {
 /// Takes one event. The state may only be read again once it is true to it, so after a library everything waits until
 /// `shelve`. `seen` becomes true when the window has something new to show.
 pub fn Host.hear(mut h: Host, mut s: State, move e: core.Event, mut seen: bool) -> Errand {
+    if h.leaving {
+        if e is .Door { door, .. } && door is .Shut { h.leaving = false } else if !(e is .Cover { .. } | .Over) { return .None }
+    }
     if h.shelving && !(e is .Cover { .. } | .Door { .. } | .Over) {
         h.held.push(move e)
         return .None
@@ -228,19 +376,30 @@ pub fn Host.hear(mut h: Host, mut s: State, move e: core.Event, mut seen: bool) 
         }
         .Cover { ask, file } => .Paint { arts: h.landed(ask), file: move file }
         rest => {
-            if h.learn(mut s, move rest) { seen = true }
-            .None
+            let words = rest is .Lyrics { .. }
+            if h.learn(mut s, move rest) { seen = true } else { return .None }
+            if !words { return .None }
+            let all = Scripts {}
+            for one in s.lyrics.lines { all.see(one.text) }
+            let new = all.beyond(h.scripts)
+            if new.is_empty() { return .None }
+            h.scripts.join(new)
+            .Fit(new)
         }
     }
 }
 
 /// Puts the library on show, then catches up with what waited for it.
 pub fn Host.shelve(mut h: Host, mut s: State, move lib: Library) -> Errand {
-    let was = std.mem.replace(mut s.lib, move lib)
-    h.faults.for_each { song, fault => if song.to_u64() < s.lib.songs.len() { s.lib.songs[song.to_u64()].fault = fault } }
-    follow_pages(mut s, was)
-    s.source = s.lib.source_row(h.source)
-    s.refresh()
+    if h.stale {
+        h.stale = false
+    } else {
+        let was = std.mem.replace(mut s.lib, move lib)
+        h.faults.for_each { song, fault => if song.to_u64() < s.lib.songs.len() { s.lib.songs[song.to_u64()].fault = fault } }
+        follow_pages(mut s, was)
+        s.source = s.lib.source_row(h.source)
+        s.refresh()
+    }
     h.shelving = false
     let next = Errand.None
     let seen = true
@@ -256,6 +415,8 @@ priv fn Host.learn(mut h: Host, mut s: State, move e: core.Event) -> bool {
     match move e {
         .Music { obeyed, now } => {
             if obeyed < h.sent { return false }
+            h.can_next = now.can_next
+            h.can_previous = now.can_previous
             let was = s.player.song
             if !show_music(mut s, now) { return false }
             if now.moving && s.player.song == h.asked { h.asked = NONE }
@@ -272,6 +433,8 @@ priv fn Host.learn(mut h: Host, mut s: State, move e: core.Event) -> bool {
             s.source = s.lib.source_row(source)
             h.source = move source
             h.list = move list
+            s.auto = 0
+            while s.auto < h.list.len() && h.list[h.list.len() - 1 - s.auto].auto { s.auto += 1 }
             h.shuffled = shuffled
             true
         }
@@ -316,6 +479,7 @@ priv fn Host.learn(mut h: Host, mut s: State, move e: core.Event) -> bool {
                 s.lyrics.lines.push(Line { at_ms, text: move text })
             }
             s.lyric_shift = 0.0
+            s.board.wordless = s.lyrics.lines.is_empty()
             true
         }
         .Peaks { song, peaks } => {
@@ -346,7 +510,11 @@ priv fn Host.learn(mut h: Host, mut s: State, move e: core.Event) -> bool {
             h.over = true
             false
         }
-        .Library(_) | .Cover { .. } => false
+        .Playlists(lists) => {
+            h.take_lists(mut s, move lists)
+            true
+        }
+        .Library(_) | .Cover { .. } | .Unsaved(_) => false
     }
 }
 
@@ -374,14 +542,15 @@ priv fn show_music(mut s: State, now: core.Player) -> bool {
     let song = if now.song == core.NO_SONG { NONE } else { now.song }
     let since = if now.playing && !now.moving { STILL } else { now.since_ms * 1_000_000 }
     let buffered = if now.length_ms == 0 { 0 } else { (std.num.min(now.buffered_ms, now.length_ms) * 1000 / now.length_ms).to_u32() }
-    let codec = if now.format.rate == 0 { "" } else { "FLAC" }
+    let codec = now.format.codec.name()
     let same = p.song == song && p.playing == now.playing && p.at_ms == now.at_ms && p.since_ns == since
         && p.length_ms == now.length_ms && p.buffered == buffered && p.bits == now.format.bits && p.rate == now.format.rate
-        && p.volume == now.volume && p.muted == now.muted && p.no_output == now.no_output
+        && p.volume == now.volume && p.muted == now.muted && p.no_output == now.no_output && p.repeat == now.repeat
     if same { return false }
     if p.song != song {
         s.player.peaks.clear()
         s.lyrics = Lyrics {}
+        s.board.wordless = false
         s.lyric_shift = 0.0
         s.seeking = .None
     }
@@ -397,6 +566,7 @@ priv fn show_music(mut s: State, now: core.Player) -> bool {
     s.player.volume = now.volume
     s.player.muted = now.muted
     s.player.no_output = now.no_output
+    s.player.repeat = now.repeat
     true
 }
 
@@ -461,8 +631,9 @@ pub fn Host.now_playing(h: Host, s: State) -> desk.NowPlaying {
         volume: if s.player.muted { 0.0 } else { s.player.volume.to_f64() }
         shuffle: h.shuffled
         can_play: !s.lib.songs.is_empty()
-        can_next: s.at + 1 < s.queue.len()
-        can_previous: s.player.song != NONE
+        repeat: if s.player.repeat { .Track } else { .Off }
+        can_next: h.can_next
+        can_previous: h.can_previous
         can_seek: s.player.length_ms > 0
     }
     if s.song() is .Some(song) {
@@ -491,6 +662,8 @@ pub fn key_pressed(s: State, e: desk.Event) -> Option<Msg> {
         .SeekTo { ms } => .Some(.SeekTo { ms })
         .SeekBy { ms } => .Some(.SeekBy { ms })
         .SetVolume { level } => .Some(.Volume(level.to_f32()))
+        // Going round the queue has no meaning here: the music never ends.
+        .SetRepeat { mode } => if (mode is .Track) != s.player.repeat { .Some(.Repeat) } else { .None }
         .Quit => .Some(.Quit)
         _ => .None
     }
@@ -502,31 +675,41 @@ pub fn key_pressed(s: State, e: desk.Event) -> Option<Msg> {
 pub enum Job {
     Shelve(core.Library)
     Paint { art: Art, file: Vec<u8> }
+    Fit(Scripts)
     /// Lay this cover where the desktop's media panel can read it.
     Lay(u32)
+    /// Give the visualiser the colours of this cover.
+    Dress(u32)
 }
 
 /// What the window's thread shares with its helpers.
 pub struct Shop {
     pub jobs: std.sync.Channel<Job>
     pub shelved: std.sync.Channel<Library>
+    /// Faces for scripts that turned up, each before the library that needs it.
+    pub families: std.sync.Channel<Family>
     pub painted: std.sync.Channel<Painted>
     /// Covers the last frame missed. Only the window's thread touches it.
     pub orders: std.sync.Channel<Art>
     /// Covers laid out for media panels: which, and the file.
     pub laid: std.sync.Channel<(u32, str)>
+    /// The visualiser. Fork `easel.paint` beside the helpers.
+    pub easel: Easel
     /// The folder they lie in, with nothing else.
     priv folder: str
 }
 
 /// `cache` is a folder of the app's own. Panels read covers from files, one at a time, in a folder inside it.
-pub fn Shop.new(cache: str) -> Shop {
-    Shop { folder: std.path.join(cache, "panel"), laid: std.sync.Channel.new(0), jobs: std.sync.Channel.new(0), shelved: std.sync.Channel.new(0), painted: std.sync.Channel.new(0), orders: std.sync.Channel.new(0) }
+pub fn Shop.new(cache: str) -> Shop needs { std.sys.Unix } fails { std.sys.IoError } {
+    let easel = Easel.new()?
+    Shop { easel: move easel, folder: std.path.join(cache, "panel"), laid: std.sync.Channel.new(0), jobs: std.sync.Channel.new(0), shelved: std.sync.Channel.new(0), families: std.sync.Channel.new(0), painted: std.sync.Channel.new(0), orders: std.sync.Channel.new(0) }
 }
 
-pub fn Shop.close(move p: Shop) {
-    let Shop { jobs, shelved, painted, orders, laid, .. } = move p
+pub fn Shop.close(move p: Shop) needs { std.sys.Net } {
+    let Shop { easel, jobs, shelved, painted, orders, laid, families, .. } = move p
+    std.sync.Channel.release(move families)
     std.sync.Channel.release(move laid)
+    easel.close()
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move shelved)
     std.sync.Channel.release(move painted)
@@ -545,17 +728,31 @@ priv fn Shop.lay(p: Shop, c: core.Core, cover: u32) -> str needs { http.Client, 
 }
 
 /// Does jobs until `jobs` closes. Run two, each in its own fork.
-pub fn Shop.help(p: Shop, c: core.Core, bell: Bell) needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+pub fn Shop.help(p: Shop, c: core.Core, bell: Bell) needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Random, std.tasks.Tasks, desk.FontSys } {
+    let known = Scripts {}
     loop {
         let job = match move try p.jobs.recv() {
             .Ok(job) => move job
             .Err(_) => return
         }
         match move job {
-            .Shelve(l) => { let _ = p.shelved.try_send(library_of(move l)) }
+            .Shelve(l) => {
+                let lib = library_of(move l)
+                let seen = lib.scripts()
+                for f in move families(seen.beyond(known)) { let _ = p.families.try_send(move f) }
+                known.join(seen)
+                let _ = p.shelved.try_send(move lib)
+            }
+            .Fit(scripts) => for f in move families(scripts) { let _ = p.families.try_send(move f) }
             .Paint { art, file } => { let _ = p.painted.try_send(Painted { art, picture: (try prepare(file, art.px, art.look)).ok() }) }
             // Songs may have gone by while this waited; only the last one's cover matters.
             .Lay(cover) => { let _ = p.laid.try_send((cover, p.lay(c, cover))) }
+            .Dress(cover) => {
+                if move c.load_cover(core.CoverAsk { cover, size: 300 }) is .Some(file) {
+                    if move cloth(file) is .Some(made) { p.easel.dress(cover, move made) }
+                }
+                continue
+            }
         }
         bell.ring()
     }
@@ -569,6 +766,7 @@ priv fn Shop.take(p: Shop, mut s: State, move e: Errand) {
     match move e {
         .None => {}
         .Shelve(l) => { let _ = p.jobs.try_send(.Shelve(move l)) }
+        .Fit(scripts) => { let _ = p.jobs.try_send(.Fit(scripts)) }
         .Paint { arts, file } => {
             match move file {
                 .Some(bytes) => for art in arts { let _ = p.jobs.try_send(.Paint { art, file: bytes.clone() }) }
@@ -591,13 +789,15 @@ pub fn Host.send(mut h: Host, mut s: State, c: core.Core) {
 /// Tells the player the window's size when it changed, so that the next start opens it the same.
 priv fn Host.keep_size(mut h: Host, s: State, c: core.Core) {
     let (w, tall) = (s.w.to_u32(), s.h.to_u32())
-    if (w == h.w && tall == h.h) || w == 0 || tall == 0 { return }
+    let note = s.board.note()
+    if (w == h.w && tall == h.h && note == h.noted) || w == 0 || tall == 0 { return }
     let first = h.w == 0
     h.w = w
     h.h = tall
+    h.noted = note.clone()
     if first { return }
     h.sent += 1
-    c.send(.Remember(core.Look { width: w, height: tall }))
+    c.send(.Remember(core.Look { width: w, height: tall, page: note }))
 }
 
 /// Has the current song's cover laid out for media panels.
@@ -618,6 +818,7 @@ pub fn Host.catch_up(mut h: Host, mut s: State, c: core.Core, p: Shop) -> bool n
     // First out, then in: what comes in is only newer than what was sent.
     h.send(mut s, c)
     let seen = false
+    while move p.families.try_recv() is .Ok(f) { h.families.push(move f) }
     while move p.shelved.try_recv() is .Ok(lib) {
         let next = h.shelve(mut s, move lib)
         p.take(mut s, move next)
@@ -644,6 +845,7 @@ priv fn Host.catch_keys(mut h: Host, mut s: State, c: core.Core, d: desk.Desk, m
             }
             .SetShuffle { on } => {
                 h.sent += 1
+                h.steps = 1
                 c.send(.SetShuffle(on))
             }
             .Raise { .. } => h.raise = true
@@ -652,9 +854,24 @@ priv fn Host.catch_keys(mut h: Host, mut s: State, c: core.Core, d: desk.Desk, m
     }
 }
 
+/// Shows the visualiser's next picture and tells its painter what the window wants. True when the window must be drawn.
+priv fn Host.keep_board(h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, p: Shop) -> bool needs { ui.WindowHost, std.sys.Net } {
+    if h.over { return false }
+    if p.easel.ask(mut s) is .Some(cover) { let _ = p.jobs.try_send(.Dress(cover)) }
+    let .Some(at) = r.find_slot(.Main) else { return false }
+    let leased = r.take_slot(at)
+    let anew = false
+    if move leased is .Some(slot) {
+        anew = p.easel.show(mut s, mut slot)
+        r.restore_slot(at, move slot)
+    }
+    anew
+}
+
 /// One turn: draws what changed, sleeps until something happens, and passes it on both ways. False when it is over.
 pub fn Host.turn(mut h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, c: core.Core, d: desk.Desk, p: Shop, bell: Bell) -> bool
     needs { ui.WindowHost, std.sys.Net, std.sys.Clock, desk.Panel } {
+    for f in move std.mem.take(mut h.families) { install_family(mut r, f) }
     let more = r.next(mut s,
         { s, mut sh =>
             stage(s, mut sh, bell.fd())
@@ -687,6 +904,7 @@ pub fn Host.turn(mut h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, c: c
     h.send(mut s, c)
     h.keep_size(s, c)
     h.keep_art(s, p)
+    if h.keep_board(mut r, mut s, p) { changed = true }
     d.publish(h.now_playing(s))
     if changed { r.invalidate(.Main) }
     if h.over { r.request_quit() }

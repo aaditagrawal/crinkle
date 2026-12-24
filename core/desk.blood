@@ -15,7 +15,9 @@ pub fn command_of(e: desk.Event) -> Option<Command> {
         .SetShuffle { on } => .Some(.SetShuffle(on))
         .Sleep => .Some(.Sleep)
         .Wake => .Some(.Wake)
-        .Raise { .. } | .Quit | .SetRepeat { .. } => .None
+        // Going round the queue has no meaning here: the music never ends.
+        .SetRepeat { mode } => .Some(.Repeat(mode is .Track))
+        .Raise { .. } | .Quit => .None
     }
 }
 
@@ -37,6 +39,7 @@ pub fn now_playing(l: Library, p: Player, now_ms: u64, shuffled: bool, art: str 
     n.length_ms = p.length_ms
     n.position_ms = p.position(now_ms)
     n.status = if p.playing { .Playing } else { .Paused }
+    n.repeat = if p.repeat { .Track } else { .Off }
     n.can_play = true
     n.can_seek = p.length_ms > 0
     n

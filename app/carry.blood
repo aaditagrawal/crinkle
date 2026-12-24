@@ -1,0 +1,426 @@
+/// Songs under the hand: what a press took hold of, where it would be put, and what letting go does. Everything is
+/// worked out from the pointer and the grid, so a target can never differ from what the picture shows.
+namespace app
+
+/// How far a press moves before it lifts what it holds. Less is a click.
+const LIFT: f32 = 4.0
+/// How close to an edge a list begins to scroll by itself, and how fast it goes at the very edge, in points a tick.
+const EDGE: f32 = 40.0
+const EDGE_SPEED: f32 = 14.0
+
+/// What a press can take along.
+@derive(Copy, Eq, Show)
+pub enum Load {
+    Song(u32)
+    /// All songs of the open page: its hero.
+    Page
+    Album(u32)
+    /// The entry at this place of the queue.
+    Next(u64)
+}
+
+/// What the same press does when it turns out to be a click.
+@derive(Copy, Eq, Show)
+pub enum Tap {
+    None
+    Play { from: Source, at: u32 }
+    /// Plays the entry at this place of the queue.
+    Jump(u64)
+    Open(Page)
+}
+
+@derive(Copy)
+pub struct Press {
+    pub load: Load
+    pub tap: Tap
+    pub from_x: f32
+    pub from_y: f32
+    pub x: f32
+    pub y: f32
+    /// It has moved far enough to be a drag, and stays one.
+    pub lifted: bool = false
+    /// The song that lay at a `Load.Next`, to know the entry again after the queue moved on.
+    song: u32 = NONE
+}
+
+/// Where the load would go if it were let go now.
+@derive(Copy, Eq, Show)
+pub enum Goal {
+    None
+    /// Before the entry at this place of the queue, or behind the last.
+    Next { place: u64 }
+    /// Into a playlist.
+    List { ix: u32 }
+    /// Into a playlist still to be named.
+    NewList
+}
+
+/// The songs a load stands for.
+pub fn State.songs_in(s: State, load: Load) -> Vec<u32> {
+    let out: Vec<u32> = []
+    match load {
+        .Song(song) => out.push(song)
+        .Page => for song in s.songs_of(.Page) { out.push(song) }
+        .Album(ix) => if ix < s.lib.albums.len() { out.append_copy(s.lib.albums[ix.to_u64()].songs) }
+        .Next(place) => if place < s.queue.len() { out.push(s.queue[place]) }
+    }
+    out
+}
+
+/// What is carried, once it is lifted.
+pub fn State.carried(s: State) -> Option<Press> {
+    match s.press {
+        .Some(p) if p.lifted => .Some(p)
+        _ => .None
+    }
+}
+
+/// While something is carried no row answers the pointer with its own tint: only what would take the load does.
+pub fn State.quiet(s: State, under: Under) -> Under { if s.carried() is .Some(_) { .Cursor } else { under } }
+
+/// How many songs come after the current one.
+pub fn State.ahead(s: State) -> u64 { if s.queue.len() > s.at + 1 { s.queue.len() - s.at - 1 } else { 0 } }
+
+/// The place of the first song after the current one.
+pub fn State.next_place(s: State) -> u64 { if s.queue.is_empty() { 0 } else { s.at + 1 } }
+
+/// Whether the hand is over the side column with something it could put there. The column then belongs to Up next.
+pub fn State.reaching(s: State, g: Grid) -> bool { s.carried() is .Some(p) && over_body(g, p) && p.x >= g.w - g.side }
+
+fn over_body(g: Grid, p: Press) -> bool { p.y >= TOP_H && p.y < TOP_H + g.body }
+
+/// How tall the list of Up next is: a few rows over the lyrics, or the whole column.
+pub fn State.next_room(s: State, g: Grid) -> f32 {
+    let words = !s.lyrics.lines.is_empty()
+    if s.reaching(g) || (!words && s.slot_height(g) == 0.0) { return g.body - HEAD_H }
+    if words && s.lyrics_folded { return g.body - HEAD_H * 2.0 }
+    s.next_rows(g).to_f32() * NEXT_ROW_H
+}
+
+/// How many entries stand over the lyrics: five, or fewer where those would lose more than two fifths of the column.
+pub fn State.next_rows(s: State, g: Grid) -> u64 {
+    let rows = std.num.clamp<f32>(std.f32.floor((g.body * 0.4 - HEAD_H) / NEXT_ROW_H), 2.0, NEXT_ROWS.to_f32()).to_u64()
+    std.num.min<u64>(rows, s.ahead())
+}
+
+/// How far Up next is scrolled. It returns to its top by itself with the next song.
+pub fn State.next_y(s: State, g: Grid) -> f32 {
+    if s.next_at != s.at { return 0.0 }
+    std.num.clamp<f32>(s.next_scroll, 0.0, std.num.max<f32>(s.ahead().to_f32() * NEXT_ROW_H - s.next_room(g), 0.0))
+}
+
+/// The rail's list ends where the door begins.
+pub fn rail_room(g: Grid) -> f32 { g.body - RAIL_ROW_H }
+
+pub fn State.goal(s: State, g: Grid) -> Goal {
+    let .Some(p) = s.carried() else { return .None }
+    if !over_body(g, p) || s.page is .Playing || s.page is .SignIn { return .None }
+    if p.x < g.rail {
+        if p.y >= TOP_H + rail_room(g) || p.x < 0.0 { return .None }
+        let row = ((p.y - TOP_H + s.rail_scroll) / RAIL_ROW_H).to_u64()
+        let n = s.lib.playlists.len()
+        if row < n && !s.lib.playlists[row].fixed { return .List { ix: row.to_u32() } }
+        return if row == n { .NewList } else { .None }
+    }
+    if p.x < g.w - g.side { return .None }
+    let y = p.y - TOP_H - HEAD_H + s.next_y(g)
+    let row = std.num.min<u64>(std.f32.round(std.num.max<f32>(y, 0.0) / NEXT_ROW_H).to_u64(), s.ahead())
+    let place = s.next_place() + row
+    // An entry put down on either side of itself stays where it is.
+    if p.load is .Next(own) && (place == own || place == own + 1) { return .None }
+    .Next { place }
+}
+
+// ---- keys ----
+
+/// The row that keys act on: the one the keyboard stands on, or the one under the pointer when that moved last.
+@derive(Copy, Eq)
+enum Subject { None, Row { from: Source, ix: u64 }, Next { place: u64 } }
+
+fn row_in_hand(mut v: ui.View<Msg>, s: State, g: Grid) -> Subject {
+    if s.page is .Playing || s.page is .SignIn { return .None }
+    let sh = sheet_of(s, g)
+    if s.keys {
+        if s.next_focus is .Some(place) { return if place < s.queue.len() { .Next { place } } else { .None } }
+        let .Some(row) = s.cursor else { return .None }
+        return song_at_row(sh, row)
+    }
+    let base = s.next_place()
+    let first = base + (s.next_y(g) / NEXT_ROW_H).to_u64()
+    for place in first..std.num.min<u64>(first + (s.next_room(g) / NEXT_ROW_H).to_u64() + 1, s.queue.len()) {
+        if v.hover_within(next_row_id(place)) { return .Next { place } }
+    }
+    if sh.len == 0 { return .None }
+    for row in sh.seek(s.scroll).row..sh.seek(s.scroll + g.body).row + 1 {
+        if v.hover_within(row_id(row)) { return song_at_row(sh, row) }
+    }
+    .None
+}
+
+fn song_at_row(sh: Sheet, row: u64) -> Subject {
+    if sh.len == 0 { return .None }
+    let at = sh.spot(row)
+    match sh.runs[at.run].band {
+        .Songs { from } => .Row { from, ix: at.ix }
+        _ => .None
+    }
+}
+
+/// The keys that do something to the song in question. They are bound with that song in them, so a key never acts on
+/// anything but what the last frame showed.
+fn hand_keys(mut v: ui.View<Msg>, s: State, g: Grid) {
+    let plain = ui.Mods {}
+    let shift = ui.Mods { shift: true }
+    v.key(char_key("z"), ui.Mods { cmd: true }, .Undo)
+    let song: u32 = match row_in_hand(mut v, s, g) {
+        .None => NONE
+        .Row { from, ix } if ix < s.song_count(from) => {
+            if s.can_edit() { v.key(.Delete, plain, .TakeOut(ix)) }
+            s.song_at(from, ix)
+        }
+        .Row { .. } => NONE
+        .Next { place } => {
+            v.key(.Delete, plain, .Drop(place))
+            v.key(.Up, ui.Mods { opt: true }, .Nudge { place, down: false })
+            v.key(.Down, ui.Mods { opt: true }, .Nudge { place, down: true })
+            s.queue[place]
+        }
+    }
+    // With no row in question A opens the album of what plays.
+    let named = if song == NONE { s.player.song } else { song }
+    if named < s.lib.songs.len() && s.lib.songs[named.to_u64()].album_ix != NONE {
+        v.key(char_key("a"), plain, .Open(.Album { ix: s.lib.songs[named.to_u64()].album_ix }))
+    }
+    if song == NONE { return }
+    v.key(char_key("n"), plain, .PlayNext { song })
+    // A keyboard tells the capital, or the letter and Shift.
+    v.key(char_key("N"), shift, .PlayLast { song })
+    v.key(char_key("n"), shift, .PlayLast { song })
+}
+
+// ---- what the hand does ----
+
+fn grab(mut s: State, load: Load, tap: Tap, x: f32, y: f32) {
+    let song = match load {
+        .Next(place) if place < s.queue.len() => s.queue[place]
+        _ => NONE
+    }
+    s.keys = false
+    s.next_focus = .None
+    s.press = .Some(Press { load, tap, from_x: x, from_y: y, x, y, song })
+}
+
+fn carry(mut s: State, x: f32, y: f32, mut cmds: ui.Cmds<Msg>) {
+    let .Some(p) = s.press else { return }
+    let (dx, dy) = (x - p.from_x, y - p.from_y)
+    let lifted = p.lifted || dx * dx + dy * dy >= LIFT * LIFT
+    s.press = .Some(Press { x, y, lifted, ..p })
+    if lifted && !s.edging && edge_pull(s) != 0.0 {
+        s.edging = true
+        cmds.after(std.time.millis(16), .EdgeTick)
+    }
+}
+
+/// Lets go: a click when nothing was lifted, otherwise what lies under the hand takes it.
+fn let_go(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let .Some(p) = s.press else { return }
+    let g = s.grid()
+    let goal = s.goal(g)
+    s.press = .None
+    if !p.lifted {
+        match p.tap {
+            .None => {}
+            .Play { from, at } => on(mut s, .Play { from, at }, mut cmds)
+            .Jump(place) => on(mut s, .Jump(place), mut cmds)
+            .Open(page) => on(mut s, .Open(page), mut cmds)
+        }
+        return
+    }
+    // The queue may have moved on while the entry was in the air.
+    if p.load is .Next(own) && (own >= s.queue.len() || s.queue[own] != p.song) { return }
+    match goal {
+        .None => {}
+        .Next { place } => match p.load {
+            .Next(own) => move_entry(mut s, own, if place > own { place - 1 } else { place })
+            _ => insert_songs(mut s, s.songs_in(p.load), place)
+        }
+        .List { ix } => add_to_list(mut s, ix, s.songs_in(p.load))
+        .NewList => begin_list(mut s, s.songs_in(p.load), mut cmds)
+    }
+}
+
+/// How fast the list under the hand scrolls, in points a tick: not at all until the hand is near an edge of it.
+fn edge_pull(s: State) -> f32 {
+    let g = s.grid()
+    let .Some(p) = s.carried() else { return 0.0 }
+    if !over_body(g, p) { return 0.0 }
+    let (top, room, y, tall) = if p.x < g.rail { (TOP_H, rail_room(g), s.rail_scroll, (s.lib.playlists.len() + 1).to_f32() * RAIL_ROW_H) } else if p.x >= g.w - g.side {
+        (TOP_H + HEAD_H, s.next_room(g), s.next_y(g), s.ahead().to_f32() * NEXT_ROW_H)
+    } else { return 0.0 }
+    let most = std.num.max<f32>(tall - room, 0.0)
+    let (up, down) = (top + EDGE - p.y, p.y - (top + room - EDGE))
+    if up > 0.0 && y > 0.0 { return 0.0 - std.f32.ceil(std.num.min<f32>(up / EDGE, 1.0) * EDGE_SPEED) }
+    if down > 0.0 && y < most { return std.f32.ceil(std.num.min<f32>(down / EDGE, 1.0) * EDGE_SPEED) }
+    0.0
+}
+
+/// One step of a list that scrolls because something is held at its edge. It stops by itself.
+fn edge_tick(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let pull = edge_pull(s)
+    s.edging = pull != 0.0
+    if pull == 0.0 { return }
+    let g = s.grid()
+    let .Some(p) = s.press else { return }
+    if p.x < g.rail { scroll_rail(mut s, pull) } else { scroll_next(mut s, pull) }
+    cmds.after(std.time.millis(16), .EdgeTick)
+}
+
+fn scroll_rail(mut s: State, dy: f32) {
+    let most = std.num.max<f32>((s.lib.playlists.len() + 1).to_f32() * RAIL_ROW_H - rail_room(s.grid()), 0.0)
+    s.rail_scroll = std.num.clamp<f32>(s.rail_scroll + dy, 0.0, most)
+}
+
+fn scroll_next(mut s: State, dy: f32) {
+    let y = s.next_y(s.grid()) + dy
+    s.next_at = s.at
+    s.next_scroll = y
+    s.next_scroll = s.next_y(s.grid())
+}
+
+// ---- edits: shown at once, then asked for ----
+
+/// Puts songs before the entry at `place`, never before what plays.
+fn insert_songs(mut s: State, move songs: Vec<u32>, place: u64) {
+    if songs.is_empty() { return }
+    let to = std.num.clamp<u64>(place, s.next_place(), s.queue.len())
+    let tail: Vec<u32> = []
+    for i in to..s.queue.len() { tail.push(s.queue[i]) }
+    s.queue.truncate(to)
+    s.queue.append_copy(songs)
+    s.queue.append_copy(tail)
+    s.asks.push(.Insert { songs: move songs, to })
+}
+
+/// Songs asked for go behind the others that were asked for, before those that came by themselves.
+fn append_songs(mut s: State, move songs: Vec<u32>) {
+    insert_songs(mut s, move songs, s.queue.len() - std.num.min<u64>(s.auto, s.ahead()))
+}
+
+/// Moves the entry at `from` so that it stands at `to`. Only what is still to come moves.
+fn move_entry(mut s: State, from: u64, to: u64) {
+    let first = s.next_place()
+    if from < first || from >= s.queue.len() || to < first || to >= s.queue.len() || from == to { return }
+    shift(mut s.queue, from, to)
+    s.asks.push(.Move { from, to })
+}
+
+fn shift(mut list: Vec<u32>, from: u64, to: u64) {
+    let one = list[from]
+    if from < to { for i in from..to { list[i] = list[i + 1] } } else { for i in 0..from - to { list[from - i] = list[from - i - 1] } }
+    list[to] = one
+}
+
+fn remove_entry(mut s: State, place: u64) {
+    if place < s.next_place() || place >= s.queue.len() { return }
+    let _ = s.queue.try_remove(place)
+    s.asks.push(.Remove { place })
+}
+
+fn add_to_list(mut s: State, ix: u32, move songs: Vec<u32>) {
+    let i = ix.to_u64()
+    if i >= s.lib.playlists.len() || s.lib.playlists[i].fixed || songs.is_empty() { return }
+    s.lib.playlists[i].songs.append_copy(songs)
+    s.asks.push(.AddTo { list: ix, songs: move songs })
+    if (s.page == Page.Playlist { ix }) { s.refresh() }
+}
+
+/// Takes the song in row `at` of the open playlist out of it.
+fn take_out(mut s: State, at: u64) {
+    let .Playlist { ix } = s.page else { return }
+    let i = ix.to_u64()
+    if !s.can_edit() || at >= s.rows.len() { return }
+    let place = s.place_of(.Page, at)
+    if place >= s.lib.playlists[i].songs.len() { return }
+    let song = s.lib.playlists[i].songs[place]
+    let _ = s.lib.playlists[i].songs.try_remove(place)
+    s.asks.push(.TakeOut { list: ix, at: place, song })
+    s.refresh()
+}
+
+/// Whether the open page is a playlist whose songs can be taken out.
+pub fn State.can_edit(s: State) -> bool {
+    match s.page {
+        .Playlist { ix } if ix < s.lib.playlists.len() => !s.lib.playlists[ix.to_u64()].fixed
+        _ => false
+    }
+}
+
+// ---- a new playlist ----
+
+/// Asks for the name of a playlist that will hold `songs`.
+fn begin_list(mut s: State, move songs: Vec<u32>, mut cmds: ui.Cmds<Msg>) {
+    s.naming = .Some(Naming { songs: move songs })
+    // The cell is the last of the rail, so its end comes into view.
+    scroll_rail(mut s, s.lib.playlists.len().to_f32() * RAIL_ROW_H)
+    focus_on(mut s, name_id(s, s.grid()), true, mut cmds)
+}
+
+/// Makes the playlist if it was given a name; without one there is none.
+fn make_list(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let .Some(n) = std.mem.take(mut s.naming) else { return }
+    s.typing = false
+    s.wish = ui.Id.none()
+    cmds.focus(ui.Id.none())
+    let name = n.name.trim()
+    if name.is_empty() { return }
+    s.asks.push(.NewList { name, songs: n.songs.clone() })
+}
+
+// ---- what it looks like ----
+
+/// The carried cover under the pointer, over a veil that keeps everything below from lighting up.
+pub fn held(mut v: ui.View<Msg>, s: State, g: Grid) {
+    let .Some(p) = s.carried() else { return }
+    let song: u32 = match p.load {
+        .Song(song) => song
+        .Next(_) => p.song
+        _ => NONE
+    }
+    let id: u32 = match p.load {
+        .Page => page_cover(s)
+        .Album(ix) if ix < s.lib.albums.len() => s.lib.albums[ix.to_u64()].cover
+        _ if song < s.lib.songs.len() => s.lib.songs[song.to_u64()].cover
+        _ => 0
+    }
+    v.stack("veil", ui.Box.fill()) { mut v =>
+        v.decorative()
+        v.rect("over", ui.Box { style: tone(mut v, ui.Color.clear()), h: .Fill })
+        v.col("carried", ui.Box.fill()) { mut v =>
+            // At the edge of the window it stays whole.
+            let side = HELD + HELD_EDGE * 2.0
+            drop(mut v, "above", std.num.clamp<f32>(snapped(p.y, s.scale) - side * 0.5, 0.0, g.h - side))
+            v.row("at", tall(side)) { mut v =>
+                gap(mut v, "left", std.num.clamp<f32>(snapped(p.x, s.scale) - side * 0.5, 0.0, g.w - side))
+                let edge = v.style(ui.Style { bg: .Some(INK), pad: ui.Insets.xy(HELD_EDGE, HELD_EDGE) })
+                v.stack("box", ui.Box { w: .Fixed { pt: side }, h: .Fill, style: edge }) { mut v =>
+                    cover(mut v, s, "cover", id, HELD, song != NONE && song == s.player.song)
+                }
+            }
+        }
+    }
+    // The toolkit tells the veil of a move only when it no longer holds the press itself: then it was lost.
+    v.on_input() { move e =>
+        match e.kind {
+            .Move => .Send(.LetGo)
+            .Wheel { dy, .. } if p.x < g.rail => .Send(.ScrollRail(dy))
+            .Wheel { dy, .. } if p.x >= g.w - g.side => .Send(.ScrollNext(dy))
+            _ => .Pass
+        }
+    }
+}
+
+const HELD: f32 = 48.0
+const HELD_EDGE: f32 = 2.0
+
+/// On a whole pixel, so the picture stays sharp while it moves.
+fn snapped(x: f32, scale: f32) -> f32 { std.f32.round(x * scale) / scale }

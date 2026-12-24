@@ -1,0 +1,117 @@
+namespace core
+
+priv fn some_facts() -> Vec<Fact> {
+    let out: Vec<Fact> = []
+    for i in 0u32..30 { out.push(Fact { ms: 1000, cover: if i < 3 { 0 } else { i + 100 } }) }
+    out
+}
+
+priv fn some_lists() -> Lists {
+    let l = Lists {}
+    l.renew([
+        Playlist { id: "a", name: "Ash", songs: [1, 2, 3, 2] }, Playlist { id: "m", name: "Mist", songs: [9], fixed: true }, Playlist { id: "z", name: "zinc" },
+    ], 0, some_facts())
+    l
+}
+
+priv fn names_of(l: Lists) -> str {
+    let out: str = ""
+    for p in l.shown { out.push("${p.name} ") }
+    out
+}
+
+test "an edit shows at once and is gone when the server refuses" {
+    let facts = some_facts()
+    let l = some_lists()
+    let rev = l.rev
+    assert l.add(1, "a", [7, 8, 900], facts)
+    assert l.shown[0].songs == [1, 2, 3, 2, 7, 8] && l.rev > rev
+    assert l.send() is .Some(.EditList { ticket: 1, .. })
+    assert l.send() is .None
+    assert l.answer(1, .Never, .None, 5, facts) is .None
+    assert l.shown[0].songs == [1, 2, 3, 2] && l.pending() == 0
+}
+
+test "only a list the listener owns takes songs" {
+    let facts = some_facts()
+    let l = some_lists()
+    assert !l.add(1, "m", [1], facts) && !l.take_out(2, "m", 0, 9, facts)
+    assert !l.add(3, "nobody", [1], facts) && !l.add(4, "a", [], facts) && !l.create(5, "  ", [1], facts)
+    assert l.pending() == 0 && l.shown[1].songs == [9]
+}
+
+test "a song is taken out by which of its like it is, and never another one" {
+    let facts = some_facts()
+    let l = some_lists()
+    // The window shows an older list: something else stands there.
+    assert !l.take_out(1, "a", 0, 2, facts) && !l.take_out(1, "a", 9, 2, facts)
+    assert l.take_out(1, "a", 3, 2, facts)
+    assert l.shown[0].songs == [1, 2, 3]
+    assert l.send() is .Some(.EditList { edit: .Remove { song: 2, nth: 1 }, .. })
+    assert place_in(["x", "b", "y", "b"], "b", 1) == .Some(3u64)
+    // Somebody took one out meanwhile: the last that is left is meant. None left: nothing to do.
+    assert place_in(["y", "b", "x"], "b", 1) == .Some(1u64)
+    assert place_in(["y", "x"], "b", 1) is .None
+}
+
+test "a new list has its name at once, takes songs before the server knows it, and keeps its page when it is named" {
+    let facts = some_facts()
+    let l = some_lists()
+    assert l.create(4, " Fog ", [5], facts)
+    assert names_of(l) == "Ash Fog Mist zinc " && l.shown[1].id == "+4" && l.shown[1].cover == 105
+    assert l.add(5, "+4", [6], facts)
+    assert l.shown[1].songs == [5, 6]
+    let _ = l.send()
+    assert l.answer(4, .Done, .Some(Playlist { id: "f", name: "Fog", songs: [5] }), 9, facts) is .None
+    assert l.shown[1].id == "f" && l.shown[1].was == "+4" && l.shown[1].songs == [5, 6]
+    // The second edit goes to the real one, and the window may still say the old name.
+    assert l.send() is .Some(.EditList { ticket: 5, list, .. }) && list == "f"
+    assert l.take_out(6, "+4", 0, 5, facts) && l.shown[1].songs == [6]
+}
+
+test "songs for a list the server would not make go with it" {
+    let facts = some_facts()
+    let l = some_lists()
+    assert l.create(4, "Fog", [5], facts) && l.add(5, "+4", [6], facts) && l.add(6, "a", [7], facts)
+    let _ = l.send()
+    let _ = l.answer(4, .Never, .None, 9, facts)
+    assert names_of(l) == "Ash Mist zinc " && l.pending() == 1
+    assert l.send() is .Some(.EditList { ticket: 6, .. })
+}
+
+test "a library asked for before an edit does not take it back, a later one rules" {
+    let facts = some_facts()
+    let l = some_lists()
+    let _ = l.add(3, "a", [7], facts)
+    let _ = l.create(4, "Fog", [5], facts)
+    let _ = l.send()
+    let _ = l.answer(3, .Done, .Some(Playlist { id: "a", songs: [1, 2, 3, 2, 7] }), 10, facts)
+    let _ = l.send()
+    let _ = l.answer(4, .Done, .Some(Playlist { id: "f", name: "Fog", songs: [5] }), 11, facts)
+    l.renew([Playlist { id: "a", name: "Ash", songs: [1, 2, 3, 2] }, Playlist { id: "z", name: "zinc" }], 8, facts)
+    assert names_of(l) == "Ash Fog zinc " && l.shown[0].songs == [1, 2, 3, 2, 7]
+    // Somebody deleted the new one and changed the other.
+    l.renew([Playlist { id: "a", name: "Ash", songs: [1] }, Playlist { id: "z", name: "zinc" }], 12, facts)
+    assert names_of(l) == "Ash zinc " && l.shown[0].songs == [1]
+}
+
+test "an edit is tried a few times and then taken back" {
+    let facts = some_facts()
+    let l = some_lists()
+    let _ = l.add(3, "z", [7], facts)
+    for i in 1u32..5 {
+        assert l.send() is .Some(_)
+        assert l.answer(3, .Later, .None, 10, facts) == .Some(i)
+        assert l.shown[2].songs == [7]
+    }
+    assert l.send() is .Some(_)
+    assert l.answer(3, .Later, .None, 10, facts) is .None
+    assert l.shown[2].songs.is_empty() && l.pending() == 0
+}
+
+test "an earlier try is found in what the list holds now" {
+    assert was_added(["a", "b"], ["a", "b", "c", "a"], ["c", "a"])
+    assert !was_added(["a", "b"], ["a", "b", "x"], ["a"])
+    // Somebody else added in between.
+    assert was_added(["a"], ["a", "x", "b"], ["b"])
+}

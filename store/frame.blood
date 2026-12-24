@@ -8,6 +8,8 @@ priv enum Kind { Session, Settings, Queue, Library, PackIndex, SongMeta, Outbox 
 
 priv const MAGIC: u64 = 0x0A53_5946_4C48_430B
 priv const HEADER: u64 = 32
+/// No count of ours gets this far. A file that says so is damaged, and would overflow at the next step.
+priv const COUNT_MAX: u64 = 0x4000_0000_0000_0000
 
 /// A body that ends early or holds a value it cannot.
 @derive(Copy, Eq, Show)

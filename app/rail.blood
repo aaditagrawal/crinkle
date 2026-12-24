@@ -1,0 +1,168 @@
+/// The rail: the playlists, the cell that makes a new one, and the door. On a narrow window only covers stay, and a
+/// name shows beside the one in question.
+namespace app
+
+pub fn rail(mut v: ui.View<Msg>, s: State, g: Grid) {
+    // The cell for a new playlist is the last row.
+    let n = s.lib.playlists.len()
+    let y = v.spring("rail", s.rail_scroll, ROLL)
+    let room = rail_room(g)
+    let goal = s.goal(g)
+    v.stack("rail", ui.Box { w: .Fixed { pt: g.rail }, h: .Fill, style: clipped(mut v) }) { mut v =>
+        if !s.lib.songs.is_empty() {
+            let first = std.num.min<u64>((y / RAIL_ROW_H).to_u64(), n)
+            let end = std.num.min<u64>(((y + room) / RAIL_ROW_H).to_u64() + 1, n + 1)
+            let box = ui.Box { h: .Fixed { pt: room } }
+            v.list("lists", box, ui.ListAt { first, end, anchor: first, top: first.to_f32() * RAIL_ROW_H - y, sticky: .None, count: n + 1 }) { mut v =>
+                for i in first..end { if i < n { rail_row(mut v, s, g, i, goal == Goal.List { ix: i.to_u32() }) } else { new_list(mut v, s, g, n, goal is .NewList) } }
+            }
+        }
+        door(mut v, s, g, room)
+        hairline(mut v, "edge", .Right)
+    }
+    v.on_input() { move e =>
+        match e.kind {
+            .Wheel { dy, .. } => .Send(.ScrollRail(dy))
+            _ => .Pass
+        }
+    }
+}
+
+/// Where covers stand in from the edge of the rail.
+fn rail_inset(g: Grid) -> f32 { if g.compact { 8.0 } else { 16.0 } }
+
+fn rail_row(mut v: ui.View<Msg>, s: State, g: Grid, i: u64, taking: bool) {
+    let p = s.lib.playlists[i]
+    let ix = i.to_u32()
+    let open = s.page == Page.Playlist { ix }
+    let lit = s.source == ix && s.player.song != NONE
+    let turned = open || taking
+    v.stack_ix(i, tall(RAIL_ROW_H)) { mut v =>
+        let name = if g.compact { "Open playlist ${p.name}" } else { p.name.clone() }
+        if turned { bed(mut v, PAPER) }
+        v.row("in", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            gap(mut v, "in", rail_inset(g))
+            cover(mut v, s, "cover", p.cover, 40.0, lit)
+            if !g.compact {
+                gap(mut v, "gap", 12.0)
+                let w = g.rail - 84.0
+                v.col("names", ui.Box { w: .Fixed { pt: w }, h: .Hug, style: clipped(mut v) }) { mut v =>
+                    line_in(mut v, "name", p.name, 14.0, MEDIUM, if turned { INK } else if lit { PAPER } else { TEXT }, w, 20.0, .Left)
+                    song_count(mut v, "count", p.songs.len(), 12.0, if turned { MUTE } else if lit { PAPER } else { MUTE }, 16.0)
+                }
+            }
+        }
+        act(mut v, name, s.quiet(if turned { .Paper } else { .Dark }), .Open(.Playlist { ix }))
+        if g.compact { v.on_input() { move e =>
+            match e.kind {
+                .Focus => .Send(.Peek(ix))
+                .Blur => .Send(.Peek(NONE))
+                _ => .Pass
+            }
+        } }
+    }
+}
+
+/// The last cell of the rail: a plus, and while a playlist is being named a field beside it.
+fn new_list(mut v: ui.View<Msg>, s: State, g: Grid, i: u64, taking: bool) {
+    let naming = s.naming is .Some(_)
+    v.stack_ix(i, tall(RAIL_ROW_H)) { mut v =>
+        if taking { bed(mut v, PAPER) }
+        if !naming || g.compact {
+            v.row("plus", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                v.decorative()
+                gap(mut v, "in", rail_inset(g))
+                sign(mut v, .Plus, 20.0, if taking { INK } else if naming { PAPER } else { SOFT }, 40.0, 40.0)
+            }
+            act(mut v, "New playlist", s.quiet(.Dark), .NewList)
+        } else {
+            v.row("in", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                gap(mut v, "in", rail_inset(g))
+                v.stack("cover", fixed(40.0, 40.0)) { mut v => naming_cover(mut v, s) }
+                gap(mut v, "gap", 12.0)
+                name_field(mut v, s, g.rail - 84.0)
+            }
+        }
+    }
+}
+
+/// The cover of the first song that waits for the new playlist's name, or a quiet box.
+fn naming_cover(mut v: ui.View<Msg>, s: State) {
+    let id: u32 = match s.naming {
+        .Some(n) if !n.songs.is_empty() => s.lib.songs[n.songs[0].to_u64()].cover
+        _ => 0
+    }
+    cover(mut v, s, "art", id, 40.0, false)
+}
+
+fn name_field(mut v: ui.View<Msg>, s: State, w: f32) {
+    let clear = ui.Color.clear()
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(14.0, MEDIUM), color: .Some(PAPER), caret_ink: .Some(PAPER)
+        bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets.xy(0.0, 8.0)
+    })
+    let text: view str = match s.naming {
+        .Some(n) => n.name
+        .None => ""
+    }
+    v.field("name", "Playlist name", text, ui.FieldSpec { w: .Fixed { pt: w }, h: .Fixed { pt: 36.0 }, style: st }) { move text => .NameList(move text) }
+    v.on_input() { move e =>
+        match e.kind {
+            .Focus => .Send(.Typing(true))
+            .Blur => .Send(.MakeList)
+            _ => .Pass
+        }
+    }
+}
+
+/// The way out, at the foot of the rail. It inverts and waits for a second click.
+fn door(mut v: ui.View<Msg>, s: State, g: Grid, above: f32) {
+    v.col("foot", ui.Box.fill()) { mut v =>
+        drop(mut v, "above", above)
+        v.stack("door", tall(RAIL_ROW_H)) { mut v =>
+            if s.leaving { bed(mut v, PAPER) }
+            v.row("in", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                v.decorative()
+                gap(mut v, "in", rail_inset(g))
+                sign(mut v, .Door, 20.0, if s.leaving { INK } else { SOFT }, 40.0, 40.0)
+            }
+            if !s.leaving { hairline(mut v, "over", .Top) }
+            act(mut v, "Sign out", s.quiet(if s.leaving { .Paper } else { .Dark }), .SignOut)
+        }
+    }
+}
+
+/// Beside a narrow rail: the name of the entry under the pointer, the keyboard or what is carried, or the field for a
+/// new one.
+pub fn peek(mut v: ui.View<Msg>, s: State, g: Grid) {
+    if s.naming is .Some(_) {
+        beside(mut v, "naming", TOP_H + s.lib.playlists.len().to_f32() * RAIL_ROW_H - s.rail_scroll, g, 232.0) { mut v => name_field(mut v, s, 200.0) }
+        return
+    }
+    let ix = s.peek
+    let carrying = s.carried() is .Some(_)
+    if carrying {
+        ix = match s.goal(g) {
+            .List { ix: under } => under
+            _ => NONE
+        }
+    } else { for i in 0..s.lib.playlists.len() { if v.hover_within(rail_row_id(i)) { ix = i.to_u32() } } }
+    if ix.to_u64() >= s.lib.playlists.len() { return }
+    let name = s.lib.playlists[ix.to_u64()].name
+    let w = std.num.min<f32>(text_width(mut v, name, 14.0, MEDIUM), g.w * 0.5)
+    beside(mut v, "peek", TOP_H + ix.to_f32() * RAIL_ROW_H - s.rail_scroll, g, w + 32.0) { mut v =>
+        words(mut v, "name", name, 14.0, MEDIUM, TEXT, w, RAIL_ROW_H)
+    }
+}
+
+fn beside(mut v: ui.View<Msg>, key: str, y: f32, g: Grid, w: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box.fill()) { mut v =>
+        drop(mut v, "above", y)
+        v.row("at", tall(RAIL_ROW_H)) { mut v =>
+            gap(mut v, "rail", g.rail)
+            let st = v.style(ui.Style { bg: .Some(RAISED), pad: ui.Insets.xy(16.0, 0.0), clip_children: true })
+            v.row("label", ui.Box { w: .Fixed { pt: w }, h: .Fill, align: .Center, style: st }) { mut v => body(mut v) }
+        }
+    }
+}

@@ -1,0 +1,257 @@
+namespace viz
+
+/// Plays a tape to an ear as an app would, `look`ing `hz` times a second, and hands every look to `f`.
+priv fn play(mut e: Ear, t: Tape, hz: f64, f: (Frame, f64) -> ()) {
+    let at: f64 = 0.0
+    let from: u64 = 0
+    let frames = t.pcm.len() / 2
+    e.start(t.seconds())
+    while at < t.seconds().to_f64() - 0.1 {
+        let to = std.num.min(((at + 0.12) * t.rate.to_f64()).to_u64(), frames)
+        e.push(t.pcm[2 * from..2 * to])
+        from = to
+        e.look(at)
+        f(e.now, at)
+        at += 1.0 / hz
+    }
+}
+
+priv fn loudest(e: Ear) -> u64 {
+    let best: u64 = 0
+    for b in 0..BANDS { if e.db[b] > e.db[best] { best = b } }
+    best
+}
+
+priv fn tone_tape(hz: f32, amp: f32, seconds: f32) -> Tape {
+    let t = Tape.new(48000, seconds)
+    for i in 0..t.pcm.len() / 2 {
+        let x = amp * std.f64.sin(std.f64.TAU * std.f64.fract(hz.to_f64() * i.to_f64() / 48000.0)).to_f32()
+        t.pcm[2 * i] = x
+        t.pcm[2 * i + 1] = x
+    }
+    t
+}
+
+test "silence is nothing" {
+    let e = Ear.open(48000)?
+    let t = Tape.new(48000, 3.0)
+    let sum: f32 = 0.0
+    let hits: u64 = 0
+    play(mut e, t, 60.0) { f, _ =>
+        for x in f.level { sum += x }
+        sum += f.loud + f.stage + std.f32.abs(f.balance)
+        if f.low.fresh || f.mid.fresh || f.high.fresh { hits += 1 }
+    }
+    assert sum < 0.001
+    assert hits == 0
+}
+
+test "a tone lands in its band" {
+    let worst: f32 = 0.0
+    for hz in [50.0f32, 100.0, 440.0, 1000.0, 5000.0, 12000.0] {
+        let e = Ear.open(48000)?
+        play(mut e, tone_tape(hz, 0.1, 1.0), 60.0) { _, _ => {} }
+        let want = 63.0 * std.f32.ln(hz / 32.0) / std.f32.ln(500.0)
+        worst = std.f32.max(worst, std.f32.abs(loudest(e).to_f32() - want))
+    }
+    assert worst < 1.2
+}
+
+test "pink noise is level, few strikes" {
+    for rate in [44100u32, 96000, 192000] {
+        let e = Ear.open(rate)?
+        let t = Tape.new(rate, 12.0)
+        t.pink(0.0, 12.0, 0.5, 4, false)
+        let sums = plane(BANDS, 0.0)
+        let hits: u64 = 0
+        play(mut e, t, 60.0) { f, at =>
+            if at > 3.0 {
+                for b in 0..BANDS { sums[b] = sums[b] + f.level[b] }
+                if f.low.fresh { hits += 1 }
+                if f.high.fresh { hits += 1 }
+            }
+        }
+        let lo: f32 = 1000000.0
+        let hi: f32 = -1000000.0
+        for b in 2..62 {
+            lo = std.f32.min(lo, sums[b] / 540.0)
+            hi = std.f32.max(hi, sums[b] / 540.0)
+        }
+        assert hi - lo < 0.09
+        assert hits < 14
+        assert e.now.noise > 0.6
+    }
+}
+
+test "clicks are found where they are" {
+    let e = Ear.open(48000)?
+    let t = Tape.new(48000, 6.0)
+    for k in 1..11 {
+        let i = k * 24000
+        t.pcm[2 * i] = 0.9
+        t.pcm[2 * i + 1] = 0.9
+    }
+    let found: u64 = 0
+    let off: f32 = 0.0
+    play(mut e, t, 60.0) { f, at =>
+        if f.high.fresh {
+            found += 1
+            let when = at.to_f32() - f.high.age
+            off = std.f32.max(off, std.f32.abs(when - std.f32.round(when * 2.0) / 2.0))
+        }
+    }
+    assert found == 10
+    assert off < 0.012
+}
+
+test "a strike is known before it is heard" {
+    let e = Ear.open(48000)?
+    let t = Tape.new(48000, 2.0)
+    t.kick(1.0, 0.8)
+    let first: f32 = 1000.0
+    play(mut e, t, 60.0) { f, _ => if f.low.fresh && first > 100.0 { first = f.low.age } }
+    // Shown in the first picture after it, not later.
+    assert first < 0.017
+}
+
+test "quiet copies look like loud ones" {
+    let means: Vec<f32> = []
+    for amp in [1.0f32, 0.1, 0.01] {
+        let e = Ear.open(48000)?
+        let t = Tape.new(48000, 8.0)
+        t.groove(0.5, 7.8, 120.0, amp, 0.0)
+        let sum: f32 = 0.0
+        play(mut e, t, 60.0) { f, at => if at > 3.0 { sum += f.bass + f.middle + f.treble } }
+        means.push(sum / 290.0 / 3.0)
+    }
+    assert std.f32.abs(means[0] - means[1]) < 0.05
+    assert std.f32.abs(means[0] - means[2]) < 0.1
+}
+
+test "loud and quiet masters are taken for what they are" {
+    // The same groove at -30 LUFS and one that runs into full scale, both with their loudness foretold and without.
+    let probe = Ear.open(48000)?
+    let plain = Tape.new(48000, 6.0)
+    plain.groove(0.2, 5.9, 120.0, 0.5, 0.0)
+    play(mut probe, plain, 60.0) { _, _ => {} }
+    // Its loudest 400 ms lie some 3 dB above the whole.
+    let low = 0.5 * std.f32.pow(10.0, (-27.0 - probe.seen) / 20.0)
+    for amp in [low, 4.0] {
+        for told in [false, true] {
+            let e = Ear.open(48000)?
+            let t = Tape.new(48000, 12.0)
+            t.groove(0.2, 11.9, 120.0, amp, 0.0)
+            for x in mut t.pcm { x = std.f32.min(1.0, std.f32.max(-1.0, x)) }
+            let sum: f32 = 0.0
+            let hits: u64 = 0
+            let clean = true
+            e.start(12.0, if told && amp < 1.0 { -30.0 } else if told { -6.0 } else { 0.0 })
+            let from: u64 = 0
+            for i in 0..710 {
+                let at = i.to_f64() / 60.0
+                let to = std.num.min(((at + 0.12) * 48000.0).to_u64(), t.pcm.len() / 2)
+                e.push(t.pcm[2 * from..2 * to])
+                from = to
+                e.look(at)
+                if e.now.low.fresh { hits += 1 }
+                if i >= 300 { sum += e.now.bass / 410.0 }
+                for x in e.now.level { if !(x >= 0.0 && x <= 1.0) { clean = false } }
+            }
+            assert clean && hits >= 20 && hits <= 30
+            assert sum > 0.3 && sum < 0.95
+            if told { assert e.now.stage > 0.3 }
+        }
+    }
+}
+
+test "the parts of a song are told apart" {
+    let song = song()
+    let e = Ear.open(song.rate)?
+    let stage: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    play(mut e, song, 60.0) { f, at =>
+        // Quiet, build, drop, hush.
+        let when: [f64; 4] = [10.0, 28.0, 56.0, 75.0]
+        for i in 0..4 { if at <= when[i] { stage[i] = f.stage } }
+    }
+    assert stage[0] < 0.3 && stage[3] < 0.3
+    assert stage[1] > stage[0] + 0.3
+    assert stage[2] > stage[1] + 0.1
+}
+
+test "only one or two channels at a rate of this world" {
+    for bad in [(48000u32, 8u64), (48000, 0), (48000, 3), (0, 2), (7999, 2), (4_000_000_000, 2)] {
+        let told: Deaf = Deaf { rate: 0, channels: 99 }
+        let _ = Ear.open(bad.0, bad.1) catch { Deaf { rate, channels } => {
+            told = Deaf { rate, channels }
+            Ear.open(48000)?
+        } }
+        assert told == Deaf { rate: bad.0, channels: bad.1 }
+    }
+}
+
+test "sides are heard apart" {
+    let l = Tape.new(48000, 1.5)
+    l.note(0.0, 440.0, 1.5, 0.2, -1.0, 0.5, 0.01, 9.0)
+    let e = Ear.open(48000)?
+    play(mut e, l, 60.0) { _, _ => {} }
+    assert e.now.balance < -0.9
+    assert e.now.pan[loudest(e)] < -0.9
+    let w = Tape.new(48000, 1.5)
+    w.pink(0.0, 1.5, 0.5, 8, true)
+    let e2 = Ear.open(48000)?
+    play(mut e2, w, 60.0) { _, _ => {} }
+    assert std.f32.abs(e2.now.balance) < 0.3
+}
+
+test "broken samples do no harm" {
+    let e = Ear.open(48000)?
+    let t = Tape.new(48000, 3.0)
+    t.groove(0.2, 2.9, 120.0, 0.9, 0.0)
+    for i in 0..2000 { t.pcm[96000 + i] = if i % 3 == 0 { std.f32.NAN } else if i % 3 == 1 { std.f32.INFINITY } else { -80.0 } }
+    let sound = true
+    play(mut e, t, 60.0) { f, _ => for x in f.level { if !std.f32.is_finite(x) { sound = false } } }
+    assert sound
+    assert std.f32.is_finite(e.now.loud)
+}
+
+test "the screen's pace changes nothing" {
+    let t = Tape.new(48000, 4.0)
+    t.groove(0.3, 3.9, 120.0, 0.9, 0.0)
+    let a = Ear.open(48000)?
+    let b = Ear.open(48000)?
+    let ha: u64 = 0
+    let hb: u64 = 0
+    play(mut a, t, 60.0) { f, _ => if f.low.fresh { ha += 1 } }
+    play(mut b, t, 144.0) { f, _ => if f.low.fresh { hb += 1 } }
+    let n = std.num.min(a.steps, b.steps) - 1
+    let same = true
+    for i in 0..STEP { if a.out[(n % KEEP) * STEP + i] != b.out[(n % KEEP) * STEP + i] { same = false } }
+    assert same
+    assert ha == hb
+    assert ha >= 8
+}
+
+test "a new part of the song is noticed" {
+    let e = Ear.open(48000)?
+    let t = Tape.new(48000, 34.0)
+    for b in 0..8 { t.note(b.to_f32() * 2.0, 220.0, 2.0, 0.05, 0.0, 0.3, 0.1, 9.0) }
+    t.groove(16.0, 34.0, 120.0, 0.9, 0.0)
+    play(mut e, t, 60.0) { _, _ => {} }
+    assert e.now.section == 1
+}
+
+@budget(max_heap_allocs: 0)
+priv fn listen_warm(mut e: Ear, t: Tape) {
+    for i in 0..100 {
+        e.push(t.pcm[960 * i..960 * (i + 1)])
+        e.look(i.to_f64() * 0.01)
+    }
+}
+
+test "listening allocates nothing" {
+    let e = Ear.open(48000)?
+    let t = Tape.new(48000, 2.0)
+    t.groove(0.1, 2.0, 120.0, 0.9, 0.0)
+    listen_warm(mut e, t)
+    assert e.steps > 90
+}

@@ -24,6 +24,7 @@ pub fn player_bar(mut v: ui.View<Msg>, s: State, g: Grid, full: bool) {
             icon_button(mut v, "previous", "Previous song", d.small, PLAYER_H, Sign { icon: .Previous, ..small }, .Previous)
             icon_button(mut v, "play", if s.player.playing { "Pause" } else { "Play" }, d.play, PLAYER_H, Sign { icon: if s.player.playing { .Pause } else { .Play }, side: 28.0, ink: PAPER }, .Toggle)
             icon_button(mut v, "next", "Next song", d.small, PLAYER_H, Sign { icon: .Next, ..small }, .Next)
+            repeat_button(mut v, s, d.small, quiet)
             icon_button(mut v, "radio", "Start radio from this song", d.small, PLAYER_H, Sign { icon: .Radio, ..small }, .Radio)
             gap(mut v, "before", 16.0)
             bars(mut v, s, d.bars)
@@ -33,6 +34,27 @@ pub fn player_bar(mut v: ui.View<Msg>, s: State, g: Grid, full: bool) {
         hairline(mut v, "over", .Top)
     }
 }
+
+/// While a song repeats its mark stands inverted, as everything chosen does.
+fn repeat_button(mut v: ui.View<Msg>, s: State, w: f32, ink: ui.Color) {
+    let on = s.player.repeat && s.player.song != NONE
+    v.stack("repeat", wide(w)) { mut v =>
+        if on {
+            v.col("block", ui.Box.fill()) { mut v =>
+                v.decorative()
+                drop(mut v, "above", (PLAYER_H - REPEAT_BLOCK) * 0.5)
+                v.row("mid", tall(REPEAT_BLOCK)) { mut v =>
+                    gap(mut v, "left", (w - REPEAT_BLOCK) * 0.5)
+                    v.rect("paper", ui.Box { style: tone(mut v, PAPER), w: .Fixed { pt: REPEAT_BLOCK }, h: .Fill })
+                }
+            }
+        }
+        sign(mut v, .Repeat, 20.0, if on { INK } else { ink }, w, PLAYER_H)
+        act(mut v, if on { "Stop repeating" } else { "Repeat this song" }, .Dark, .Repeat)
+    }
+}
+
+const REPEAT_BLOCK: f32 = 32.0
 
 fn player_cover(mut v: ui.View<Msg>, s: State) {
     let id = match s.song() {
@@ -59,23 +81,24 @@ fn player_cover(mut v: ui.View<Msg>, s: State) {
             }
         }
         act(mut v, "Open now playing", .Dark, .Open(.Playing))
+        takes(mut v, .Song(s.player.song), .Open(.Playing))
     }
 }
 
 fn player_title(mut v: ui.View<Msg>, s: State, d: Deck) {
-    v.row("song", wide(d.title)) { mut v =>
-        gap(mut v, "in", 16.0)
-        v.col("names", ui.Box { w: .Fixed { pt: d.title - 24.0 }, h: .Fill, pad: ui.Insets { left: 0.0, top: 22.0, right: 0.0, bottom: 0.0 }, style: clipped(mut v) }) { mut v =>
-            if s.song() is .Some(song) {
-                line(mut v, "title", song.title, 15.0, MEDIUM, PAPER, 24.0)
-                let fault = match s.lib.songs.get_view(s.player.refused.to_u64()) {
-                    .Some(lost) => lost.fault
-                    .None => song.fault
-                }
-                line(mut v, "artist", if fault is .Fine { song.artist } else { fault.line() }, 13.0, REGULAR, SOFT, 20.0)
-            }
+    v.stack("song", wide(d.title)) { mut v =>
+        let .Some(song) = s.song() else { return }
+        let fault = match s.lib.songs.get_view(s.player.refused.to_u64()) {
+            .Some(lost) => lost.fault
+            .None => song.fault
         }
-        gap(mut v, "out", 8.0)
+        let most = d.title - 24.0
+        let load = Load.Song(s.player.song)
+        // The title opens its album, the artist the artist's page.
+        let title = Link { x: 16.0, y: 22.0, most, h: 24.0, pt: 15.0, face: MEDIUM, ink: PAPER, bright: PAPER }
+        name_or_link(mut v, "title", song.title, title, load, if song.album_ix == NONE { .None } else { .Some(.Album { ix: song.album_ix }) })
+        let by = Link { x: 16.0, y: 46.0, most, h: 20.0 }
+        name_or_link(mut v, "artist", if fault is .Fine { song.artist } else { fault.line() }, by, load, if !(fault is .Fine) || song.artist_ix == NONE { .None } else { .Some(.Artist { ix: song.artist_ix }) })
     }
 }
 

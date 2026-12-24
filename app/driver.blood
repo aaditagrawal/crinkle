@@ -1,0 +1,94 @@
+/// One Vulkan driver instead of all of them. The loader opens every driver installed to list the graphics cards and keeps
+/// them open: tens of megabytes and most of the start. `docs/interfaces/graphics.md` has the numbers.
+namespace app
+
+/// The process's own environment, which the Vulkan loader reads, and the loading of libraries. Change the environment
+/// only while there is one thread.
+pub shareable extern service EnvSys {
+    fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, overwrite: i32) -> i32 = "setenv"
+    fn unsetenv(name: std.ffi.CStr) -> i32 = "unsetenv"
+    fn dlopen(file: std.ffi.CStr, how: i32) -> u64 = "dlopen"
+}
+
+/// Where drivers describe themselves: distributions, the administrator, NixOS.
+priv const DRIVER_FOLDERS: [str; 4] = ["/etc/vulkan/icd.d", "/usr/local/share/vulkan/icd.d", "/usr/share/vulkan/icd.d", "/run/opengl-driver/share/vulkan/icd.d"]
+/// With any of these set the listener has chosen already.
+priv const CHOICES: [str; 7] = [
+    "VK_LOADER_DRIVERS_SELECT", "VK_LOADER_DRIVERS_DISABLE", "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "DRI_PRIME",
+    "__NV_PRIME_RENDER_OFFLOAD",
+]
+
+/// How the files of the driver for this card begin, by what the card's `uevent` file says.
+pub fn driver_prefix(uevent: str) -> Option<str> {
+    for l in uevent.lines() {
+        match l {
+            "DRIVER=i915" | "DRIVER=xe" => return .Some("intel_icd")
+            "DRIVER=amdgpu" => return .Some("radeon_icd")
+            "DRIVER=nvidia" => return .Some("nvidia_icd")
+            "DRIVER=nouveau" => return .Some("nouveau_icd")
+            _ => {}
+        }
+    }
+    .None
+}
+
+/// Whether `file` describes the driver `prefix` for a 64 bit program.
+pub fn is_driver_file(file: str, prefix: str) -> bool {
+    file.starts_with(prefix) && file.ends_with(".json") && !file.contains(".i686.") && !file.contains(".i386.") && !file.contains(".x86.")
+}
+
+/// Points the loader at the driver of the card the machine booted on, and answers the library that driver lives in, for
+/// [[warm_driver]]. `.None`, with nothing changed, when the listener chose already or the driver is not one we know.
+/// Call it before any thread starts.
+pub fn choose_driver() -> Option<str> needs { std.sys.Env, std.sys.Fs, EnvSys } {
+    for name in CHOICES { if std.sys.Env.var(name).is_some() { return .None } }
+    for i in 0u64..8 {
+        let dir = "/sys/class/drm/card$i/device"
+        if text_of("$dir/boot_vga").trim() != "1" { continue }
+        let .Some(prefix) = driver_prefix(text_of("$dir/uevent")) else { return .None }
+        for folder in DRIVER_FOLDERS {
+            for entry in (try std.sys.Fs.list(folder)).ok() ?? [] {
+                if !is_driver_file(entry.name, prefix) { continue }
+                let file = "$folder/${entry.name}"
+                let set = provide { std.mem.Arena } {
+                    match try std.ffi.CStr.from_str(file) {
+                        .Ok(c) => EnvSys.setenv(c"VK_ICD_FILENAMES", c, 1) == 0
+                        .Err(_) => false
+                    }
+                }
+                if !set { return .None }
+                // Overlays and choosers of cards: one of them opens every card, and wakes the one that sleeps.
+                let _ = EnvSys.setenv(c"VK_LOADER_LAYERS_DISABLE", c"~implicit~", 0)
+                return .Some(library_in(text_of(file)))
+            }
+        }
+        return .None
+    }
+    .None
+}
+
+/// Lets the loader look at every driver again, for a card whose own one has no Vulkan.
+pub fn allow_all_drivers() needs { EnvSys } {
+    let _ = EnvSys.unsetenv(c"VK_ICD_FILENAMES")
+    let _ = EnvSys.unsetenv(c"VK_LOADER_LAYERS_DISABLE")
+}
+
+/// Loads the driver's library while the window's thread still talks to the desktop. It stays loaded, so the loader
+/// finds it there.
+pub fn warm_driver(library: str) needs { EnvSys } {
+    if library.is_empty() { return }
+    provide { std.mem.Arena } {
+        // 1 is `RTLD_LAZY`, and the loader asks the same way.
+        if (try std.ffi.CStr.from_str(library)) is .Ok(c) { let _ = EnvSys.dlopen(c, 1) }
+    }
+}
+
+/// The library a driver's description names, or nothing.
+pub fn library_in(json: str) -> str {
+    try {
+        let at = std.json.Cursor.new(std.bytes.of_str(json))
+        at.field("ICD")?.field("library_path")?.as_str()?
+    } catch { _ => "" }
+}
+
+priv fn text_of(path: str) -> str needs { std.sys.Fs } { (try std.sys.Fs.read_text(path)).ok() ?? "" }

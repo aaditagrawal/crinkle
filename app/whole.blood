@@ -3,9 +3,12 @@ namespace app
 
 /// The cover in full colour from edge to edge, the words beside it, and the player's controls under both.
 pub fn now_playing(mut v: ui.View<Msg>, s: State, g: Grid) {
+    if s.is_vast() {
+        vast(mut v, s, g)
+        return
+    }
     let h = g.h - PLAYER_H
-    // On a wide low window the cover is as tall as the room; on a narrow one it leaves the words 400 points.
-    let side = std.f32.floor(std.num.min<f32>(h, std.num.max<f32>(g.w - 400.0, 240.0)))
+    let side = art_side(g)
     let w = g.w - side
     v.col("body", ui.Box.fill()) { mut v =>
         v.row("mid", tall(h)) { mut v =>
@@ -14,7 +17,12 @@ pub fn now_playing(mut v: ui.View<Msg>, s: State, g: Grid) {
                 .None => 0
             }
             v.col("art", wide(side)) { mut v =>
-                cover(mut v, s, "cover", id, side, true)
+                if s.board.up { board(mut v, s, side, side) } else {
+                    v.stack("cover", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { mut v =>
+                        cover(mut v, s, "cover", id, side, true)
+                        act(mut v, "Next visualiser", .Still, .NextBoard)
+                    }
+                }
             }
             v.col("words", ui.Box { w: .Fixed { pt: w }, h: .Fill }) { mut v =>
                 v.row("top", tall(TOP_H)) { mut v =>
@@ -23,15 +31,38 @@ pub fn now_playing(mut v: ui.View<Msg>, s: State, g: Grid) {
                 }
                 if s.song() is .Some(song) {
                     let pt = fit_title(mut v, song.title, w - 48.0, 48.0, SEMIBOLD)
-                    v.col("names", ui.Box { h: .Fixed { pt: 112.0 }, pad: ui.Insets.xy(24.0, 0.0), style: clipped(mut v) }) { mut v =>
-                        line(mut v, "title", song.title, pt, SEMIBOLD, PAPER, 64.0)
-                        line(mut v, "artist", song.artist, 20.0, REGULAR, SOFT, 32.0)
+                    v.stack("names", ui.Box { h: .Fixed { pt: 112.0 } }) { mut v =>
+                        let load = Load.Song(s.player.song)
+                        name_or_link(mut v, "title", song.title, Link { x: 24.0, most: w - 48.0, h: 64.0, pt, face: SEMIBOLD, ink: PAPER, bright: PAPER }, load, if song.album_ix == NONE { .None } else { .Some(.Album { ix: song.album_ix }) })
+                        name_or_link(mut v, "artist", song.artist, Link { x: 24.0, y: 64.0, most: w - 48.0, h: 32.0, pt: 20.0 }, load, if song.artist_ix == NONE { .None } else { .Some(.Artist { ix: song.artist_ix }) })
                     }
                     lyrics(mut v, s, w, h - TOP_H - 112.0, 28.0, 38.0, 24.0)
                 }
             }
         }
         player_bar(mut v, s, g, false)
+    }
+}
+
+/// The side of the cover's square. On a wide low window it is as tall as the room; on a narrow one it leaves the words
+/// 400 points.
+pub fn art_side(g: Grid) -> f32 { std.f32.floor(std.num.min<f32>(g.h - PLAYER_H, std.num.max<f32>(g.w - 400.0, 240.0))) }
+
+/// The visualiser alone, edge to edge. The player bar lies over its foot and goes when nothing moves.
+fn vast(mut v: ui.View<Msg>, s: State, g: Grid) {
+    v.stack("vast", ui.Box.fill()) { mut v =>
+        board(mut v, s, g.w, g.h)
+        if s.bar_shows() {
+            let st = v.style(ui.Style { fade_enter: true, fade_exit: true, transition: .Curve(FLOOD) })
+            v.col("foot", ui.Box { h: .Fill, justify: .End, style: st }) { mut v => player_bar(mut v, s, g, true) }
+        }
+    }
+    // Any movement, over the bar too, brings the bar back.
+    v.on_input() { move e =>
+        match e.kind {
+            .Move => .Send(.Stir)
+            _ => .Pass
+        }
     }
 }
 
@@ -94,13 +125,8 @@ fn form_field(mut v: ui.View<Msg>, key: str, label: str, value: str, send: |move
 /// The mark at the full width of its half of the window, cut off by the bottom edge when the window is low.
 fn poster(mut v: ui.View<Msg>, w: f32, h: f32) {
     v.canvas_static("poster", ui.Size { w, h }) { mut c =>
-        let k = w / 14.0
-        let top = std.num.max<f32>(h - 18.0 * k, 48.0) - k
-        for (x, y) in FRIES {
-            let mid = (x - 3.0) * k
-            c.line(ui.canvas.Pt.new(mid, top + y * k), ui.canvas.Pt.new(mid, top + 10.5 * k), ui.canvas.StrokeStyle { width: 2.0 * k, ink: RAISED })
-        }
-        let from = top + 11.5 * k
-        c.line(ui.canvas.Pt.new(0.0, (from + h) * 0.5), ui.canvas.Pt.new(w, (from + h) * 0.5), ui.canvas.StrokeStyle { width: h - from, ink: RAISED })
+        let k = w / MARK
+        let top = std.num.max<f32>(h - MARK * k, 48.0)
+        draw_mark(mut c, k, top, std.num.max<f32>(h - top, 10.0 * k), RAISED, ui.Color.srgb(23, 23, 23, 1.0))
     }
 }

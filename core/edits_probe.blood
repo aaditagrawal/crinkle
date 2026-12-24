@@ -1,0 +1,201 @@
+/// Playlists, repeating and a disk that refuses, on the real threads against `mock`: edits one after the other, with answers that
+/// get lost and somebody else editing the same list. Prints one line for each promise and WRONG for a broken one.
+/// `EDITS_URL` is a fresh mock, `EDITS_DIR` a folder of its own. `blood run core.edits.main`
+namespace core.edits
+
+priv struct Seen {
+    lists: Vec<core.Playlist> = []
+    ids: Vec<str> = []
+    p: core.Player = core.Player {}
+    repeats: u64 = 0
+    door: core.Door = .Opening
+    unsaved: core.Unsaved = core.Unsaved {}
+    queue: Vec<core.Entry> = []
+    wrong: u64 = 0
+    over: bool = false
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(nav.network()), http.Client.DecompressWith(nav.unpacking()), sound.Native,
+    } {
+        let url = std.sys.Env.var("EDITS_URL") ?? ""
+        let dir = std.sys.Env.var("EDITS_DIR") ?? ""
+        if url.is_empty() || dir.is_empty() {
+            say("set EDITS_URL and EDITS_DIR")
+            return 2
+        }
+        let places = store.Places { config: "$dir/config", state: "$dir/state", cache: "$dir/cache" }
+        let wrong = run(places, url, false) + run(places, url, true)
+        say("RESULT $wrong wrong")
+        if wrong == 0 { 0 } else { 1 }
+    }
+}
+
+priv fn run(places: store.Places, url: str, again: bool) -> u64 needs {
+    std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Random, std.tasks.Tasks, http.Client, sound.AlsaSys, sound.QueueSys,
+} {
+    let c = core.open(core.Options { places: places.clone(), output: .Null }) catch { _ => return 1 }
+    let wrong: u64 = 0
+    scope {
+        let job = fork { c.serve() }
+        let s = Seen {}
+        if again { come_back(c, mut s) } else { edit_all(c, mut s, url, places) }
+        c.send(.Quit)
+        if !wait(c, mut s, 3000, { s => s.over }) { blame(mut s, "it did not end") }
+        wrong = s.wrong
+        job.join_ok()
+    }
+    c.close()
+    wrong
+}
+
+priv fn blame(mut s: Seen, what: str) needs { std.sys.Stdio } {
+    s.wrong += 1
+    say("WRONG $what")
+}
+
+/// Takes in events until `ok` or `most` milliseconds.
+priv fn wait(c: core.Core, mut s: Seen, most: u64, ok: (Seen) -> bool) -> bool needs { std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
+    let until = std.sys.Clock.now() + most * 1_000_000
+    loop {
+        while c.next() is .Some(e) { take_in(mut s, e) }
+        if ok(s) { return true }
+        if std.sys.Clock.now() > until { return false }
+        let _ = try std.tasks.sleep(std.time.millis(1))
+    }
+}
+
+priv fn take_in(mut s: Seen, e: core.Event) {
+    match e {
+        .Library(l) => {
+            s.ids.clear()
+            for x in l.songs { s.ids.push(x.id.clone()) }
+            s.lists = l.playlists.clone()
+        }
+        .Playlists(all) => s.lists = all.clone()
+        .Music { now, .. } => {
+            if now.song == s.p.song && now.at_ms + 5000 < s.p.at_ms { s.repeats += 1 }
+            s.p = now
+        }
+        .Queue { list, .. } => s.queue = list.clone()
+        .Unsaved(u) => s.unsaved = u
+        .Door { door, .. } => s.door = door
+        .Over => s.over = true
+        _ => {}
+    }
+}
+
+priv fn check(mut s: Seen, ok: bool, what: str) needs { std.sys.Stdio } { if ok { say("ok $what") } else { blame(mut s, what) } }
+
+priv fn songs_of(s: Seen, id: str) -> Vec<u32> {
+    for p in s.lists { if p.id == id || p.was == id { return p.songs.clone() } }
+    []
+}
+
+/// The list as the server has it, by rows.
+priv fn there(s: Seen, me: nav.Session, id: str) -> Vec<u32> needs { http.Client, std.tasks.Tasks, std.sys.Random } {
+    let out: Vec<u32> = []
+    let got = nav.playlist_songs(me, id) catch { _ => return [999_999] }
+    for i in 0..got.len() { for k in 0..s.ids.len() { if s.ids[k] == got.id(i) { out.push(k.to_u32()) } } }
+    out
+}
+
+priv fn fault(url: str, what: str) needs { http.Client } { let _ = try http.Client.execute(http.ClientRequest.get("$url/_mock/$what")) }
+
+priv fn edit_all(c: core.Core, mut s: Seen, url: str, places: store.Places) needs {
+    std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Fs, std.tasks.Tasks, http.Client,
+} {
+    let _ = wait(c, mut s, 5000, { s => s.door is .Shut })
+    c.send(.SignIn { server: url.clone(), user: "demo", password: "demo" })
+    if !wait(c, mut s, 20_000, { s => s.lists.len() > 0 }) {
+        blame(mut s, "no library")
+        return
+    }
+    let me = nav.sign_in(url, "demo", "demo") catch { _ => {
+        blame(mut s, "no second session")
+        return
+    } }
+    let t = std.sys.Clock.now()
+    c.send(.NewPlaylist { name: "Aaa probe", songs: [5, 6, 5] })
+    // Before the server can have answered.
+    c.send(.AddToPlaylist { list: "nobody", songs: [1] })
+    let shown = wait(c, mut s, 1000, { s => s.lists.len() > 0 && s.lists[0].name == "Aaa probe" })
+    check(mut s, shown, "a new playlist shows after ${(std.sys.Clock.now() - t) / 1000} us")
+    let made = s.lists[0].id.clone()
+    c.send(.AddToPlaylist { list: made.clone(), songs: [7] })
+    let _ = wait(c, mut s, 5000, { s => s.lists[0].was == made && s.lists[0].songs.len() == 4 })
+    let id = s.lists[0].id.clone()
+    let _ = wait(c, mut s, 1500, { _s => false })
+    let got = there(s, me, id) == [5, 6, 5, 7]
+    check(mut s, got && s.lists[0].was == made && songs_of(s, id) == [5, 6, 5, 7], "songs added to it before it had its id are there")
+
+    c.send(.RemoveFromPlaylist { list: made.clone(), at: 2, song: 5 })
+    let _ = wait(c, mut s, 1500, { _s => false })
+    check(mut s, there(s, me, id) == [5, 6, 7] && songs_of(s, id) == [5, 6, 7], "the second of two equal songs is taken out, by the old id")
+
+    // Somebody else puts a song in the front half meanwhile: the place is another, the song is the same.
+    let _ = try nav.add_to_playlist(me, id, [s.ids[9].clone()])
+    let _ = try nav.remove_from_playlist(me, id, [0])
+    c.send(.RemoveFromPlaylist { list: id.clone(), at: 1, song: 6 })
+    let _ = wait(c, mut s, 1500, { _s => false })
+    check(mut s, there(s, me, id) == [7, 9] && songs_of(s, id) == [7, 9], "a list that changed meanwhile loses the song that was meant")
+
+    // The server does it and its answer is lost: it must not happen twice.
+    fault(url, "fault?kind=cut&path=updatePlaylist&at=5&times=1")
+    c.send(.AddToPlaylist { list: id.clone(), songs: [11] })
+    let _ = wait(c, mut s, 6000, { _s => false })
+    fault(url, "clear")
+    check(mut s, there(s, me, id) == [7, 9, 11] && songs_of(s, id) == [7, 9, 11], "a lost answer does not add a song twice")
+
+    fault(url, "fault?kind=cut&path=createPlaylist&at=5&times=1")
+    c.send(.NewPlaylist { name: "Aab lost", songs: [3] })
+    let _ = wait(c, mut s, 8000, { _s => false })
+    fault(url, "clear")
+    let mine = me.clone()
+    let n: u64 = 0
+    for p in nav.load_playlists(mut mine) ?? [] { if p.name == "Aab lost" { n += 1 } }
+    check(mut s, n == 1, "a lost answer does not make a playlist twice")
+
+    fault(url, "fault?kind=error&n=50&path=updatePlaylist")
+    c.send(.AddToPlaylist { list: id.clone(), songs: [12] })
+    let up = wait(c, mut s, 1000, { s => songs_of(s, id) == [7, 9, 11, 12] })
+    let down = wait(c, mut s, 5000, { s => songs_of(s, id) == [7, 9, 11] })
+    fault(url, "clear")
+    check(mut s, up && down, "a refused edit shows and is taken back")
+
+    let smart: str = ""
+    for p in s.lists { if p.fixed { smart = p.id.clone() } }
+    let before = songs_of(s, smart)
+    c.send(.AddToPlaylist { list: smart.clone(), songs: [1] })
+    let _ = wait(c, mut s, 300, { _s => false })
+    check(mut s, !smart.is_empty() && songs_of(s, smart) == before, "a smart playlist takes nothing")
+
+    c.send(.Play { songs: [20, 21], at: 0, source: "" })
+    c.send(.Repeat(true))
+    let _ = wait(c, mut s, 5000, { s => s.p.moving && s.p.buffered_ms >= s.p.length_ms })
+    let song = s.p.song
+    s.repeats = 0
+    c.send(.SeekTo(s.p.length_ms - 1500))
+    let _ = wait(c, mut s, 6000, { s => s.repeats > 0 })
+    check(mut s, s.repeats > 0 && s.p.song == song && s.p.repeat && s.p.moving, "a repeated song begins again")
+    say("   ${s.p.format.codec.name()} ${s.p.format.bits} ${s.p.format.rate}")
+
+    // The folder is away, which is as good as a full disk.
+    let _ = try std.sys.Fs.rename(places.state, "${places.state}.away")
+    c.send(.Append([22]))
+    let told = wait(c, mut s, 3000, { s => s.unsaved.queue })
+    let _ = try std.sys.Fs.rename("${places.state}.away", places.state)
+    check(mut s, told && wait(c, mut s, 12_000, { s => !s.unsaved.queue }), "a queue the disk refuses is said, tried again and settled")
+    c.send(.Pause)
+    let _ = wait(c, mut s, 2000, { _s => false })
+}
+
+/// The second start: what was set is still so.
+priv fn come_back(c: core.Core, mut s: Seen) needs { std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
+    let ok = wait(c, mut s, 5000, { s => s.p.song != core.NO_SONG && s.lists.len() > 0 })
+    check(mut s, ok && s.p.repeat && !s.p.playing, "repeating is still on after a restart")
+    check(mut s, s.lists[0].name == "Aaa probe" && s.lists[0].songs.len() == 3 && !s.lists[0].fixed, "the new playlist is on the disk")
+}

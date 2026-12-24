@@ -174,3 +174,27 @@ test "only so many changes are kept" {
     while q.undo() != .Nothing { undone += 1 }
     assert undone == 50 && q.len() == 153
 }
+
+test "a song that is in the queue twice is there twice after an undo" {
+    let q = Queue.new()
+    q.play_now([1, 2, 2, 3], 0, 0)
+    q.move_to(3, 1)
+    assert q.songs == [1u32, 3, 2, 2]
+    // 3 and one 2 are heard since the move.
+    assert q.next() && q.next()
+    assert q.undo() == .Same
+    assert q.songs == [1u32, 3, 2, 2] && q.at == 2
+}
+
+test "a change deep in a very long queue is taken back at once" {
+    provide { std.sys.Host } {
+        let q = Queue.new()
+        q.play_now(Vec.from_fn(100000) { i => i.to_u32() }, 0, 0)
+        q.move_to(99000, 1)
+        q.jump(60000)
+        let t = std.sys.Clock.now()
+        assert q.undo() == .Same
+        assert q.len() == 100000 && q.at == 60000
+        assert std.sys.Clock.now() - t < 1000000000
+    }
+}

@@ -1,0 +1,705 @@
+/// The ear. PCM goes in ahead of time, what is heard at a moment comes out.
+///
+/// It works in steps of 10 ms of song time, whatever the screen does: the same song always gives the same steps, and a
+/// dropped picture loses nothing. A strike is known about 50 ms before it is heard, so a picture can land on it.
+namespace viz
+
+const RING: u64 = 4096
+const TIERS: u64 = 3
+/// Steps kept for the picture to choose from.
+const KEEP: u64 = 32
+/// How far in front of what is heard the samples should reach, in seconds. With less a strike shows late.
+pub const AHEAD: f64 = 0.075
+
+// One step, flat, so that two steps blend in one loop.
+const LEVEL: u64 = 0
+const PAN: u64 = 64
+const CHROMA: u64 = 128
+const BASS: u64 = 140
+const MIDDLE: u64 = 141
+const TREBLE: u64 = 142
+const LOUD: u64 = 143
+const STAGE: u64 = 144
+const NOISE: u64 = 145
+const BALANCE: u64 = 146
+const STEP: u64 = 147
+
+pub struct Ear {
+    plan: Plan
+    /// Frames per second as pushed, and after halving down to 48000 or less.
+    pub rate: u32
+    mono: bool = false
+    inner: u32
+    halvers: Vec<Halver>
+    hop: u64
+    /// Inner frames a step needs after its own time.
+    need: u64
+    // Three rates (full, half, quarter), two sides; every frame lies there twice so a window is one slice.
+    rings: Vec<Vec<f32>>
+    written: u64
+    /// Song time of the first pushed frame.
+    start: f64
+    re: Vec<f32>
+    im: Vec<f32>
+    bank: Bank
+    pl: Vec<f32>
+    pr: Vec<f32>
+    db: Vec<f32>
+    // Gain
+    awake: u64
+    top: f32
+    usual: Vec<f32>
+    // Ballistics
+    level: Vec<f32>
+    glow: Vec<f32>
+    pan: Vec<f32>
+    chroma: Vec<f32>
+    // Strikes
+    past: Vec<f32>
+    past2: Vec<f32>
+    now_e: Vec<f32>
+    rush: Vec<f32>
+    crest: Vec<f32>
+    last: Vec<u64>
+    strikes: Vec<Strike>
+    struck: Vec<u64>
+    // Loudness
+    power: Vec<f32>
+    /// Loudest 400 ms: foretold or heard, and heard.
+    most: f32
+    seen: f32
+    stage: f32
+    noise: f32
+    sl: f32
+    sr: f32
+    // Sections
+    traits: Vec<f32>
+    kept: u64
+    novel: f32
+    novel2: f32
+    novel_long: f32
+    since: u64
+    section: u64
+    // Steps done, and the last of them.
+    pub steps: u64
+    out: Vec<f32>
+    sections: Vec<u64>
+    looked: f64
+    pub now: Frame
+}
+
+@derive(Copy)
+priv struct Strike { at: f64, force: f32 }
+
+/// Which bins of which transform make a band.
+priv struct Bank {
+    tier: Vec<u64>
+    first: Vec<u64>
+    count: Vec<u64>
+    from: Vec<u64>
+    weight: Vec<f32>
+    /// Per tier and bin: the ear's weighting, 0 outside the range the tier answers for.
+    heard: Vec<f32>
+}
+
+const SPAN: [u64; 3] = [4, 2, 1]
+const BEHIND: [f32; 3] = [0.035, 0.018, 0.009]
+const EDGE: [f32; 4] = [0.0, 400.0, 2500.0, 1000000.0]
+
+priv fn centre_of(b: u64) -> f32 { 32.0 * std.f32.pow(500.0, b.to_f32() / 63.0) }
+
+priv fn bank_for(inner: u32) -> Bank {
+    let b = Bank { tier: [], first: [], count: [], from: [], weight: [], heard: plane(TIERS * N / 2, 0.0) }
+    let step = std.f32.pow(500.0, 1.0 / 63.0)
+    let fs = inner.to_f32()
+    let norm: f32 = 2.0 / (N.to_f32() * 384.0) * 0.25
+    for i in 0..BANDS {
+        let f = centre_of(i)
+        let t: u64 = if f < EDGE[1] { 0 } else if f < EDGE[2] { 1 } else { 2 }
+        let df = fs / SPAN[t].to_f32() / N.to_f32()
+        let half = std.f32.max(f * (step - 1.0 / step) / 2.0, std.f32.max(0.5 * (24.7 + 0.108 * f), df))
+        let first: u64 = 0
+        let count: u64 = 0
+        let sum: f32 = 0.0
+        let from = b.weight.len()
+        if f < fs * 0.48 {
+            for k in 1..N / 2 {
+                let w = 1.0 - std.f32.abs(k.to_f32() * df - f) / half
+                if w > 0.0 {
+                    if count == 0 { first = k }
+                    count += 1
+                    sum += w / k.to_f32()
+                    b.weight.push(w)
+                }
+            }
+            for k in from..b.weight.len() { b.weight[k] = b.weight[k] / sum * norm }
+        }
+        b.tier.push(t)
+        b.first.push(first)
+        b.count.push(count)
+        b.from.push(from)
+    }
+    for t in 0..TIERS {
+        let df = fs / SPAN[t].to_f32() / N.to_f32()
+        for k in 1..N / 2 {
+            let f = k.to_f32() * df
+            if f >= EDGE[t] && f < EDGE[t + 1] { b.heard[t * N / 2 + k] = weighting(f, fs) * norm * 4.0 * 0.5 }
+        }
+    }
+    b
+}
+
+/// Squared answer of the two filters of ITU-R BS.1770 at `f`.
+priv fn weighting(f: f32, fs: f32) -> f32 {
+    let k = std.f32.tan(std.f32.PI * 1681.97445 / fs)
+    let vh = std.f32.pow(10.0, 3.99984385 / 20.0)
+    let vb = std.f32.pow(vh, 0.49966677)
+    let q: f32 = 0.70717524
+    let a0 = 1.0 + k / q + k * k
+    let shelf = answer(
+        f / fs, (vh + vb * k / q + k * k) / a0, 2.0 * (k * k - vh) / a0, (vh - vb * k / q + k * k) / a0,
+        2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0
+    )
+    let k2 = std.f32.tan(std.f32.PI * 38.1354709 / fs)
+    let q2: f32 = 0.50032704
+    let a2 = 1.0 + k2 / q2 + k2 * k2
+    shelf * answer(f / fs, 1.0, -2.0, 1.0, 2.0 * (k2 * k2 - 1.0) / a2, (1.0 - k2 / q2 + k2 * k2) / a2)
+}
+
+priv fn answer(x: f32, b0: f32, b1: f32, b2: f32, a1: f32, a2: f32) -> f32 {
+    let w = std.f64.TAU * x.to_f64()
+    let c = std.f64.cos(w)
+    let s = std.f64.sin(w)
+    let c2 = std.f64.cos(2.0 * w)
+    let s2 = std.f64.sin(2.0 * w)
+    let nr = b0.to_f64() + b1.to_f64() * c + b2.to_f64() * c2
+    let ni = b1.to_f64() * s + b2.to_f64() * s2
+    let dr = 1.0 + a1.to_f64() * c + a2.to_f64() * c2
+    let di = a1.to_f64() * s + a2.to_f64() * s2
+    ((nr * nr + ni * ni) / (dr * dr + di * di)).to_f32()
+}
+
+/// Halves the rate of a stereo stream. What folds back lands above 18 kHz, which is never shown.
+priv struct Halver {
+    taps: Vec<f32>
+    l: Vec<f32>
+    r: Vec<f32>
+    at: u64
+    l_out: f32
+    r_out: f32
+}
+
+priv fn halver(long: bool) -> Halver {
+    // The taps beside the centre: 1, 3, 5, 7 away.
+    let taps: Vec<f32> = if long { [0.3123657, -0.0892179, 0.0384381, -0.0174654] } else { [0.2892348, -0.0408453] }
+    Halver { taps: move taps, l: plane(32, 0.0), r: plane(32, 0.0), at: 0, l_out: 0.0, r_out: 0.0 }
+}
+
+/// Takes one frame; every second one gives one back in `l_out` and `r_out`.
+@overflow(wrap)
+priv fn halve(mut h: Halver, l: f32, r: f32) -> bool {
+    let i = h.at & 15
+    h.l[i] = l
+    h.l[i + 16] = l
+    h.r[i] = r
+    h.r[i + 16] = r
+    h.at += 1
+    if h.at & 1 == 1 { return false }
+    let mid = i + 16 - (h.taps.len() * 2 - 1)
+    let a = 0.5 * h.l[mid]
+    let b = 0.5 * h.r[mid]
+    for k in 0..h.taps.len() {
+        let d = 2 * k + 1
+        a += h.taps[k] * (h.l[mid - d] + h.l[mid + d])
+        b += h.taps[k] * (h.r[mid - d] + h.r[mid + d])
+    }
+    h.l_out = a
+    h.r_out = b
+    true
+}
+
+/// Sound this ear can't take.
+@derive(Eq, Show)
+pub struct Deaf { pub rate: u32, pub channels: u64 }
+
+/// An ear for `rate` frames a second of one or two channels.
+pub fn Ear.open(rate: u32, channels: u64 = 2) -> Ear fails { Deaf } {
+    if rate < 8000 || rate > 768000 || channels == 0 || channels > 2 { fail Deaf { rate, channels } }
+    let e = Ear.new(rate)
+    e.mono = channels == 1
+    e
+}
+
+priv fn Ear.new(rate: u32) -> Ear {
+    let inner = rate
+    let halvers: Vec<Halver> = []
+    while inner >= 64000 {
+        halvers.push(halver(inner < 128000))
+        inner = inner / 2
+    }
+    let hop = std.num.max((inner / 100).to_u64(), 1)
+    let need: u64 = 0
+    for t in 0..TIERS {
+        let n = (512 * SPAN[t]).to_f32() - BEHIND[t] * inner.to_f32()
+        if n > 0.0 { need = std.num.max(need, n.to_u64() + 12) }
+    }
+    let rings: Vec<Vec<f32>> = []
+    for _ in 0..TIERS * 2 { rings.push(plane(RING * 2, 0.0)) }
+    Ear {
+        plan: Plan.new(), rate, inner, halvers: move halvers, hop, need, rings: move rings, written: RING, start: 0.0,
+        re: plane(N, 0.0), im: plane(N, 0.0), bank: bank_for(inner), pl: plane(BANDS, 0.0), pr: plane(BANDS, 0.0),
+        db: plane(BANDS, -120.0), awake: 0, top: -40.0, usual: plane(BANDS, -40.0),
+        level: plane(BANDS, 0.0), glow: plane(BANDS, 0.0), pan: plane(BANDS, 0.0), chroma: plane(12, 0.0), past: plane(BANDS, 0.0),
+        past2: plane(BANDS, 0.0), now_e: plane(BANDS, 0.0), rush: plane(4 * 64, 0.0), crest: plane(4, 0.0),
+        last: Vec.filled(4, 0), strikes: Vec.filled(4 * 16, Strike { at: -1000.0, force: 0.0 }), struck: Vec.filled(4, 0),
+        power: plane(40, 0.0), most: USUAL_MOST, seen: -70.0, stage: 0.0, noise: 0.0, sl: 0.0, sr: 0.0
+        traits: plane(32 * 20, 0.0), kept: 0, novel: 0.0, novel2: 0.0, novel_long: 0.1, since: 0, section: 0,
+        steps: 0, out: plane(KEEP * STEP, 0.0)
+        sections: Vec.filled(KEEP, 0), looked: 0.0, now: Frame.new()
+    }
+}
+
+/// The song starts, or goes on somewhere else: the next frame pushed is the one at `at` seconds.
+/// What the ear knows about loudness stays; the jump itself is no strike.
+pub fn Ear.seek(mut e: Ear, at: f64) {
+    for r in mut e.rings { flood(mut r, 0.0) }
+    for h in mut e.halvers {
+        flood(mut h.l, 0.0)
+        flood(mut h.r, 0.0)
+        h.at = 0
+    }
+    e.written = RING
+    e.start = at
+    e.looked = at
+    e.steps = 0
+    flood(mut e.rush, 0.0)
+    flood(mut e.out, 0.0)
+    for l in mut e.last { l = 0 }
+    for s in mut e.strikes { s = Strike { at: -1000.0, force: 0.0 } }
+}
+
+/// Loudest 400 ms of an ordinary master, in LUFS. A song that turns out quieter is believed bit by bit, so its quiet
+/// beginning isn't taken for its loudest moment.
+const USUAL_MOST: f32 = -12.0
+
+/// Another song of `length` seconds, 0 when nobody knows. `lufs` is its loudness as it will be pushed, 0 when nobody
+/// knows: after ReplayGain that is -18.
+pub fn Ear.start(mut e: Ear, length: f32, lufs: f32 = 0.0) {
+    e.seek(0.0)
+    e.most = if lufs < 0.0 { std.f32.max(-50.0, lufs + 5.0) } else { USUAL_MOST }
+    e.seen = -70.0
+    e.stage = 0.0
+    e.now.length = length
+    e.section = 0
+    e.kept = 0
+    e.since = 0
+    e.novel_long = 0.1
+}
+
+/// Takes the next frames, interleaved left and right.
+@overflow(wrap)
+pub fn Ear.push(mut e: Ear, pcm: [f32]) {
+    let wide: u64 = if e.mono { 1 } else { 2 }
+    for i in 0..pcm.len() / wide {
+        let l = sane(pcm[wide * i])
+        let r = sane(pcm[wide * i + wide - 1])
+        let ready = true
+        for k in 0..e.halvers.len() {
+            if ready {
+                ready = halve(mut e.halvers[k], l, r)
+                l = e.halvers[k].l_out
+                r = e.halvers[k].r_out
+            }
+        }
+        if ready { e.write(l, r) }
+    }
+}
+
+@inline
+priv fn sane(x: f32) -> f32 { if x > -8.0 && x < 8.0 { x } else { 0.0 } }
+
+@overflow(wrap)
+priv fn Ear.write(mut e: Ear, l: f32, r: f32) {
+    let w = e.written
+    lay(mut e.rings[0], w, l)
+    lay(mut e.rings[1], w, r)
+    if w & 1 == 1 {
+        let a = half_of(e.rings[0], w)
+        let b = half_of(e.rings[1], w)
+        lay(mut e.rings[2], w / 2, a)
+        lay(mut e.rings[3], w / 2, b)
+        if w & 3 == 3 {
+            let c = quarter_of(e.rings[0], w)
+            let d = quarter_of(e.rings[1], w)
+            lay(mut e.rings[4], w / 4, c)
+            lay(mut e.rings[5], w / 4, d)
+        }
+    }
+    e.written = w + 1
+    if e.written >= RING + e.steps * e.hop + e.need { e.step() }
+}
+
+@inline
+@overflow(wrap)
+priv fn lay(mut ring: [f32], at: u64, x: f32) {
+    ring[at & 4095] = x
+    ring[(at & 4095) + RING] = x
+}
+
+@inline
+@overflow(wrap)
+priv fn half_of(x: [f32], at: u64) -> f32 {
+    let c = (at & 4095) + RING
+    0.375 * x[c - 2] + 0.25 * (x[c - 1] + x[c - 3]) + 0.0625 * (x[c] + x[c - 4])
+}
+
+@inline
+@overflow(wrap)
+priv fn quarter_of(x: [f32], at: u64) -> f32 {
+    let c = (at & 4095) + RING
+    0.1875 * (x[c - 4] + x[c - 5]) + 0.15625 * (x[c - 3] + x[c - 6]) + 0.09375 * (x[c - 2] + x[c - 7])
+        + 0.046875 * (x[c - 1] + x[c - 8]) + 0.015625 * (x[c] + x[c - 9])
+}
+
+const DT: f32 = 0.01
+
+/// One step of 10 ms.
+priv fn Ear.step(mut e: Ear) {
+    let n = e.steps
+    let heard = e.spectra(n)
+    let k_db = db_of(heard)
+    e.gain(k_db)
+    let gate = unit((k_db + 75.0) / 10.0)
+    e.move_bands(gate)
+    e.flux(n)
+    e.pick(n)
+    e.shape(n, heard, k_db, gate)
+    e.compare(n)
+    let s = (n % KEEP) * STEP
+    for b in 0..BANDS {
+        e.out[s + LEVEL + b] = e.level[b]
+        e.out[s + PAN + b] = e.pan[b]
+    }
+    for c in 0..12 { e.out[s + CHROMA + c] = e.chroma[c] }
+    e.out[s + BASS] = mean(e.level, 1, 13)
+    e.out[s + MIDDLE] = mean(e.level, 14, 44)
+    e.out[s + TREBLE] = mean(e.level, 44, 62)
+    e.sections[n % KEEP] = e.section
+    e.steps = n + 1
+}
+
+@inline
+priv fn db_of(p: f32) -> f32 { 3.0103 * std.f32.log2(p + 0.000000000001) }
+
+/// The three transforms and the sums over them. Gives back the power the ear hears.
+@overflow(wrap)
+priv fn Ear.spectra(mut e: Ear, n: u64) -> f32 {
+    let c0 = RING + n * e.hop
+    let heard: f32 = 0.0
+    for t in 0..TIERS {
+        let d = SPAN[t]
+        let end = (c0 - (BEHIND[t] * e.inner.to_f32()).to_u64()) / d + N / 2
+        let o = (end - N) & 4095
+        let side: u64 = 4 - 2 * t
+        e.plan.load(e.rings[side][o..o + N], e.rings[side + 1][o..o + N], mut e.re, mut e.im)
+        e.plan.run(mut e.re, mut e.im)
+        for b in 0..BANDS {
+            if e.bank.tier[b] != t { continue }
+            let first = e.bank.first[b]
+            let from = e.bank.from[b]
+            let l2: f32 = 0.0
+            let r2: f32 = 0.0
+            for q in 0..e.bank.count[b] {
+                let i = first + q
+                let j = N - i
+                let lr = e.re[i] + e.re[j]
+                let li = e.im[i] - e.im[j]
+                let rr = e.im[i] + e.im[j]
+                let ri = e.re[j] - e.re[i]
+                let g = e.bank.weight[from + q]
+                l2 += g * (lr * lr + li * li)
+                r2 += g * (rr * rr + ri * ri)
+            }
+            e.pl[b] = l2
+            e.pr[b] = r2
+        }
+        let base = t * N / 2
+        for i in 1..N / 2 {
+            let w = e.bank.heard[base + i]
+            if w > 0.0 {
+                let j = N - i
+                heard += w * (e.re[i] * e.re[i] + e.im[i] * e.im[i] + e.re[j] * e.re[j] + e.im[j] * e.im[j])
+            }
+        }
+        if t == 0 { e.pitch() }
+    }
+    for b in 0..BANDS { e.db[b] = db_of(e.pl[b] + e.pr[b]) }
+    heard
+}
+
+/// The peaks between 190 and 1100 Hz, folded into one octave.
+@overflow(wrap)
+priv fn Ear.pitch(mut e: Ear) {
+    let df = e.inner.to_f32() / 4096.0
+    let a = (190.0 / df).to_u64()
+    let b = std.num.min((1100.0 / df).to_u64(), 500)
+    let found: [f32; 12] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let m0 = size_at(e.re, e.im, a - 1)
+    let m1 = size_at(e.re, e.im, a)
+    let best: f32 = 0.0
+    for k in a..b {
+        let m2 = size_at(e.re, e.im, k + 1)
+        if m1 > m0 && m1 >= m2 && m1 > 0.0000001 {
+            let den = m0 - 2.0 * m1 + m2
+            let off = if den < 0.0 { 0.5 * (m0 - m2) / den } else { 0.0 }
+            let note = 12.0 * std.f32.log2((k.to_f32() + off) * df / 440.0) + 57.5
+            let c = note.to_u64() % 12
+            found[c] = found[c] + m1
+            best = std.f32.max(best, found[c])
+        }
+        m0 = m1
+        m1 = m2
+    }
+    let up = toward(DT, 0.05)
+    let down = toward(DT, 0.25)
+    for c in 0..12 {
+        let v = if best > 0.0001 { found[c] / best } else { 0.0 }
+        e.chroma[c] += (v - e.chroma[c]) * (if v > e.chroma[c] { up } else { down })
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn size_at(re: [f32], im: [f32], k: u64) -> f32 {
+    let j = N - k
+    std.f32.sqrt(re[k] * re[k] + im[k] * im[k] + re[j] * re[j] + im[j] * im[j])
+}
+
+/// The slow gain: the mix has a usual loudest band, and every band a usual height, and both are followed
+/// at a fixed rate so that one click cannot move them.
+priv fn Ear.gain(mut e: Ear, k_db: f32) {
+    if k_db <= -70.0 { return }
+    let top: f32 = -120.0
+    for b in 0..BANDS { top = std.f32.max(top, e.db[b]) }
+    if e.awake == 0 {
+        e.top = top
+        flood(mut e.usual, std.f32.max(top - 6.0, -66.0))
+    }
+    e.awake += 1
+    let q: f32 = if e.awake < 200 { 4.0 } else { 1.0 }
+    e.top += q * (if top > e.top { 8.0 * DT } else { -0.5 * DT })
+    for b in 0..BANDS {
+        let u = e.usual[b] + q * (if e.db[b] > e.usual[b] { 8.0 * DT } else { -DT })
+        e.usual[b] = std.f32.max(std.f32.min(std.f32.max(u, e.top - 24.0), e.top + 3.0), -66.0)
+    }
+}
+
+priv fn Ear.move_bands(mut e: Ear, gate: f32) {
+    let up = toward(DT, 0.006)
+    let glow_up = toward(DT, 0.06)
+    let glow_down = toward(DT, 0.9)
+    for b in 0..BANDS {
+        let usual = 0.6 * e.usual[b] + 0.4 * (e.top - 8.0)
+        let v = gate * unit(0.75 + (e.db[b] - usual) / 40.0)
+        let l = e.level[b]
+        // 200 ms at the bottom, 90 at the top.
+        let keep = 1.0 - DT / (0.2 - 0.11 * b.to_f32() / 63.0) * 0.97
+        l = if v > l { l + (v - l) * up } else { v + (l - v) * keep }
+        if l < 0.000001 { l = 0.0 }
+        e.level[b] = l
+        let g = e.glow[b]
+        g += (l - g) * (if l > g { glow_up } else { glow_down })
+        e.glow[b] = if g < 0.000001 { 0.0 } else { g }
+        let a = e.pl[b]
+        let z = e.pr[b]
+        let p = if gate > 0.0 { (z - a) / (a + z + 0.0000001) } else { 0.0 }
+        e.pan[b] = e.pan[b] + (p - e.pan[b]) * 0.08
+    }
+}
+
+/// How much energy arrives, in three ranges and over all.
+@overflow(wrap)
+priv fn Ear.flux(mut e: Ear, n: u64) {
+    let scale = 30.0 * std.f32.exp2(-e.top / 6.0206)
+    for b in 0..BANDS { e.now_e[b] = std.f32.log2(1.0 + scale * std.f32.sqrt(e.pl[b] + e.pr[b])) }
+    // The first step after a jump has nothing to rise from.
+    if n == 0 && e.start > 0.05 {
+        for b in 0..BANDS {
+            e.past[b] = e.now_e[b]
+            e.past2[b] = e.now_e[b]
+        }
+    } else if n < 12 && e.start > 0.05 {
+        for b in 0..BANDS { e.past2[b] = std.f32.max(e.past2[b], e.now_e[b]) }
+    }
+    let low: f32 = 0.0
+    let mid: f32 = 0.0
+    let high: f32 = 0.0
+    for b in 0..BANDS {
+        let was = e.past2[b]
+        if b > 0 { was = std.f32.max(was, e.past2[b - 1]) }
+        if b < 63 { was = std.f32.max(was, e.past2[b + 1]) }
+        let r = std.f32.max(0.0, e.now_e[b] - was)
+        if b < 13 { low += r } else if b >= 44 { high += r } else if b >= 18 { mid += r }
+    }
+    low = low / 13.0
+    mid = mid / 26.0
+    high = high / 20.0
+    let i = n & 63
+    e.rush[i] = low
+    e.rush[64 + i] = mid
+    e.rush[128 + i] = high
+    e.rush[192 + i] = (low + mid + high) / 3.0
+    for b in 0..BANDS {
+        e.past2[b] = e.past[b]
+        e.past[b] = e.now_e[b]
+    }
+}
+
+const GAP: [u64; 4] = [9, 6, 5, 5]
+const LEAST: [f32; 4] = [0.5, 0.2, 0.2, 0.22]
+const LATE: [f64; 4] = [0.015, 0.015, 0.010, 0.012]
+
+/// Decides about the step three back, when what follows it is known.
+@overflow(wrap)
+priv fn Ear.pick(mut e: Ear, n: u64) {
+    if n < 16 { return }
+    let m = n - 3
+    for q in 0..4 {
+        let v = e.rush[q * 64 + (m & 63)]
+        let top: f32 = 0.0
+        for i in m - 3..m + 4 { top = std.f32.max(top, e.rush[q * 64 + (i & 63)]) }
+        let sum: f32 = 0.0
+        for i in m - 12..m + 2 { sum += e.rush[q * 64 + (i & 63)] }
+        sum = sum / 14.0
+        e.crest[q] = std.f32.max(v, e.crest[q] * 0.9975)
+        if v >= top && v >= sum + std.f32.max(LEAST[q], 0.25 * e.crest[q]) && m >= e.last[q] + GAP[q] {
+            e.last[q] = m
+            let s = Strike { at: e.time_of(m) - LATE[q], force: unit((v - sum) / e.crest[q]) }
+            e.strikes[q * 16 + e.struck[q] % 16] = s
+            e.struck[q] = e.struck[q] + 1
+        }
+    }
+}
+
+priv fn Ear.time_of(e: Ear, step: u64) -> f64 { e.start + (step * e.hop).to_f64() / e.inner.to_f64() }
+
+@overflow(wrap)
+priv fn Ear.shape(mut e: Ear, n: u64, heard: f32, k_db: f32, gate: f32) {
+    e.power[n % 40] = heard
+    let m: f32 = 0.0
+    for p in e.power { m += p }
+    let m_db = db_of(m / 40.0) - 0.691
+    if k_db > -70.0 {
+        e.seen = std.f32.max(e.seen, m_db)
+        // What was foretold is believed less and less, and the sooner the farther off it was.
+        let less = 0.04 + 0.03 * std.f32.max(0.0, e.most - e.seen - 9.0)
+        e.most = std.f32.max(-50.0, e.most + (if m_db > e.most { 12.0 } else { -less }) * DT)
+    }
+    let grand = gate * unit(1.0 + (m_db + 2.0 - e.most) / 13.0)
+    grand *= grand
+    e.stage += (grand - e.stage) * toward(DT, if grand > e.stage { 0.25 } else { 1.2 })
+    // Tone or noise: how far the mean of the powers lies above the mean of the heights.
+    let flat: f32 = 0.0
+    let sum: f32 = 0.0
+    let ll: f32 = 0.0
+    let rr: f32 = 0.0
+    for b in 0..BANDS {
+        if b >= 12 && b < 60 {
+            flat += e.db[b]
+            sum += e.pl[b] + e.pr[b]
+        }
+        ll += e.pl[b]
+        rr += e.pr[b]
+    }
+    if gate > 0.0 {
+        let gap = db_of(sum / 48.0) - flat / 48.0
+        e.noise += (unit(1.0 - (gap - 3.0) / 14.0) - e.noise) * toward(DT, 0.2)
+    }
+    let ease = toward(DT, 0.15)
+    e.sl += (ll - e.sl) * ease
+    e.sr += (rr - e.sr) * ease
+    let o = (n % KEEP) * STEP
+    e.out[o + LOUD] = gate * unit(0.9 + (m_db - e.most) / 32.0)
+    e.out[o + STAGE] = e.stage
+    e.out[o + NOISE] = e.noise
+    e.out[o + BALANCE] = (e.sr - e.sl) / (e.sl + e.sr + 0.000001)
+}
+
+/// Two in a second: does what follows sound unlike what was? Seen from eight seconds later.
+@overflow(wrap)
+priv fn Ear.compare(mut e: Ear, n: u64) {
+    e.since += 1
+    if n % 50 != 49 { return }
+    let row = (e.kept % 32) * 20
+    for c in 0..12 { e.traits[row + c] = e.chroma[c] * 0.35 }
+    for z in 0..8 { e.traits[row + 12 + z] = mean(e.glow, z * 8, z * 8 + 8) }
+    e.kept += 1
+    if e.kept < 32 { return }
+    let d: f32 = 0.0
+    for c in 0..20 {
+        let a: f32 = 0.0
+        let b: f32 = 0.0
+        for i in 0..16 {
+            a += e.traits[((e.kept + i) % 32) * 20 + c]
+            b += e.traits[((e.kept + 16 + i) % 32) * 20 + c]
+        }
+        d += (a - b) * (a - b) / 256.0
+    }
+    d = std.f32.sqrt(d)
+    let crest = e.novel >= d && e.novel > e.novel2
+    if crest && e.novel > 0.2 && e.novel > 1.25 * e.novel_long && e.since > 900 {
+        e.section += 1
+        e.since = 0
+    }
+    e.novel2 = e.novel
+    e.novel = d
+    e.novel_long += (d - e.novel_long) * 0.04
+}
+
+/// Shows a moment of the song, in seconds, in `now`. It should be the time that will be heard when the picture is seen.
+pub fn Ear.look(mut e: Ear, moment: f64) {
+    // What is no number, or before the song, is its beginning.
+    let t = std.f64.max(moment, 0.0)
+    e.now.rest = 0.0
+    e.now.at = t.to_f32()
+    if e.steps == 0 { return }
+    let p = std.f64.max(0.0, (t - e.start) * e.inner.to_f64() / e.hop.to_f64())
+    let last = e.steps - 1
+    let oldest = if e.steps > KEEP { e.steps - KEEP } else { 0 }
+    let i = std.num.max(std.num.min(p.to_u64(), last), oldest)
+    let j = std.num.min(i + 1, last)
+    let f = unit((p - i.to_f64()).to_f32())
+    let a = (i % KEEP) * STEP
+    let b = (j % KEEP) * STEP
+    for k in 0..BANDS {
+        e.now.level[k] = mix(e.out[a + LEVEL + k], e.out[b + LEVEL + k], f)
+        e.now.pan[k] = mix(e.out[a + PAN + k], e.out[b + PAN + k], f)
+    }
+    for k in 0..12 { e.now.chroma[k] = mix(e.out[a + CHROMA + k], e.out[b + CHROMA + k], f) }
+    e.now.bass = mix(e.out[a + BASS], e.out[b + BASS], f)
+    e.now.middle = mix(e.out[a + MIDDLE], e.out[b + MIDDLE], f)
+    e.now.treble = mix(e.out[a + TREBLE], e.out[b + TREBLE], f)
+    e.now.loud = mix(e.out[a + LOUD], e.out[b + LOUD], f)
+    e.now.stage = mix(e.out[a + STAGE], e.out[b + STAGE], f)
+    e.now.noise = mix(e.out[a + NOISE], e.out[b + NOISE], f)
+    e.now.balance = mix(e.out[a + BALANCE], e.out[b + BALANCE], f)
+    e.now.section = e.sections[i % KEEP]
+    e.now.low = e.hit(0, t)
+    e.now.mid = e.hit(1, t)
+    e.now.high = e.hit(2, t)
+    e.looked = t
+}
+
+/// The last strike of a range that is not after `t`.
+priv fn Ear.hit(e: Ear, q: u64, t: f64) -> Hit {
+    let best = Strike { at: -1000.0, force: 0.0 }
+    for i in 0..16 {
+        let s = e.strikes[q * 16 + i]
+        if s.at <= t && s.at > best.at { best = s }
+    }
+    if best.at < -100.0 { return Hit {} }
+    Hit { age: (t - best.at).to_f32(), force: best.force, fresh: best.at > e.looked && t - best.at < 0.12 }
+}
+
+/// Instead of `look` while paused.
+pub fn Ear.rest(mut e: Ear, dt: f32) { if dt > 0.0 { e.now.rest += dt } }

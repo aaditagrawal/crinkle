@@ -1,20 +1,29 @@
 /// The pieces every view is built from: text on its cap height, covers, buttons, hairlines.
 namespace app
 
-/// One line of text in a box `h` tall, centred on its capitals. Too long is cut at the edge of the box.
+/// One line of text in a box `h` tall, centred on its capitals. For names, which may be long and in any script, `words`
+/// is the better one: it knows its width.
 pub fn line(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, ink: ui.Color, h: f32) {
+    if !is_plain(text) {
+        words(mut v, key, text, pt, face, ink, words_width(mut v, text, pt, face), h)
+        return
+    }
     let st = v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(ink), text_trim: .Cap })
     v.text_box(key, text, .Fill, .Fixed { pt: h }, st)
 }
 
 /// `line` in a box `w` wide, set to one side of it.
 pub fn line_in(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, ink: ui.Color, w: f32, h: f32, align: ui.TextAlign) {
+    if align is .Left && !is_plain(text) {
+        words(mut v, key, text, pt, face, ink, w, h)
+        return
+    }
     let st = v.style(ui.Style { font: ui.Font.aligned(pt, face, align), color: .Some(ink), text_trim: .Cap })
     v.text_box(key, text, .Fixed { pt: w }, .Fixed { pt: h }, st)
 }
 
 /// Whole points: text widths rounded up, so what follows a text stands on the grid.
-pub fn text_width(mut v: ui.View<Msg>, text: str, pt: f32, face: u8) -> f32 { std.f32.ceil(v.measure_text(text, ui.Font.sized(pt, face))) }
+pub fn text_width(mut v: ui.View<Msg>, text: str, pt: f32, face: u8) -> f32 { std.f32.ceil(words_width(mut v, text, pt, face)) }
 
 pub fn fixed(w: f32, h: f32) -> ui.Box { ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } } }
 
@@ -64,14 +73,15 @@ pub enum Under {
 }
 
 const FRAME_W: f32 = 2.0
+/// The tint of a hovered row. Blending is linear, where this much white lifts the ground to just over `RAISED`.
+const HOVER: ui.Color = ui.Color.srgb(255, 255, 255, 0.011)
 
 /// The button of a composed view. It fills the stack it is declared last in, so its tint and its frame lie over
 /// the content; it carries the spoken name and shows no text.
 pub fn act(mut v: ui.View<Msg>, name: str, under: Under, move msg: Msg) {
     let clear = ui.Color.clear()
-    // Blending is linear, where this much white lifts the ground to just over `RAISED`.
     let tint = match under {
-        .Dark => PAPER.with_alpha(0.011)
+        .Dark => HOVER
         .Paper => INK.with_alpha(0.08)
         .Cursor | .Still => clear
     }
@@ -163,6 +173,85 @@ pub fn sink(mut v: ui.View<Msg>, key: str, edge: Edge, h: f32) {
             v.decorative()
             if edge == .Bottom { v.spacer("to", .Fill, .Fill) }
             v.rect("fade", ui.Box { style: st, h: .Fixed { pt: tall } })
+        }
+    }
+}
+
+/// Makes the control just declared something the hand can take along. A press that goes nowhere is still the click `tap`.
+pub fn takes(mut v: ui.View<Msg>, load: Load, tap: Tap) {
+    v.on_drag() { e =>
+        match e.kind {
+            .Start => .Some(.Grab { load, tap, x: e.x, y: e.y })
+            .Move => .Some(.Carry { x: e.x, y: e.y })
+            .End => .Some(.Release { x: e.x, y: e.y })
+            .Cancel => .Some(.LetGo)
+        }
+    }
+}
+
+/// Keeps a row lit while the pointer is on one of the smaller controls that lie over it.
+pub fn glow(mut v: ui.View<Msg>, over: bool) {
+    if !over || v.is_hovered(v.scope_id().child("act")) { return }
+    v.stack("glow", ui.Box.fill()) { mut v =>
+        v.decorative()
+        v.rect("tint", ui.Box { style: tone(mut v, HOVER), h: .Fill })
+    }
+}
+
+/// Where a name that is a link lies in its row, and its tones: at rest and under the pointer.
+@derive(Copy)
+pub struct Link {
+    pub x: f32
+    pub y: f32 = 0.0
+    /// Its room, of which it takes only what the name needs.
+    pub most: f32
+    pub h: f32
+    pub pt: f32 = 13.0
+    pub face: u8 = REGULAR
+    pub ink: ui.Color = SOFT
+    pub bright: ui.Color = TEXT
+}
+
+/// A name that opens its page. It brightens under the pointer, and pulling at it takes the row along.
+pub fn link(mut v: ui.View<Msg>, key: str, text: str, look: Link, load: Load, page: Page) {
+    let w = std.num.min<f32>(text_width(mut v, text, look.pt, look.face), look.most)
+    let clear = ui.Color.clear()
+    // In other scripts the button only lies over the words, and is named but not written.
+    let plain = is_plain(text)
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(if plain { look.pt } else { 0.0 }, look.face), color: .Some(look.ink), hover_color: .Some(look.bright), pressed_color: .Some(look.bright), text_trim: .Cap
+        bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets.zero(), clip_children: true
+    })
+    v.col(key, ui.Box.fill()) { mut v =>
+        drop(mut v, "above", look.y)
+        v.row("at", tall(look.h)) { mut v =>
+            gap(mut v, "left", look.x)
+            v.stack("name", fixed(w, look.h)) { mut v =>
+                if plain { v.button_box("link", text, .Fill, .Fill, st, .Open(page)) } else {
+                    let lit = v.is_hovered(v.scope_id().child("link"))
+                    v.row("text", ui.Box.fill()) { mut v =>
+                        v.decorative()
+                        words(mut v, "words", text, look.pt, look.face, if lit { look.bright } else { look.ink }, w, look.h)
+                    }
+                    v.button_box("link", text, .Fill, .Fill, st, .Open(page))
+                }
+                takes(mut v, load, .Open(page))
+            }
+        }
+    }
+}
+
+/// `link`, or the same words as plain text when there is no page to open.
+pub fn name_or_link(mut v: ui.View<Msg>, key: str, text: str, look: Link, load: Load, page: Option<Page>) {
+    if page is .Some(p) {
+        link(mut v, key, text, look, load, p)
+        return
+    }
+    v.col(key, ui.Box.fill()) { mut v =>
+        drop(mut v, "above", look.y)
+        v.row("at", tall(look.h)) { mut v =>
+            gap(mut v, "left", look.x)
+            line_in(mut v, "text", text, look.pt, look.face, look.ink, look.most, look.h, .Left)
         }
     }
 }

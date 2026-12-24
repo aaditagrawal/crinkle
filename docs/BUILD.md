@@ -33,7 +33,7 @@ scripts/build-linux.sh            # build/chillifries-linux
 TAR=1 scripts/build-linux.sh      # and build/chillifries-VERSION-linux-x86_64.tar.gz
 ```
 
-The build needs clang 16 or newer, binutils and these development packages:
+The build needs clang 19 or newer (`ui` uses `#embed`), binutils and these development packages:
 
 ```
 Fedora   clang binutils wayland-devel libxkbcommon-devel libxcb-devel harfbuzz-devel fontconfig-devel freetype-devel alsa-lib-devel

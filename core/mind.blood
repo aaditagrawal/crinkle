@@ -12,6 +12,8 @@ priv const LEFT_MIN: u64 = 5
 /// So many songs failing one after the other means it is not the songs.
 priv const FAILS_MAX: u32 = 10
 priv const PLACE_EVERY_MS: u64 = 5000
+/// When to try again after the disk refused something.
+priv const UNSAVED_MS: u64 = 10_000
 priv const SYNC_EVERY_MS: u64 = 900_000
 /// How long quitting may take, all told.
 pub const QUIT_MS: u64 = 1500
@@ -66,6 +68,12 @@ pub struct Mind {
     pub muted: bool = false
     /// The listener wants music.
     pub playing: bool = false
+    /// The playlists, with the listener's edits in them.
+    pub lists: Lists = Lists {}
+    /// What the disk refuses to keep.
+    pub unsaved: Unsaved = Unsaved {}
+    /// The entry that plays again when it is over, 0 for none.
+    pub repeat: u64 = 0
     /// Counts what changed besides the player and the queue: stars and faults, in order.
     pub marks: Vec<u32> = []
     /// All done after `Quit`: stop calling.
@@ -122,7 +130,10 @@ pub struct Mind {
     priv sync_at: u64 = 0
     priv mail_at: u64 = 0
     priv star_at: u64 = 0
+    priv list_at: u64 = 0
     priv seen_rev: u64 = 0
+    /// The disk was told that a song repeats.
+    priv seen_repeat: bool = false
     priv quit_at: u64 = 0
     priv owed: Owed = Owed {}
 }
@@ -163,6 +174,7 @@ pub fn Mind.player(m: Mind) -> Player {
         obeyed: m.obeyed
         volume: m.volume
         muted: m.muted
+        repeat: m.repeat != 0
         no_output: m.no_output
         refused: m.refused
         can_undo: m.queue.can_undo()
@@ -177,8 +189,10 @@ pub fn Mind.player(m: Mind) -> Player {
         p.at_ms = m.at_ms
         p.since_ms = m.since
         p.length_ms = length(m, e.song)
+        if e.song.to_u64() < m.facts.len() { p.format = m.facts[e.song.to_u64()].format }
         if m.cur is .Some(d) {
-            p.format = d.format
+            // What the stream says of itself holds for the file only when it is the file.
+            if d.format.rate != 0 && p.format.codec is .Flac | .Wav { p.format = Format { codec: p.format.codec, ..d.format } }
             p.buffered_ms = if d.whole { p.length_ms } else { d.buffered_ms }
         }
     }
@@ -190,8 +204,14 @@ priv fn playable(m: Mind, song: u32) -> bool {
     i < m.facts.len() && !m.facts[i].gone && m.faults[i] == .Fine
 }
 
-/// The entry that comes after the current one: songs that can't play are passed over.
+/// The entry that follows when the current one is over: itself while it repeats.
 priv fn after(m: Mind) -> Option<Entry> {
+    if m.repeat != 0 && m.queue.now() is .Some(e) && e.key == m.repeat && playable(m, e.song) { return .Some(e) }
+    beyond(m)
+}
+
+/// The entry that stands after the current one: songs that can't play are passed over.
+priv fn beyond(m: Mind) -> Option<Entry> {
     for i in m.queue.at + 1..std.num.max(m.queue.len(), m.queue.at + 1) {
         if playable(m, m.queue.list[i].song) { return .Some(m.queue.list[i]) }
     }
@@ -262,7 +282,7 @@ priv fn leave(mut m: Mind) {
 pub fn Mind.wake_at(m: Mind) -> Option<u64> {
     if m.over { return .None }
     let t: u64 = 0
-    let dues = [m.save_at, m.place_at, m.settings_at, m.push_at, m.probe_at, m.sync_at, m.mail_at, m.star_at, m.quit_at]
+    let dues = [m.save_at, m.place_at, m.settings_at, m.push_at, m.probe_at, m.sync_at, m.mail_at, m.star_at, m.list_at, m.quit_at]
     for i in 0..dues.len() { if dues[i] != 0 && (t == 0 || dues[i] < t) { t = dues[i] } }
     if m.moving && !m.counted {
         let due = m.now.ms + enough(m).saturating_sub(m.heard_ms)
@@ -512,9 +532,11 @@ pub fn Mind.obey(mut m: Mind, move c: Command, now: Now) {
         .Toggle => if m.playing { pause(mut m) } else { resume(mut m) }
         .Resume => resume(mut m)
         .Pause => pause(mut m)
-        .Next => if after(m) is .Some(_) || m.playing {
+        .Next => if beyond(m) is .Some(_) || m.playing {
             m.fails = 0
             m.refused = NO_SONG
+            // Going on by hand is the end of the repeating.
+            m.repeat = 0
             advance(mut m)
         }
         .Previous => {
@@ -540,6 +562,19 @@ pub fn Mind.obey(mut m: Mind, move c: Command, now: Now) {
             loudness(mut m)
         }
         .Star { song, on } => star(mut m, song, on)
+        .Repeat(on) => m.repeat = if on && m.queue.now() is .Some(e) { e.key } else { 0 }
+        .NewPlaylist { name, songs } => {
+            let ticket = turn(mut m)
+            if m.door is .Open && m.lists.create(ticket, name, songs, m.facts) { m.list_at = m.now.ms }
+        }
+        .AddToPlaylist { list, songs } => {
+            let ticket = turn(mut m)
+            if m.door is .Open && m.lists.add(ticket, list, songs, m.facts) { m.list_at = m.now.ms }
+        }
+        .RemoveFromPlaylist { list, at, song } => {
+            let ticket = turn(mut m)
+            if m.door is .Open && m.lists.take_out(ticket, list, at, song, m.facts) { m.list_at = m.now.ms }
+        }
         .Refresh => sync(mut m)
         .Sleep => {
             pause(mut m)
@@ -586,6 +621,11 @@ priv fn sign_out(mut m: Mind) {
     m.wishes = []
     m.mail = []
     m.trouble = .None
+    m.lists = Lists { rev: m.lists.rev + 1 }
+    m.unsaved = Unsaved {}
+    m.repeat = 0
+    m.seen_repeat = false
+    m.list_at = 0
     m.pinned = []
     m.warmed = NO_SONG
     m.save_at = 0
@@ -602,7 +642,7 @@ priv fn sign_out(mut m: Mind) {
 priv fn quit(mut m: Mind) {
     pause(mut m)
     if m.cur is .Some(d) { m.work.push(.Report { song: d.song, stand: .Stopped, ms: m.at_ms }) }
-    let changed = m.queue.rev != m.seen_rev || m.save_at != 0
+    let changed = m.queue.rev != m.seen_rev || (m.repeat != 0) != m.seen_repeat || m.save_at != 0
     unload(mut m)
     m.quit_at = m.now.ms + QUIT_MS
     m.place_at = 0
@@ -673,6 +713,27 @@ priv fn star_answer(mut m: Mind, song: u32, on: bool, answer: Answer) {
     }
 }
 
+/// Sends the next edit of a playlist. An outage leaves it waiting.
+priv fn send_lists(mut m: Mind) {
+    m.list_at = 0
+    if !(m.trouble is .None) || !(m.door is .Open) { return }
+    if m.lists.send() is .Some(w) { m.work.push(w) }
+}
+
+/// The disk took what it was given, or not: then it is tried again.
+priv fn wrote_queue(mut m: Mind, ok: bool) {
+    m.owed.queue = m.owed.queue.saturating_sub(1)
+    if !(m.door is .Open) { return }
+    m.unsaved.queue = !ok
+    if !ok && !m.is_quitting() { m.save_at = soon(m, m.save_at, UNSAVED_MS) }
+}
+
+priv fn wrote_settings(mut m: Mind, ok: bool) {
+    m.owed.settings = m.owed.settings.saturating_sub(1)
+    m.unsaved.settings = !ok
+    if !ok && !m.is_quitting() { m.settings_at = soon(m, m.settings_at, UNSAVED_MS) }
+}
+
 priv fn send_mail(mut m: Mind) {
     m.mail_at = 0
     if !(m.trouble is .None) || !(m.door is .Open) { return }
@@ -708,6 +769,7 @@ priv fn recover(mut m: Mind) {
     m.trouble = .None
     m.mail_at = m.now.ms
     m.star_at = m.now.ms
+    m.list_at = m.now.ms
     m.push_at = soon(m, m.push_at, 1000)
     if m.sync_turn == 0 { m.sync_at = m.now.ms }
 }
@@ -750,14 +812,20 @@ pub fn Mind.hear(mut m: Mind, move n: News, now: Now) {
             m.at_ms = ms
             m.since = m.now.ms
             m.door = .Shut
+            m.lists.give_up(m.facts)
             m.sync_turn = 0
             m.sync_at = 0
             m.probe_at = 0
         }
-        .Library { turn, facts } => library(mut m, turn, facts)
-        .Queue { songs, at, ms, source, shuffled } => if m.queue.len() == 0 && !songs.is_empty() && !m.playing {
+        .Library { turn, facts, lists } => {
+            library(mut m, turn, facts)
+            m.lists.renew(lists, turn, m.facts)
+        }
+        .Queue { songs, at, ms, source, shuffled, repeat } => if m.queue.len() == 0 && !songs.is_empty() && !m.playing {
             m.queue.replace(songs, at, source, shuffled, 0)
             m.seen_rev = m.queue.rev
+            m.repeat = if repeat && m.queue.now() is .Some(e) { e.key } else { 0 }
+            m.seen_repeat = m.repeat != 0
             m.at_ms = ms
             m.since = m.now.ms
             // Ready before it is asked for, so that play is instant.
@@ -848,8 +916,17 @@ pub fn Mind.hear(mut m: Mind, move n: News, now: Now) {
             }
         }
         .Starred { song, on, answer } => star_answer(mut m, song, on, answer)
-        .QueueSaved => m.owed.queue = m.owed.queue.saturating_sub(1)
-        .SettingsSaved => m.owed.settings = m.owed.settings.saturating_sub(1)
+        .Listed { ticket, answer, list } => {
+            let now = turn(mut m)
+            let tries = m.lists.answer(ticket, answer, list, now, m.facts)
+            if tries is .Some(n) { m.list_at = m.now.ms + backoff(n) } else {
+                m.list_at = m.now.ms
+                // What the disk has of the playlists comes with the next look at the server.
+                if m.door is .Open { m.sync_at = m.now.ms + 2000 }
+            }
+        }
+        .QueueSaved(ok) => wrote_queue(mut m, ok)
+        .SettingsSaved(ok) => wrote_settings(mut m, ok)
         .QueuePushed => m.owed.push = m.owed.push.saturating_sub(1)
     }
     settle(mut m)
@@ -899,9 +976,18 @@ priv fn settle(mut m: Mind) {
         m.probe_at = 0
         m.sync_at = 0
         m.mail_at = 0
-        m.star_at = 0
         flush(mut m)
         let left = m.owed.queue + m.owed.settings + m.owed.push
+        if m.trouble is .None && m.door is .Open {
+            // A star or a song given to a playlist a moment ago still goes out.
+            if due(m, m.star_at) { send_stars(mut m) }
+            if due(m, m.list_at) { send_lists(mut m) }
+            for w in m.wishes { if w.want != w.server { left += 1 } }
+            left += m.lists.pending().to_u32()
+        } else {
+            m.star_at = 0
+            m.list_at = 0
+        }
         for p in m.mail { if !p.kept { left += 1 } }
         if left == 0 || due(m, m.quit_at) {
             m.over = true
@@ -909,6 +995,7 @@ priv fn settle(mut m: Mind) {
         }
         return
     }
+    if m.repeat != 0 && !(m.queue.now() is .Some(e) && e.key == m.repeat) { m.repeat = 0 }
     // More songs before the last one ends.
     if m.door is .Open && m.more_turn == 0 && m.queue.len() > 0 && runs_low(m) && (m.playing || m.cur is .Some(_)) {
         let last = m.queue.list[m.queue.len() - 1]
@@ -927,10 +1014,15 @@ priv fn settle(mut m: Mind) {
         m.save_at = soon(m, m.save_at, 300)
         m.push_at = soon(m, m.push_at, 3000)
     }
+    if (m.repeat != 0) != m.seen_repeat {
+        m.seen_repeat = m.repeat != 0
+        m.save_at = soon(m, m.save_at, 300)
+    }
     if m.moving && m.place_at == 0 { m.place_at = m.now.ms + PLACE_EVERY_MS }
     flush(mut m)
     if due(m, m.mail_at) { send_mail(mut m) }
     if due(m, m.star_at) { if m.trouble is .None { send_stars(mut m) } else { m.star_at = 0 } }
+    if due(m, m.list_at) { send_lists(mut m) }
     if due(m, m.probe_at) {
         m.probes += 1
         m.probe_at = if m.trouble is .None { 0 } else { m.now.ms + backoff(m.probes) }
@@ -956,6 +1048,8 @@ priv fn line_up(mut m: Mind) {
         m.work.push(.Unfollow)
     }
     let ready = c.whole || (c.began && c.buffered_ms >= m.position() + AHEAD_MS)
+    // The same song again has its bytes when all of them are here; before that a second feeder would only fetch them twice.
+    if key == c.key && !c.whole && m.position() + AHEAD_MS < length(m, c.song) { ready = false }
     if want is .Some(e) {
         if held == 0 && ready {
             let token = turn(mut m)

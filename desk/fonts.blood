@@ -9,6 +9,8 @@ namespace desk
 /// Fontconfig: the library the window finds its faces with, so a file added here is found there.
 pub shareable extern service FontSys {
     @target(os: "linux")
+    fn init() -> i32 = "FcInit"
+    @target(os: "linux")
     fn app_font_add_file(config: u64, @ptr file: [u8]) -> i32 = "FcConfigAppFontAddFile"
     @target(os: "linux")
     fn name_parse(name: std.ffi.CStr) -> u64 = "FcNameParse"
@@ -27,6 +29,9 @@ pub shareable extern service FontSys {
     @target(os: "linux")
     fn pattern_destroy(pattern: u64) = "FcPatternDestroy"
 }
+
+/// Reads Fontconfig's settings and lists now, on this thread, so that the window does not have to when it opens.
+pub fn warm_fonts() needs { FontSys } { if std.os.target() is .Linux { let _ = FontSys.init() } }
 
 /// Which face a run of text wants.
 @derive(Copy, Eq, Show)

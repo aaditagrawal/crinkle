@@ -6,7 +6,12 @@ enum TasteJob {
     /// The songs are new.
     Learn { lists: Vec<Known>, albums: Vec<str>, artists: Vec<str> }
     Shuffle { turn: u64, songs: Vec<u32>, after: u32 }
-    GoOn { turn: u64, last: u32, queue: Vec<u32> }
+    /// Waits up to `patience` ms for `Similar`.
+    GoOn { turn: u64, last: u32, queue: Vec<u32>, patience: u64 }
+    /// What the server thinks goes with the song, the best first; empty when it has no opinion or can't be asked.
+    Similar { song: u32, songs: Vec<u32> }
+    /// The playlists by the window's rows.
+    Lists(Vec<str>)
     Heard { song: u32, at: i64, share: f32, chosen: bool }
     Star { song: u32, on: bool }
     Bar { song: u32, barred: bool }
@@ -25,12 +30,20 @@ struct Known {
 priv const MORE: u64 = 20
 priv const SKIPS_MAX: u64 = 20
 
+/// A continuation that waits for what the server says about its last song.
+priv struct Waiting { turn: u64, last: u32, queue: Vec<u32>, until: u64 }
+
 priv struct Brain {
     world: taste.World
     search: taste.Search
     finder: taste.Finder
     heard: taste.Heard
     skipped: Vec<u32> = []
+    /// At most one: a newer question makes the older worthless.
+    waiting: Option<Waiting> = .None
+    /// The server's last answer.
+    similar_to: u32 = NO_SONG
+    similar: Vec<u32> = []
     /// The rows of the window's albums, artists and playlists, by taste's own.
     albums: Vec<u32>
     artists: Vec<u32>
@@ -43,9 +56,12 @@ fn Core.think(c: Core) needs { std.sys.Clock, std.sys.Net, std.sys.Random } {
     // Asked before the library was there.
     let early: Vec<TasteJob> = []
     loop {
-        let job = match move try c.taste_jobs.recv() {
-            .Ok(j) => move j
-            .Err(_) => return
+        let nap: u64 = if brains.len() > 0 && brains[0].waiting is .Some(w) { w.until.saturating_sub(std.sys.Clock.now()) } else { 60_000_000_000 }
+        let got = c.taste_jobs.recv_timeout(nap)
+        if got is .Err(.Closed) { return }
+        let .Ok(job) = move got else {
+            if brains.len() > 0 { c.go_on(mut brains[0]) }
+            continue
         }
         // Of searches only the last one counts.
         if job is .Search(_) && c.taste_jobs.len() > 0 { continue }
@@ -136,14 +152,29 @@ priv fn missing_of(songs: Catalog) -> Vec<u32> {
     out
 }
 
+/// Answers the continuation that waits, with the server's opinion if it came.
+priv fn Core.go_on(c: Core, mut b: Brain) needs { std.sys.Clock, std.sys.Random } {
+    let .Some(w) = std.mem.replace(mut b.waiting, .None) else { return }
+    let now = wall_ms()
+    b.freshen(now)
+    let similar: Vec<u32> = if b.similar_to == w.last { b.similar.clone() } else { [] }
+    let got = b.world.radio(taste.Session { queue: w.queue.clone(), skipped: b.skipped.clone(), similar }, MORE, any_seed())
+    b.world.spend(got, now)
+    c.hear(.Follows { turn: w.turn, songs: got })
+}
+
+/// Thinks again when something was heard or starred since.
+priv fn Brain.freshen(mut b: Brain, now: i64) {
+    if !b.dirty { return }
+    b.world.think(b.heard, now_of(now))
+    b.search.weigh(b.world)
+    b.dirty = false
+}
+
 /// Asks the question and tells the answer.
 priv fn Core.work_out(c: Core, mut b: Brain, move j: TasteJob) needs { std.sys.Clock, std.sys.Net, std.sys.Random } {
     let now = wall_ms()
-    if b.dirty && j is .Shuffle { .. } | .GoOn { .. } | .Search(_) {
-        b.world.think(b.heard, now_of(now))
-        b.search.weigh(b.world)
-        b.dirty = false
-    }
+    if j is .Shuffle { .. } | .Search(_) { b.freshen(now) }
     match move j {
         .Learn { .. } => {}
         .Shuffle { turn, songs, after } => {
@@ -157,10 +188,19 @@ priv fn Core.work_out(c: Core, mut b: Brain, move j: TasteJob) needs { std.sys.C
             }
             c.hear(.Shuffled { turn, songs: got })
         }
-        .GoOn { turn, queue, .. } => {
-            let got = b.world.radio(taste.Session { queue, skipped: b.skipped.clone() }, MORE, any_seed())
-            b.world.spend(got, now)
-            c.hear(.Follows { turn, songs: got })
+        .GoOn { turn, last, queue, patience } => {
+            b.waiting = .Some(Waiting { turn, last, queue, until: std.sys.Clock.now() + patience * 1_000_000 })
+            if patience == 0 || b.similar_to == last { c.go_on(mut b) }
+        }
+        .Similar { song, songs } => {
+            b.similar_to = song
+            b.similar = songs
+            if b.waiting is .Some(w) && w.last == song { c.go_on(mut b) }
+        }
+        .Lists(names) => {
+            let all = taste.Names.new()
+            for n in names { all.push(n) }
+            b.search.set_lists(all)
         }
         .Heard { song, at, share, chosen } => {
             b.heard.log.push(taste.Moment { song, at, how: if chosen { .Tap } else { .Autoplay }, heard: share })

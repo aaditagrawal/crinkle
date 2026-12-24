@@ -59,6 +59,8 @@ pub struct Playlist {
     pub name: str
     pub cover: u32 = 0
     pub songs: Vec<u32> = []
+    /// Made by a rule or by somebody else, so it takes no songs and gives none away.
+    pub fixed: bool = false
 }
 
 /// The four parts the whole library falls into. Every song is in exactly one.
@@ -172,6 +174,8 @@ pub struct Player {
     pub rate: u32 = 0
     pub volume: f32 = 1.0
     pub muted: bool = false
+    /// This song starts again when it is over.
+    pub repeat: bool = false
     /// `Audio output unavailable`, in place of the format.
     pub no_output: bool = false
 }

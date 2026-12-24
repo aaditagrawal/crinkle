@@ -33,6 +33,10 @@ pub enum Event {
     /// A play was counted: how many it has now.
     Plays { song: u32, plays: u32 }
     Marked { song: u32, fault: Fault }
+    /// All playlists anew, after an edit or when the server refused one. Rows move: keep the `id`.
+    Playlists(Vec<Playlist>)
+    /// What the disk refuses to keep now. All false when it is over.
+    Unsaved(Unsaved)
     /// For the current song, as soon as they are known.
     Lyrics { song: u32, lyrics: Lyrics }
     /// The loudest sample of each slice of the song, 0 to 255, zeros where it has not arrived. Told again as it grows.

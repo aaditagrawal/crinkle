@@ -91,11 +91,11 @@ priv fn Core.show_saved(c: Core, mut sh: Shelves) needs { std.sys.Fs, std.sys.Cl
         c.shelve(sh, move songs, 0)
     }
     let kept = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].queue.load() } else { Option.None } })
-    if kept is .Some(q) { c.show_queue(q.songs, q.index.to_u64(), q.position_ms, q.source, q.shuffled) }
+    if kept is .Some(q) { c.show_queue(q.songs, q.index.to_u64(), q.position_ms, q.source, q.shuffled, q.repeat) }
 }
 
 /// A saved queue as rows. Songs that are gone from the library fall out, and the place moves with the rest.
-fn Core.show_queue(c: Core, ids: [str], at: u64, ms: u64, source: str, shuffled: bool) {
+fn Core.show_queue(c: Core, ids: [str], at: u64, ms: u64, source: str, shuffled: bool, repeat: bool) {
     let rows: Vec<u32> = []
     let place: u64 = 0
     let same = false
@@ -109,7 +109,7 @@ fn Core.show_queue(c: Core, ids: [str], at: u64, ms: u64, source: str, shuffled:
         }
     }) } else { () } })
     if rows.is_empty() { return }
-    c.hear(.Queue { at: std.num.min(place, rows.len() - 1), ms: if same { ms } else { 0 }, songs: rows, source: source.clone(), shuffled })
+    c.hear(.Queue { at: std.num.min(place, rows.len() - 1), ms: if same { ms } else { 0 }, songs: rows, source: source.clone(), shuffled, repeat: repeat && same })
 }
 
 /// A new sign in: everything of the one before is put away first.
@@ -130,7 +130,7 @@ priv fn Core.enter(c: Core, mut sh: Shelves, move s: nav.Session, turn: u64) nee
 priv fn Core.shelve(c: Core, sh: Shelves, move songs: Catalog, turn: u64) needs { std.sys.Clock } {
     let now = wall_ms()
     let library = c.names.with_mutex { mut n => build_library(songs, sh.lists, mut n, now) }
-    let facts = facts_of(songs)
+    let facts = facts_of(songs, library)
     let known: Vec<Known> = []
     for i in 0..sh.lists.len() {
         known.push(Known { name: sh.lists[i].name.clone(), songs: library.playlists[i].songs.clone(), smart: sh.lists[i].smart })
@@ -227,7 +227,7 @@ priv fn fetch_lists(mut s: nav.Session, old: [PlaylistFile]) -> Vec<PlaylistFile
     let out: Vec<PlaylistFile> = []
     let ask: Vec<u64> = []
     for p in nav.load_playlists(mut s)? {
-        let one = PlaylistFile { id: p.id.clone(), name: p.name.clone(), stamp: p.changed, count: p.songs, smart: p.smart }
+        let one = PlaylistFile { id: p.id.clone(), name: p.name.clone(), stamp: p.changed, count: p.songs, smart: p.smart, fixed: p.fixed }
         let known = false
         for o in old {
             if o.id == p.id && o.stamp == p.changed && o.count == p.songs && !p.smart {

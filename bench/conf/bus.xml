@@ -1,0 +1,8 @@
+<!-- A message bus with nothing on it: no services to start, so an app under test wakes nobody else up. -->
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/>
+  </policy>
+</busconfig>

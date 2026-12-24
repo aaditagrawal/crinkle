@@ -1,0 +1,277 @@
+/// The visualiser: what the keys do to it, when its painter works and rests, and whether it shows what is heard.
+namespace app
+
+priv fn press(mut s: State, move msg: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, move msg, mut cmds)
+}
+
+/// Now playing, in the middle of a song.
+priv fn watching() -> State {
+    let s = fixture_state(400)
+    s.now_ns = 60_000_000_000
+    s.player.since_ns = s.now_ns
+    press(mut s, .Open(.Playing))
+    s
+}
+
+test "V goes from the cover through every visualiser and back, and the choice survives a start" {
+    let s = watching()
+    assert !s.board.up && s.board_wish().w == 0.0 && s.board.note() == "cover:${viz.KINDS[0].name()}"
+    for i in 0..viz.KINDS.len() {
+        press(mut s, .NextBoard)
+        assert s.board.up && s.board.kind == i
+        let w = s.board_wish()
+        assert w.w == art_side(s.grid()) && w.w == w.h && w.kind == i && w.song == s.player.song && w.playing
+        let again = Board {}
+        again.recall(s.board.note())
+        assert again.up && again.kind == i
+    }
+    press(mut s, .NextBoard)
+    assert !s.board.up && s.board_wish() == Wish {}
+    // What another version wrote changes nothing.
+    let b = Board {}
+    for note in ["", "Home", "board:", "board:nothing", "cover:nothing"] { b.recall(note) }
+    assert !b.up && b.kind == 0
+}
+
+test "the visualiser takes the whole window and leaves it again" {
+    let s = watching()
+    press(mut s, .VastBoard)
+    assert !s.is_vast()
+    press(mut s, .NextBoard)
+    press(mut s, .VastBoard)
+    assert s.is_vast() && s.board_wish().w == s.w && s.board_wish().h == s.h
+    press(mut s, .Back)
+    assert !s.is_vast() && s.board.up && s.page is .Playing
+    press(mut s, .VastBoard)
+    // Going elsewhere ends it, and coming back shows the usual page.
+    press(mut s, .Open(.Home))
+    press(mut s, .Open(.Playing))
+    assert s.board.up && !s.board.vast
+}
+
+test "over a whole window the player bar goes after three still seconds, and then no timer runs" {
+    let s = watching()
+    press(mut s, .NextBoard)
+    press(mut s, .VastBoard)
+    let t = s.now_ns
+    s.now_ns = t + BAR_STAYS_NS - 1
+    assert s.bar_shows()
+    let .Some(at) = s.next_beat() else { assert false; return }
+    assert at > s.now_ns && at <= t + BAR_STAYS_NS
+    s.now_ns = t + BAR_STAYS_NS
+    // Time alone does not bring it back.
+    press(mut s, .Wake)
+    assert !s.bar_shows() && s.next_beat() is .None
+    press(mut s, .Stir)
+    assert s.bar_shows() && s.next_beat() is .Some(_)
+    // Elsewhere it never goes.
+    press(mut s, .VastBoard)
+    s.now_ns += 100 * BAR_STAYS_NS
+    assert s.bar_shows()
+}
+
+test "a song without words shows a small visualiser, one with words does not" {
+    let s = fixture_state(400)
+    s.now_ns = 60_000_000_000
+    s.player.since_ns = s.now_ns
+    let lines = std.mem.replace(mut s.lyrics, Lyrics {})
+    // Nobody knows yet whether there are words.
+    assert s.board_wish().w == 0.0
+    s.board.wordless = true
+    let w = s.board_wish()
+    assert w.w == s.grid().side - 1.0 && w.h >= 96.0 && w.playing
+    press(mut s, .Toggle)
+    // Paused before it ever drew: no dead board. Paused later: it stays and settles.
+    assert s.board_wish().w == 0.0
+    s.board.plate.of = w
+    assert s.board_wish().w == w.w && !s.board_wish().playing
+    press(mut s, .Toggle)
+    press(mut s, .FoldLyrics)
+    assert s.board_wish().w == 0.0
+    press(mut s, .FoldLyrics)
+    s.lyrics = move lines
+    assert s.board_wish().w == 0.0
+    // The next song has not been asked about.
+    press(mut s, .Next)
+    assert !s.board.wordless
+}
+
+// ---- the painter ----
+
+priv fn small_wish(playing: bool, calm: bool = false) -> Wish { Wish { kind: 0, w: 320.0, h: 320.0, song: 3, length_ms: 60_000, playing, calm } }
+
+test "the painter rests while there is no board, and when the paused dots have settled" {
+    let p = Painter.new()
+    let s = Slate {}
+    assert !p.is_busy()
+    p.turn_to(mut s, small_wish(true))
+    assert p.is_busy() && s.deck.len() == 1
+    let tape = viz.Tape.new(48000, 2.0)
+    tape.kick(0.5, 0.8)
+    let now: u64 = 1_000_000_000
+    let step: u64 = 800
+    for i in 0u64..60 {
+        let first = i * step
+        p.hear(sound.Passage { phase: .Playing, link: if i == 0 { .Song } else { .Follows }, key: 3, rate: 48000, now: first.to_f64() / 48000.0, first, frames: step }, tape.pcm[2 * first..2 * (first + step)])
+        let _ = p.paint(mut s.deck[0], true, first.to_f64() / 48000.0 - 0.1, now)
+        now += FRAME_NS
+    }
+    p.turn_to(mut s, small_wish(false))
+    let pictures: u64 = 0
+    while p.is_busy() && pictures < 1000 {
+        let _ = p.paint(mut s.deck[0], false, 1.0, now)
+        now += FRAME_NS
+        pictures += 1
+    }
+    // It fades and does not snap, and it is over within three seconds.
+    assert pictures > 5 && pictures < 180
+    // It goes on when the music does.
+    p.turn_to(mut s, small_wish(true))
+    assert p.is_busy()
+    p.turn_to(mut s, Wish {})
+    assert !p.is_busy()
+}
+
+test "reduced motion is one still picture a song" {
+    let p = Painter.new()
+    let s = Slate {}
+    p.turn_to(mut s, small_wish(true, true))
+    assert p.is_busy() && p.paint(mut s.deck[0], true, 1.0, 1_000_000_000) && !p.is_busy()
+    // Playing on or pausing is no reason to paint.
+    p.turn_to(mut s, small_wish(false, true))
+    assert !p.is_busy()
+    let next = small_wish(true, true)
+    next.song = 4
+    p.turn_to(mut s, next)
+    assert p.is_busy()
+}
+
+/// A stereo WAV file of `t` with 16 bits.
+priv fn wav_of(t: viz.Tape) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let bytes = (t.pcm.len() * 2).to_u32()
+    out.append_copy(b"RIFF")
+    put32(mut out, 36 + bytes)
+    out.append_copy(b"WAVEfmt ")
+    put32(mut out, 16)
+    put32(mut out, 1 | (2 << 16))
+    put32(mut out, t.rate)
+    put32(mut out, t.rate * 4)
+    put32(mut out, 4 | (16 << 16))
+    out.append_copy(b"data")
+    put32(mut out, bytes)
+    for x in t.pcm {
+        let v = (std.f32.clamp(x, -1.0, 1.0) * 32767.0 + 32768.0).to_u32()
+        let u = (v + 32768) % 65536
+        out.push((u % 256).to_u8())
+        out.push((u / 256).to_u8())
+    }
+    out
+}
+
+priv fn put32(mut out: Vec<u8>, x: u32) { for i in 0u32..4 { out.push(((x >> (8 * i)) & 255).to_u8()) } }
+
+/// Plays `file` in the null output and runs `body` beside a painter that hears it.
+@inline
+priv fn with_painter(move file: Vec<u8>, body: (Easel, sound.Deck) -> ()) needs { std.tasks.Tasks, std.sys.Unix, std.sys.Net, sound.AlsaSys, sound.QueueSys } fails { std.sys.IoError } {
+    let e = Easel.new()?
+    let (engine, deck) = sound.Engine.new(sound.EngineOptions { output: .Null })
+    let hand: std.sync.Channel<sound.Engine> = std.sync.Channel.new(1)
+    match move hand.try_send(move engine) {
+        .Ok(_) => {}
+        .Err(.Full { item }) => item.discard()
+        .Err(.Closed { item }) => item.discard()
+    }
+    let ears: std.sync.Channel<sound.Tap> = std.sync.Channel.new(1)
+    match move ears.try_send(deck.tap()) {
+        .Ok(_) => {}
+        .Err(.Full { item }) => item.close()
+        .Err(.Closed { item }) => item.close()
+    }
+    scope {
+        let running = fork { if move hand.try_recv() is .Ok(it) { it.run() } }
+        let painting = fork { if move ears.try_recv() is .Ok(t) { e.paint(move t) } }
+        let _ = deck.load(sound.Track.new(1, sound.Source.from_bytes(move file)))
+        deck.play()
+        body(e, deck)
+        e.stop()
+        deck.quit()
+        running.join_ok()
+        painting.join_ok()
+    }
+    deck.close()
+    hand.close_drain({ move it => it.discard() })
+    ears.close_drain({ move it => it.close() })
+    e.close()
+}
+
+/// The light of the picture that waits, when there is one, and lets it go.
+priv fn Easel.look(e: Easel) -> Option<f64> {
+    let got = e.slate.try_with_mutex { mut l =>
+        if !l.fresh { -1.0f64 } else {
+            l.fresh = false
+            let sum: u64 = 0
+            let px = l.deck[0].screen.pixels
+            let i: u64 = 0
+            while i + 2 < px.len() {
+                sum += px[i].to_u64() + px[i + 1].to_u64() + px[i + 2].to_u64()
+                i += 4
+            }
+            sum.to_f64() / px.len().to_f64()
+        }
+    }
+    match got {
+        .Some(x) if x >= 0.0 => .Some(x)
+        _ => .None
+    }
+}
+
+priv fn nap_ms(ms: u64) {
+    let flag = std.sync.WaitFlag.new()
+    let _ = flag.wait_timeout(ms * 1_000_000)
+    flag.close()
+}
+
+test "a click is seen within 20 ms of the moment it is heard" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sound.AlsaSys, sound.QueueSys } {
+        // A click every 0.6 s, with silence between.
+        let tape = viz.Tape.new(48000, 9.0)
+        for i in 0u64..14 { tape.kick(0.5 + i.to_f32() * 0.6, 0.8) }
+        with_painter(wav_of(tape), { e, d =>
+            let _ = e.words.try_send(.Want(Wish { length_ms: 9000, ..small_wish(true) }))
+            let ear = d.tap()
+            let late: Vec<f64> = []
+            // The light of the last picture, when it was seen, and for how many pictures it had been fading.
+            let was: f64 = 0.0
+            let was_at: f64 = 0.0
+            let fading: u64 = 0
+            let began = std.perf.now_ns()
+            while std.perf.now_ns() - began < 8_000_000_000 {
+                if e.look() is .Some(light) {
+                    // Where the music is as the window gets the picture, and 19 ms later the screen shows it.
+                    let at = ear.read().now + SEEN_AFTER_S - 0.003
+                    let _ = e.words.try_send(.Taken { waited_ns: 0 })
+                    if light > was * 1.005 {
+                        // A picture that came late on a busy machine says nothing about where it was drawn for.
+                        if fading > 8 && at - was_at < 0.025 {
+                            // It struck between that picture and this one.
+                            let struck = (was_at + at) * 0.5
+                            let n = std.f64.round((struck - 0.5) / 0.6)
+                            late.push(struck - (0.5 + n * 0.6))
+                        }
+                        fading = 0
+                    } else { fading += 1 }
+                    was = light
+                    was_at = at
+                }
+                nap_ms(1)
+            }
+            ear.close()
+            dbg("seen after heard, s: ${late}")
+            assert late.len() >= 5
+            for x in late { assert x > -0.020 && x < 0.020 }
+        }) catch { _ => assert false }
+    }
+}

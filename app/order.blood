@@ -1,0 +1,123 @@
+/// The order of a song table: its own, or by one of its columns. Every column sorts by whole numbers, so a table of
+/// a hundred thousand songs turns round within a frame.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub enum Column { Song, Album, Plays, Time }
+
+@derive(Copy, Eq, Show)
+pub struct Sort {
+    pub by: Column
+    /// From the end: Z to A, the most plays, the longest.
+    pub down: bool = false
+}
+
+/// Songs one key has room for. A longer list keeps its own order.
+priv const SORT_MOST: u64 = 1 << 20
+
+/// The list the open page has by itself.
+fn State.own_songs(s: State, from: Source) -> [u32] {
+    match from {
+        .Found => s.found.songs.view_of()
+        .Library => s.lib.order.view_of()
+        _ => s.rows.view_of()
+    }
+}
+
+/// Which list the open page's table shows.
+fn table_of(p: Page) -> Source {
+    match p {
+        .Songs => .Library
+        .Search => .Found
+        _ => .Page
+    }
+}
+
+/// How the open table stands: the Songs page is by title until told otherwise.
+pub fn State.sorted_by(s: State) -> Option<Sort> {
+    if s.sort is .None && s.page is .Songs { .Some(Sort { by: .Song }) } else { s.sort }
+}
+
+/// The place the song in row `i` has in the list's own order.
+pub fn State.place_of(s: State, from: Source, i: u64) -> u64 { if s.places.is_empty() || from != table_of(s.page) { i } else { s.places[i].to_u64() } }
+
+/// Sorts by `by`, or turns the table round when it already is. Plays start with the most.
+fn sort_by_column(mut s: State, by: Column) {
+    let down = match s.sorted_by() {
+        .Some(now) if now.by == by => !now.down
+        _ => by is .Plays
+    }
+    s.sort = .Some(Sort { by, down })
+    s.scroll = std.num.min<f32>(s.scroll, head_top(s))
+    s.jump += 1
+    s.cursor = .None
+    lay_out(mut s)
+}
+
+/// Where the table's header stands, which a sorted page shows at its top at the most.
+fn head_top(s: State) -> f32 {
+    let sh = sheet_of(s, s.grid())
+    let y: f32 = 0.0
+    for i in 0..sh.len {
+        if sh.runs[i].band is .TableHead { return y }
+        y += sh.runs[i].h * sh.runs[i].n.to_f32()
+    }
+    0.0
+}
+
+/// Lists the table's songs in the order asked for. Needed again whenever its own list changed.
+fn lay_out(mut s: State) {
+    s.shown.clear()
+    s.places.clear()
+    let .Some(sort) = s.sort else { return }
+    let own = s.own_songs(table_of(s.page))
+    let n = own.len()
+    if n == 0 || n >= SORT_MOST { return }
+    let ranks = title_ranks(s.lib)
+    let places = if sort.by is .Album { album_ranks(s.lib) } else { [] }
+    let keys: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let at = own[i].to_u64()
+        let song = s.lib.songs[at]
+        let first: u64 = match sort.by {
+            .Song => ranks[at].to_u64()
+            .Album => places[at].to_u64()
+            .Plays => song.plays.to_u64()
+            .Time => song.seconds.to_u64()
+        }
+        let top: u64 = (1 << 24) - 1
+        let cut = std.num.min<u64>(first, top)
+        // Songs alike in the column stand by title either way.
+        keys.push(((if sort.down { top - cut } else { cut }) << 40) | (std.num.min<u64>(ranks[at].to_u64(), SORT_MOST - 1) << 20) | i)
+    }
+    keys.sort()
+    let shown: Vec<u32> = Vec.with_capacity(n)
+    let from: Vec<u32> = Vec.with_capacity(n)
+    for k in keys {
+        let i = k & (SORT_MOST - 1)
+        shown.push(own[i])
+        from.push(i.to_u32())
+    }
+    s.shown = move shown
+    s.places = move from
+}
+
+/// Where each song stands by title. Songs that are gone stand last.
+priv fn title_ranks(l: Library) -> Vec<u32> {
+    let out: Vec<u32> = Vec.filled<u32>(l.songs.len(), l.songs.len().to_u32())
+    for i in 0..l.order.len() { out[l.order[i].to_u64()] = i.to_u32() }
+    out
+}
+
+/// Where each song stands when all albums are played one after the other, by title.
+priv fn album_ranks(l: Library) -> Vec<u32> {
+    let out: Vec<u32> = Vec.filled<u32>(l.songs.len(), l.songs.len().to_u32())
+    let n: u32 = 0
+    for a in l.albums {
+        for i in a.songs {
+            out[i.to_u64()] = n
+            n += 1
+        }
+    }
+    out
+}

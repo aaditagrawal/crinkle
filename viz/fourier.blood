@@ -1,0 +1,158 @@
+// Kernel: Plan.run is a 1024 point complex transform, eight lanes wide from the fourth stage on.
+// Reference: viz/fourier.blood#slow
+// Test: viz/fourier.blood#the fast transform is the slow one
+namespace viz
+
+const N: u64 = 1024
+
+pub struct Plan {
+    /// Twiddles for half length h lie at h up to 2h.
+    cs: Vec<f32>
+    sn: Vec<f32>
+    turned: Vec<u64>
+    window: Vec<f32>
+}
+
+pub fn Plan.new() -> Plan {
+    let cs = plane(N, 0.0)
+    let sn = plane(N, 0.0)
+    let h: u64 = 1
+    while h < N {
+        for k in 0..h {
+            let a = std.f32.PI * k.to_f32() / h.to_f32()
+            cs[h + k] = std.f32.cos(a)
+            sn[h + k] = -std.f32.sin(a)
+        }
+        h *= 2
+    }
+    let turned: Vec<u64> = Vec.with_capacity(N)
+    let window: Vec<f32> = Vec.with_capacity(N)
+    for i in 0..N {
+        let x = i
+        let y: u64 = 0
+        for _ in 0..10 {
+            y = (y << 1) | (x & 1)
+            x = x >> 1
+        }
+        turned.push(y)
+        window.push(0.5 - 0.5 * std.f32.cos(std.f32.TAU * i.to_f32() / N.to_f32()))
+    }
+    Plan { cs: move cs, sn: move sn, turned: move turned, window: move window }
+}
+
+/// Windows two real signals into one complex one, left in the real part, in the order `run` wants.
+@overflow(wrap)
+pub fn Plan.load(p: Plan, l: [f32], r: [f32], mut re: [f32], mut im: [f32]) {
+    for i in 0..N {
+        let w = p.window[i]
+        let j = p.turned[i]
+        re[j] = l[i] * w
+        im[j] = r[i] * w
+    }
+}
+
+@overflow(wrap)
+pub fn Plan.run(p: Plan, mut re: [f32], mut im: [f32]) {
+    let i: u64 = 0
+    while i < N {
+        let ar = re[i] + re[i + 1]
+        let ai = im[i] + im[i + 1]
+        let br = re[i] - re[i + 1]
+        let bi = im[i] - im[i + 1]
+        let cr = re[i + 2] + re[i + 3]
+        let ci = im[i + 2] + im[i + 3]
+        let dr = re[i + 2] - re[i + 3]
+        let di = im[i + 2] - im[i + 3]
+        re[i] = ar + cr
+        im[i] = ai + ci
+        re[i + 2] = ar - cr
+        im[i + 2] = ai - ci
+        re[i + 1] = br + di
+        im[i + 1] = bi - dr
+        re[i + 3] = br - di
+        im[i + 3] = bi + dr
+        i += 4
+    }
+    i = 0
+    while i < N {
+        for k in 0..4 {
+            let wr = p.cs[4 + k]
+            let wi = p.sn[4 + k]
+            let a = i + k
+            let b = a + 4
+            let tr = wr * re[b] - wi * im[b]
+            let ti = wr * im[b] + wi * re[b]
+            re[b] = re[a] - tr
+            im[b] = im[a] - ti
+            re[a] = re[a] + tr
+            im[a] = im[a] + ti
+        }
+        i += 8
+    }
+    let cs: [f32] = p.cs
+    let sn: [f32] = p.sn
+    let h: u64 = 8
+    while h < N {
+        let base: u64 = 0
+        while base < N {
+            let k: u64 = 0
+            while k < h {
+                let wr = std.simd.f32x8.load_slice(cs, h + k)
+                let wi = std.simd.f32x8.load_slice(sn, h + k)
+                let a = base + k
+                let b = a + h
+                let xr = std.simd.f32x8.load_slice(re, b)
+                let xi = std.simd.f32x8.load_slice(im, b)
+                let ur = std.simd.f32x8.load_slice(re, a)
+                let ui = std.simd.f32x8.load_slice(im, a)
+                let tr = wr * xr - wi * xi
+                let ti = wr * xi + wi * xr
+                std.simd.f32x8.store_slice(ur - tr, mut re, b)
+                std.simd.f32x8.store_slice(ui - ti, mut im, b)
+                std.simd.f32x8.store_slice(ur + tr, mut re, a)
+                std.simd.f32x8.store_slice(ui + ti, mut im, a)
+                k += 8
+            }
+            base += h * 2
+        }
+        h *= 2
+    }
+}
+
+/// One output of the plain sum the transform stands for.
+priv fn slow(re: [f32], im: [f32], k: u64) -> (f32, f32) {
+    let a: f64 = 0.0
+    let b: f64 = 0.0
+    for i in 0..N {
+        let t = std.f64.TAU * (i * k % N).to_f64() / 1024.0
+        let c = std.f64.cos(t)
+        let s = std.f64.sin(t)
+        a += re[i].to_f64() * c + im[i].to_f64() * s
+        b += im[i].to_f64() * c - re[i].to_f64() * s
+    }
+    (a.to_f32(), b.to_f32())
+}
+
+test "the fast transform is the slow one" {
+    let p = Plan.new()
+    let xr = plane(N, 0.0)
+    let xi = plane(N, 0.0)
+    for i in 0..N {
+        xr[i] = hash(1, i, 0) - 0.5
+        xi[i] = hash(2, i, 0) - 0.5
+    }
+    let re = plane(N, 0.0)
+    let im = plane(N, 0.0)
+    for i in 0..N {
+        re[p.turned[i]] = xr[i]
+        im[p.turned[i]] = xi[i]
+    }
+    p.run(mut re, mut im)
+    let worst: f32 = 0.0
+    for j in 0..24 {
+        let k = (j * 47) % N
+        let s = slow(xr, xi, k)
+        worst = std.f32.max(worst, std.f32.max(std.f32.abs(s.0 - re[k]), std.f32.abs(s.1 - im[k])))
+    }
+    assert worst < 0.001
+}

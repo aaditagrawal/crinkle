@@ -16,6 +16,7 @@ enum TalkJob {
     Report { song: str, stand: Stand, ms: u64 }
     Play { ticket: u64, song: str, at: i64 }
     Star { song: u32, id: str, on: bool }
+    List { ticket: u64, list: str, edit: ListEdit }
     Push { songs: Vec<str>, at: u64, ms: u64 }
 }
 
@@ -23,6 +24,8 @@ enum TalkJob {
 @derive(Copy)
 enum LookJob {
     Lyrics { song: u32 }
+    /// What the server thinks goes with a song, for the taste.
+    Similar { song: u32 }
     Probe
     /// The queue the server keeps, for a first start with nothing of our own.
     Queue
@@ -37,12 +40,12 @@ fn Core.write_down(c: Core) needs { std.sys.Fs } {
         }
         match move job {
             .Queue(q) => {
-                let _ = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { (try v[0].queue.save(q)).is_ok() } else { false } })
-                c.note(.Wrote(.QueueSaved))
+                let ok = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { (try v[0].queue.save(q)).is_ok() } else { false } })
+                c.note(.Wrote(.QueueSaved(ok)))
             }
             .Place { index, ms } => {
-                let _ = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { (try v[0].queue.save_place(index, ms)).is_ok() } else { false } })
-                c.note(.Wrote(.QueueSaved))
+                let ok = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { (try v[0].queue.save_place(index, ms)).is_ok() } else { false } })
+                c.note(.Wrote(.QueueSaved(ok)))
             }
             .Settings { volume, muted, look } => {
                 set.volume = volume
@@ -53,8 +56,8 @@ fn Core.write_down(c: Core) needs { std.sys.Fs } {
                     set.maximized = l.maximized
                     set.page = l.page.clone()
                 }
-                let _ = try c.home.save_settings(set)
-                c.note(.Wrote(.SettingsSaved))
+                let ok = (try c.home.save_settings(set)).is_ok()
+                c.note(.Wrote(.SettingsSaved(ok)))
             }
             .Keep { ticket, song, at } => {
                 let _ = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { (try v[0].outbox.add(song, at)).is_ok() } else { false } })
@@ -111,6 +114,7 @@ fn stand_of(s: Stand) -> nav.Playing {
 }
 
 fn Core.talk(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs } {
+    let tried = Tried {}
     loop {
         let job = match move try c.talk_jobs.recv() {
             .Ok(j) => move j
@@ -126,6 +130,7 @@ fn Core.talk(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Random, std.
                 let got = c.ask({ s => try nav.set_star(s, [id.clone()], on) })
                 c.hear(.Starred { song, on, answer: answer_of(got) })
             }
+            .List { ticket, list, edit } => c.send_edit(mut tried, ticket, list, edit)
             .Push { songs, at, ms } => {
                 if !c.is_troubled() && !songs.is_empty() { let _ = c.ask({ s => try nav.save_queue(s, songs, at, ms) }) }
                 c.note(.Wrote(.QueuePushed))
@@ -182,11 +187,21 @@ fn Core.look_up(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Random, s
                     c.note(.Words { song, lyrics: move out })
                 }
             }
+            .Similar { song } => {
+                let id = c.id_of(song)
+                let songs: Vec<u32> = []
+                if !id.is_empty() && !c.is_troubled() && (move c.ask({ s => try nav.similar_songs(s, id, 50) })) is .Ok(got) {
+                    let ids: Vec<str> = []
+                    for i in 0..got.len() { ids.push(got.id(i).to_owned()) }
+                    songs = c.rows_of(ids)
+                }
+                let _ = c.taste_jobs.try_send(.Similar { song, songs })
+            }
             .Probe => if c.ask({ s => try nav.library_mark(s) }) is .Ok(_) { c.hear(.Reached) }
             .Queue => if move c.ask({ s => try nav.load_queue(s) }) is .Ok(q) {
                 let ids: Vec<str> = []
                 for i in 0..q.songs.len() { ids.push(q.songs.id(i).to_owned()) }
-                c.show_queue(ids, q.current, q.position_ms, "", false)
+                c.show_queue(ids, q.current, q.position_ms, "", false, false)
             }
         }
     }

@@ -2,10 +2,15 @@
 /// `shots FOLDER [PAGE,PAGE] [WIDTH]`. It is how the look is checked, and it opens no window.
 namespace app.shots
 
-const PAGES: [str; 17] = [
+const PAGES: [str; 41] = [
     "home", "albums", "artists", "songs", "album", "artist", "playlist", "ring", "search", "nothing", "playing", "sign-in",
     "paused", "keys", "trouble", "bare", "scrolled",
+    "board-0", "board-1", "board-2", "board-3", "board-4", "board-5", "vast", "vast-quiet", "slot",
+    "over-row", "over-next", "sorted", "to-next", "to-list", "to-new", "sorting-next", "naming", "leaving", "repeat",
+    "world", "world-albums", "world-album", "world-artists", "world-playing",
 ]
+
+const NOW_NS: u64 = 10_000_000_000
 
 const SIZES: [(f32, f32); 3] = [(1280.0, 800.0), (1600.0, 1000.0), (960.0, 600.0)]
 
@@ -15,18 +20,26 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
     s.w = w
     s.h = h
     s.scale = 2.0
+    let order = s.lib.order.clone()
+    order.sort_by_key { i => s.lib.songs[i.to_u64()].title.clone() }
+    s.lib.order = move order
+    if name.starts_with("world") { app.fixture_world(mut s) }
     let cmds: ui.Cmds<app.Msg> = ui.Cmds.new<app.Msg>()
     let say: Option<app.Msg> = match name {
-        "albums" => .Some(.Open(.Albums))
-        "artists" => .Some(.Open(.Artists))
-        "songs" | "scrolled" => .Some(.Open(.Songs))
+        "albums" | "world-albums" => .Some(.Open(.Albums))
+        "artists" | "world-artists" => .Some(.Open(.Artists))
+        "songs" | "scrolled" | "world" => .Some(.Open(.Songs))
         "album" => .Some(.Open(.Album { ix: 3 }))
+        "world-album" => .Some(.Open(.Album { ix: 16 }))
         "artist" => .Some(.Open(.Artist { ix: 1 }))
-        "playlist" | "keys" | "paused" => .Some(.Open(.Playlist { ix: 1 }))
+        "playlist" | "keys" | "paused" | "over-row" => .Some(.Open(.Playlist { ix: 1 }))
+        "over-next" | "to-next" | "to-list" => .Some(.Open(.Songs))
+        "sorted" => .Some(.Open(.Playlist { ix: 1 }))
+        "to-new" => .Some(.Open(.Album { ix: 1 }))
         "ring" => .Some(.Open(.Ring { ring: .Starred }))
         "search" => .Some(.Query("sl"))
         "nothing" => .Some(.Query("zzzz"))
-        "playing" => .Some(.Open(.Playing))
+        "playing" | "world-playing" | "board-0" | "board-1" | "board-2" | "board-3" | "board-4" | "board-5" | "vast" | "vast-quiet" => .Some(.Open(.Playing))
         "sign-in" => .Some(.Open(.SignIn))
         _ => .None
     }
@@ -41,6 +54,11 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
             s.player.muted = true
         }
         "scrolled" => app.on(mut s, .Scroll(1210.0), mut cmds)
+        "sorted" => app.on(mut s, .SortBy(.Plays), mut cmds)
+        "to-next" | "sorting-next" => app.on(mut s, .ScrollNext(90.0), mut cmds)
+        "to-new" | "naming" => app.on(mut s, .ScrollRail(400.0), mut cmds)
+        "leaving" => app.on(mut s, .SignOut, mut cmds)
+        "repeat" => app.on(mut s, .Repeat, mut cmds)
         "sign-in" => {
             s.server = "music.example.org"
             s.user = "listener"
@@ -49,11 +67,64 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         _ => {}
     }
     let _ = app.pretend(mut s)
+    if name.starts_with("board-") || name.starts_with("vast") {
+        s.board.up = true
+        s.board.kind = if name.starts_with("board-") { (std.num.parse_u64(name[6..]) ?? 0) } else { 3 }
+        s.board.vast = name.starts_with("vast")
+        s.board.stir_ns = if name == "vast-quiet" { 0 } else { NOW_NS }
+    }
+    if name == "slot" {
+        s.lyrics = app.Lyrics {}
+        s.board.wordless = true
+        s.board.kind = 4
+    }
     s
 }
 
+/// Moves the pointer to where page `name` wants it.
+fn point(name: str, s: app.State, scene: ui.Scene<app.Msg>) -> Vec<ui.Input> {
+    let (from, to): (ui.Id, ui.Id) = match name {
+        "over-row" => (app.cell_id(4, 0), ui.Id.none())
+        "over-next" => (app.next_id(s.at + 2), ui.Id.none())
+        "to-next" => (app.cell_id(3, 0), app.next_id(s.at + 4))
+        "sorting-next" => (app.next_id(s.at + 3), app.next_id(s.at + 6))
+        "to-list" => (app.cell_id(3, 0), app.rail_row_id(3))
+        "to-new" => (app.cell_id(3, 0), app.rail_row_id(s.lib.playlists.len()))
+        "naming" => (app.rail_row_id(s.lib.playlists.len()), ui.Id.none())
+        _ => return []
+    }
+    let .Some(a) = scene.rect_of(from) else { return [] }
+    let (ax, ay) = (a.x + std.num.min<f32>(a.w * 0.5, 200.0), a.y + a.h * 0.5)
+    if name == "naming" { return [.Move { x: ax, y: ay }, .Down { x: ax, y: ay }, .Up { x: ax, y: ay }] }
+    let .Some(b) = scene.rect_of(to) else { return [.Move { x: ax, y: ay }] }
+    [.Move { x: ax, y: ay }, .Down { x: ax, y: ay }, .Move { x: b.x + b.w * 0.6, y: b.y + b.h * 0.55 }]
+}
+
+/// Plays invented music to the board that `s` asks for, to the middle of its loudest part, and hangs the picture up.
+fn hang(mut s: app.State, mut w: ui.Window) needs { ui.WindowHost } {
+    let of = s.board_wish()
+    if of.w == 0.0 || !s.board.plate.image.is_none() { return }
+    let tape = viz.song()
+    let deck = viz.Deck.open(viz.KINDS[of.kind], of.w, of.h, of.scale, of.song.to_u64(), tape.seconds())
+    if app.fixture_cover(of.cover) is .Some(file) {
+        if app.cloth(file) is .Some(made) { deck.dress(move made, true) }
+    }
+    let Ok(ear) = try viz.Ear.open(tape.rate) else { return }
+    ear.start(tape.seconds())
+    let step: u64 = 800
+    let from: u64 = 20
+    for i in from * 60..58 * 60 {
+        ear.push(tape.pcm[2 * step * i..2 * step * (i + 1)])
+        ear.look(i.to_f64() / 60.0 - 0.05 - from.to_f64())
+        deck.step(ear.now, 0.01667)
+    }
+    let _ = deck.paint()
+    let image = w.replace_image(s.board.plate.image, deck.screen.pixels, deck.screen.width, deck.screen.height)
+    s.board.plate = app.Plate { image, w: deck.wide, h: deck.tall, of }
+}
+
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks } {
+    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, desk.Host } {
         let args = std.os.args()
         if args.is_empty() {
             std.sys.Stdio.eprintln("shots FOLDER [PAGE,PAGE] [WIDTH]")
@@ -70,7 +141,7 @@ pub fn main() -> u8 {
     }
 }
 
-fn run(folder: str, only: str, width: u64) needs { ui.WindowHost, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+fn run(folder: str, only: str, width: u64) needs { ui.WindowHost, desk.FontSys, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let jobs: std.sync.Channel<app.Art> = std.sync.Channel.new<app.Art>(0)
     defer std.sync.Channel.release(move jobs)
     let done: std.sync.Channel<app.Painted> = std.sync.Channel.new<app.Painted>(0)
@@ -86,7 +157,7 @@ fn run(folder: str, only: str, width: u64) needs { ui.WindowHost, std.sys.Fs, st
             for page in PAGES {
                 if !only.is_empty() && !only.split(",").contains(page) { continue }
                 let s = posed(page, w, h)
-                shoot(mut s, "${folder}/${page}-${w.to_u64()}.png", jobs, done, bell)
+                shoot(mut s, page, "${folder}/${page}-${w.to_u64()}.png", jobs, done, bell)
             }
         }
         jobs.close()
@@ -97,28 +168,53 @@ fn run(folder: str, only: str, width: u64) needs { ui.WindowHost, std.sys.Fs, st
 }
 
 /// Draws until every cover is there and nothing moves, then writes the picture.
-fn shoot(mut s: app.State, path: str, jobs: std.sync.Channel<app.Art>, done: std.sync.Channel<app.Painted>, bell: app.Bell) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Stdio } {
+fn shoot(mut s: app.State, page: str, path: str, jobs: std.sync.Channel<app.Art>, done: std.sync.Channel<app.Painted>, bell: app.Bell) needs { ui.WindowHost, desk.FontSys, std.sys.Fs, std.sys.Net, std.sys.Stdio } {
     let r = ui.app.Runner.open_headless<app.Win, app.Msg>()
     defer r.close()
     r.set_idle_wait_ms(20)
     app.install_fonts(mut r, app.fonts_dir(["app/assets/fonts"]))
+    let seen = s.lib.scripts()
+    for one in s.lyrics.lines { seen.see(one.text) }
+    for f in app.families(seen) { app.install_family(mut r, f) }
     let w = s.w
     let h = s.h
     let began = std.perf.now_ns()
     let calm: u64 = 0
+    let pointed = false
     // The clock stands still for the picture.
-    s.now_ns = 1_000_000_000
-    s.player.since_ns = 1_000_000_000
+    s.now_ns = NOW_NS
+    s.player.since_ns = NOW_NS
     while r.next(mut s,
         { _, mut sh => sh.window_with(.Main, "Chillifries", ui.app.WindowSpec.standard(w, h)) },
         { _, s, mut v => app.draw(s, mut v) },
         { mut s, move msg, mut cmds => app.on(mut s, move msg, mut cmds) }) {
         bell.hush()
         let changed = false
-        let _ = r.with_window(.Main) { mut win => changed = s.serve_covers(mut win, jobs, done) }
+        let _ = r.with_window(.Main) { mut win =>
+            changed = s.serve_covers(mut win, jobs, done)
+            hang(mut s, mut win)
+        }
         if changed || s.covers.busy() { calm = 0 } else { calm += 1 }
         r.invalidate(.Main)
         let ms = (std.perf.now_ns() - began) / 1_000_000
+        if !pointed && calm > 4 {
+            pointed = true
+            calm = 0
+            if r.find_slot(.Main) is .Some(ix) { if move r.take_slot(ix) is .Some(slot) {
+                let moves = point(page, s, slot.session.scene)
+                for one in moves {
+                    slot.session.scene.input_with(mut s, one, { s, mut v => app.draw(s, mut v) }, { mut s, move msg, move cmds =>
+                        app.on(mut s, move msg, mut cmds)
+                        cmds
+                    })
+                }
+                r.restore_slot(ix, move slot)
+            } }
+            if page == "naming" {
+                let cmds: ui.Cmds<app.Msg> = ui.Cmds.new<app.Msg>()
+                app.on(mut s, .NameList("Late suppers"), mut cmds)
+            }
+        }
         if (calm > 8 && ms > 900) || ms > 8000 {
             let _ = r.with_window(.Main) { mut win =>
                 if !win.screenshot(path) { std.sys.Stdio.eprintln("no picture: ${path}") }

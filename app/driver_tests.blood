@@ -1,0 +1,23 @@
+namespace app
+
+test "a card's driver is known by the files it comes with" {
+    assert driver_prefix("DRIVER=i915\nPCI_CLASS=30000\n") is .Some("intel_icd")
+    assert driver_prefix("PCI_CLASS=30000\nDRIVER=amdgpu\n") is .Some("radeon_icd")
+    assert driver_prefix("DRIVER=nvidia") is .Some("nvidia_icd")
+    assert driver_prefix("DRIVER=vmwgfx\n") is .None
+    assert driver_prefix("") is .None
+}
+
+test "only the driver itself, for 64 bits, is taken" {
+    assert is_driver_file("intel_icd.x86_64.json", "intel_icd")
+    assert is_driver_file("nvidia_icd.json", "nvidia_icd")
+    assert !is_driver_file("intel_icd.i686.json", "intel_icd")
+    assert !is_driver_file("intel_hasvk_icd.x86_64.json", "intel_icd")
+    assert !is_driver_file("intel_icd.x86_64.json.rpmsave", "intel_icd")
+}
+
+test "the library is read from the driver's description" {
+    assert library_in("{\"file_format_version\": \"1.0.1\", \"ICD\": {\"api_version\": \"1.4\", \"library_path\": \"/usr/lib64/libvulkan_intel.so\"}}") == "/usr/lib64/libvulkan_intel.so"
+    assert library_in("{\"ICD\": {}}") == ""
+    assert library_in("not json") == ""
+}

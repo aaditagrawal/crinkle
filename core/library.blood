@@ -47,8 +47,13 @@ pub struct Artist {
     pub songs: Vec<u32> = []
 }
 
+@derive(Eq, Show)
 pub struct Playlist {
     pub id: str = ""
+    /// The made-up id it had until the server named it, or empty. A page that stands on that id is this one.
+    pub was: str = ""
+    /// Smart, or somebody else's: its songs can't be edited.
+    pub fixed: bool = false
     pub name: str = ""
     pub cover: u32 = 0
     pub songs: Vec<u32> = []
@@ -78,6 +83,8 @@ pub struct PlaylistFile {
     pub stamp: i64 = 0
     pub count: u32 = 0
     pub smart: bool = false
+    /// Smart, or somebody else's.
+    pub fixed: bool = false
     pub songs: Vec<str> = []
 }
 
@@ -109,10 +116,27 @@ priv fn CoverNames.row(mut c: CoverNames, id: view str, stamp: i64) -> u32 {
 }
 
 /// What the mind has to know of every song.
-pub fn facts_of(songs: Catalog) -> Vec<Fact> {
+pub fn facts_of(songs: Catalog, l: Library) -> Vec<Fact> {
     let out: Vec<Fact> = Vec.with_capacity(songs.len())
-    for s in songs.list { out.push(Fact { ms: s.duration_ms, starred: s.starred > 0, gone: s.missing }) }
+    for i in 0..songs.len() {
+        let s = songs.list[i]
+        out.push(Fact { ms: s.duration_ms, starred: s.starred > 0, gone: s.missing, cover: l.songs[i].cover, format: format_of(s) })
+    }
     out
+}
+
+/// The file as the library knows it. Only lossless ones have a sample width that means something.
+priv fn format_of(s: nav.Song) -> Format {
+    let codec: Codec = match s.codec {
+        .Flac => .Flac
+        .Wav => .Wav
+        .Mp3 => .Mp3
+        .Aac => .Aac
+        .Vorbis => .Vorbis
+        .Opus => .Opus
+        .Other => return Format {}
+    }
+    Format { codec, rate: s.sample_rate, bits: if s.is_original() { s.bits.to_u32() } else { 0 } }
 }
 
 /// Small letters, and no article in front.
@@ -305,7 +329,7 @@ priv fn turned_rows(order: [u32], n: u64) -> Vec<u32> {
 priv fn lists_of(songs: Catalog, l: Library, lists: [PlaylistFile]) -> Vec<Playlist> {
     let out: Vec<Playlist> = []
     for p in lists {
-        let one = Playlist { id: p.id.clone(), name: p.name.clone() }
+        let one = Playlist { id: p.id.clone(), name: p.name.clone(), fixed: p.fixed }
         for id in p.songs { if songs.find(id) is .Some(i) { one.songs.push(i.to_u32()) } }
         for s in one.songs { if one.cover == 0 { one.cover = l.songs[s.to_u64()].cover } }
         out.push(move one)

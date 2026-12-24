@@ -53,6 +53,9 @@ struct Device {
     /// Underruns when the device was opened.
     xruns: u64 = 0
     block: Vec<u8>
+    /// The device a skip left behind, while the last of the old song and its fade play out there, and until when.
+    parting: Line = .Shut
+    parting_until: u64 = 0
 }
 
 fn Device.new(buffer_ms: u64) -> Device {
@@ -106,6 +109,27 @@ priv fn Device.close(mut d: Device) needs { AlsaSys, QueueSys } {
     }
     d.line = .Shut
     d.settle_down()
+}
+
+/// Opens the device at `rate` beside the one that still plays what a skip left behind, so that the new song does not wait
+/// for it. False where that can't be, on a device that takes one stream alone for example: then nothing has changed.
+priv fn Device.hand_over(mut d: Device, c: Core, output: Output, rate: u32) -> bool needs { AlsaSys, QueueSys } {
+    d.see_off()
+    if !(d.parting is .Shut) || !d.busy || d.rate == rate || !(d.line is .Alsa(_) | .Null { .. }) { return false }
+    if d.line is .Alsa(a) { a.start() }
+    let old = d.line
+    let left = d.delay() * 1_000_000_000 / d.rate.to_u64()
+    if !d.open(c, output, rate) { return false }
+    d.parting = old
+    d.parting_until = std.perf.now_ns() + left + 20_000_000
+    true
+}
+
+/// Closes the device that was left behind once it has nothing more to play.
+priv fn Device.see_off(mut d: Device, now: bool = false) needs { AlsaSys, QueueSys } {
+    if d.parting is .Shut || (!now && std.perf.now_ns() < d.parting_until) { return }
+    if d.parting is .Alsa(a) { a.close() }
+    d.parting = .Shut
 }
 
 /// Nothing is on its way any more.
@@ -277,6 +301,7 @@ fn run_output(c: Core, output: Output, buffer_ms: u64, bell: std.sync.Channel<u8
             told = starved
             nudge(poke)
         }
+        d.see_off()
         if c.quit.load(.Acquire) != 0 {
             // Let the fade that `quit` began be heard, but not for long.
             if leaving == 0 { leaving = std.perf.now_ns() }
@@ -284,6 +309,13 @@ fn run_output(c: Core, output: Output, buffer_ms: u64, bell: std.sync.Channel<u8
         }
         match p.next(c) {
             .Turn(rate) => {
+                // After a skip nobody waits for the old song.
+                if p.fresh && d.hand_over(c, output, rate) {
+                    p.rate = rate
+                    p.reserve = d.buffer
+                    c.set_lost(poke, false)
+                    continue
+                }
                 // The old rate's music plays to its end before the device opens anew.
                 if d.play_out(c, bell) {
                     if d.rate != rate { d.close() }
@@ -330,6 +362,12 @@ fn run_output(c: Core, output: Output, buffer_ms: u64, bell: std.sync.Channel<u8
                 }
             }
             .Quiet => {
+                if p.fresh && d.busy && d.lag().0 > d.buffer / 3 {
+                    // A skip: the next song is moments away, and silence behind the old one would only be in its way.
+                    d.note(c)
+                    let _ = bell.recv_timeout(1_000_000)
+                    continue
+                }
                 if !d.play_out(c, bell) { continue }
                 d.note(c)
                 if idle_since == 0 { idle_since = std.perf.now_ns() }
@@ -348,4 +386,5 @@ fn run_output(c: Core, output: Output, buffer_ms: u64, bell: std.sync.Channel<u8
         }
     }
     d.close()
+    d.see_off(true)
 }

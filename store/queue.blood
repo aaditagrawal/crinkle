@@ -17,14 +17,18 @@ pub struct Queue {
     /// What the queue was made from, in the app's own spelling (a playlist id, say).
     pub source: str = ""
     pub shuffled: bool = false
+    /// The current song plays again and again.
+    pub repeat: bool = false
 }
 
 /// The open queue files of one account. One thread owns it.
 pub linear struct QueueFile {
     priv path: str
     priv places: std.os.Fd
-    /// The saved list the place belongs to. A place of an older list is ignored.
+    /// The list the place belongs to: the one last loaded or saved. A place of another list is ignored.
     priv rev: u64
+    /// The highest number any list had, one that never reached the disk included. The next list goes past it.
+    priv top: u64
     /// Counts place writes; the higher of two good slots is the newer.
     priv seq: u64
     priv len: u64
@@ -36,11 +40,11 @@ priv struct Place { rev: u64, seq: u64, index: u32, position_ms: u64 }
 pub fn QueueFile.open(a: Account) -> QueueFile needs { std.sys.Fs } fails { std.sys.IoError } {
     let places = std.path.OsPath.from_str(std.path.join(a.state, "place"))
     let fd = std.sys.Fs.open_mode_os(places, .ReadWriteCreateNoFollow, FILE_MODE)?
-    let q = QueueFile { path: std.path.join(a.state, "queue"), places: move fd, rev: 0, seq: 0, len: 0 }
+    let q = QueueFile { path: std.path.join(a.state, "queue"), places: move fd, rev: 0, top: 0, seq: 0, len: 0 }
     // So a list saved without loading the old one first can't be taken for it.
     for slot in 0..2 {
         if read_slot(q.places, slot) is .Some(p) {
-            q.rev = std.num.max(q.rev, p.rev)
+            q.top = std.num.max(q.top, p.rev)
             q.seq = std.num.max(q.seq, p.seq)
         }
     }
@@ -48,7 +52,7 @@ pub fn QueueFile.open(a: Account) -> QueueFile needs { std.sys.Fs } fails { std.
 }
 
 pub fn QueueFile.close(move q: QueueFile) needs { std.sys.Fs } {
-    let QueueFile { places, path: _, rev: _, seq: _, len: _ } = move q
+    let QueueFile { places, path: _, rev: _, top: _, seq: _, len: _ } = move q
     std.sys.Fs.close_quiet(move places)
 }
 
@@ -59,12 +63,13 @@ priv fn read_slot(fd: std.os.Fd, slot: u64) -> Option<Place> needs { std.sys.Fs 
     if n != PLACE_SIZE { return .None }
     let d = b.view_of()
     if std.bytes.load_u64_le(d, 32) != std.hash.xxh64(d[0..32], MAGIC) { return .None }
-    .Some(Place {
+    let p = Place {
         rev: std.bytes.load_u64_le(d, 0)
         seq: std.bytes.load_u64_le(d, 8)
         position_ms: std.bytes.load_u64_le(d, 16)
         index: std.bytes.load_u32_le(d, 24)
-    })
+    }
+    if p.rev > COUNT_MAX || p.seq > COUNT_MAX { .None } else { .Some(p) }
 }
 
 /// The queue as last saved, at the last place saved for it. `.None`: there is none.
@@ -72,7 +77,9 @@ pub fn QueueFile.load(mut q: QueueFile) -> Option<Queue> needs { std.sys.Fs } {
     let file = read_frame(q.path, .Queue, QUEUE_VERSION, SMALL_FILE)?
     let .Ok((found, rev)) = try parse_queue(file) else { return .None }
     let queue = found
-    q.rev = std.num.max(q.rev, rev)
+    // Not the highest one: when a save failed, places of a list that never came are still in the slots.
+    q.rev = rev
+    q.top = std.num.max(q.top, rev)
     q.len = queue.songs.len()
     let best: u64 = 0
     for slot in 0..2 {
@@ -90,6 +97,7 @@ pub fn QueueFile.load(mut q: QueueFile) -> Option<Queue> needs { std.sys.Fs } {
 priv fn parse_queue(file: [u8]) -> (Queue, u64) fails { Damaged } {
     let r = std.bytes.Reader.new(file[HEADER..])
     let rev = get_u64(mut r)?
+    if rev > COUNT_MAX { fail Damaged {} }
     let q = Queue {
         index: get_u32(mut r)?
         position_ms: get_u64(mut r)?
@@ -100,6 +108,8 @@ priv fn parse_queue(file: [u8]) -> (Queue, u64) fails { Damaged } {
     q.songs.reserve(n)
     for _ in 0..n { q.songs.push(get_text(mut r)?) }
     if q.index >= n && q.index > 0 { fail Damaged {} }
+    // Files from before this was kept end here.
+    q.repeat = r.bool() ?? false
     (q, rev)
 }
 
@@ -108,15 +118,17 @@ pub fn QueueFile.save(mut q: QueueFile, queue: Queue) needs { std.sys.Fs } fails
     let n = queue.songs.len()
     let b = start_frame(64 + n * 28)
     let inside = queue.index < n
-    b.push_u64_le(q.rev + 1)
+    b.push_u64_le(q.top + 1)
     b.push_u32_le(if inside { queue.index } else { 0 })
     b.push_u64_le(if inside { queue.position_ms } else { 0 })
     b.push_byte(if queue.shuffled { 1 } else { 0 })
     put_text(mut b, queue.source)
     b.push_u32_le(n.to_u32())
     for id in queue.songs { put_text(mut b, id) }
+    b.push_byte(if queue.repeat { 1 } else { 0 })
     // Taken even if the write fails: the new list may have landed before the error.
-    q.rev += 1
+    q.top += 1
+    q.rev = q.top
     q.len = n
     write_frame(q.path, mut b, .Queue, QUEUE_VERSION)?
 }

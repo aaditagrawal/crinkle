@@ -2,7 +2,7 @@
 /// `drive FOLDER STEP...`. It says what the state is in numbers and never prints a name, a title or a line.
 ///
 /// Steps: `sign` (DRIVE_SERVER, DRIVE_USER, DRIVE_PASSWORD), `home` `albums` `artists` `songs` `album` `artist` `playlist`
-/// `ring` `playing`, `row:N` plays row N of the page, `shuffle` `toggle` `next` `previous` `radio` `mute`, `seek:MS`,
+/// `ring` `playing`, `row:N` plays row N of the page, `shuffle` `toggle` `next` `previous` `radio` `mute` `star`, `seek:MS`,
 /// `find:TEXT`, `scroll:POINTS`, `wait:MS`, `until:library|sound|covers|lyrics|peaks|found`, `calm:MS` counts frames,
 /// `shot:NAME`, `quit`.
 namespace app.drive
@@ -29,7 +29,7 @@ struct Stage {
 }
 
 fn run() -> u8
-    needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, std.sys.Random, std.sys.Process, http.Client, sound.AlsaSys, sound.QueueSys, desk.Panel, desk.Sys }
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, std.sys.Random, std.sys.Process, http.Client, sound.AlsaSys, sound.QueueSys, desk.Panel, desk.Sys, desk.FontSys }
     fails { std.sys.IoError, store.NoHome, core.OpenError } {
     let args = std.os.args()
     if args.is_empty() { say("which folder?"); return 2 }
@@ -42,20 +42,23 @@ fn run() -> u8
     defer c.close()
     let bell = app.Bell.new()?
     defer bell.close()
-    let shop = app.Shop.new(cache)
+    let shop = app.Shop.new(cache)?
     defer shop.close()
     scope {
         let player = fork { c.serve() }
         let desktop = fork { d.serve() }
         let first = fork { shop.help(c, bell) }
         let second = fork { shop.help(c, bell) }
+        let painter = fork { shop.easel.paint(c.tap()) }
         steps(args, c, d, shop, bell)
         shop.jobs.close()
+        shop.easel.stop()
         d.stop()
         player.join_ok()
         desktop.join_ok()
         first.join_ok()
         second.join_ok()
+        painter.join_ok()
     }
     say("ended")
     0
@@ -79,7 +82,7 @@ fn steps(args: Vec<str>, c: core.Core, d: desk.Desk, shop: app.Shop, bell: app.B
         let (word, rest) = halves(args[i])
         if !step(mut g, word, rest, args[0], c, d, shop, bell) { say("$word: did not happen in ${ms_since(t)} ms") }
         let p = g.s.player
-        say("$word ${ms_since(t)} ms: songs ${g.s.lib.songs.len()}, queue ${g.s.queue.len()} at ${g.s.at}, playing ${p.playing}, at ${p.position(std.perf.now_ns())} of ${p.length_ms}, buffered ${p.buffered}, ${p.bits}/${p.rate}, peaks ${p.peaks.len()}, lines ${g.s.lyrics.lines.len()}, covers ${g.s.covers.len()}, trouble \"${g.s.trouble.line()}\", fault \"${g.s.sign_in_fault.line()}\"")
+        say("$word ${ms_since(t)} ms: songs ${g.s.lib.songs.len()}, rings ${ring(g.s, 0)} ${ring(g.s, 1)} ${ring(g.s, 2)} ${ring(g.s, 3)}, queue ${g.s.queue.len()} at ${g.s.at}, up next ${ahead(g.s)}, by itself ${g.s.auto}, repeat ${p.repeat}, playlists ${g.s.lib.playlists.len()}, rows ${g.s.rows.len()}, refused ${p.refused < app.NONE}, playing ${p.playing}, at ${p.position(std.perf.now_ns())} of ${p.length_ms}, buffered ${p.buffered}, ${p.codec} ${p.bits}/${p.rate}, peaks ${p.peaks.len()}, lines ${g.s.lyrics.lines.len()}, covers ${g.s.covers.len()}, trouble \"${g.s.trouble.line()}\", fault \"${g.s.sign_in_fault.line()}\"")
         if g.over { return }
     }
     // Never leave the player behind a window that is gone.
@@ -128,6 +131,17 @@ fn step(mut g: Stage, word: str, rest: str, folder: str, c: core.Core, d: desk.D
         "previous" => .Some(.Previous)
         "radio" => .Some(.Radio)
         "mute" => .Some(.Mute)
+        "board" => .Some(.NextBoard)
+        "vast" => .Some(.VastBoard)
+        "star" => .Some(.Star)
+        "playnext" => .Some(.PlayNext { song: number(rest).to_u32() })
+        "playlast" => .Some(.PlayLast { song: number(rest).to_u32() })
+        "drop" => .Some(.Drop(number(rest)))
+        "down" => .Some(.Nudge { place: number(rest), down: true })
+        "undo" => .Some(.Undo)
+        "repeat" => .Some(.Repeat)
+        "takeout" => .Some(.TakeOut(number(rest)))
+        "signout" => .Some(.SignOut)
         "seek" => .Some(.SeekTo { ms: number(rest) })
         "find" => .Some(.Query(rest.clone()))
         "scroll" => .Some(.Scroll(number(rest).to_f32()))
@@ -141,6 +155,20 @@ fn step(mut g: Stage, word: str, rest: str, folder: str, c: core.Core, d: desk.D
         _ => .None
     }
     let mine = msg is .Some(_)
+    if word == "put" {
+        // The song under the hand goes between the third and the fourth of Up next.
+        let _ = g.r.send(mut g.s, .Main, .Grab { load: .Song(number(rest).to_u32()), tap: .None, x: 500.0, y: 400.0 }, app.on)
+        let (x, y) = (g.s.w - 100.0, app.TOP_H + app.HEAD_H + app.NEXT_ROW_H * 3.0)
+        let _ = g.r.send(mut g.s, .Main, .Carry { x, y }, app.on)
+        let _ = g.r.send(mut g.s, .Main, .Release { x, y }, app.on)
+        mine = true
+    }
+    if word == "newlist" {
+        let _ = g.r.send(mut g.s, .Main, .NewList, app.on)
+        let _ = g.r.send(mut g.s, .Main, .NameList(rest.clone()), app.on)
+        let _ = g.r.send(mut g.s, .Main, .MakeList, app.on)
+        mine = true
+    }
     if move msg is .Some(m) { let _ = g.r.send(mut g.s, .Main, move m, app.on) }
     match word {
         "sign" => return turn_until(mut g, 30_000, c, d, shop, bell, { s => !s.signing_in })
@@ -185,4 +213,13 @@ fn step(mut g: Stage, word: str, rest: str, folder: str, c: core.Core, d: desk.D
             return mine
         }
     }
+}
+
+fn ring(s: app.State, i: u64) -> u64 { if i < s.lib.rings.len() { s.lib.rings[i].len() } else { 0 } }
+
+/// The first songs after the current one, by row.
+fn ahead(s: app.State) -> str {
+    let out = ""
+    for i in 0u64..6 { if s.at + 1 + i < s.queue.len() { out.push("${s.queue[s.at + 1 + i]} ") } }
+    out.trim().clone()
 }

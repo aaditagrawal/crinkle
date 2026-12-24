@@ -1,6 +1,7 @@
 /// The player without a window: commands in, events and snapshots out.
 Package {
     name: "core"
+    entry: "core.probe.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [

@@ -56,7 +56,15 @@ pub enum Command {
     /// 0 to 1, as the slider stands.
     Volume(f32)
     Mute(bool)
+    /// Plays the current song again and again, without a gap. It ends by itself when another song is started.
+    Repeat(bool)
     Star { song: u32, on: bool }
+    /// Makes a playlist of these songs. It is in `Event.Playlists` at once, under a made-up id until the server names it.
+    NewPlaylist { name: str, songs: Vec<u32> }
+    /// Puts songs at the end of the playlist with this id. Ignored when it is `fixed`.
+    AddToPlaylist { list: str, songs: Vec<u32> }
+    /// Takes out the song at place `at`, as the window shows the playlist.
+    RemoveFromPlaylist { list: str, at: u64, song: u32 }
     /// The covers wanted now, the most urgent first. Replaces the list before: what is not in it any
     /// more and has not begun is forgotten.
     Covers(Vec<CoverAsk>)
@@ -100,6 +108,8 @@ pub struct Player {
     pub format: Format = Format {}
     pub volume: f32 = 1.0
     pub muted: bool = false
+    /// This song plays again when it is over.
+    pub repeat: bool = false
     /// `Audio output unavailable`, in place of the format.
     pub no_output: bool = false
     /// The song asked for that could not play, until the next one starts.
@@ -109,11 +119,38 @@ pub struct Player {
     pub can_previous: bool = false
 }
 
-/// The stream as it is received. All zero while unknown.
+/// What the original file is encoded with, whatever the server makes of it on the way.
+@derive(Copy, Eq, Show)
+pub enum Codec { Unknown, Flac, Wav, Mp3, Aac, Vorbis, Opus }
+
+/// As the window writes it, empty while unknown.
+pub fn Codec.name(c: Codec) -> str {
+    match c {
+        .Unknown => ""
+        .Flac => "FLAC"
+        .Wav => "WAV"
+        .Mp3 => "MP3"
+        .Aac => "AAC"
+        .Vorbis => "VORBIS"
+        .Opus => "OPUS"
+    }
+}
+
+/// The original file. `bits` is 0 when a sample has no fixed width, as in MP3 and OPUS.
 @derive(Copy, Eq, Show)
 pub struct Format {
+    pub codec: Codec = .Unknown
     pub rate: u32 = 0
     pub bits: u32 = 0
+}
+
+/// Changes the disk refuses, so that they would be lost: `Can't save changes`, beside what they belong to.
+@derive(Copy, Eq, Show)
+pub struct Unsaved {
+    /// The queue and the place in it: beside Up next.
+    pub queue: bool = false
+    /// Volume, mute, window and page: beside the volume.
+    pub settings: bool = false
 }
 
 /// The place in the song at `now_ms`, never past its end.
@@ -137,6 +174,10 @@ pub struct Fact {
     pub starred: bool = false
     /// The server has no file for it.
     pub gone: bool = false
+    /// A row of `Library.covers`, 0 for none.
+    pub cover: u32 = 0
+    /// The original file, as the library knows it.
+    pub format: Format = Format {}
 }
 
 /// What reporting playback says.
@@ -194,6 +235,8 @@ pub enum Work {
     KeepPlay { ticket: u64, song: u32, at: i64 }
     SendPlay { ticket: u64 }
     Star { song: u32, on: bool }
+    /// `list` is the server's id, or a made-up one for `Edit.New`. The answer is `News.Listed` with this ticket.
+    EditList { ticket: u64, list: str, edit: Edit }
 
     SaveQueue
     SavePlace { index: u32, ms: u64 }
@@ -216,9 +259,9 @@ pub enum News {
     SignedOut
     /// The library is here or anew: from the sync with this turn, 0 for the disk. Rows never change their meaning; new
     /// ones come at the end.
-    Library { turn: u64, facts: Vec<Fact> }
+    Library { turn: u64, facts: Vec<Fact>, lists: Vec<Playlist> }
     /// The queue as the disk had it.
-    Queue { songs: Vec<u32>, at: u64, ms: u64, source: str, shuffled: bool }
+    Queue { songs: Vec<u32>, at: u64, ms: u64, source: str, shuffled: bool, repeat: bool }
     Synced { turn: u64, ok: bool }
     /// A request could not reach the server. Any answer at all is `Reached`.
     Lost(Trouble)
@@ -243,7 +286,10 @@ pub enum News {
     PlayKept(u64)
     PlaySent { ticket: u64, answer: Answer }
     Starred { song: u32, on: bool, answer: Answer }
-    QueueSaved
-    SettingsSaved
+    /// The edit of a playlist, and the list as the server has it now.
+    Listed { ticket: u64, answer: Answer, list: Option<Playlist> }
+    /// Written down, or refused by the disk.
+    QueueSaved(bool)
+    SettingsSaved(bool)
     QueuePushed
 }

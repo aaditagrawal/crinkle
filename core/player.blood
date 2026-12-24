@@ -5,6 +5,10 @@ namespace core
 /// Lyrics and peaks kept at hand, for the current song, the next and a few before.
 priv const NEAR_SONGS: u64 = 8
 
+/// How long the first songs of a radio wait for what the server thinks is similar, and later ones, which nobody sees come.
+priv const SIMILAR_MS: u64 = 250
+priv const SIMILAR_LONG_MS: u64 = 3000
+
 /// What the window looked like, kept with the settings.
 @derive(Eq)
 pub struct Look {
@@ -37,6 +41,8 @@ priv linear struct Runner {
     near: Vec<Near> = []
     told: Player = Player {}
     told_rev: u64 = 0
+    told_lists: u64 = 0
+    told_unsaved: Unsaved = Unsaved {}
     told_door: Door = .Opening
     told_fault: SignInFault = .None
     told_trouble: Trouble = .None
@@ -225,8 +231,13 @@ priv fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock
         .Shelf { turn, library, facts } => {
             let was: Vec<bool> = []
             for f in facts { was.push(f.starred) }
-            c.post.tell(.Library(move library))
-            r.mind.hear(.Library { turn, facts }, now)
+            let full = library
+            r.mind.hear(.Library { turn, facts, lists: std.mem.take(mut full.playlists) }, now)
+            // With the edits the server has not answered yet.
+            full.playlists = r.mind.lists.shown.clone()
+            r.told_lists = r.mind.lists.rev
+            c.name_lists(r.mind.lists.shown)
+            c.post.tell(.Library(move full))
             r.counts.clear()
             for i in 0..std.num.min(was.len(), r.mind.stars.len()) {
                 if was[i] != r.mind.stars[i] { c.post.tell(.Star { song: i.to_u32(), on: r.mind.stars[i] }) }
@@ -336,7 +347,12 @@ priv fn Core.do_work(c: Core, mut r: Runner, move w: Work) needs { std.sys.Clock
         .Warm { song } => c.warm(mut r, song)
 
         .Shuffle { turn, songs, after } => { let _ = c.taste_jobs.try_send(.Shuffle { turn, songs, after }) }
-        .GoOn { turn, last, queue } => { let _ = c.taste_jobs.try_send(.GoOn { turn, last, queue }) }
+        .GoOn { turn, last, queue } => {
+            // The server's opinion is worth a moment only while nobody waits for the songs.
+            let patience: u64 = if r.mind.hungry || c.is_troubled() { 0 } else if queue.len() > 1 { SIMILAR_LONG_MS } else { SIMILAR_MS }
+            if patience > 0 { let _ = c.look_jobs.try_send(.Similar { song: last }) }
+            let _ = c.taste_jobs.try_send(.GoOn { turn, last, queue, patience })
+        }
         .Heard { song, at, share, chosen } => { let _ = c.taste_jobs.try_send(.Heard { song, at, share, chosen }) }
 
         .Report { song, stand, ms } => { let _ = c.talk_jobs.try_send(.Report { song: c.id_of(song), stand, ms }) }
@@ -353,6 +369,7 @@ priv fn Core.do_work(c: Core, mut r: Runner, move w: Work) needs { std.sys.Clock
             .None => c.hear(.PlaySent { ticket, answer: .Never })
         }
         .Star { song, on } => { let _ = c.talk_jobs.try_send(.Star { song, id: c.id_of(song), on }) }
+        .EditList { ticket, list, edit } => { let _ = c.talk_jobs.try_send(.List { ticket, list, edit: c.list_edit(edit, r.mind.lists.shown) }) }
 
         .SaveQueue => {
             let q = r.mind.queue
@@ -360,6 +377,7 @@ priv fn Core.do_work(c: Core, mut r: Runner, move w: Work) needs { std.sys.Clock
             let _ = c.songs.with_mutex({ mut held => if held is .Some(all) { all.with({ s => for e in q.list { songs.push(s.id(e.song.to_u64()).to_owned()) } }) } else { () } })
             let _ = c.disk_jobs.try_send(.Queue(store.Queue {
                 songs, index: q.at.to_u32(), position_ms: r.mind.position(), source: q.source.clone(), shuffled: q.shuffled
+                repeat: r.mind.repeat != 0
             }))
         }
         .SavePlace { index, ms } => { let _ = c.disk_jobs.try_send(.Place { index, ms }) }
@@ -519,6 +537,15 @@ priv fn Core.tell_window(c: Core, mut r: Runner) needs { std.sys.Net } {
         r.told_rev = m.queue.rev
         c.post.tell(.Queue { obeyed: m.obeyed, list: m.queue.list.clone(), at: m.queue.at, source: m.queue.source.clone(), shuffled: m.queue.shuffled })
     }
+    if m.lists.rev != r.told_lists {
+        r.told_lists = m.lists.rev
+        c.name_lists(m.lists.shown)
+        c.post.tell(.Playlists(m.lists.shown.clone()))
+    }
+    if m.unsaved != r.told_unsaved {
+        r.told_unsaved = m.unsaved
+        c.post.tell(.Unsaved(m.unsaved))
+    }
     let p = m.player()
     if says_more(r.told, p) {
         r.told = p
@@ -532,6 +559,13 @@ priv fn Core.tell_window(c: Core, mut r: Runner) needs { std.sys.Net } {
             if x.peaks.len() > 0 { c.post.tell(.Peaks { song: p.song, peaks: x.peaks.clone() }) }
         }
     }
+}
+
+/// Search has to know the playlists by the rows the window has.
+priv fn Core.name_lists(c: Core, lists: [Playlist]) {
+    let names: Vec<str> = []
+    for p in lists { names.push(p.name.clone()) }
+    let _ = c.taste_jobs.try_send(.Lists(names))
 }
 
 /// Whether a window could show the difference. A clock that agrees with what time alone would say is none, and what has

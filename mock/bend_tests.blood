@@ -10,4 +10,6 @@ test "one field is spoilt wherever it stands" {
     assert bent(text, "a", 3) == r#"{"a":"odd","b":{"a":7,"c":[1,{"a":"odd"}]},"d":"a"}"#
     assert bent(text, "d", 0) == r#"{"a":1,"b":{"a":"x, \"a\":2","c":[1,{"a":[2,3]}]}}"#
     assert bent(text, "none", 0) == text
+    assert bent(r#"{"size":2000,"b":1}"#, "size", 4) == r#"{"size":1800,"b":1}"#
+    assert bent(r#"{"size":2000}"#, "size", 5) == r#"{"size":2200}"#
 }

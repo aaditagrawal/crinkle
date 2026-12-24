@@ -1,0 +1,94 @@
+/// Numbers no song has, a first copy that is leaving or frozen, and a machine that is out of descriptors.
+namespace desk
+
+test "a length and a position beyond all songs are told and answered" {
+    let who = Identity { name: "Chillifries", entry: "chillifries" }
+    let n = song()
+    n.length_ms = std.u64.MAX
+    n.position_ms = std.u64.MAX
+    let m: std.bytes.Bytes = std.bytes.Bytes.new()
+    write_changed(mut m, 1, ALL, who, n)
+    assert position_after(n, std.u64.MAX) >= n.length_ms
+    n.length_ms = 0
+    assert position_after(n, std.u64.MAX) > 0
+    n.length_ms = std.u64.MAX
+    for at in [std.i64.MAX, 0i64] {
+        for by in [std.i64.MAX, std.i64.MIN, 5_000_000i64] {
+            let c = call("Seek", PLAYER, "x")
+            put_i64(mut c, by)
+            finish(mut c)
+            let events: Vec<Event> = []
+            answer(mut m, 2, c, read_head(c)?, who, n, at, mut events)
+            assert events.len() <= 1
+        }
+    }
+}
+
+test "the desk thread stands a position beyond all songs" {
+    provide { NoPanel, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Unix.Live, std.sys.Clock.Live } {
+        let d = first(alone("/nowhere"))?
+        let .Some(desk) = move d else { assert false; return }
+        defer desk.close()
+        desk.publish(NowPlaying { id: "a", position_ms: std.u64.MAX, status: .Playing })
+        assert where_now(desk) > 0
+        desk.publish(NowPlaying { id: "a", position_ms: std.u64.MAX, status: .Playing })
+    }
+}
+
+priv fn doze(ms: u64) needs { std.tasks.Tasks } { std.tasks.sleep(std.time.millis(ms.to_i64())) ?? () }
+
+/// The last moments of a copy that is quitting: nobody reads at its door any more, and its lock goes last.
+priv fn quit_slowly(dir: str, with_socket: bool, ms: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Unix, std.tasks.Tasks } fails { std.sys.IoError } {
+    let lock = std.sys.Fs.open("$dir/chillifries.lock", .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move lock)
+    std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?
+    let door: Option<std.os.Fd> = if with_socket { .Some(listen("$dir/chillifries.sock")?) } else { .None }
+    doze(ms)
+    std.sys.Fs.remove("$dir/chillifries.sock") ?? ()
+    drop_fd(move door)
+    doze(100)
+}
+
+test "a launch while the first copy is quitting takes over" {
+    provide { NoPanel, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Unix.Live, std.sys.Clock.Live, std.tasks.PoolTasks, Sys } {
+        let t = short_dir("cf-quit")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        // Its socket is gone or still there, its lock is held a little longer.
+        let dir: str = t.path().clone()
+        for with_socket in [false, true] {
+            let away = scope {
+                let job = fork { quit_slowly(dir, with_socket, 400) ?? () }
+                doze(100)
+                let r = try turned_away(alone(t.path()))
+                job.join_ok()
+                r
+            }
+            assert !away?
+        }
+    }
+}
+
+@target(os: "linux")
+test "a frozen first copy holds up no launch, however many there were" {
+    provide { NoPanel, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Unix.Live, std.sys.Clock.Live, std.tasks.PoolTasks, Sys } {
+        let t = short_dir("cf-ice")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        // It has the place and answers nobody.
+        let d = first(alone(t.path()))?
+        let .Some(desk) = move d else { assert false; return }
+        defer desk.close()
+        // Guests who gave up, until the queue at the door is full.
+        for _ in 0..20u64 {
+            let guest: Option<std.os.Fd> = try { .Some(dial("${t.path()}/chillifries.sock")?) } catch { std.os.Errno { .. } => .None }
+            drop_fd(move guest)
+        }
+        let from = std.sys.Clock.now()
+        assert turned_away(alone(t.path()))?
+        assert std.sys.Clock.now() - from < 8_000_000_000
+    }
+}
+
+test "an address says where the bus is, whatever its path is called" {
+    assert socket_path("unix:path=/tmp/unix:0/bus") is .Some(p) && p == "/tmp/unix:0/bus"
+    assert socket_path("tcp:host=x;unix:abstract=/a%2cb,guid=1") is .Some(p) && p == "@/a,b"
+}

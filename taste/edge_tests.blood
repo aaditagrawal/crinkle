@@ -1,0 +1,150 @@
+/// What libraries at the edges do: empty, one song, one artist for all of it, and text as other systems write it.
+namespace taste
+
+test "hangul in parts is the hangul in one piece" {
+    // As macOS writes file names: every syllable as two or three joining letters.
+    assert folded("\u{1112}\u{1161}\u{11AB}\u{1100}\u{116E}\u{11A8}") == folded("한국")
+    assert folded("\u{1100}\u{116A}") == folded("과")
+    assert folded("\u{1100}\u{1161}\u{11B9}") == folded("값")
+    let lib = shelf_with(["\u{1112}\u{1161}\u{11AB}\u{1100}\u{116E}\u{11A8}/A/1", "밤/B/2"])
+    assert first_song(lib, "한국") != "" && first_song(lib, "하") != ""
+    assert first_song(lib, "\u{1107}\u{1161}\u{11B7}") == "밤"
+}
+
+test "kana with its voicing apart is the kana in one piece" {
+    assert folded("か\u{3099}") == folded("が")
+    assert folded("ハ\u{309A}ン\u{30C8}\u{3099}") == folded("パンド")
+    assert folded("ウ\u{3099}") == folded("ヴ")
+    // A mark with nothing to stand on is dropped.
+    assert folded("あ\u{3099}") == folded("あ") && folded("\u{3099}か") == folded("か")
+}
+
+test "half width katakana is katakana" {
+    assert folded("ｶﾗｵｹ") == folded("カラオケ")
+    assert folded("ﾊﾞﾝﾄﾞ") == folded("バンド")
+    assert folded("ﾎﾟｯﾌﾟｽ") == folded("ポップス")
+}
+
+test "marks from any block do not split a word" {
+    assert folded("a\u{1AB0}b") == folded("ab")
+    assert folded("a\u{1DC4}b") == folded("ab")
+    assert folded("a\u{20D7}b") == folded("ab")
+    assert folded("a\u{FE20}b") == folded("ab")
+    // Vowel points, which only prayer books and careful taggers write.
+    assert folded("שָׁלוֹם") == folded("שלום")
+    assert folded("مُحَمَّد") == folded("محمد") && folded("مـحـمـد") == folded("محمد")
+    assert folded("أحمد") == folded("احمد") && folded("ا\u{654}حمد") == folded("احمد")
+}
+
+test "one artist owns a hundred thousand songs, each on its own record" {
+    provide { std.sys.Host } {
+        let lib = cast_library(Vec.from_fn(100000) { _ => [0u32] })
+        let t = std.sys.Clock.now()
+        let s = Search.new(lib)
+        // It took 21 s when his row of records was searched for each song.
+        assert std.sys.Clock.now() - t < 5000000000
+        let f = Finder.new()
+        s.find(lib, mut f, "artist", 50)
+        assert f.songs.len() == 50 && f.albums.len() == 50 && f.artists.len() == 1
+        assert s.albums_of.row(0).len() == 100000
+    }
+}
+
+/// Characters from every block that is treated apart, and from none.
+priv fn any_text(mut r: std.rand.Rng, n: u64) -> str {
+    let blocks: [(u32, u32); 18] = [(0, 0x7F), (0x80, 0x24F), (0x300, 0x36F), (0x370, 0x52F), (0x591, 0x670), (0x900, 0x97F), (0x1100, 0x11FF),
+        (0x1E00, 0x1FFF), (0x2000, 0x206F), (0x20D0, 0x20FF), (0x3040, 0x30FF), (0x3131, 0x3163), (0x4E00, 0x4F00), (0xAC00, 0xD7A3), (0xFE00, 0xFE2F),
+        (0xFF00, 0xFFEF), (0x1F300, 0x1F6FF), (0x10000, 0x10FFFF)]
+    let s = ""
+    for _ in 0..n {
+        let (from, to) = blocks[r.below(18)]
+        s.push_scalar(from + r.below((to - from + 1).to_u64()).to_u32())
+    }
+    s
+}
+
+test "fuzz: any text folds, is found and never traps" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let titles: Vec<str> = []
+    let b = Builder.new()
+    for i in 0..300 {
+        let title = any_text(mut r, r.below(12))
+        let album = any_text(mut r, r.below(6))
+        b.song(Row { album_key: album, album, seconds: 200, ..Row.of(title) })
+        let who = any_text(mut r, r.below(6))
+        b.artist(who, who)
+        titles.push(title)
+    }
+    let lib = Builder.finish(move b)
+    let s = Search.new(lib)
+    let f = Finder.new()
+    for i in 0..300 {
+        let have = folded(titles[i])
+        assert have.is_empty() || (have[0] != SPACE && have[have.len() - 1] != SPACE)
+        for k in 1..have.len() { assert have[k] != SPACE || have[k - 1] != SPACE }
+        let out: Vec<u16> = []
+        tune_into(mut out, titles[i])
+        s.find(lib, mut f, titles[i], 400)
+        let words: u64 = 1
+        for c in have { if c == SPACE { words += 1 } }
+        if !have.is_empty() && words <= WORDS {
+            assert f.songs.find_index { h => h.id == i.to_u32() } is .Some(_)
+        }
+    }
+    for n in [63u64, 64, 65, 200, 5000] {
+        s.find(lib, mut f, any_text(mut r, n), 50)
+        s.find(lib, mut f, "a".repeat(n), 50)
+        s.find(lib, mut f, "ab ".repeat(n), 50)
+    }
+}
+
+/// Everything that can be asked of a world, over any library.
+priv fn ask_all(move lib: Library, h: Heard) {
+    let n = lib.len()
+    let w = World.new(move lib, Now { ms: JUNE })
+    w.think(h, Now { ms: JUNE })
+    let s = Search.new(w.lib)
+    s.weigh(w)
+    let f = Finder.new()
+    for q in ["", " ", "a", "song", "songs", "artist 0", "🔥", "👨\u{200D}👩\u{200D}👧", "\u{301}", "한", "नमस्ते", "a b c d e f g h i j"] { s.find(w.lib, mut f, q, 50) }
+    s.find(w.lib, mut f, "song", 0)
+    for seed in [0u64, 7, 0xFFFFFFFFFFFFFFFF] {
+        let whole = w.shuffle(.Everything, Deal { count: ALL, seed }, [])
+        assert whole.len() == n
+        let seen: Vec<bool> = Vec.filled(n, false)
+        for x in whole {
+            assert !seen[x.to_u64()]
+            seen[x.to_u64()] = true
+        }
+        for r in [Ring.Loved, Ring.Known, Ring.New, Ring.Never] { let _ = w.shuffle(.Ring(r), Deal { seed }, []) }
+        assert w.shuffle(.Songs([]), Deal { seed }, []).is_empty()
+        let on = w.radio(Session {}, 25, seed)
+        assert on.len() == std.num.min(n, 25)
+        if n > 0 {
+            assert w.mix(0, [], 25, seed).len() == std.num.min(n, 25)
+            let _ = w.radio(Session { queue: [0], skipped: [0], similar: [0, 0, 0] }, 25, seed)
+        }
+        assert w.usual(Now { ms: JUNE }, 20).len() <= n
+    }
+}
+
+test "an empty library and one song answer everything" {
+    ask_all(Builder.finish(Builder.new()), Heard {})
+    ask_all(plain_library(1, 1, 1), Heard {})
+    ask_all(plain_library(1, 1, 1), Heard { plays: [9], last_at: [JUNE - 5], starred: [1], log: [Moment { song: 0, at: JUNE - 5 }] })
+    ask_all(plain_library(2, 1, 1), some_listening(2, 1, JUNE))
+}
+
+test "one artist for all, and one for almost all" {
+    ask_all(plain_library(300, 1, 300), some_listening(300, 1, JUNE))
+    ask_all(plain_library(300, 1, 1), some_listening(300, 1, JUNE))
+    ask_all(cast_library(Vec.from_fn(300) { i => if i == 200 { [1u32] } else { [0u32] } }), Heard {})
+}
+
+test "a hundred and forty thousand songs, half of them by one artist and the rest dealt just now" {
+    let n: u64 = 140000
+    let lib = cast_library(Vec.from_fn(n) { i => if i < n / 2 { [0u32] } else { [1 + (i % 3000).to_u32()] } })
+    let w = World.new(move lib, Now { ms: JUNE })
+    w.spend(Vec.from_fn(n / 2) { i => (n / 2 + i).to_u32() }, JUNE - MINUTE)
+    assert w.shuffle(.Everything, Deal { count: ALL, seed: 3 }, []).len() == n
+}

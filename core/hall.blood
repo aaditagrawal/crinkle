@@ -67,6 +67,8 @@ pub struct Core {
     feed_jobs: std.sync.Channel<FeedJob>
     engine: std.sync.Channel<sound.Engine>
     decks: std.sync.Channel<sound.Deck>
+    /// Never read here, only shared with whoever draws the music.
+    tap: Shared<Mutex<sound.Tap>>
     /// 1 while the server was last seen to be out of reach.
     troubled: Shared<Atomic<u64>>
     /// 1 once the player ends.
@@ -86,6 +88,7 @@ pub fn open(move o: Options) -> Core needs { std.sys.Fs, std.sys.Unix } fails { 
     let engines: std.sync.Channel<sound.Engine> = std.sync.Channel.new(1)
     if move engines.try_send(move engine) is .Err(e) { discard_engine(move e) }
     let decks: std.sync.Channel<sound.Deck> = std.sync.Channel.new(4)
+    let tap = deck.tap()
     hand_deck(decks, deck.share())
     hand_deck(decks, move deck)
     let settings = home.load_settings()
@@ -101,7 +104,7 @@ pub fn open(move o: Options) -> Core needs { std.sys.Fs, std.sys.Unix } fails { 
         library_jobs: std.sync.Channel.new(0), disk_jobs: std.sync.Channel.new(0), talk_jobs: std.sync.Channel.new(0)
         look_jobs: std.sync.Channel.new(0), taste_jobs: std.sync.Channel.new(0), wave_jobs: std.sync.Channel.new(0)
         watch_jobs: std.sync.Channel.new(0), feed_jobs: std.sync.Channel.new(0)
-        engine: move engines, decks: move decks
+        engine: move engines, decks: move decks, tap: Shared.new_mutex(move tap)
         troubled: Shared.new_atomic<u64>(0), closing: Shared.new_atomic<u64>(0)
     }
 }
@@ -144,6 +147,10 @@ pub fn Core.next(c: Core) -> Option<Event> needs { std.sys.Net } { c.post.next()
 /// A descriptor that is readable while events wait. Give it to `Shell.fd`.
 pub fn Core.wake_fd(c: Core) -> i32 { c.post.fd() }
 
+/// The samples about to be heard and the moment that is heard, for whoever draws the music. Any thread; close it before
+/// [[Core.close]]. Costs nothing until it is read, and the player nothing ever.
+pub fn Core.tap(c: Core) -> sound.Tap { c.tap.with_mutex({ mut t => t.share() }) }
+
 /// Volume, window size and page as they were saved.
 pub fn Core.settings(c: Core) -> view store.Settings from { c } { c.settings }
 
@@ -159,7 +166,7 @@ pub fn Core.account(c: Core) -> (str, str) needs { std.sys.Fs, std.sys.Random } 
 pub fn Core.close(move c: Core) needs { std.sys.Fs, std.sys.Net } {
     let Core {
         inbox, post, lock, vault, key, songs, names, wishes, heads, cover_bell, library_jobs, disk_jobs, talk_jobs, look_jobs
-        taste_jobs, wave_jobs, watch_jobs, feed_jobs, engine, decks, troubled, closing, ..
+        taste_jobs, wave_jobs, watch_jobs, feed_jobs, engine, decks, tap, troubled, closing, ..
     } = move c
     std.sync.Channel.release(move inbox)
     std.sync.Channel.release(move cover_bell)
@@ -173,6 +180,7 @@ pub fn Core.close(move c: Core) needs { std.sys.Fs, std.sys.Net } {
     feed_jobs.close_drain({ move j => j.drop() })
     engine.close_drain({ move e => e.discard() })
     decks.close_drain({ move d => d.close() })
+    Shared.release_mutex_with(move tap, { move t => t.close() })
     Shared.release_atomic(move troubled)
     Shared.release_atomic(move closing)
     Shared.release_mutex(move names)

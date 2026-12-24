@@ -9,8 +9,11 @@ const RESTART_AFTER_MS: u64 = 3_000
 /// How long the lyrics stay where the hand put them.
 const LYRIC_HOLD_MS: u64 = 4_000
 const MAX_BACK: u64 = 64
+/// How long the door waits for the second click.
+const LEAVE_MS: i64 = 3_000
 
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if !(msg is .Beat(_) | .Wake | .Window(_) | .Settle) { s.board.stir_ns = s.now_ns }
     match move msg {
         .Wake => {}
         .Window(info) => {
@@ -29,12 +32,19 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.asks.push(.Quit)
         }
         .Open(page) => open(mut s, page)
-        .Back => if s.typing && !(s.page is .SignIn) {
+        .Back => if s.press is .Some(_) { s.press = .None } else if s.naming is .Some(_) {
+            // Nothing is made, and the caret leaves.
+            s.naming = .None
+            s.typing = false
+            cmds.focus(ui.Id.none())
+        } else if s.typing && !(s.page is .SignIn) {
             // The first Escape only gives the keys back to the player.
             s.typing = false
             cmds.focus(ui.Id.none())
-        } else { go_back(mut s) }
+        } else if s.is_vast() { s.board.vast = false } else { go_back(mut s) }
         .Scroll(dy) => {
+            // What is held must not slide away from the row it came from.
+            if s.carried() is .Some(_) { return }
             s.keys = false
             s.scroll += dy
             settle_scroll(mut s)
@@ -45,11 +55,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.jump += 1
             settle_scroll(mut s)
         }
-        .ScrollRail(dy) => {
-            let g = s.grid()
-            let most = std.num.max<f32>(s.lib.playlists.len().to_f32() * RAIL_ROW_H - g.body, 0.0)
-            s.rail_scroll = std.num.clamp<f32>(s.rail_scroll + dy, 0.0, most)
-        }
+        .ScrollRail(dy) => scroll_rail(mut s, dy)
+        .ScrollNext(dy) => scroll_next(mut s, dy)
         .ScrollLyrics(dy) => {
             let most = s.lyrics.lines.len().to_f32() * 120.0
             s.lyric_shift = std.num.clamp<f32>(s.lyric_shift + dy, if s.lyrics.synced { -most } else { 0.0 }, most)
@@ -60,9 +67,10 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let rows = sheet_of(s, s.grid()).rows()
             if rows > 0 { move_cursor(mut s, if end { rows - 1 } else { 0 }, !end, mut cmds) }
         }
-        .Submit => submit(mut s)
+        .Submit => if s.naming is .Some(_) { make_list(mut s, mut cmds) } else { submit(mut s) }
         .Play { from, at } => play_from(mut s, from, at.to_u64())
         .Skip { ahead } => play_at(mut s, s.at + ahead.to_u64())
+        .Jump(place) => play_at(mut s, place)
         .PlayPage => if !s.rows.is_empty() { play_from(mut s, .Page, 0) }
         .ShufflePage => if s.rows.is_empty() { shuffle_all(mut s) } else {
             s.source = source_of(s.page)
@@ -116,6 +124,9 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Radio => if s.player.song != NONE { s.asks.push(.Radio { song: s.player.song }) }
         .FoldLyrics => s.lyrics_folded = !s.lyrics_folded
+        .NextBoard => s.step_board()
+        .VastBoard => if s.page is .Playing && s.board.up { s.board.vast = !s.board.vast }
+        .Stir => {}
         .Find => if !(s.page is .SignIn) {
             let hidden = s.page is .Playing
             if hidden { go_back(mut s) }
@@ -135,6 +146,47 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.sign_in_fault = .None
             s.asks.push(.SignIn)
         }
+        .Grab { load, tap, x, y } => grab(mut s, load, tap, x, y)
+        .Carry { x, y } => carry(mut s, x, y, mut cmds)
+        .Release { x, y } => {
+            carry(mut s, x, y, mut cmds)
+            let_go(mut s, mut cmds)
+        }
+        .LetGo => s.press = .None
+        .EdgeTick => edge_tick(mut s, mut cmds)
+        .PlayNext { song } => if song < s.lib.songs.len() { insert_songs(mut s, [song], s.next_place()) }
+        .PlayLast { song } => if song < s.lib.songs.len() { append_songs(mut s, [song]) }
+        .Drop(place) => remove_entry(mut s, place)
+        .TakeOut(at) => take_out(mut s, at)
+        .Nudge { place, down } => {
+            if !down && place == 0 { return }
+            let to = if down { place + 1 } else { place - 1 }
+            if place < s.next_place() || to < s.next_place() || to >= s.queue.len() { return }
+            move_entry(mut s, place, to)
+            s.next_focus = .Some(to)
+            show_entry(mut s, to)
+            focus_on(mut s, next_id(to), true, mut cmds)
+        }
+        .NextFocus(place) => if s.press is .None {
+            s.next_focus = .Some(place)
+            s.keys = true
+            show_entry(mut s, place)
+        }
+        .NextBlur(place) => if s.next_focus == Option<u64>.Some(place) { s.next_focus = .None }
+        .Undo => s.asks.push(.Undo)
+        .Repeat => if s.player.song != NONE {
+            s.player.repeat = !s.player.repeat
+            s.asks.push(.Repeat { on: s.player.repeat })
+        }
+        .SortBy(by) => sort_by_column(mut s, by)
+        .NewList => begin_list(mut s, [], mut cmds)
+        .NameList(text) => if std.mem.take(mut s.naming) is .Some(n) { s.naming = .Some(Naming { name: move text, songs: n.songs.clone() }) }
+        .MakeList => make_list(mut s, mut cmds)
+        .SignOut => if s.leaving { sign_out(mut s) } else {
+            s.leaving = true
+            cmds.after(std.time.millis(LEAVE_MS), .StayIn)
+        }
+        .StayIn => s.leaving = false
     }
 }
 
@@ -145,23 +197,59 @@ fn settle_scroll(mut s: State) {
 
 fn open(mut s: State, page: Page) {
     if page == s.page {
+        // Asked for again, a page is as it was at first.
         s.scroll = 0.0
+        s.sort = .None
+        lay_out(mut s)
         return
     }
     if s.back.len() >= MAX_BACK && (try s.back.remove(0)) is .Err(_) { return }
-    s.back.push(Visit { page: s.page, scroll: s.scroll, row: s.cursor })
-    show(mut s, page, 0.0, .None)
+    s.back.push(Visit { page: s.page, scroll: s.scroll, row: s.cursor, sort: s.sort })
+    show(mut s, Visit { page })
 }
 
 /// Puts a page on screen with its songs, scrolled to where it was left.
-fn show(mut s: State, page: Page, scroll: f32, row: Option<u64>) {
-    s.page = page
-    s.cursor = row
+fn show(mut s: State, v: Visit) {
+    s.page = v.page
+    s.board.vast = false
+    s.cursor = v.row
     s.cell = 0
     s.jump += 1
+    s.sort = v.sort
     fill_rows(mut s)
-    s.scroll = scroll
+    s.scroll = v.scroll
     settle_scroll(mut s)
+}
+
+/// Scrolls Up next just so far that the entry at `place` is seen whole.
+fn show_entry(mut s: State, place: u64) {
+    let g = s.grid()
+    if place < s.next_place() || place >= s.queue.len() { return }
+    let top = (place - s.next_place()).to_f32() * NEXT_ROW_H
+    let y = s.next_y(g)
+    let room = s.next_room(g)
+    if top < y { scroll_next(mut s, top - y) } else if top + NEXT_ROW_H > y + room { scroll_next(mut s, top + NEXT_ROW_H - y - room) }
+}
+
+/// Forgets whose music this was at once; the player tells the server and the disk.
+fn sign_out(mut s: State) {
+    s.leaving = false
+    s.lib = Library {}
+    s.player = Player { volume: s.player.volume, muted: s.player.muted }
+    s.lyrics = Lyrics {}
+    s.queue.clear()
+    s.at = 0
+    s.auto = 0
+    s.source = NONE
+    s.found.clear()
+    s.query.clear()
+    s.back.clear()
+    s.naming = .None
+    s.press = .None
+    s.typing = false
+    s.rail_scroll = 0.0
+    show(mut s, Visit { page: .SignIn })
+    s.asks.push(.SignOut)
 }
 
 /// Lists the open page's songs again; the host calls it after the library changed under the page.
@@ -182,13 +270,13 @@ fn fill_rows(mut s: State) {
     let total: u64 = 0
     for i in s.rows { total += s.lib.songs[i.to_u64()].seconds.to_u64() }
     s.row_seconds = total
+    lay_out(mut s)
 }
 
 fn go_back(mut s: State) {
     if s.page is .SignIn { return }
     if s.page is .Search { s.query.clear() }
-    let v = (try s.back.pop()).ok().unwrap_or(Visit { page: .Home })
-    show(mut s, v.page, v.scroll, v.row)
+    show(mut s, (try s.back.pop()).ok().unwrap_or(Visit { page: .Home }))
 }
 
 fn set_query(mut s: State, move text: str) {
@@ -197,10 +285,7 @@ fn set_query(mut s: State, move text: str) {
     if blank {
         s.found.clear()
         s.searched = false
-        if s.page is .Search {
-            let v = (try s.back.pop()).ok().unwrap_or(Visit { page: .Home })
-            show(mut s, v.page, v.scroll, v.row)
-        }
+        if s.page is .Search { show(mut s, (try s.back.pop()).ok().unwrap_or(Visit { page: .Home })) }
         return
     }
     if !(s.page is .Search) { open(mut s, .Search) }
@@ -214,6 +299,7 @@ pub fn State.answer(mut s: State, query: str, move found: Found) {
     if query != s.query { return }
     s.found = move found
     s.searched = true
+    lay_out(mut s)
     settle_scroll(mut s)
 }
 
@@ -352,11 +438,11 @@ fn play_from(mut s: State, from: Source, at: u64) {
     let n = s.song_count(from)
     if at >= n { return }
     s.queue.clear()
-    match from {
-        .Library => s.queue.append_copy(s.lib.order)
-        .Found => s.queue.append_copy(s.found.songs)
-        _ => s.queue.append_copy(s.rows)
+    for i in 0..n {
+        let song = s.songs_of(from)[i]
+        s.queue.push(song)
     }
+    s.auto = 0
     s.source = source_of(s.page)
     let sh = sheet_of(s, s.grid())
     let first: u64 = 0
@@ -379,6 +465,8 @@ fn start(mut s: State, at: u64) {
     s.at = at
     let song = s.queue[at]
     let same = song == s.player.song
+    // Another song chosen by hand is the end of the repeating.
+    s.player.repeat = false
     s.player.song = song
     s.player.refused = NONE
     s.player.playing = true
@@ -393,6 +481,7 @@ fn start(mut s: State, at: u64) {
         s.player.codec.clear()
         s.lyrics.lines.clear()
         s.lyrics.synced = false
+        s.board.wordless = false
     }
     s.asks.push(.Start)
 }
@@ -430,6 +519,14 @@ fn shuffle_all(mut s: State) {
 /// When the display next changes by itself, by the host's clock: a second, a tick of the bars or a lyric line,
 /// whichever comes first. `None` while nothing moves, and then the window needs no timer at all.
 pub fn State.next_beat(s: State) -> Option<u64> {
+    if !s.is_vast() { return s.next_tick() }
+    // Over a board that fills the window only the bar tells the time, and it has a time to go.
+    if !s.bar_shows() { return .None }
+    let gone = s.board.stir_ns + BAR_STAYS_NS
+    .Some(if s.next_tick() is .Some(at) { std.num.min(at, gone) } else { gone })
+}
+
+priv fn State.next_tick(s: State) -> Option<u64> {
     if !s.player.playing || s.player.song == NONE || s.player.length_ms == 0 { return .None }
     let ms = s.player.position(s.now_ns)
     if ms >= s.player.length_ms { return .None }

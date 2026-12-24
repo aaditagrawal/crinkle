@@ -78,9 +78,15 @@ pub fn Search.new(lib: Library) -> Search {
         Face { worth: short(names, i.to_u32()), first: if have.is_empty() { 0 } else { have[0] }, letters: std.num.min(have.len(), 0xFFFF).to_u16() }
     }
     let albums_of = Packed.new()
+    // Who was the last to be given each album. One artist can own every album there is, so his row is never searched.
+    let given: Vec<u32> = Vec.filled(lib.albums(), NONE)
     for p in 0..lib.people() {
         for song in lib.by_artist.row(p.to_u32()) {
-            if lib.artists.first(song) == p.to_u32() { albums_of.add(lib.album[song.to_u64()]) }
+            let album = lib.album[song.to_u64()]
+            if lib.artists.first(song) == p.to_u32() && given[album.to_u64()] != p.to_u32() {
+                given[album.to_u64()] = p.to_u32()
+                albums_of.to.push(album)
+            }
         }
         albums_of.close()
     }

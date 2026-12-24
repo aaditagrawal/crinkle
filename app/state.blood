@@ -58,6 +58,8 @@ pub enum Msg {
     Play { from: Source, at: u32 }
     /// Plays what is `ahead` songs after the current one.
     Skip { ahead: u32 }
+    /// Plays the entry at this place of the queue.
+    Jump(u64)
     PlayPage
     ShufflePage
     ShuffleAll
@@ -77,6 +79,12 @@ pub enum Msg {
     Star
     Radio
     FoldLyrics
+    /// The next visualiser, and in now playing the cover after the last.
+    NextBoard
+    /// The visualiser takes the whole window, or gives it back.
+    VastBoard
+    /// The pointer moved over the visualiser.
+    Stir
     /// Puts the caret in the search field.
     Find
     /// The caret entered or left a text field, which owns the letter keys while it is there.
@@ -88,6 +96,38 @@ pub enum Msg {
     User(str)
     Password(ui.FieldChange)
     SignIn
+    /// A press took hold of something. It becomes a click or a drag.
+    Grab { load: Load, tap: Tap, x: f32, y: f32 }
+    Carry { x: f32, y: f32 }
+    Release { x: f32, y: f32 }
+    /// The press ended without meaning anything.
+    LetGo
+    /// Something is held at the edge of a list.
+    EdgeTick
+    PlayNext { song: u32 }
+    PlayLast { song: u32 }
+    /// Takes the entry at this place out of the queue.
+    Drop(u64)
+    /// Takes the song in this row out of the open playlist.
+    TakeOut(u64)
+    /// Moves the entry at this place one row, and the keyboard with it.
+    Nudge { place: u64, down: bool }
+    ScrollNext(f32)
+    /// The keyboard rests on the entry at this place, or left it.
+    NextFocus(u64)
+    NextBlur(u64)
+    Undo
+    Repeat
+    SortBy(Column)
+    /// A new playlist with nothing in it yet; its name is typed in place.
+    NewList
+    NameList(str)
+    /// Enter, or the caret left the name.
+    MakeList
+    /// The first one asks, the second one does it.
+    SignOut
+    /// The question is over.
+    StayIn
 }
 
 /// What the window asks of the rest of the program. `on` never does work itself: it leaves these in `State.asks`,
@@ -107,6 +147,21 @@ pub enum Ask {
     /// The query changed; fill `State.found`.
     Search
     SignIn
+    SignOut
+    /// Put these songs before the entry at `to`.
+    Insert { songs: Vec<u32>, to: u64 }
+    /// Take the entry at `place` out of the queue.
+    Remove { place: u64 }
+    /// The entry at `from` stands at `to` now.
+    Move { from: u64, to: u64 }
+    /// Take the last edit of the queue back.
+    Undo
+    Repeat { on: bool }
+    NewList { name: str, songs: Vec<u32> }
+    /// Put these songs at the end of a playlist.
+    AddTo { list: u32, songs: Vec<u32> }
+    /// Take the song at place `at` out of a playlist.
+    TakeOut { list: u32, at: u64, song: u32 }
     /// Finish pending writes, then `State.may_quit`.
     Quit
 }
@@ -116,6 +171,13 @@ pub struct Visit {
     page: Page
     scroll: f32 = 0.0
     row: Option<u64> = .None
+    sort: Option<Sort> = .None
+}
+
+/// A playlist being named, and the songs that wait for it.
+pub struct Naming {
+    pub name: str = ""
+    pub songs: Vec<u32> = []
 }
 
 pub struct State {
@@ -125,6 +187,8 @@ pub struct State {
     /// Song indexes in play order, and which of them plays. Changed only by the host and by skipping.
     pub queue: Vec<u32> = []
     pub at: u64 = 0
+    /// How many at the end of the queue came by themselves.
+    pub auto: u64 = 0
     /// The playlist the queue came from, which keeps its cover in colour, or `NONE`.
     pub source: u32 = NONE
     pub covers: Covers = Covers.new()
@@ -140,6 +204,11 @@ pub struct State {
     /// The songs of the open page, in its order.
     pub rows: Vec<u32> = []
     pub row_seconds: u64 = 0
+    /// The column the open table is sorted by, or its own order; then its songs as they are shown, and the place
+    /// each has in that own order.
+    pub sort: Option<Sort> = .None
+    pub shown: Vec<u32> = []
+    pub places: Vec<u32> = []
     pub query: str = ""
     pub server: str = ""
     pub user: str = ""
@@ -156,7 +225,19 @@ pub struct State {
     /// The control that gets the keyboard once it is drawn.
     pub wish: ui.Id = ui.Id.none()
     pub rail_scroll: f32 = 0.0
+    /// How far Up next is scrolled, which holds while the song at `next_at` plays.
+    pub next_scroll: f32 = 0.0
+    pub next_at: u64 = 0
+    /// The place in the queue the keyboard rests on.
+    pub next_focus: Option<u64> = .None
+    /// What the pointer holds down, and whether a list scrolls under it.
+    pub press: Option<Press> = .None
+    pub edging: bool = false
+    pub naming: Option<Naming> = .None
+    /// The door was clicked once and waits for the second click.
+    pub leaving: bool = false
     pub lyrics_folded: bool = false
+    pub board: Board = Board {}
     /// Points the lyrics were scrolled away from the current line, and until when that holds.
     pub lyric_shift: f32 = 0.0
     pub lyric_hold_ms: u64 = 0
@@ -186,13 +267,9 @@ pub fn State.shown_ms(s: State) -> u64 {
     }
 }
 
-/// The songs a band lists. `OfArtist` is the open artist's.
+/// The songs a band lists, in the order it shows them.
 pub fn State.songs_of(s: State, from: Source) -> [u32] {
-    match from {
-        .Found => s.found.songs.view_of()
-        .Library => s.lib.order.view_of()
-        _ => s.rows.view_of()
-    }
+    if s.shown.is_empty() || from != table_of(s.page) { s.own_songs(from) } else { s.shown.view_of() }
 }
 
 pub fn State.albums_of(s: State, from: Source) -> [u32] {

@@ -1,0 +1,145 @@
+/// Raking light. The cover is a panel of low plaster in a dark room and the music moves the lamps over it.
+///
+/// Four lamps hang close to the wall, so each lights a pool and throws the edges near it into relief: one for the
+/// bass, large and low, two for the middle, left and right, and a narrow one for the treble. They are filaments: late,
+/// swelling, and slower to go than to come. How far they reach is how large this part of the song is.
+namespace viz
+
+const LAMPS: u64 = 4
+
+pub struct Relief {
+    // Per dot: the way the plaster faces, how white it is, and where it lies.
+    nx: Vec<f32>
+    ny: Vec<f32>
+    nz: Vec<f32>
+    skin: Vec<f32>
+    px: Vec<f32>
+    py: Vec<f32>
+    seed: u64
+    heat: [f32; 4]
+    home: [f32; 4]
+    sway: f32
+    turn: f32
+}
+
+pub fn Relief.open(cols: u64, rows: u64, seed: u64) -> Relief {
+    let n = eights(cols * rows)
+    let s = Relief {
+        nx: plane(n, 0.0), ny: plane(n, 0.0), nz: plane(n, 1.0), skin: plane(n, 0.0), px: plane(n, 0.0), py: plane(n, 0.0), seed
+        heat: [0.0, 0.0, 0.0, 0.0], home: [0.0, 0.0, 0.0, 0.0], sway: 0.0, turn: 0.0
+    }
+    let unit = 1.0 / std.num.min(cols, rows).to_f32()
+    for i in 0..cols * rows {
+        s.px[i] = ((i % cols).to_f32() + 0.5 - cols.to_f32() * 0.5) * unit
+        s.py[i] = ((i / cols).to_f32() + 0.5 - rows.to_f32() * 0.5) * unit
+    }
+    s
+}
+
+pub fn Relief.dress(mut s: Relief, c: Cover, mut f: Field) {
+    let p = c.place(f.cols, f.rows)
+    c.tint(p, mut f)
+    let n = f.dots()
+    let h = plane(n, 0.0)
+    c.lay(f.cols, f.rows, p, mut h)
+    let cols = f.cols
+    let slope = 0.025 * p.side
+    for i in 0..n {
+        let x = i % cols
+        let y = i / cols
+        let l = if x > 0 { i - 1 } else { i }
+        let r = if x + 1 < cols { i + 1 } else { i }
+        let u = if y > 0 { i - cols } else { i }
+        let d = if y + 1 < f.rows { i + cols } else { i }
+        let gx: f32 = 0.0
+        let gy: f32 = 0.0
+        if h[i] < 0.0 {
+            // The wall: bare, with the marks of the trowel.
+            s.skin[i] = 0.15 + 0.05 * hash(s.seed, x / 3, y)
+        } else {
+            // The panel stands a little out of the wall, so its rim catches the light.
+            let lift: f32 = 0.55
+            gx = -((if h[r] < 0.0 { h[i] - lift } else { h[r] }) - (if h[l] < 0.0 { h[i] - lift } else { h[l] })) * slope
+            gy = -((if h[d] < 0.0 { h[i] - lift } else { h[d] }) - (if h[u] < 0.0 { h[i] - lift } else { h[u] })) * slope
+            s.skin[i] = 0.10 + 0.90 * std.f32.pow(h[i], 1.4)
+            if h[l] < 0.0 || h[r] < 0.0 || h[u] < 0.0 || h[d] < 0.0 { s.skin[i] = std.f32.max(s.skin[i], 0.40) }
+        }
+        let k = 1.0 / std.f32.sqrt(1.0 + gx * gx + gy * gy)
+        s.nx[i] = gx * k
+        s.ny[i] = gy * k
+        s.nz[i] = k
+    }
+}
+
+pub fn Relief.step(mut s: Relief, now: Frame, dt: f32, mut f: Field) {
+    let short = std.num.min(f.cols, f.rows).to_f32()
+    let wide = f.cols.to_f32() / short * 0.5
+    let tall = f.rows.to_f32() / short * 0.5
+    let left = now.middle * (1.0 - 0.8 * std.f32.max(0.0, now.balance))
+    let right = now.middle * (1.0 + 0.8 * std.f32.min(0.0, now.balance))
+    let drive: [f32; 4] = [
+        0.40 + 0.80 * now.bass + 0.45 * now.low.pulse(0.18),
+        0.40 + 0.75 * left + 0.35 * now.mid.pulse(0.14),
+        0.40 + 0.75 * right + 0.35 * now.mid.pulse(0.14),
+        0.34 + 0.85 * now.treble + 0.30 * now.high.pulse(0.09)
+    ]
+    s.turn += dt * (0.05 + 0.35 * now.loud)
+    s.sway += (now.balance - s.sway) * toward(dt, 0.4)
+    let power: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let lx: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let ly: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for k in 0..LAMPS {
+        let want = std.f32.min(1.3, drive[k] * (0.55 + 0.45 * now.loud) * (0.74 + 0.26 * now.stage))
+        s.heat[k] = s.heat[k] + (want - s.heat[k]) * toward(dt, if want > s.heat[k] { 0.072 } else { 0.16 })
+        power[k] = std.f32.pow(s.heat[k], 3.4) * (1.1 + 3.2 * now.crest())
+        // Each section sends the lamps somewhere else, slowly.
+        let goal = hash(s.seed, now.section, 40 + k) * 2.0 - 1.0
+        s.home[k] = s.home[k] + (goal - s.home[k]) * toward(dt, 3.0)
+    }
+    let t = s.turn
+    lx[0] = wide * (0.75 * std.f32.sin(t * 0.37 + s.home[0] * 3.0))
+    ly[0] = tall * 0.85
+    lx[1] = -wide * (0.72 + 0.18 * std.f32.sin(t * 0.61))
+    ly[1] = tall * 0.8 * std.f32.sin(t * 0.43 + s.home[1] * 3.0)
+    lx[2] = wide * (0.72 + 0.18 * std.f32.cos(t * 0.53))
+    ly[2] = tall * 0.8 * std.f32.sin(t * 0.47 + 1.9 + s.home[2] * 3.0)
+    lx[3] = wide * 0.8 * std.f32.sin(t * 0.71 + s.home[3] * 3.0 + s.sway)
+    ly[3] = -tall * 0.75
+    s.light(lx, ly, power, mut f)
+}
+
+const HEIGHT: [f32; 4] = [0.50, 0.38, 0.38, 0.26]
+
+@overflow(wrap)
+priv fn Relief.light(s: Relief, lx: [f32; 4], ly: [f32; 4], power: [f32; 4], mut f: Field) {
+    let zero = std.simd.f32x8.splat(0.0)
+    let one = std.simd.f32x8.splat(1.0)
+    let knee = std.simd.f32x8.splat(0.55)
+    let i: u64 = 0
+    while i < f.light.len() {
+        let x = std.simd.f32x8.load_slice(s.px, i)
+        let y = std.simd.f32x8.load_slice(s.py, i)
+        let nx = std.simd.f32x8.load_slice(s.nx, i)
+        let ny = std.simd.f32x8.load_slice(s.ny, i)
+        let nz = std.simd.f32x8.load_slice(s.nz, i)
+        // What is left when all lamps are out: the wall is only just there.
+        let sum = std.simd.f32x8.splat(0.24)
+        for k in 0..LAMPS {
+            let z = std.simd.f32x8.splat(HEIGHT[k])
+            let dx = std.simd.f32x8.splat(lx[k]) - x
+            let dy = std.simd.f32x8.splat(ly[k]) - y
+            let near = one / (dx * dx + dy * dy + z * z)
+            let ray = std.simd.f32x8.sqrt(near)
+            let face = std.simd.f32x8.max(zero, (nx * dx + ny * dy + nz * z) * ray)
+            let lit = if k == 0 { face } else if k == 3 { face * face * face * face } else { face * face }
+            sum = sum + std.simd.f32x8.splat(power[k] * HEIGHT[k]) * lit * ray
+        }
+        let e = std.simd.f32x8.sqrt(sum * std.simd.f32x8.load_slice(s.skin, i))
+        // Where a lamp is close the plaster nears white without ever reaching it.
+        let over = std.simd.f32x8.max(zero, e - knee)
+        let v = std.simd.f32x8.min(e, knee) + std.simd.f32x8.splat(0.40) * over / (over + std.simd.f32x8.splat(0.40))
+        std.simd.f32x8.store_slice(std.simd.f32x8.splat(0.22) + std.simd.f32x8.splat(0.84) * v, mut f.size, i)
+        std.simd.f32x8.store_slice(std.simd.f32x8.splat(0.10) + std.simd.f32x8.splat(0.90) * v, mut f.light, i)
+        i += 8
+    }
+}

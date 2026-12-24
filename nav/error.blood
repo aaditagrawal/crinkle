@@ -70,7 +70,10 @@ priv fn fault_of(kind: http.RequestError) -> Error {
         .Connect(_) | .Dns { .. } => Error.Offline,
         .Tls { kind: tls, .. } => match tls {
             .BadCert | .UnknownCa | .HostnameMismatch | .Expired => Error.Untrusted,
-            _ => Error.Offline,
+            .Disabled => Error.Offline,
+            // A server or a router that drops a connection says no goodbye, and here that looks the same before
+            // the request went out and after.
+            _ => Error.Cut,
         },
         .Timeout(phase) => if phase is .Connect { Error.Offline } else { Error.Timeout },
         .Cancelled => Error.Stopped,

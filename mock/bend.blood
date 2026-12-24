@@ -4,6 +4,8 @@ namespace mock
 const BEND_DROP: u64 = 0
 const BEND_NULL: u64 = 1
 const BEND_EMPTY: u64 = 2
+const BEND_LESS: u64 = 4
+const BEND_MORE: u64 = 5
 
 fn string_end(d: [u8], at: u64) -> u64 {
     let i = at + 1
@@ -31,7 +33,13 @@ fn value_end(d: [u8], at: u64) -> u64 {
     i
 }
 
-/// Every field called `name` is left out, null, an empty text, or of another type.
+/// A tenth less, or more, of a number.
+priv fn off_by_a_tenth(d: [u8], how: u64) -> str {
+    let n = (std.bytes.to_str(d) ?? "").parse_u64() ?? 0
+    "${if how == BEND_LESS { n - n / 10 } else { n + n / 10 }}"
+}
+
+/// Every field called `name` is left out, null, an empty text, of another type, or a number that is wrong by a tenth.
 fn bend(d: [u8], name: str, how: u64) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.with_capacity(d.len())
     let i: u64 = 0
@@ -53,7 +61,7 @@ fn bend(d: [u8], name: str, how: u64) -> std.bytes.Bytes {
             if out.view_of()[out.len() - 1] == ',' { out.truncate(out.len() - 1) } else if stop < d.len() && d[stop] == ',' { stop += 1 }
         } else {
             out.push_bytes(d[i..end + 1])
-            out.push_str(if how == BEND_NULL { "null" } else if how == BEND_EMPTY { "\"\"" } else if d[end + 1] == '"' { "7" } else {
+            out.push_str(if how is BEND_LESS | BEND_MORE { off_by_a_tenth(d[end + 1..stop], how) } else if how == BEND_NULL { "null" } else if how == BEND_EMPTY { "\"\"" } else if d[end + 1] == '"' { "7" } else {
                 "\"odd\""
             })
         }

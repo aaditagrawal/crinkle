@@ -1,0 +1,193 @@
+/// Recall. The song is one long groove that winds inwards, a dot for every moment, as large as the moment was loud. When
+/// the song sounds like it did at an earlier moment, that dot lights up, and as long as the music repeats itself a light
+/// runs through the old part of the groove in step with it.
+namespace viz
+
+const TRAITS: u64 = 16
+const WAKE: u64 = 512
+
+pub struct Recall {
+    /// Cells in the order of time.
+    path: Vec<u32>
+    /// How loud it was at each cell, -1 while unheard.
+    heard: Vec<f32>
+    /// Cells that share one moment, and seconds a cell lasts.
+    share: u64
+    per: f32
+    // For every moment: what it sounded like, how well what is heard now has agreed with it for the last seconds, and
+    // how much it glows from that.
+    traits: Vec<f32>
+    alike: Vec<f32>
+    glow: Vec<f32>
+    at: u64
+    fresh: bool
+    now: [f32; 16]
+    /// The turn every cell lies in, and the strikes of the last seconds, one value for every 10 ms.
+    turn: Vec<u32>
+    wake: Vec<f32>
+    ticks: u64
+    due: f32
+}
+
+pub fn Recall.open(cols: u64, rows: u64, length: f32) -> Recall {
+    let path = groove(cols, rows)
+    let n = path.len()
+    let turn: Vec<u32> = Vec.with_capacity(n)
+    for c in path {
+        let x = c.to_u64() % cols
+        let y = c.to_u64() / cols
+        turn.push((std.num.min(std.num.min(x, cols - 1 - x), std.num.min(y, rows - 1 - y)) / 2).to_u32())
+    }
+    let per = length / n.to_f32()
+    // A moment lasts at least 40 ms.
+    let share = (0.04 / per).to_u64() + 1
+    let m = eights((n + share - 1) / share)
+    Recall {
+        path: move path, heard: plane(n, -1.0), share, per, traits: plane(m * TRAITS, 0.0), alike: plane(m, 0.0), glow: plane(m, 0.0), at: 0, fresh: true
+        now: [0.0; 16], turn: move turn, wake: plane(WAKE, 0.0), ticks: 0, due: 0.0
+    }
+}
+
+/// A line that winds through a board with one empty cell between its turns, from the outside in.
+priv fn groove(cols: u64, rows: u64) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(cols * rows)
+    let l: i64 = 0
+    let t: i64 = 0
+    let r = cols.to_i64() - 1
+    let b = rows.to_i64() - 1
+    let w = cols.to_i64()
+    let from: i64 = 0
+    while l <= r && t <= b {
+        for x in from..r + 1 { out.push((t * w + x).to_u32()) }
+        if b - t < 2 { break }
+        for y in t + 1..b + 1 { out.push((y * w + r).to_u32()) }
+        if r - l < 2 { break }
+        let x = r - 1
+        while x >= l {
+            out.push((b * w + x).to_u32())
+            x -= 1
+        }
+        let y = b - 1
+        while y >= t + 2 {
+            out.push((y * w + l).to_u32())
+            y -= 1
+        }
+        from = l + 1
+        l += 2
+        t += 2
+        r -= 2
+        b -= 2
+    }
+    out
+}
+
+pub fn Recall.dress(_s: Recall, c: Cover, mut f: Field) { f.dip(c.inks) }
+
+pub fn Recall.step(mut s: Recall, now: Frame, dt: f32, mut f: Field) {
+    let n = s.path.len()
+    let want = std.num.min((now.at / s.per).to_u64(), n - 1)
+    // After a jump the groove goes on elsewhere and what lies between stays unheard.
+    if s.fresh || want < s.at || want > s.at + 40 * s.share {
+        s.at = want
+        s.fresh = false
+        flood(mut s.alike, 0.0)
+    }
+    s.take(now)
+    // The size of this part of the song, with the strikes in it.
+    let loud = unit(0.70 * std.f32.pow(now.stage, 1.5) + now.stage * (0.40 * now.low.pulse(0.06) + 0.20 * now.mid.pulse(0.05)))
+    let hue = (now.section % 3).to_u32()
+    s.keep(s.at, loud, hue, mut f)
+    while s.at < want {
+        s.at += 1
+        s.keep(s.at, loud, hue, mut f)
+        if s.at % s.share == 0 { s.compare() }
+    }
+    // Not much to compare with at first, so it takes more to be recognised.
+    let least = 0.30 + 0.15 * (1.0 - ramp(12.0, 30.0, now.at))
+    let up = toward(dt, 0.05)
+    let down = toward(dt, 0.45)
+    s.due += dt * 100.0
+    while s.due >= 1.0 {
+        s.due -= 1.0
+        s.ticks += 1
+        s.wake[s.ticks % WAKE] = unit(now.low.pulse(0.07) + 0.6 * now.mid.pulse(0.05)) * (0.3 + 0.7 * now.stage)
+    }
+    let fade: [f32; 64] = [0.0; 64]
+    for r in 0..64 { fade[r] = std.f32.exp(-r.to_f32() / 22.0) }
+    let m: u64 = 0
+    while m * s.share < n {
+        let v = ramp(least, 0.80, s.alike[m])
+        let g = s.glow[m] + (v - s.glow[m]) * (if v > s.glow[m] { up } else { down })
+        s.glow[m] = if g < 0.002 { 0.0 } else { g }
+        for k in m * s.share..std.num.min(n, (m + 1) * s.share) {
+            let h = s.heard[k]
+            if h >= 0.0 {
+                f.set(s.path[k].to_u64(), std.f32.min(1.0, 0.22 + 0.74 * h + 0.34 * g), std.f32.min(1.0, 0.28 + 0.30 * h + 0.66 * g))
+            } else {
+                // The bare groove trembles: every strike runs inwards from turn to turn, and gets lost.
+                let r = s.turn[k].to_u64()
+                let v = s.wake[(s.ticks + WAKE - 5 * r) % WAKE] * fade[r]
+                f.set(s.path[k].to_u64(), 0.28 + 0.42 * v, 0.30 + 0.36 * v)
+            }
+        }
+        m += 1
+    }
+    // The newest moments still shine.
+    let tail = 0.8 / s.per
+    let k = s.at
+    let left = 4.0 * tail
+    while left > 0.0 && s.heard[k] >= 0.0 {
+        let shine = std.f32.exp(-(s.at - k).to_f32() / tail)
+        let i = s.path[k].to_u64()
+        f.set(i, std.f32.max(f.size[i], 0.55 * shine), std.f32.max(f.light[i], 0.92 * shine))
+        if k == 0 { break }
+        k -= 1
+        left -= 1.0
+    }
+}
+
+priv fn Recall.take(mut s: Recall, now: Frame) {
+    let mean: f32 = 0.0
+    for c in 0..12 {
+        s.now[c] = now.chroma[c]
+        mean += now.chroma[c] / 12.0
+    }
+    for c in 0..12 { s.now[c] = s.now[c] - mean }
+    for z in 0..4 { s.now[12 + z] = 1.1 * (now.span(4 + 15 * z, 19 + 15 * z) - 0.4) }
+    let sum: f32 = 0.000001
+    for x in s.now { sum += x * x }
+    let k = 1.0 / std.f32.sqrt(sum)
+    for i in 0..TRAITS { s.now[i] = s.now[i] * k }
+}
+
+priv fn Recall.keep(mut s: Recall, k: u64, loud: f32, hue: u32, mut f: Field) {
+    let m = k / s.share
+    for c in 0..TRAITS { s.traits[m * TRAITS + c] = s.now[c] }
+    s.heard[k] = loud
+    f.hue[s.path[k].to_u64()] = hue
+}
+
+/// One moment on: agreement moves along the groove with the music, so only a passage that agrees in order adds up.
+@overflow(wrap)
+priv fn Recall.compare(mut s: Recall) {
+    let per = s.per * s.share.to_f32()
+    let keep = std.f32.exp(-per / 2.2)
+    let a = std.simd.f32x8.load_slice(s.now, 0)
+    let b = std.simd.f32x8.load_slice(s.now, 8)
+    let recent = (6.0 / per).to_u64()
+    let here = s.at / s.share
+    let end: u64 = if here > recent { here - recent } else { 0 }
+    let k = s.alike.len()
+    while k > 0 {
+        k -= 1
+        let was = if k > 0 { s.alike[k - 1] } else { 0.0 }
+        let like: f32 = 0.0
+        if k < end {
+            let v = std.simd.f32x8.load_slice(s.traits, k * TRAITS) * a + std.simd.f32x8.load_slice(s.traits, k * TRAITS + 8) * b
+            like = std.f32.max(0.0, std.simd.f32x8.reduce_add(v))
+            like = like * like
+            like = like * like * like
+        }
+        s.alike[k] = was * keep + like * (1.0 - keep)
+    }
+}

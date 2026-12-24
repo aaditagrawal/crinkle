@@ -1,0 +1,132 @@
+/// Carries the edits of playlists to the server, so that each happens once and hits the song it means.
+namespace core
+
+/// An [[Edit]] in the server's words.
+enum ListEdit {
+    /// `known` are the lists there were: one more by this name is ours, made by a try whose answer was lost.
+    New { name: str, ids: Vec<str>, known: Vec<str> }
+    Add(Vec<str>)
+    Remove { id: str, nth: u32 }
+}
+
+/// What a list held before the last try. A try whose answer was lost may have arrived.
+struct Tried {
+    ticket: u64 = 0
+    before: Vec<str> = []
+}
+
+fn Core.list_edit(c: Core, e: Edit, lists: [Playlist]) -> ListEdit {
+    match e {
+        .New { name, songs } => {
+            let known: Vec<str> = []
+            for p in lists { known.push(p.id.clone()) }
+            .New { name: name.clone(), ids: c.ids_of(songs), known }
+        }
+        .Add(songs) => .Add(c.ids_of(songs))
+        .Remove { song, nth } => .Remove { id: c.id_of(song), nth }
+    }
+}
+
+priv fn Core.ids_of(c: Core, songs: [u32]) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in songs { out.push(c.id_of(s)) }
+    out
+}
+
+/// Rows of the songs the library has; others fall out.
+fn Core.rows_of(c: Core, ids: [str]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let _ = c.songs.with_mutex({ mut held => if held is .Some(all) { all.with({ songs => for id in ids { if songs.find(id) is .Some(i) { out.push(i.to_u32()) } } }) } else { () } })
+    out
+}
+
+priv fn count_of(ids: [str], id: str) -> u64 {
+    let n: u64 = 0
+    for x in ids { if x == id { n += 1 } }
+    n
+}
+
+/// Where the `nth` of these stands, or the last of them when there are fewer by now.
+fn place_in(ids: [str], id: str, nth: u32) -> Option<u64> {
+    let seen: u32 = 0
+    let last: Option<u64> = .None
+    for i in 0..ids.len() {
+        if ids[i] != id { continue }
+        last = .Some(i)
+        if seen == nth { break }
+        seen += 1
+    }
+    last
+}
+
+/// Whether an earlier try did arrive: there are more of these songs than before it.
+fn was_added(before: [str], now: [str], ids: [str]) -> bool {
+    for id in ids { if count_of(now, id) < count_of(before, id) + count_of(ids, id) { return false } }
+    true
+}
+
+fn Core.send_edit(c: Core, mut tried: Tried, ticket: u64, list: str, edit: ListEdit) needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs } {
+    let again = tried.ticket == ticket
+    let got: Result<Playlist, nav.Error> = match edit {
+        .New { name, ids, known } => c.make_list(again, name, ids, known)
+        .Add(_) | .Remove { .. } => c.change_list(mut tried, again, list, edit)
+    }
+    // An error that says the server never saw it leaves nothing to look for next time.
+    tried.ticket = if got is .Err(e) && !e.is_unsent() { ticket } else { 0 }
+    let answer = answer_of(got)
+    c.hear(.Listed { ticket, answer, list: got.ok() })
+}
+
+priv fn Core.make_list(c: Core, again: bool, name: str, ids: [str], known: [str]) -> Result<Playlist, nav.Error>
+    needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs } {
+    if again {
+        let there = c.ask({ s =>
+            let mine = s.clone()
+            try nav.load_playlists(mut mine)
+        })
+        match there {
+            .Ok(all) => for p in all {
+                if p.name == name && !p.fixed && place_in(known, p.id, 0) is .None { return .Ok(Playlist { id: p.id.clone(), name: p.name.clone(), songs: c.rows_of(ids) }) }
+            }
+            .Err(e) => return .Err(e)
+        }
+    }
+    match c.ask({ s => try nav.create_playlist(s, name, ids) }) {
+        .Ok(p) => .Ok(Playlist { id: p.id.clone(), name: p.name.clone(), songs: c.rows_of(ids) })
+        .Err(e) => .Err(e)
+    }
+}
+
+priv fn Core.change_list(c: Core, mut tried: Tried, again: bool, list: str, edit: ListEdit) -> Result<Playlist, nav.Error>
+    needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs } {
+    // The list as it is now, not as it was shown: somebody may have edited it elsewhere.
+    let now = c.ask({ s => playlist_ids(s, list) })?
+    let done = false
+    let place: Option<u64> = .None
+    match edit {
+        .Add(ids) => done = again && was_added(tried.before, now, ids)
+        .Remove { id, nth } => {
+            place = place_in(now, id, nth)
+            done = place is .None || (again && count_of(now, id) < count_of(tried.before, id))
+        }
+        .New { .. } => {}
+    }
+    let after = now.clone()
+    if !done {
+        tried.before = now
+        match edit {
+            .Add(ids) => {
+                let _ = c.ask({ s => try nav.add_to_playlist(s, list, ids) })?
+                after.append_cloned(ids)
+            }
+            .Remove { .. } => if place is .Some(at) {
+                let _ = c.ask({ s => try nav.remove_from_playlist(s, list, [at]) })?
+                let _ = after.try_remove(at)
+            }
+            .New { .. } => {}
+        }
+        // The server leaves out songs it no longer has. When this look fails, what was sent is the best guess.
+        if c.ask({ s => playlist_ids(s, list) }) is .Ok(seen) { after = seen.clone() }
+    }
+    .Ok(Playlist { id: list.clone(), songs: c.rows_of(after) })
+}

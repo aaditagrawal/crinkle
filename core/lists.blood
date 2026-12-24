@@ -1,0 +1,209 @@
+/// Playlists as the listener wants them: what the server has, with the edits it has not answered yet laid over it.
+/// An edit shows at once, and one the server refuses is gone by itself. Like [[Mind]] it only decides.
+namespace core
+
+/// One change of a playlist.
+@derive(Eq, Show)
+pub enum Edit {
+    New { name: str, songs: Vec<u32> }
+    Add(Vec<u32>)
+    /// The `nth` time, from 0, that this song stands in the list. A place would be wrong as soon as somebody else edits it.
+    Remove { song: u32, nth: u32 }
+}
+
+priv struct Pending {
+    ticket: u64
+    list: str
+    edit: Edit
+    tries: u32 = 0
+}
+
+/// A list as the server had it after an edit, and when that was, on the scale of turns.
+@derive(Eq)
+priv struct Fresh { id: str, turn: u64 }
+
+@derive(Eq)
+priv struct Alias { was: str, id: str }
+
+pub struct Lists {
+    /// What the window shows, by name.
+    pub shown: Vec<Playlist> = []
+    /// Changes with `shown`.
+    pub rev: u64 = 0
+    priv server: Vec<Playlist> = []
+    priv edits: Vec<Pending> = []
+    priv fresh: Vec<Fresh> = []
+    priv named: Vec<Alias> = []
+    /// The first edit is on its way. One goes at a time, so that they arrive in order.
+    priv busy: bool = false
+}
+
+/// Tries before an edit is given up while the server can be reached.
+priv const EDIT_TRIES: u32 = 5
+
+priv fn place_of(lists: [Playlist], id: str) -> Option<u64> {
+    for i in 0..lists.len() { if lists[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Lists stand by name, big and small letters alike, as the server sorts them.
+priv fn put_by_name(mut lists: Vec<Playlist>, move p: Playlist) {
+    let name = std.text.ascii_lower_str(p.name)
+    let at = lists.len()
+    for i in 0..lists.len() {
+        if std.text.ascii_lower_str(lists[i].name).cmp(name) is .Greater {
+            at = i
+            break
+        }
+    }
+    let rest = lists.slice(at, lists.len())
+    lists.truncate(at)
+    lists.push(move p)
+    lists.append_move(move rest)
+}
+
+priv fn cover_in(songs: [u32], facts: [Fact]) -> u32 {
+    for s in songs { if s.to_u64() < facts.len() && facts[s.to_u64()].cover != 0 { return facts[s.to_u64()].cover } }
+    0
+}
+
+/// Does to the list what the edit says.
+priv fn apply(mut p: Playlist, e: Edit) {
+    match e {
+        .New { .. } => {}
+        .Add(songs) => p.songs.append_copy(songs)
+        .Remove { song, nth } => {
+            let seen: u32 = 0
+            let last: Option<u64> = .None
+            for i in 0..p.songs.len() {
+                if p.songs[i] != song { continue }
+                last = .Some(i)
+                if seen == nth { break }
+                seen += 1
+            }
+            if last is .Some(i) { let _ = p.songs.try_remove(i) }
+        }
+    }
+}
+
+/// Works out what to show.
+priv fn lay_over(mut l: Lists, facts: [Fact]) {
+    l.shown = l.server.clone()
+    for n in l.named { if place_of(l.shown, n.id) is .Some(i) { l.shown[i].was = n.was.clone() } }
+    for e in l.edits {
+        if e.edit is .New { name, songs } {
+            put_by_name(mut l.shown, Playlist { id: e.list.clone(), name: name.clone(), songs: songs.clone() })
+        } else if place_of(l.shown, e.list) is .Some(i) {
+            apply(mut l.shown[i], e.edit)
+        } else { continue }
+        if place_of(l.shown, e.list) is .Some(i) { l.shown[i].cover = cover_in(l.shown[i].songs, facts) }
+    }
+    l.rev += 1
+}
+
+/// The library is here or anew, asked for at `asked`. What an edit of ours brought back since is newer than what it says.
+pub fn Lists.renew(mut l: Lists, move lists: Vec<Playlist>, asked: u64, facts: [Fact]) {
+    let now = lists
+    l.fresh.retain { f => f.turn > asked }
+    for f in l.fresh {
+        let .Some(ours) = place_of(l.server, f.id) else { continue }
+        if place_of(now, f.id) is .Some(i) { now[i] = l.server[ours].clone() } else { put_by_name(mut now, l.server[ours].clone()) }
+    }
+    l.server = move now
+    lay_over(mut l, facts)
+}
+
+/// The id a list goes by now.
+priv fn real_id(l: Lists, id: str) -> str {
+    for n in l.named { if n.was == id { return n.id.clone() } }
+    id.clone()
+}
+
+/// The songs that exist.
+priv fn known_of(songs: [u32], facts: [Fact]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for s in songs { if s.to_u64() < facts.len() { out.push(s) } }
+    out
+}
+
+/// A new playlist. False when it has no name.
+pub fn Lists.create(mut l: Lists, ticket: u64, name: str, songs: [u32], facts: [Fact]) -> bool {
+    let called = name.trim()
+    if called.is_empty() { return false }
+    l.edits.push(Pending { ticket, list: "+$ticket", edit: .New { name: called, songs: known_of(songs, facts) } })
+    lay_over(mut l, facts)
+    true
+}
+
+/// Puts songs at the end. False when the list takes none.
+pub fn Lists.add(mut l: Lists, ticket: u64, list: str, songs: [u32], facts: [Fact]) -> bool {
+    let id = real_id(l, list)
+    let more = known_of(songs, facts)
+    let Some(i) = place_of(l.shown, id) else { return false }
+    if l.shown[i].fixed || more.is_empty() { return false }
+    l.edits.push(Pending { ticket, list: id, edit: .Add(more) })
+    lay_over(mut l, facts)
+    true
+}
+
+/// Takes out the song that is shown at `at`. False when there is another one by now, or the list can't be edited.
+pub fn Lists.take_out(mut l: Lists, ticket: u64, list: str, at: u64, song: u32, facts: [Fact]) -> bool {
+    let id = real_id(l, list)
+    let Some(i) = place_of(l.shown, id) else { return false }
+    if l.shown[i].fixed || at >= l.shown[i].songs.len() || l.shown[i].songs[at] != song { return false }
+    let nth: u32 = 0
+    for k in 0..at { if l.shown[i].songs[k] == song { nth += 1 } }
+    l.edits.push(Pending { ticket, list: id, edit: .Remove { song, nth } })
+    lay_over(mut l, facts)
+    true
+}
+
+/// The next edit to send, if none is on its way.
+pub fn Lists.send(mut l: Lists) -> Option<Work> {
+    if l.busy || l.edits.is_empty() { return .None }
+    l.busy = true
+    .Some(.EditList { ticket: l.edits[0].ticket, list: l.edits[0].list.clone(), edit: l.edits[0].edit.clone() })
+}
+
+/// The server answered. `got` is the list as it has it now. Answers how often this edit failed when it is worth another try.
+pub fn Lists.answer(mut l: Lists, ticket: u64, answer: Answer, got: Option<Playlist>, turn: u64, facts: [Fact]) -> Option<u32> {
+    if l.edits.is_empty() || l.edits[0].ticket != ticket { return .None }
+    l.busy = false
+    if answer is .Later {
+        l.edits[0].tries += 1
+        if l.edits[0].tries < EDIT_TRIES { return .Some(l.edits[0].tries) }
+    }
+    let made = l.edits[0].edit is .New { .. }
+    let was = l.edits[0].list.clone()
+    if answer is .Done && got is .Some(p) {
+        let one = p.clone()
+        one.cover = cover_in(one.songs, facts)
+        let id = one.id.clone()
+        if made {
+            l.named.push(Alias { was: was.clone(), id: id.clone() })
+            for e in mut l.edits { if e.list == was { e.list = id.clone() } }
+        }
+        l.fresh.retain { f => f.id != id }
+        l.fresh.push(Fresh { id: id.clone(), turn })
+        if place_of(l.server, id) is .Some(i) {
+            l.server[i].songs = one.songs.clone()
+            l.server[i].cover = one.cover
+        } else if made { put_by_name(mut l.server, move one) }
+    }
+    l.edits.drop_front(1)
+    // Songs for a list that never came to be have nowhere to go.
+    if made && !(answer is .Done) { l.edits.retain { e => e.list != was } }
+    lay_over(mut l, facts)
+    .None
+}
+
+/// Drops the edits the server has not answered.
+pub fn Lists.give_up(mut l: Lists, facts: [Fact]) {
+    if l.edits.is_empty() { return }
+    l.edits.clear()
+    l.busy = false
+    lay_over(mut l, facts)
+}
+
+/// How many edits the server has not answered.
+pub fn Lists.pending(l: Lists) -> u64 { l.edits.len() }

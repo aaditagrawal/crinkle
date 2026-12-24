@@ -1,0 +1,84 @@
+# Feishin and Chillifries, side by side
+
+One command, on an idle machine on mains power, with nobody touching it (about 25 minutes):
+
+    export BENCH_CHILLIFRIES=/path/to/chillifries      # the release build; its folder is what "installed size" counts
+    uv run bench/compare.py prepare && uv run bench/compare.py all
+
+`all` refuses to start above a load of 1.5, writes every raw sample to `bench/results/DATE.jsonl` and ends with a table of
+medians. `uv run bench/compare.py report FILE` prints that table again. `prepare` is needed once, and again after either app changed how it stores things.
+One scenario alone: `uv run bench/compare.py click --app feishin`. Each takes about a minute per app (`click` and `cpu` up to 90 s)
+and prints one line of JSON: raw samples, median, quartiles, extremes, how many samples are missing, and how busy the machine was.
+A failed scenario prints `failed` and why; a sample that never came is counted as missing, not left out in silence.
+On a busy machine `all --anyway --once` rehearses everything in a quarter of an hour; its files are named `rehearsal-` and say so in the table.
+
+Needs `Xvnc`, `openbox`, `pipewire`, `wireplumber`, `pipewire-pulse`, `dbus-daemon`, `ffmpeg`, `fincore`, `busctl` and Feishin 1.17.0 unpacked and
+signed in at `~/.local/share/chillifries-toolchain/feishin` (`BENCH_FEISHIN` for another place). `BENCH_SERVER`, `BENCH_USER` and
+`BENCH_PASSWORD` name another server for our side; Feishin stays on the one its profile is signed in to.
+
+## The stage
+
+Every scenario gets its own X screen (1280 x 800, on the real GPU, 60 Hz), message bus, runtime folder and sound server, and takes them down
+again. The sound server knows no hardware: its one output is a null sink, so nothing can reach the speakers. Both apps get the
+same window size, the same server and account, and a copy of the same prepared profile. Every run starts them anew.
+
+## What is measured
+
+| Scenario | From | To | Runs in `all` |
+| --- | --- | --- | --- |
+| `size` | | Everything the app installs, without the libraries a Linux desktop already has | 1 |
+| `cold` | Process start, after the app's files and profile left the page cache | `first_content`: more than 2 % of the screen shows something. `settled`: the last change of more than 2 % | 5 starts |
+| `warm` | The same with the files in memory | same | 5 starts |
+| `memory` | | PSS plus swapped pages of all processes, after the same walk: albums, artists, songs, an album, home. `gpu_mb` is what the driver holds, apart | 3 |
+| `cpu` | | Share of one core on the home page after that walk, silent and then playing, windows of 5 s. Counted by the kernel for the control group, so helpers and dead processes are in | 4 + 4 windows |
+| `scroll` | The wheel, turned so that the full song list moves 10,000 points a second, to its end | Time between frames that reached the screen; share later than 25 ms; CPU per frame; time until the covers are complete after the stop | 2 passes |
+| `pages` | Click on a page's name | `changed`: the page area first differs. `done`: it has reached its final picture, covers included. First visits apart | 5 laps of 4 pages |
+| `search` | Last letter of a word, with the results for the letters before it on screen | same two moments in the result area | 6 words |
+| `click` | Press on a song row (Feishin: second press of its double click) | The clicked song's first sample above -80 dBFS at the null sink. `uncached`: song never fetched. `cached`: same songs again. `wrong_sound_before`: other sound between click and song. `dropouts`: silence in its first 3.5 s that the file doesn't have | 2 x 5 songs, each twice |
+| `seek` | Click in the seek bar while playing | First sound from the new place, to 10 ms. `landed_off_by_s` shows where it landed | 2 x 10 seeks |
+
+For `click` and `seek` the recording is compared with the decoded song, because sound alone proves nothing: in rehearsal Chillifries played a
+leftover of the song before first, and a plain "first non-silent sample" called that a 5 ms start.
+
+Screen times come from polling the screen every 2 to 4 ms, sound times from the sink's monitor. The sound path itself costs about 20 to 25 ms, measured in
+each `click` run as `measuring_chain_ms` and left in both apps' numbers. Album, songs and words are picked by a fixed rule, once per login, and never appear in a result.
+
+## Where it isn't even
+
+Favours Feishin:
+
+- It runs unpacked. The AppImage people download must mount itself first.
+- Its clicks and keys enter through the debugging port, past the X server; ours are real events. `--input real` sends Feishin
+  real ones too. In rehearsal the scroll numbers were alike.
+- Its double click is timed from the second press, and its page switches from clicks aimed by the page's own layout.
+- Its sandbox is off, which saves processes, and its question "Discard the current queue?" is switched off, which would
+  otherwise come between the click and the sound.
+- One wheel notch moves Feishin 120 points and Chillifries 24. The harness measures that and turns the wheel until both move alike, so
+  Chillifries gets five times the events. At the same speed its rows, 48 points to Feishin's 66, also go by faster.
+- Chromium's own helper libraries are counted as installed, but so are our wgpu library and fonts; GTK, Mesa and the like are counted for neither,
+  and stay in memory on a "cold" start.
+
+Favours Chillifries:
+
+- Feishin's home page picks new albums and loads their covers at each start; ours shows what it had. That is the design, but part of `settled` is the network.
+- Feishin searches on the server, we search in memory. Its `search` time holds a debounce and a round trip.
+- Feishin's song list is switched from 33 pages to one endless one, which its users must do themselves to scroll it all. It then
+  loads rows while scrolling; ours are all in memory.
+- Feishin's debugging port is open, which costs a little memory.
+
+Neither: the pointer rests on its target for 0.12 s before every click. Chillifries fetches the song it was left on when it starts, and
+learns which from the server; before `click` and `seek` it is left on a song that isn't measured, then its song cache is emptied. Playing for
+the bench tells the server "now playing" and leaves a play queue there, as any use of the apps does; no song plays long enough to count.
+
+A virtual screen has no display to wait for, so frame times say what the app delivers at 60 Hz, not what a monitor would show. All network times
+depend on the server and the hour; the apps take turns, so a slow minute hits both. `frame_ms` can't fall below 16.7, so look at late frames and CPU per frame.
+
+## Files
+
+`compare.py` scenarios and report · `apps.py` how each app is driven · `stage.py` screen, sound, bus, control group ·
+`x11.py` input, pictures, repaint events · `ear.py` listening and seek matching · `library.py` what to play and type ·
+`measure.py` the older, simpler tool, which works on any program.
+
+Chillifries is driven by position, from `docs/DESIGN.md` and `app/ids.blood`: when the bars or the tabs move, `apps.py` must follow. After
+`prepare`, look at `~/.local/share/chillifries-toolchain/bench/chillifries/chillifries-prepared.png`: it must show Home, signed in.
+Profiles live beside it. They hold a session and the library's names, so they stay out of the project; so do pictures from `--pictures`.

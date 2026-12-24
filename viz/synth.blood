@@ -1,0 +1,228 @@
+/// Music made up for tests and for looking at the designs. Never heard by anyone.
+namespace viz
+
+/// Stereo, interleaved, 48000 frames a second.
+pub struct Tape {
+    pub pcm: Vec<f32>
+    pub rate: u32
+}
+
+pub fn Tape.new(rate: u32, seconds: f32) -> Tape {
+    Tape { pcm: plane(2 * (rate.to_f32() * seconds).to_u64(), 0.0), rate }
+}
+
+pub fn Tape.seconds(t: Tape) -> f32 { (t.pcm.len() / 2).to_f32() / t.rate.to_f32() }
+
+@inline
+priv fn Tape.add(mut t: Tape, i: u64, l: f32, r: f32) {
+    if 2 * i + 1 < t.pcm.len() {
+        t.pcm[2 * i] = t.pcm[2 * i] + l
+        t.pcm[2 * i + 1] = t.pcm[2 * i + 1] + r
+    }
+}
+
+@inline
+priv fn Tape.frame(t: Tape, s: f32) -> u64 { (s * t.rate.to_f32()).to_u64() }
+
+@inline
+priv fn sine(turns: f32) -> f32 { std.f32.sin(std.f32.TAU * std.f32.fract(turns)) }
+
+pub fn Tape.kick(mut t: Tape, at: f32, amp: f32) {
+    let from = t.frame(at)
+    let fs = t.rate.to_f32()
+    for i in 0..t.frame(0.28) {
+        let s = i.to_f32() / fs
+        let turns = 48.0 * s + 3.0 * (1.0 - std.f32.exp(-s / 0.03))
+        let x = amp * sine(turns) * std.f32.exp(-s / 0.09)
+        t.add(from + i, x, x)
+    }
+}
+
+pub fn Tape.snare(mut t: Tape, at: f32, amp: f32, pan: f32) {
+    let from = t.frame(at)
+    let fs = t.rate.to_f32()
+    for i in 0..t.frame(0.22) {
+        let s = i.to_f32() / fs
+        let noise = 2.0 * hash(from, i, 1) - 1.0
+        let x = amp * (0.7 * noise * std.f32.exp(-s / 0.05) + 0.8 * sine(190.0 * s) * std.f32.exp(-s / 0.05))
+        t.add(from + i, x * (1.0 - pan), x * (1.0 + pan))
+    }
+}
+
+pub fn Tape.hat(mut t: Tape, at: f32, amp: f32, pan: f32, length: f32) {
+    let from = t.frame(at)
+    let fs = t.rate.to_f32()
+    let was: f32 = 0.0
+    for i in 0..t.frame(length * 5.0) {
+        let s = i.to_f32() / fs
+        let noise = 2.0 * hash(from, i, 2) - 1.0
+        let x = amp * (noise - was) * std.f32.exp(-s / length)
+        was = noise
+        t.add(from + i, x * (1.0 - pan), x * (1.0 + pan))
+    }
+}
+
+/// A note with overtones: `bite` is how loud they are, `rise` and `fall` its shape in seconds.
+pub fn Tape.note(mut t: Tape, at: f32, hz: f32, length: f32, amp: f32, pan: f32, bite: f32, rise: f32, fall: f32) {
+    let from = t.frame(at)
+    let fs = t.rate.to_f32()
+    let start = hash(from, hz.to_u64(), 3)
+    for i in 0..t.frame(length) {
+        let s = i.to_f32() / fs
+        let up = std.f32.min(1.0, s / rise)
+        let down = std.f32.min(1.0, (length - s) / 0.05) * std.f32.exp(-s / fall)
+        let x: f32 = 0.0
+        let h: f32 = 1.0
+        let a: f32 = 1.0
+        while h < 9.0 && hz * h < 9000.0 {
+            x += a / h * sine(hz * h * s + start * h)
+            a *= bite
+            h += 1.0
+        }
+        x *= amp * up * down
+        t.add(from + i, x * (1.0 - pan), x * (1.0 + pan))
+    }
+}
+
+/// Noise with the same power in every octave.
+pub fn Tape.pink(mut t: Tape, from: f32, to: f32, amp: f32, seed: u64, sides: bool) {
+    let b: [f32; 12] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for i in t.frame(from)..t.frame(to) {
+        let out: [f32; 2] = [0.0, 0.0]
+        for c in 0..2 {
+            let w = 2.0 * hash(seed + (if sides { c } else { 0 }), i, 5) - 1.0
+            let k = c * 6
+            b[k] = 0.99886 * b[k] + w * 0.0555179
+            b[k + 1] = 0.99332 * b[k + 1] + w * 0.0750759
+            b[k + 2] = 0.96900 * b[k + 2] + w * 0.1538520
+            b[k + 3] = 0.86650 * b[k + 3] + w * 0.3104856
+            b[k + 4] = 0.55000 * b[k + 4] + w * 0.5329522
+            b[k + 5] = -0.7616 * b[k + 5] - w * 0.0168980
+            out[c] = (b[k] + b[k + 1] + b[k + 2] + b[k + 3] + b[k + 4] + b[k + 5] + w * 0.5362) * 0.2 * amp
+        }
+        t.add(i, out[0], out[1])
+    }
+}
+
+/// Kick, snare and hats, eight steps to the bar.
+pub fn Tape.groove(mut t: Tape, from: f32, to: f32, bpm: f32, amp: f32, swing: f32) {
+    let half = 30.0 / bpm
+    let k: u64 = 0
+    while from + k.to_f32() * half < to - 0.01 {
+        let at = from + k.to_f32() * half + (if k % 2 == 1 { swing * half } else { 0.0 })
+        t.hat(at, 0.12 * amp, 0.3, 0.02)
+        if k % 8 == 0 || k % 8 == 4 || k % 16 == 13 { t.kick(at, 0.8 * amp) }
+        if k % 8 == 2 || k % 8 == 6 { t.snare(at, 0.35 * amp, -0.1) }
+        k += 1
+    }
+}
+
+const SCALE: [f32; 7] = [0.0, 2.0, 3.0, 5.0, 7.0, 8.0, 10.0]
+
+/// Degree `d` of a minor scale above `root`.
+priv fn tone(root: f32, d: u64) -> f32 { root * std.f32.exp2((SCALE[d % 7] + 12.0 * (d / 7).to_f32()) / 12.0) }
+
+const CHORDS: [u64; 4] = [0, 5, 2, 6]
+
+/// Where the parts of the made-up song lie, in seconds.
+pub const SONG_QUIET: f32 = 0.0
+pub const SONG_BUILD: f32 = 16.0
+pub const SONG_BEAT: f32 = 32.0
+pub const SONG_DROP: f32 = 48.0
+pub const SONG_HUSH: f32 = 72.0
+pub const SONG_AGAIN: f32 = 76.0
+pub const SONG_END: f32 = 108.0
+
+/// A whole song at 120 beats a minute: quiet, build, beat, drop, four seconds of nothing, the drop again, an end.
+pub fn song() -> Tape {
+    let t = Tape.new(48000, SONG_END + 4.0)
+    let bar: f32 = 2.0
+    for b in 0..54 {
+        let at = b.to_f32() * bar
+        if at >= SONG_HUSH && at < SONG_AGAIN { continue }
+        let chord = CHORDS[b % 4]
+        let full = at >= SONG_DROP && at < SONG_AGAIN + 24.0
+        let amp: f32 = if at < SONG_BUILD { 0.035 } else if at < SONG_BEAT { 0.06 } else if full { 0.09 } else { 0.05 }
+        // Held chord, wide.
+        for v in 0..3 {
+            let hz = tone(220.0, chord + 2 * v)
+            let side: f32 = (v.to_f32() - 1.0) * 0.7
+            t.note(at, hz, bar, amp, side, if full { 0.8 } else { 0.4 }, 0.25, 9.0)
+        }
+        // A tune, plucked.
+        let steps: u64 = if at < SONG_BUILD { 4 } else { 8 }
+        for s in 0..steps {
+            let lit = hash(11, b % 8, s) < 0.72
+            if lit {
+                let d = chord + 7 + (hash(12, b % 8, s) * 6.0).to_u64()
+                let when = at + s.to_f32() * bar / steps.to_f32()
+                t.note(when, tone(220.0, d), 0.45, amp * 1.6, 0.8 * std.f32.sin(when * 1.7), 0.5, 0.004, 0.16)
+            }
+        }
+        if at >= SONG_BEAT {
+            for s in 0..8 {
+                let hz = tone(55.0, chord) * (if s % 4 == 3 { 2.0 } else { 1.0 })
+                t.note(at + s.to_f32() * 0.25, hz, 0.22, if full { 0.22 } else { 0.12 }, 0.0, 0.6, 0.005, 0.2)
+            }
+        }
+        if at >= SONG_BEAT && at < SONG_AGAIN + 28.0 {
+            t.groove(at, at + bar, 120.0, if full { 0.85 } else { 0.45 }, 0.0)
+        }
+        if full {
+            for s in 0..4 { t.hat(at + 0.25 + s.to_f32() * 0.5, 0.16, -0.4, 0.07) }
+        }
+        if at >= SONG_BUILD && at < SONG_BEAT {
+            // Snare roll that gets denser, over rising noise.
+            let far = (at - SONG_BUILD) / (SONG_BEAT - SONG_BUILD)
+            let hits: u64 = if far < 0.4 { 4 } else if far < 0.8 { 8 } else { 16 }
+            for s in 0..hits { t.snare(at + s.to_f32() * bar / hits.to_f32(), 0.05 + 0.2 * far, 0.2) }
+            t.pink(at, at + bar, 0.02 + 0.12 * far * far, 91 + b, true)
+        }
+    }
+    t
+}
+
+/// A slow solo voice without a beat, with long rests.
+pub fn rubato() -> Tape {
+    let t = Tape.new(48000, 50.0)
+    let at: f32 = 0.4
+    let k: u64 = 0
+    while at < 47.0 {
+        let d = 7 + (hash(31, k, 1) * 9.0).to_u64()
+        let long = 0.35 + 1.5 * hash(31, k, 2)
+        t.note(at, tone(196.0, d), long + 0.6, 0.10 + 0.12 * hash(31, k, 3), 0.3 * (hash(31, k, 4) - 0.5), 0.5, 0.02, 1.2)
+        if k % 5 == 0 { t.note(at, tone(98.0, d % 5), 3.0, 0.08, -0.2, 0.4, 0.03, 2.0) }
+        at += long * (0.8 + 0.5 * hash(31, k, 5))
+        if k % 9 == 8 { at += 1.8 }
+        k += 1
+    }
+    t
+}
+
+/// Loud from the first bar to the last and pressed against full scale.
+pub fn rock() -> Tape {
+    let t = Tape.new(48000, 50.0)
+    for b in 0..30 {
+        let at = b.to_f32() * 1.6
+        let chord = CHORDS[(b / 2) % 4]
+        for v in 0..3 {
+            t.note(at, tone(82.0, chord + 2 * v), 1.6, 0.30, if v == 1 { 0.8 } else { -0.8 }, 0.9, 0.004, 9.0)
+            t.note(at, tone(164.0, chord + 2 * v), 1.6, 0.20, if v == 1 { -0.7 } else { 0.7 }, 0.9, 0.004, 9.0)
+        }
+        for s in 0..8 { t.note(at + s.to_f32() * 0.2, tone(41.0, chord), 0.19, 0.4, 0.0, 0.7, 0.004, 0.3) }
+    }
+    t.groove(0.0, 48.0, 150.0, 1.2, 0.0)
+    t.pink(0.0, 48.0, 0.25, 77, true)
+    for x in mut t.pcm { x = std.f32.min(1.0, std.f32.max(-1.0, 2.2 * x)) }
+    t
+}
+
+/// One soft chord that hardly changes, at about -35 LUFS.
+pub fn drone() -> Tape {
+    let t = Tape.new(48000, 50.0)
+    for k in 0..6 {
+        let at = k.to_f32() * 8.0
+        for v in 0..4 { t.note(at, tone(110.0, 2 * v + k / 3), 9.5, 0.012, 0.6 * (hash(5, k, v) - 0.5), 0.5, 2.5, 20.0) }
+    }
+    t
+}

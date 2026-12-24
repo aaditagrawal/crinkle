@@ -321,12 +321,16 @@ pub fn SongCache.finish(mut c: SongCache, move d: Download, now_ms: i64) -> bool
     c.songs[i].used_ms = now_ms
     touch(data_path(c.dir, key), now_ms)
     // Only a song of unknown size can take more than `start` made room for.
-    if c.bytes() > c.limit && !c.make_room(0, key) {
-        if c.index(key) is .Some(j) && c.may_evict(c.songs[j], "") {
-            c.evict(j)
+    if c.bytes() > c.limit && c.may_evict(c.songs[i], "") {
+        // One that can't fit beside what stays anyway goes at once, and takes nothing else with it.
+        let held = bytes
+        for k in c.songs { if !c.may_evict(k, key) && k.key != key { held += k.bytes } }
+        if held > c.limit {
+            c.evict(i)
             return false
         }
     }
+    if c.bytes() > c.limit { let _ = c.make_room(0, key) }
     whole
 }
 

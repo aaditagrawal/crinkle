@@ -7,7 +7,7 @@ priv fn mem_account() -> Account needs { std.sys.Fs } fails { std.sys.IoError } 
 }
 
 priv fn sample_queue() -> Queue {
-    Queue { songs: ["s-one", "s-two", "s-three"], index: 1, position_ms: 4_000, source: "playlist:p1", shuffled: true }
+    Queue { songs: ["s-one", "s-two", "s-three"], index: 1, position_ms: 4_000, source: "playlist:p1", shuffled: true, repeat: true }
 }
 
 /// Opens the queue, loads it and closes it.

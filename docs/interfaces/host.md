@@ -24,29 +24,34 @@ thread never decodes, reads a file or waits for a lock held during I/O.
 
 `CHILLIFRIES_OUTPUT`: another ALSA device, or `null` to play into nothing at the speed of music.
 
-## Changes asked for in app files
+## Names in other scripts
 
-1. `app/package.blood`, `deps`:
+`app/host_faces.blood`. While a library is made ready the helper notes its scripts and asks `desk.system_face` for the ones not seen
+before; the window installs each face in the slots of `foreign_face(script, 0..2)` before it draws that library. Lyrics do the same.
+Cutting lines into pieces is `letters.blood`'s.
 
-```blood
-        Dep { name: "core", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
-        Dep { name: "desk", allow_ffi: true, caps: [.Net, .Fs, .Env, .Clock, .Scheduler] }
-        Dep { name: "store" }
-        Dep { name: "sound", allow_ffi: true, caps: [.Clock, .Scheduler] }
-        Dep { name: "objc", source: .Blood, allow_ffi: true }
-```
+## Edits
 
-2. `app/view_model.blood`, `Library`: `pub order: Vec<u32> = []`, the songs of the Songs page by title. Then `song_count`, `song_at`
-   and `Sheet` for `.Library`, "Shuffle all" and playing from that page use `order` instead of every row of `songs`. Rows of
-   `songs` are in the order core first met them, and songs the server dropped keep theirs. The host fills `order` from
-   `core.Library.order` the day the field exists.
-3. `app/view_model.blood`, `Player`: `pub refused: u32 = NONE`, the song that was asked for by name and could not play, until
-   the next one starts; `player_title` in `app/player.blood` then shows `lib.songs[refused].fault.line()` in the artist's
-   place, as COPY.md asks. Core moves on to the next song at once, so looking at the current song's own fault never shows it.
-4. `app/update.blood`, `.Next`: pass over songs whose `fault` is not `.Fine`, as core does.
-5. `app/stage.blood`: `visible: !s.quitting` in the window's spec, so the window goes at once and the last writes finish
-   behind it.
+The window shows an edit at once and asks for it by place; core knows entries by key. `Host.list` is the player's last queue with every
+edit since applied to it, so places of one turn mean what the window meant.
 
-## Asked of core
+- `Insert` right after the current song is `PlayNext`, behind all that was asked for `Append`. Anywhere between, core has no command:
+  the host sends `PlayNext` and moves the entries that belong before them back in front, then takes that many steps for the next `Undo`.
+- An entry put in a moment ago has no key until the player's queue comes back. An edit of it in that moment is dropped, and that queue
+  puts the window right.
+- Playlists go by id. When `Playlists` comes, the open page, the way back, the search results and the source follow their playlist to
+  its new row, also from the made-up id to the real one (`was`).
+- After `SignOut` everything is ignored until core's door is shut: it is about the listener who left.
 
-- `Player.format` has no codec, so the window writes FLAC for every song, WAV too.
+## Media panels
+
+The current song's cover is laid out as a file in `<cache>/panel`, one at a time, under a new name for each song.
+
+## Changes asked for
+
+1. **core**: `Insert { songs: Vec<u32>, to: u64 }`, one edit and one step to undo. More than 31 entries before the place exceed
+   what `Queue` remembers, and `Undo` then can't take the whole drop back. In `queue.blood`, `insert_next` with `to` clamped to
+   `q.at + 1..=q.list.len()`; in `host.blood`, `Host.insert` becomes one line.
+2. **app**: `core.Event.Unsaved { queue, settings }` has no place in `State`. `pub unsaved_queue: bool` and `pub unsaved_settings: bool`
+   beside `trouble`, drawn as `Can't save changes`; the host fills them in `Host.learn`.
+3. **nav**: an address without a scheme that answers nothing to a TLS greeting takes 24 s to say `Server unreachable`.

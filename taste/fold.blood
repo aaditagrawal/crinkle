@@ -89,7 +89,7 @@ priv fn fold_words(mut out: Vec<u16>, s: view str) {
             what = sort_of(c)
         }
         match what {
-            .Nothing => {}
+            .Nothing => if c >= 0x3099 && !gap && out.len() > start { voice(mut out, c) }
             .Gap => {
                 gap = out.len() > start
                 run = 0
@@ -120,9 +120,16 @@ priv fn sort_of(c: u32) -> Sort {
     // Marks that stand on a letter, joiners, variation selectors, the apostrophes of printers.
     if (c >= 0x300 && c <= 0x36F) || (c >= 0x200B && c <= 0x200F) || c == 0x2018 || c == 0x2019 || c == 0x2BC
         || c == 0x2BB || c == 0x2032 || (c >= 0xFE00 && c <= 0xFE0F) || c == 0xAD || c == 0xFEFF || c == 0xB4
-        || (c >= 0x202A && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) || c == 0xB7 {
+        || (c >= 0x202A && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) || c == 0xB7
+        || (c >= 0x1AB0 && c <= 0x1AFF) || (c >= 0x1DC0 && c <= 0x1DFF) || (c >= 0x20D0 && c <= 0x20FF)
+        || (c >= 0xFE20 && c <= 0xFE2F)
+        // Hebrew points and Arabic vowel marks, and the line that only makes an Arabic word longer.
+        || (c >= 0x591 && c <= 0x5C7 && c != 0x5BE && c != 0x5C0 && c != 0x5C3 && c != 0x5C6)
+        || (c >= 0x610 && c <= 0x61A) || c == 0x640 || (c >= 0x64B && c <= 0x65F) || c == 0x670 {
         return .Nothing
     }
+    // Voicing marks of kana that came apart from their letter, see `voice`.
+    if c == 0x3099 || c == 0x309A || c == 0xFF9E || c == 0xFF9F { return .Nothing }
     if std.text.is_alphanumeric(std.text.Char(c)) { return .Letter }
     // The Indic scripts share one layout: a nukta at 3C is a dot like an accent, a virama at 4D joins letters.
     if c >= 0x900 && c <= 0xD7F {
@@ -130,8 +137,6 @@ priv fn sort_of(c: u32) -> Sort {
         if low == 0x3C { return .Nothing }
         if low == 0x4D { return .Letter }
     }
-    // Voicing marks of kana that came apart from their letter.
-    if c == 0x3099 || c == 0x309A { return .Nothing }
     .Gap
 }
 
@@ -139,6 +144,25 @@ priv fn sort_of(c: u32) -> Sort {
 priv fn narrow(c: u32) -> u16 {
     if c > 0xFFFF { (0xE000 + (c & 0x1FFF)).to_u16() } else { c.to_u16() }
 }
+
+/// Puts a voicing mark on the kana just written: か and the mark are が, as half width text and macOS spell it.
+priv fn voice(mut out: Vec<u16>, mark: u32) {
+    let last = out.len() - 1
+    let c = out[last].to_u32()
+    let by: u32 = if mark == 0x3099 || mark == 0xFF9E { 1 } else if mark == 0x309A || mark == 0xFF9F { 2 } else { return }
+    // は ひ ふ へ ほ take either mark; か to ち are the odd ones, つ て と the even ones, and う stands apart.
+    let ha = c >= 0x306F && c <= 0x307B && c % 3 == 0
+    let ka = (c >= 0x304B && c <= 0x3061 && c % 2 == 1) || c == 0x3064 || c == 0x3066 || c == 0x3068
+    if ha || (ka && by == 1) { out[last] = (c + by).to_u16() } else if c == 0x3046 && by == 1 { out[last] = 0x3094 }
+}
+
+/// Half width katakana from FF66 on, as hiragana.
+priv const HALF: [u16; 56] = [
+    0x3092, 0x3041, 0x3043, 0x3045, 0x3047, 0x3049, 0x3083, 0x3085, 0x3087, 0x3063, 0x30FC, 0x3042, 0x3044, 0x3046,
+    0x3048, 0x304A, 0x304B, 0x304D, 0x304F, 0x3051, 0x3053, 0x3055, 0x3057, 0x3059, 0x305B, 0x305D, 0x305F, 0x3061,
+    0x3064, 0x3066, 0x3068, 0x306A, 0x306B, 0x306C, 0x306D, 0x306E, 0x306F, 0x3072, 0x3075, 0x3078, 0x307B, 0x307E,
+    0x307F, 0x3080, 0x3081, 0x3082, 0x3084, 0x3086, 0x3088, 0x3089, 0x308A, 0x308B, 0x308C, 0x308D, 0x308F, 0x3093,
+]
 
 /// Appends one letter past ASCII without case and marks.
 priv fn push_letter(mut out: Vec<u16>, c: u32) {
@@ -153,6 +177,9 @@ priv fn push_letter(mut out: Vec<u16>, c: u32) {
         x = GREEK_CYRILLIC[c.to_u64() - 0x370].to_u32()
     } else if c >= 0x1E00 && c < 0x2000 {
         x = EXTENDED[c.to_u64() - 0x1E00].to_u32()
+    } else if c >= 0x622 && c <= 0x626 {
+        // Alef, waw and yeh with a hamza or a wave on them, which are marks as well.
+        x = match c { 0x624 => 0x648, 0x626 => 0x64A, _ => 0x627 }
     } else if c >= 0x900 && c < 0x980 {
         x = devanagari(c)
     } else if c >= 0x30A1 && c <= 0x30F6 {
@@ -161,8 +188,20 @@ priv fn push_letter(mut out: Vec<u16>, c: u32) {
     } else if c >= 0xFF01 && c <= 0xFF5E {
         x = c - 0xFEE0
         if x >= 'A' && x <= 'Z' { x += 32 }
+    } else if c >= 0xFF66 && c <= 0xFF9D {
+        x = HALF[c.to_u64() - 0xFF66].to_u32()
     } else if c >= 0x3131 && c <= 0x3163 {
         push_jamo(mut out, c - 0x3131)
+        return
+    } else if c >= 0x1100 && c <= 0x1112 {
+        // The three kinds of joining Hangul letters: first, vowel, last.
+        push_jamo(mut out, INITIAL[c.to_u64() - 0x1100].to_u32())
+        return
+    } else if c >= 0x1161 && c <= 0x1175 {
+        push_jamo(mut out, 30 + c - 0x1161)
+        return
+    } else if c >= 0x11A8 && c <= 0x11C2 {
+        push_jamo(mut out, FINAL[c.to_u64() - 0x11A7].to_u32())
         return
     } else {
         let lower: u32 = std.text.fold_char(std.text.Char(c))

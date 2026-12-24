@@ -1,0 +1,223 @@
+/// Pixels for `replace_image`: ready-made dots of 64 sizes, stamped where something changed.
+namespace viz
+
+const SIZES: u64 = 64
+/// Steps of brightness.
+const LIGHTS: f32 = 127.0
+
+pub struct Screen {
+    /// Pixels per cell.
+    pub cell: u64
+    pub width: u64
+    pub height: u64
+    /// Tight RGBA, sRGB, straight alpha: clear between the dots.
+    pub pixels: Vec<u8>
+    stamps: Vec<u8>
+    /// Light, size and ink every cell was last drawn with, and where its pixels begin.
+    shown: Vec<u32>
+    place: Vec<u32>
+    dyed: u64
+    coloured: bool
+    /// Which rows of a large board are due.
+    odd: bool = false
+}
+
+/// Pictures with more pixels than this get every other row of dots in one frame and the rest in the next.
+const AT_ONCE: u64 = 1_000_000
+
+
+pub fn Screen.new(cols: u64, rows: u64, cell: u64, shape: Shape) -> Screen {
+    let n = cols * rows
+    let place: Vec<u32> = Vec.with_capacity(n)
+    for i in 0..n { place.push(((i / cols) * cell * cols * cell * 4 + (i % cols) * cell * 4).to_u32()) }
+    Screen {
+        cell, width: cols * cell, height: rows * cell, pixels: Vec.filled(n * cell * cell * 4, 0), stamps: stamps_of(cell, shape)
+        shown: Vec.filled(eights(n), NEVER), place: move place, dyed: 0, coloured: false
+    }
+}
+
+const NEVER: u32 = 0xFFFFFFFF
+
+/// Every size, one RGBA pixel after another, with only the alpha set.
+priv fn stamps_of(cell: u64, shape: Shape) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(SIZES * cell * cell * 4)
+    let mid = cell.to_f32() * 0.5
+    // A hairline between full dots.
+    let room = cell.to_f32() - std.f32.max(1.0, cell.to_f32() * 0.1)
+    for l in 0..SIZES {
+        let o = outline(shape, l.to_f32() / (SIZES - 1).to_f32())
+        let w = o.0 * room * 0.5
+        let h = o.1 * room * 0.5
+        for y in 0..cell {
+            for x in 0..cell {
+                let dx = std.f32.abs(x.to_f32() + 0.5 - mid)
+                let dy = std.f32.abs(y.to_f32() + 0.5 - mid)
+                let a: f32 = if w <= 0.0 {
+                    0.0
+                } else if o.2 {
+                    unit(w - std.f32.sqrt(dx * dx + dy * dy) + 0.5)
+                } else {
+                    unit(w - dx + 0.5) * unit(h - dy + 0.5)
+                }
+                for _ in 0..3 { out.push(0) }
+                out.push((a * 255.0 + 0.5).to_u8())
+            }
+        }
+    }
+    out
+}
+
+/// Draws the dots that changed. False when none did: then there is nothing to upload. Of a large board only half the
+/// rows, unless it is to be `whole`, because this is the last picture for a while.
+@overflow(wrap)
+pub fn Screen.paint(mut s: Screen, f: Field, whole: bool) -> bool {
+    let n = f.dots()
+    let half = s.width * s.height > AT_ONCE && !whole && s.dyed == f.dyed && s.coloured == f.coloured
+    s.odd = !s.odd
+    if s.dyed != f.dyed || s.coloured != f.coloured {
+        s.dyed = f.dyed
+        s.coloured = f.coloured
+        for k in mut s.shown { k = NEVER }
+    }
+    let one = s.cell * s.cell * 4
+    let zero = std.simd.f32x8.splat(0.0)
+    let full = std.simd.f32x8.splat(1.0)
+    let steps = std.simd.f32x8.splat(LIGHTS)
+    let sizes = std.simd.f32x8.splat((SIZES - 1).to_f32())
+    let dim = std.simd.f32x8.splat(f.dim)
+    // Added to a small whole number, this puts it into the low bits.
+    let magic = std.simd.f32x8.splat(8388608.0)
+    let low = std.simd.u32x8.splat(127)
+    let ink = std.simd.u32x8.splat(if f.coloured { 16384 } else { 0 })
+    // One step more or less is not worth a drawing, except in the last picture.
+    let near = std.simd.u32x8.splat(if whole { 0 } else { 1 })
+    let none = std.simd.u32x8.splat(0)
+    let one8 = std.simd.u32x8.splat(1)
+    let bits: [u8; 32] = [0; 32]
+    let changed = false
+    let i: u64 = 0
+    // Blocks of eight belong to the row they begin in.
+    let skip = half && s.odd
+    let end = f.cols
+    while i < n {
+        if half {
+            while i >= end {
+                end += f.cols
+                skip = !skip
+            }
+            if skip {
+                i = eights(end)
+                continue
+            }
+        }
+        // `max` first: it turns what is no number into 0.
+        let l = std.simd.f32x8.min(std.simd.f32x8.max(std.simd.f32x8.load_slice(f.light, i) * dim, zero), full)
+        let z = std.simd.f32x8.min(std.simd.f32x8.max(std.simd.f32x8.load_slice(f.size, i), zero), full)
+        std.simd.f32x8.store(l * steps + magic, mut bits, 0)
+        let a = std.simd.u32x8.load(bits, 0) & low
+        std.simd.f32x8.store(z * sizes + magic, mut bits, 0)
+        let b = std.simd.u32x8.load(bits, 0) & low
+        let key = a + b * std.simd.u32x8.splat(128) + std.simd.u32x8.load_slice(f.hue, i) * ink
+        let was = std.simd.u32x8.load_slice(s.shown, i)
+        let yes = std.simd.u32x8.select(far(key, was, low, near), one8, std.simd.u32x8.select(far(key >> 7, was >> 7, low, near), one8, std.simd.u32x8.select((key >> 14) != (was >> 14), one8, none)))
+        let mask = std.simd.boolx8.bitmask(yes > none)
+        // Beside the last dot there is none.
+        if i + 8 > n { mask = mask & ((1 << (n - i).to_u32()) - 1) }
+        if mask != 0 {
+            changed = true
+            std.simd.u32x8.store_slice(std.simd.u32x8.select(yes > none, key, was), mut s.shown, i)
+            while mask != 0 {
+                let j = i + mask.trailing_zeros().to_u64()
+                mask = mask & (mask - 1)
+                let k = s.shown[j]
+                let light = (k & 127).to_f32() / LIGHTS
+                let c = if f.coloured { colour(f, (k >> 14).to_u64(), light) } else { byte_of(light * 0.97) * 0x010101 }
+                stamp(s.stamps, ((k >> 7) & 127).to_u64() * one, c, mut s.pixels, s.place[j].to_u64(), s.cell, s.width * 4)
+            }
+        }
+        i += 8
+    }
+    changed
+}
+
+/// Whether two small numbers, in the bits of `low`, are further apart than `near`.
+@overflow(wrap)
+@inline
+priv fn far(a: simd<u32, 8>, b: simd<u32, 8>, low: simd<u32, 8>, near: simd<u32, 8>) -> simd<bool, 8> {
+    let x = a & low
+    let y = b & low
+    std.simd.u32x8.select(x > y, x - y, y - x) > near
+}
+
+@overflow(wrap)
+@inline
+priv fn stamp(src: [u8], from: u64, c: u32, mut px: [u8], to: u64, cell: u64, stride: u64) {
+    let line = cell * 4
+    if cell >= 8 {
+        let v = std.simd.u32x8.splat(c)
+        for y in 0..cell {
+            let sy = from + y * line
+            let dy = to + y * stride
+            let x: u64 = 0
+            while x + 32 <= line {
+                std.simd.u32x8.store(std.simd.u32x8.load(src, sy + x) | v, mut px, dy + x)
+                x += 32
+            }
+            if x < line { std.simd.u32x8.store(std.simd.u32x8.load(src, sy + line - 32) | v, mut px, dy + line - 32) }
+        }
+    } else {
+        let v = std.simd.u32x4.splat(c)
+        for y in 0..cell {
+            let sy = from + y * line
+            let dy = to + y * stride
+            std.simd.u32x4.store(std.simd.u32x4.load(src, sy) | v, mut px, dy)
+            std.simd.u32x4.store(std.simd.u32x4.load(src, sy + line - 16) | v, mut px, dy + line - 16)
+        }
+    }
+}
+
+test "only what changed is drawn" {
+    let f = Field.new(6, 4, .Disc)
+    let s = Screen.new(6, 4, 10, .Disc)
+    assert s.paint(f, false)
+    assert !s.paint(f, false)
+    f.set(7, 1.0, 1.0)
+    assert s.paint(f, false)
+    // The middle of dot 7 is white and solid, its corner is clear.
+    let at = (15 * 60 + 15) * 4
+    assert s.pixels[at] > 240 && s.pixels[at + 3] == 255
+    assert s.pixels[(10 * 60 + 10) * 4 + 3] == 0
+    // Its neighbour is still nothing.
+    assert s.pixels[(15 * 60 + 25) * 4 + 3] == 0
+}
+
+test "what is no number is a dark dot, and too much is a full one" {
+    let f = Field.new(3, 1, .Square)
+    let s = Screen.new(3, 1, 8, .Square)
+    f.set(0, std.f32.NAN, std.f32.NAN)
+    f.set(1, std.f32.INFINITY, std.f32.INFINITY)
+    f.set(2, -std.f32.INFINITY, -5.0)
+    assert s.paint(f, false)
+    let middle: u64 = 4 * 24 * 4
+    assert s.pixels[middle + 4 * 4 + 3] == 0
+    assert s.pixels[middle + 12 * 4 + 3] == 255 && s.pixels[middle + 12 * 4] > 240
+    assert s.pixels[middle + 20 * 4 + 3] == 0
+}
+
+test "new inks draw all dots again" {
+    let f = Field.new(2, 1, .Square)
+    let s = Screen.new(2, 1, 8, .Square)
+    f.coloured = true
+    f.set(0, 1.0, 0.5)
+    f.set(1, 1.0, 0.5)
+    f.dip([Ink {}, Ink.of(0.9, 0.1, 0.1)])
+    f.hue[1] = 1
+    let _ = s.paint(f, false)
+    let left: u64 = 4 * 16 * 4 + 4 * 4
+    let right = left + 8 * 4
+    assert s.pixels[left] == s.pixels[left + 2]
+    assert s.pixels[right] > s.pixels[right + 2] + 60
+    f.coloured = false
+    assert s.paint(f, false)
+    assert s.pixels[right] == s.pixels[right + 2]
+}

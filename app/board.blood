@@ -1,0 +1,458 @@
+/// The visualiser: a painter on a thread of its own, and the little the window does with what it paints.
+///
+/// One picture is on its way at any time. The painter makes it, rings, and then waits until the window says that the
+/// screen took it. A window nobody sees never says so, and a paused song leaves nothing to paint: either way the
+/// painter sleeps without a timer. The window puts a new picture into the frame it already has, so a frame of the
+/// board declares, lays out and shapes nothing.
+namespace app
+
+/// How long after the painter looked at the clock its picture is seen: painted and handed over in 3 ms, on the
+/// screen with its next refresh but one.
+pub const SEEN_AFTER_S: f64 = 0.022
+/// The least time between two pictures.
+priv const FRAME_NS: u64 = 16_666_667
+/// Music that should sound and does not yet is asked for again this often.
+priv const LISTEN_NS: u64 = 20_000_000
+/// How long the player bar stays when nothing moves.
+pub const BAR_STAYS_NS: u64 = 3_000_000_000
+/// Pixels to a side of the cover a board is dressed in.
+priv const DRESS_PX: u32 = 160
+
+/// What the window wants painted.
+@derive(Copy, Eq)
+pub struct Wish {
+    /// The design, by its place in `viz.KINDS`.
+    pub kind: u64 = 0
+    /// Points; 0 is no board at all.
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    pub scale: f32 = 1.0
+    pub song: u32 = NONE
+    pub cover: u32 = 0
+    pub length_ms: u64 = 0
+    /// The music is meant to move.
+    pub playing: bool = false
+    /// Reduced motion: one still picture.
+    pub calm: bool = false
+}
+
+/// What the painter gets to hear.
+priv enum Cue {
+    Want(Wish)
+    /// The last picture is on its way to the screen, which kept the window waiting for so long.
+    Taken { waited_ns: u64 }
+    /// The colours of a cover.
+    Dress { cover: u32, cloth: viz.Cover }
+}
+
+/// The picture between the two threads. Whoever holds the lock may touch the pixels.
+priv struct Slate {
+    deck: Vec<viz.Deck> = []
+    /// A picture the window has not taken yet, and what it shows.
+    fresh: bool = false
+    of: Wish = Wish {}
+}
+
+/// What the painter and the window share.
+pub struct Easel {
+    priv words: std.sync.Channel<Cue>
+    priv slate: Shared<Mutex<Slate>>
+    /// Rung for every picture. The window watches it apart from the one for news, which has everything drawn anew.
+    priv bell: Bell
+    /// Pictures painted so far.
+    priv count: Shared<Atomic<u64>>
+}
+
+pub fn Easel.new() -> Easel needs { std.sys.Unix } fails { std.sys.IoError } {
+    let bell = Bell.new()?
+    Easel { words: std.sync.Channel.new(32), slate: Shared.new_mutex(Slate {}), bell: move bell, count: Shared.new_atomic<u64>(0) }
+}
+
+/// Ends the painter.
+pub fn Easel.stop(e: Easel) { e.words.close() }
+
+/// Call it after the painter has returned.
+pub fn Easel.close(move e: Easel) needs { std.sys.Net } {
+    let Easel { words, slate, bell, count } = move e
+    std.sync.Channel.release(move words)
+    Shared.release_mutex(move slate)
+    bell.close()
+    Shared.release_atomic(move count)
+}
+
+/// Pictures painted so far, for checking that a quiet window paints none.
+pub fn Easel.painted(e: Easel) -> u64 { e.count.with({ n => n.load(.Relaxed) }) }
+
+/// The cover as the board needs it, from its file; blocks for a few milliseconds. `None` when it is no picture.
+pub fn cloth(file: [u8]) -> Option<viz.Cover> {
+    let made = (try prepare(file, DRESS_PX, .Colour)).ok()
+    if move made is .Some(p) { .Some(viz.Cover.from_rgba(p.pixels, p.w.to_u64(), p.h.to_u64())) } else { .None }
+}
+
+/// Gives the painter the colours of `cover`.
+pub fn Easel.dress(e: Easel, cover: u32, move made: viz.Cover) { let _ = e.words.try_send(.Dress { cover, cloth: move made }) }
+
+// ---- the painter ----
+
+/// What the painter remembers. It has no clock and no thread, so tests can lead it through a song.
+pub struct Painter {
+    pub wish: Wish = Wish {}
+    priv ear: Vec<viz.Ear> = []
+    /// The ear waits for the first samples of a song.
+    priv began: bool = false
+    priv cover: u32 = 0
+    priv cloth: Vec<viz.Cover> = []
+    /// When the last picture was painted.
+    priv last_ns: u64 = 0
+    /// The still picture is made.
+    priv posed: bool = false
+    /// The music stands and the dots have come to rest.
+    priv settled: bool = false
+}
+
+pub fn Painter.new() -> Painter { Painter {} }
+
+/// Whether there is more to paint: music that moves, or dots that have not settled since it stopped.
+pub fn Painter.is_busy(p: Painter) -> bool {
+    if p.wish.w <= 0.0 { return false }
+    if p.wish.calm { return !p.posed }
+    p.wish.playing || !p.settled
+}
+
+priv fn Wish.board_of(a: Wish, b: Wish) -> bool { a.kind == b.kind && a.w == b.w && a.h == b.h && a.scale == b.scale }
+
+/// Takes a new wish and makes the board for it when the last one won't do.
+fn Painter.turn_to(mut p: Painter, mut s: Slate, w: Wish) {
+    let was = p.wish
+    p.wish = w
+    if w.w <= 0.0 { return }
+    let length = w.length_ms.to_f32() / 1000.0
+    let new_board = s.deck.is_empty() || !w.board_of(s.of)
+    if new_board {
+        s.deck.clear()
+        s.deck.push(viz.Deck.open(viz.KINDS[w.kind], w.w, w.h, w.scale, w.song.to_u64(), length))
+        s.of = w
+        s.fresh = false
+    } else if w.song != s.of.song { s.deck[0].start(w.song.to_u64(), length) }
+    if new_board || w.song != s.of.song || w.cover != s.of.cover { p.put_on(mut s) }
+    if new_board || w.song != was.song || w.calm != was.calm {
+        p.posed = false
+        p.settled = false
+        if was.calm && !w.calm { s.deck[0].start(w.song.to_u64(), length) }
+    }
+    s.of = w
+}
+
+/// Dresses the board in the song's cover, or in grey while that is not there.
+priv fn Painter.put_on(p: Painter, mut s: Slate) {
+    if s.deck.is_empty() { return }
+    let mine = p.cover == p.wish.cover && !p.cloth.is_empty()
+    s.deck[0].dress(if mine { p.cloth[0].clone() } else { viz.Cover.none() }, mine)
+}
+
+/// Lets the ear hear what is about to sound. `t` is the song's time when the picture will be seen.
+pub fn Painter.hear(mut p: Painter, at: sound.Passage, pcm: [f32]) {
+    if at.rate != 0 && (p.ear.is_empty() || p.ear[0].rate != at.rate) {
+        p.ear.clear()
+        p.began = false
+        if (try viz.Ear.open(at.rate)) is .Ok(e) { p.ear.push(move e) }
+    }
+    if at.link is .Song { p.began = false }
+    if p.ear.is_empty() || at.frames == 0 { return }
+    if !p.began {
+        p.ear[0].start(p.wish.length_ms.to_f32() / 1000.0)
+        p.ear[0].seek(at.start())
+        p.began = true
+    } else if at.link is .Jumped { p.ear[0].seek(at.start()) }
+    p.ear[0].push(pcm)
+}
+
+/// Paints the moment. False when the picture stayed the same.
+pub fn Painter.paint(mut p: Painter, mut d: viz.Deck, moving: bool, t: f64, now_ns: u64) -> bool {
+    // The first picture after a rest moves on by one step, not by the whole rest.
+    let dt = if p.last_ns == 0 { 0.0167 } else { std.f32.min((now_ns - p.last_ns).to_f32() / 1_000_000_000.0, 0.1) }
+    p.last_ns = now_ns
+    if p.wish.calm {
+        d.pose(p.wish.song.to_u64())
+        p.posed = true
+        return d.paint()
+    }
+    if p.ear.is_empty() { if (try viz.Ear.open(48000)) is .Ok(e) { p.ear.push(move e) } }
+    if p.ear.is_empty() { return false }
+    if moving { p.ear[0].look(t) } else { p.ear[0].rest(dt) }
+    d.step(p.ear[0].now, dt)
+    p.settled = !moving && d.still()
+    d.paint()
+}
+
+/// Paints until [[Easel.stop]]. Give it a thread, and it takes one only while there is something to paint.
+pub fn Easel.paint(e: Easel, move ears: sound.Tap) needs { std.sys.Net } {
+    let tap = move ears
+    let p = Painter.new()
+    // Whether the window owes us a word about the last picture, and when the next one is due.
+    let owed = false
+    let due: u64 = 0
+    loop {
+        let now = std.perf.now_ns()
+        let cue: Option<Cue> = .None
+        if owed || !p.is_busy() {
+            // Nothing to do before somebody speaks.
+            if !owed { p.last_ns = 0 }
+            let got = try e.words.recv()
+            if move got is .Ok(w) { cue = .Some(move w) }
+        } else if due > now {
+            let got = e.words.recv_timeout(due - now)
+            if move got is .Ok(w) { cue = .Some(move w) }
+        } else {
+            let got = e.words.try_recv()
+            if move got is .Ok(w) { cue = .Some(move w) }
+        }
+        if e.words.is_closed() { break }
+        match move cue {
+            .Some(.Want(w)) => {
+                let new = !w.board_of(p.wish) || w.song != p.wish.song || w.calm != p.wish.calm
+                e.slate.with_mutex { mut s => p.turn_to(mut s, w) }
+                // A picture of another board will never be taken.
+                if new { owed = false }
+                continue
+            }
+            .Some(.Taken { waited_ns }) => {
+                owed = false
+                // The screen was not ready yet: the next picture comes so much later, just after its refresh.
+                due += std.num.min(waited_ns, 2 * FRAME_NS)
+                continue
+            }
+            .Some(.Dress { cover, cloth }) => {
+                p.cover = cover
+                p.cloth.clear()
+                p.cloth.push(move cloth)
+                if p.wish.calm { p.posed = false }
+                e.slate.with_mutex { mut s => p.put_on(mut s) }
+                continue
+            }
+            .None => if due > std.perf.now_ns() { continue }
+        }
+        let start = std.perf.now_ns()
+        let at = tap.read()
+        p.hear(at, tap.samples())
+        let moving = p.wish.playing && at.phase is .Playing
+        // It should sound and does not: a song is on its way. The dots settle meanwhile, then we only listen.
+        if p.wish.playing && !moving && !p.wish.calm && p.settled {
+            due = start + LISTEN_NS
+            continue
+        }
+        let new = e.slate.with_mutex { mut s =>
+            if s.deck.is_empty() { false } else {
+                let drawn = p.paint(mut s.deck[0], moving, at.now + SEEN_AFTER_S, start)
+                if drawn { s.fresh = true }
+                drawn
+            }
+        }
+        // In step with the clock, unless that is hopelessly behind.
+        due = if due + 2 * FRAME_NS > start { due + FRAME_NS } else { start + FRAME_NS }
+        if new {
+            owed = true
+            e.count.with({ n => { let _ = n.fetch_add(1, .Relaxed) } })
+            e.bell.ring()
+        }
+    }
+    tap.close()
+}
+
+// ---- the window's side ----
+
+/// The picture of the board on the GPU, and what it shows.
+@derive(Copy)
+pub struct Plate {
+    pub image: ui.ImageId = ui.ImageId.none()
+    /// Its size in points.
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    pub of: Wish = Wish {}
+}
+
+/// The board's part of the window's state.
+pub struct Board {
+    /// The design, by its place in `viz.KINDS`.
+    pub kind: u64 = 0
+    /// Now playing shows the board and not the cover.
+    pub up: bool = false
+    /// The board has the whole window to itself.
+    pub vast: bool = false
+    /// Reduced motion.
+    pub calm: bool = false
+    /// The current song has no words, and nobody expects some to come.
+    pub wordless: bool = false
+    pub plate: Plate = Plate {}
+    /// The last touch of the pointer or a key, by the host's clock.
+    pub stir_ns: u64 = 0
+    priv asked: Wish = Wish {}
+    /// The colours that were fetched last.
+    priv dressed: u32 = 0
+    /// The window told the painter nothing about its last picture, since no screen took it.
+    priv unseen: bool = false
+    /// The window that listens for the painter's bell, and by which number it does.
+    priv host: u64 = 0
+    priv watch: u64 = 0
+    priv rung: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16)
+}
+
+/// Whether the player bar shows. Over a board that fills the window it goes when nothing moved for a while.
+pub fn State.bar_shows(s: State) -> bool { !s.is_vast() || s.now_ns < s.board.stir_ns + BAR_STAYS_NS }
+
+pub fn State.is_vast(s: State) -> bool { s.page is .Playing && s.board.up && s.board.vast }
+
+/// The height the board has in the right column under the songs that come next, 0 for none.
+pub fn State.slot_height(s: State, g: Grid) -> f32 {
+    if !s.board.wordless || s.lyrics_folded || s.player.song == NONE || !s.lyrics.lines.is_empty() { return 0.0 }
+    // A song that was never started since the program began shows no dead board.
+    if !s.player.playing && s.board.plate.of.song != s.player.song { return 0.0 }
+    let n = s.next_rows(g)
+    g.body - (if n > 0 { HEAD_H + n.to_f32() * NEXT_ROW_H } else { 0.0 })
+}
+
+/// The place for the board on this page, in points; zeros where there is none.
+pub fn State.board_place(s: State) -> (f32, f32) {
+    let g = s.grid()
+    match s.page {
+        .SignIn => (0.0, 0.0)
+        .Playing => if !s.board.up || s.player.song == NONE { (0.0, 0.0) } else if s.board.vast { (g.w, g.h) } else { (art_side(g), art_side(g)) }
+        _ => {
+            let h = s.slot_height(g)
+            // The hairlines keep their point.
+            if h < 96.0 { (0.0, 0.0) } else { (g.side - 1.0, h - 1.0) }
+        }
+    }
+}
+
+/// What the painter should be painting now.
+pub fn State.board_wish(s: State) -> Wish {
+    let (w, h) = s.board_place()
+    if w == 0.0 { return Wish {} }
+    let cover = match s.song() {
+        .Some(song) => song.cover
+        .None => 0
+    }
+    Wish {
+        kind: s.board.kind, w, h, scale: s.scale, song: s.player.song, cover, length_ms: s.player.length_ms
+        // A clock that stands still means that the listener wants music and none comes yet.
+        playing: s.player.playing && s.player.since_ns < STILL
+        calm: s.board.calm
+    }
+}
+
+/// The next design; in now playing the cover stands before the first and after the last.
+fn State.step_board(mut s: State) {
+    let n = viz.KINDS.len()
+    if !(s.page is .Playing) { s.board.kind = (s.board.kind + 1) % n } else if !s.board.up {
+        s.board.up = true
+        s.board.kind = 0
+    } else if s.board.kind + 1 < n { s.board.kind += 1 } else {
+        s.board.up = false
+        s.board.vast = false
+        s.board.kind = 0
+    }
+}
+
+/// How the choice is written in the settings, and read again.
+pub fn Board.note(b: Board) -> str { "${if b.up { "board" } else { "cover" }}:${viz.KINDS[b.kind].name()}" }
+
+pub fn Board.recall(mut b: Board, note: str) {
+    let up = note.starts_with("board:")
+    if !up && !note.starts_with("cover:") { return }
+    for i in 0..viz.KINDS.len() {
+        if viz.KINDS[i].name() == note[6..] {
+            b.kind = i
+            b.up = up
+        }
+    }
+}
+
+/// The board in a place `w` by `h`: its dots in the middle, and a click for the next design.
+pub fn board(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
+    let p = s.board.plate
+    v.stack("board", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: clipped(mut v) }) { mut v =>
+        // The picture of another place or design is not stretched into this one.
+        if !p.image.is_none() && p.of.w == w && p.of.h == h && p.of.kind == s.board.kind {
+            let left = std.f32.round((w - p.w) * 0.5 * s.scale) / s.scale
+            let top = std.f32.round((h - p.h) * 0.5 * s.scale) / s.scale
+            v.col("dots", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.decorative()
+                v.image("field", ui.Size { w: p.w, h: p.h }, p.image)
+            }
+        }
+        act(mut v, "Next visualiser", .Still, .NextBoard)
+    }
+}
+
+/// Tells the painter what the window wants now, and says whose colours it still lacks.
+pub fn Easel.ask(e: Easel, mut s: State) -> Option<u32> {
+    let w = s.board_wish()
+    if w != s.board.asked {
+        s.board.asked = w
+        let _ = e.words.try_send(.Want(w))
+    }
+    if w.w == 0.0 || w.cover == 0 || w.cover == s.board.dressed { return .None }
+    s.board.dressed = w.cover
+    .Some(w.cover)
+}
+
+/// Has the window wake when the bell rings, and empties the bell. The runner knows nothing of this descriptor, so it
+/// wakes and draws nothing.
+priv fn Easel.listen(e: Easel, mut s: State, host: u64) needs { ui.WindowHost, std.sys.Net } {
+    if s.board.host != host {
+        if s.board.watch != 0 { let _ = ui.WindowHost.unwatch_fd(s.board.watch) }
+        s.board.host = host
+        s.board.watch = if host == 0 { 0 } else { ui.WindowHost.watch_fd(host, e.bell.fd(), ui.app.FD_WAKE_EVENT_KIND) }
+    }
+    if s.board.asked.w == 0.0 { return }
+    s.board.rung.clear()
+    let n: u64 = match try std.sys.Net.recv(e.bell.wait, mut s.board.rung) {
+        .Ok(n) => n
+        .Err { .. } => 0
+    }
+    // It sleeps once it has rung.
+    if n > 0 && s.board.watch != 0 { let _ = ui.WindowHost.rearm_fd(s.board.watch) }
+}
+
+/// Lets go of the window; call it before that closes.
+pub fn Board.leave(mut b: Board) needs { ui.WindowHost } {
+    if b.watch != 0 { let _ = ui.WindowHost.unwatch_fd(b.watch) }
+    b.watch = 0
+    b.host = 0
+}
+
+/// Takes a new picture and shows it in the frame the window has. True when the window has to be drawn anew, because
+/// the picture has another size or stands for the first time.
+pub fn Easel.show(e: Easel, mut s: State, mut slot: ui.app.WindowSlot<Win, Msg>) -> bool needs { ui.WindowHost, std.sys.Net } {
+    e.listen(mut s, slot.sh.host_handle())
+    // The last picture was not seen, and a frame since then was: the window is back.
+    if s.board.unseen && slot.sh.last_gpu_us > 0 {
+        s.board.unseen = false
+        let _ = e.words.try_send(.Taken { waited_ns: 0 })
+    }
+    let took = e.slate.try_with_mutex { mut l =>
+        if !l.fresh || l.deck.is_empty() || !l.of.board_of(s.board.asked) { false } else {
+            l.fresh = false
+            let d = l.deck[0]
+            let image = slot.sh.replace_image(s.board.plate.image, d.screen.pixels, d.screen.width, d.screen.height)
+            let w = d.wide
+            let h = d.tall
+            let old = s.board.plate
+            s.board.plate = Plate { image, w, h, of: l.of }
+            s.board.unseen = true
+            image != old.image || w != old.w || h != old.h || !l.of.board_of(old.of)
+        }
+    }
+    let .Some(anew) = took else { return false }
+    if !s.board.unseen || anew { return anew }
+    // While something else in the window moves it is drawn anyway.
+    if slot.session.dirty || slot.session.scene.wants_frame() { return false }
+    let began = std.perf.now_ns()
+    let seen = slot.sh.flush(slot.session.scene.slab.v.decl.bytes, .Paint, false)
+    if seen > 0 {
+        s.board.unseen = false
+        let _ = e.words.try_send(.Taken { waited_ns: (std.perf.now_ns() - began).saturating_sub(1_500_000) })
+    }
+    false
+}

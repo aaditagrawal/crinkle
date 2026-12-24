@@ -1,0 +1,640 @@
+/// A bad day for the whole player: the real threads, network, disk and engine against `mock`, with faults that come and go
+/// and a listener who can't sit still. It keeps its own books of what was heard, and at the end compares them with the
+/// server's. Sound goes into nothing at the speed of music. `core/soak.sh` runs many side by side.
+///
+/// `SOAK_URL` is the mock, `SOAK_DIR` the player's folders, `SOAK_FAULTS` the kinds that may strike (`calm` for none),
+/// `SOAK_SEED`, `SOAK_SECONDS`, `SOAK_HANDS=0` for a listener who only listens, `SOAK_LAST` the output of the run before in
+/// the same folders, when that one was killed. Every line is written at once, so a killed run leaves its books behind.
+namespace core.soak
+
+priv const MS: u64 = 1_000_000
+/// How long the music may be still once the server is well again: the longest pause between two tries and one timeout.
+priv const PATIENCE_MS: u64 = 25_000
+
+priv struct Dice { s: u64 }
+
+@overflow(wrap)
+priv fn Dice.next(mut d: Dice) -> u64 {
+    d.s = d.s ^ (d.s << 13)
+    d.s = d.s ^ (d.s >> 7)
+    d.s = d.s ^ (d.s << 17)
+    d.s * 0x2545_F491_4F6C_DD1D
+}
+
+priv fn Dice.below(mut d: Dice, n: u64) -> u64 { if n == 0 { 0 } else { (d.next() >> 16) % n } }
+priv fn Dice.chance(mut d: Dice, percent: u64) -> bool { d.below(100) < percent }
+
+/// How long the music sounded since `t`.
+priv fn sounded_since(d: Day, t: u64) -> u64 { d.now.saturating_sub(std.num.max(t, d.moves_since)) / MS }
+
+priv struct Heard { song: str, wall: i64 }
+
+/// The listener's own books.
+priv struct Day {
+    dice: Dice
+    url: str
+    begun: u64
+    now: u64
+    ids: Vec<str> = []
+    lengths: Vec<u32> = []
+    order: Vec<u32> = []
+    albums: Vec<Vec<u32>> = []
+    starred: Vec<bool> = []
+    libraries: u64 = 0
+    p: core.Player = core.Player {}
+    list: Vec<core.Entry> = []
+    at: u64 = 0
+    queues: u64 = 0
+    door: core.Door = .Opening
+    trouble: core.Trouble = .None
+    over: bool = false
+    signed_in: bool = false
+    covers: u64 = 0
+    found: u64 = 0
+
+    sent: u64 = 0
+    /// The last command that may stop the music, change the song, or do anything.
+    halted_at: u64 = 0
+    turned_at: u64 = 0
+    asked_at: u64 = 0
+
+    /// What sounds since when, and whether the books are sure of it.
+    heard_ns: u64 = 0
+    moves_since: u64 = 0
+    counted: bool = false
+    unsure: bool = false
+    /// A radio from the song that sounds: the next entry takes over what was heard of this one.
+    carries: bool = false
+    place: u64 = 0
+    marked_song: u32 = core.NO_SONG
+    last_fault: core.Fault = .Fine
+    /// How long the entry before this one was heard.
+    last_heard: u64 = 0
+    marked_at: u64 = 0
+    marks: u64 = 0
+    /// Marks since the listener last asked for something: ten songs that fail in a row do stop the music.
+    row: u64 = 0
+    entries: u64 = 0
+
+    /// The faults that strike now, and since when none does.
+    fault: str = ""
+    well_since: u64 = 0
+    /// The faults may cost the session.
+    locks: bool = false
+    still_since: u64 = 0
+    stuck: bool = false
+    longest: u64 = 0
+    slept: bool = false
+
+    plays: Vec<Heard> = []
+    wrong: u64 = 0
+    actions: u64 = 0
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(nav.network()), http.Client.DecompressWith(nav.unpacking()), sound.Native,
+    } {
+        try {
+            let url = std.sys.Env.var("SOAK_URL").get()?
+            let dir = std.sys.Env.var("SOAK_DIR").get()?
+            let seed = (std.sys.Env.var("SOAK_SEED") ?? "1").parse_u64() ?? 1
+            let kinds: Vec<str> = (std.sys.Env.var("SOAK_FAULTS") ?? "calm").split(",")
+            let seconds = (std.sys.Env.var("SOAK_SECONDS") ?? "50").parse_u64() ?? 50
+            let hands = (std.sys.Env.var("SOAK_HANDS") ?? "1") != "0"
+            let last = std.sys.Env.var("SOAK_LAST") ?? ""
+            let places = store.Places { config: "$dir/config", state: "$dir/state", cache: "$dir/cache" }
+            let trial = std.sys.Env.var("SOAK_TRIAL") ?? ""
+            if !trial.is_empty() {
+                let now = std.sys.Clock.now()
+                let d = Day { dice: Dice { s: seed }, url, begun: now, now, well_since: now, still_since: now }
+                try_out(places, mut d, trial)
+                say("RESULT ${if d.wrong == 0 { "ok" } else { "BAD" }} trial $trial wrong=${d.wrong}")
+                return if d.wrong == 0 { 0 } else { 1 }
+            }
+            let c = core.open(core.Options { places, output: .Null })?
+            let now = std.sys.Clock.now()
+            let d = Day { dice: Dice { s: seed * 7919 + 88172645463325252 }, url, begun: now, now, well_since: now, still_since: now }
+            scope {
+                let job = fork { c.serve() }
+                live(c, mut d, kinds, seconds, hands, last)
+                job.join_ok()
+            }
+            c.close()
+            say("RESULT ${if d.wrong == 0 { "ok" } else { "BAD" }} wrong=${d.wrong} actions=${d.actions} entries=${d.entries} plays=${d.plays.len()} marks=${d.marks} longest_still=${d.longest}ms covers=${d.covers} libraries=${d.libraries}")
+            if d.wrong == 0 { 0 } else { 1 }
+        } catch {
+            std.NotFound { .. } => { say("set SOAK_URL and SOAK_DIR"); 2 },
+            e => { say("failed: $e"); 2 },
+        }
+    }
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
+
+priv fn wall() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+/// Something the player promised did not hold.
+priv fn blame(mut d: Day, what: str) needs { std.sys.Stdio } {
+    d.wrong += 1
+    let age = if d.fault.is_empty() { "well for ${(d.now - d.well_since) / MS} ms" } else { "during ${d.fault}" }
+    say("WRONG at ${(d.now - d.begun) / MS} ms ($age, ${d.trouble}, entry ${d.p.entry}, song ${d.p.song}, at ${d.p.position(d.now / MS)} of ${d.p.length_ms}): $what")
+}
+
+priv fn live(c: core.Core, mut d: Day, kinds: [str], seconds: u64, hands: bool, last: str) needs {
+    std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.tasks.Tasks, http.Client,
+} {
+    defer c.send(.Quit)
+    control(d.url, "clear")
+    let _ = tend_until(c, mut d, 5000, { d => !(d.door is .Opening) })
+    if d.door is .Shut { sign_in(c, mut d) }
+    if !tend_until(c, mut d, 30_000, { d => d.libraries > 0 && d.door is .Open }) {
+        blame(mut d, "no library, door ${d.door}")
+        return
+    }
+    if !last.is_empty() { look_back(c, mut d, last) }
+    d.still_since = d.now
+    let end = d.begun + seconds * 1000 * MS
+    let next_act = d.now + 200 * MS
+    let next_turn = d.now + (3000 + d.dice.below(3000)) * MS
+    let next_note = d.now
+    let next_load = d.now + 5000 * MS
+    let first_load = load_now()
+    while d.now < end {
+        tend(c, mut d)
+        if d.now >= next_note {
+            next_note = d.now + 500 * MS
+            note_queue(d)
+            if first_load.is_empty() || d.now < d.begun + 20_000 * MS { first_load = load_now() }
+        }
+        if d.now >= next_load {
+            next_load = d.now + 10_000 * MS
+            say("M ${(d.now - d.begun) / MS} ${load_now()}")
+        }
+        if d.now >= next_turn && kinds[0] != "calm" {
+            if d.fault.is_empty() {
+                let n = if kinds.len() > 1 { 1 + d.dice.below(3) } else { 1 }
+                for _ in 0..n {
+                    let i = d.dice.below(kinds.len())
+                    let f = fault_of(mut d, kinds[i])
+                    control(d.url, "fault?$f")
+                    d.fault.push("[$f]")
+                }
+                say("FAULT ${(d.now - d.begun) / MS} ${d.fault}")
+                next_turn = d.now + (2000 + d.dice.below(12_000)) * MS
+            } else {
+                get_well(mut d)
+                next_turn = d.now + (3000 + d.dice.below(6000)) * MS
+            }
+        }
+        if d.now >= next_act {
+            next_act = d.now + act(c, mut d, hands) * MS
+        }
+    }
+    get_well(mut d)
+    settle_books(c, mut d)
+    say("LOAD early [$first_load] late [${load_now()}]")
+    let t = d.now
+    note_queue(d)
+    c.send(.Quit)
+    d.sent += 1
+    if !tend_until(c, mut d, 8000, { d => d.over }) { blame(mut d, "never over after quit") }
+    let took = (d.now - t) / MS
+    if took > 2000 { blame(mut d, "quit took $took ms") }
+    say("QUIT $took ms")
+}
+
+priv fn get_well(mut d: Day) needs { http.Client, std.sys.Clock } {
+    control(d.url, "clear")
+    d.fault = ""
+    d.well_since = std.sys.Clock.now()
+}
+
+priv fn control(url: str, what: str) needs { http.Client } {
+    let _ = try http.Client.execute(http.ClientRequest.get("$url/_mock/$what"))
+}
+
+priv fn sign_in(c: core.Core, mut d: Day) {
+    c.send(.SignIn { server: d.url.clone(), user: "demo", password: "demo" })
+    d.sent += 1
+    d.signed_in = true
+}
+
+/// Memory, threads and open files of this process.
+priv fn load_now() -> str needs { std.sys.Fs } {
+    let out = ""
+    let text = std.text.from_utf8_lossy(std.sys.Fs.read("/proc/self/smaps_rollup") ?? [])
+    for line in text.lines() { if line.starts_with("Pss:") || line.starts_with("Private_Dirty:") { out.push("${line.replace(" ", "")} ") } }
+    let status = std.text.from_utf8_lossy(std.sys.Fs.read("/proc/self/status") ?? [])
+    for line in status.lines() { if line.starts_with("Threads:") { out.push("${line.replace("\t", "")} ") } }
+    let files: Vec<std.sys.DirEntry> = std.sys.Fs.list("/proc/self/fd") ?? []
+    out.push("fds:${files.len()}")
+    out
+}
+
+priv fn sum_of(list: [core.Entry], ids: [str]) -> u64 {
+    let b = std.bytes.Bytes.new()
+    for e in list { b.push_str(ids[e.song.to_u64()]) }
+    std.hash.xxh64(b, list.len())
+}
+
+/// One line a killed run is measured by later.
+priv fn note_queue(d: Day) needs { std.sys.Stdio, std.sys.Clock } {
+    if d.libraries == 0 { return }
+    say("Q ${wall()} ${sum_of(d.list, d.ids)} ${d.list.len()} ${d.at} ${d.p.position(d.now / MS)}")
+}
+
+// ---- what happens ----
+
+priv fn tend_until(c: core.Core, mut d: Day, most: u64, ok: (Day) -> bool) -> bool needs { std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
+    let until = std.sys.Clock.now() + most * MS
+    loop {
+        tend(c, mut d)
+        if ok(d) { return true }
+        if d.now > until { return false }
+    }
+}
+
+/// Lets a few milliseconds pass and takes in what the player says.
+priv fn tend(c: core.Core, mut d: Day) needs { std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
+    let _ = try std.tasks.sleep(std.time.millis(4))
+    let now = std.sys.Clock.now()
+    if d.p.moving {
+        d.heard_ns += now - d.now
+        d.place = d.p.position(now / MS)
+        d.still_since = now
+        d.stuck = false
+    }
+    d.now = now
+    if !d.p.playing { d.still_since = now }
+    // From here on nothing stood in the way.
+    let clear = std.num.max(std.num.max(d.still_since, d.asked_at), d.well_since)
+    if d.fault.is_empty() && d.door is .Open && d.p.playing && now > clear {
+        let ms = (now - clear) / MS
+        d.longest = std.num.max(d.longest, ms)
+        if ms > PATIENCE_MS && !d.stuck {
+            d.stuck = true
+            blame(mut d, "no sound for $ms ms, buffered ${d.p.buffered_ms}")
+        }
+    }
+    while c.next() is .Some(e) { take_in(mut d, e) }
+}
+
+/// Half the song or four minutes.
+priv fn enough(d: Day) -> u64 { std.num.min(d.p.length_ms / 2, 240_000) }
+
+/// The song in hand is left behind.
+priv fn close_entry(mut d: Day) needs { std.sys.Stdio } {
+    let heard = d.heard_ns / MS
+    if d.p.entry != 0 && !d.unsure && !d.counted && d.p.length_ms > 0 && heard > enough(d) + 400 {
+        blame(mut d, "heard $heard ms and no play was counted")
+    }
+    d.last_heard = heard
+    d.heard_ns = 0
+    d.counted = false
+    d.unsure = d.carries
+    d.carries = false
+    d.place = 0
+}
+
+priv fn take_in(mut d: Day, e: core.Event) needs { std.sys.Stdio, std.sys.Clock } {
+    match e {
+        .Library(l) => {
+            d.libraries += 1
+            for i in 0..std.num.min(d.ids.len(), l.songs.len()) { if d.ids[i] != l.songs[i].id { blame(mut d, "row $i is another song"); break } }
+            if l.songs.len() < d.ids.len() { blame(mut d, "the library lost ${d.ids.len() - l.songs.len()} rows") }
+            if l.order.len() * 10 < d.order.len() * 9 { blame(mut d, "songs that are there: ${l.order.len()}, before ${d.order.len()}") }
+            d.ids.clear()
+            d.lengths.clear()
+            d.starred.clear()
+            d.albums.clear()
+            for s in l.songs {
+                d.ids.push(s.id.clone())
+                d.lengths.push(s.ms)
+                d.starred.push(s.starred)
+            }
+            d.order = l.order.clone()
+            for a in l.albums { d.albums.push(a.songs.clone()) }
+        }
+        .Music { obeyed, now: p } => {
+            if obeyed > d.sent { blame(mut d, "obeyed $obeyed of ${d.sent} commands") }
+            let here = if d.at < d.list.len() { d.list[d.at].key } else { 0 }
+            if p.entry != here { blame(mut d, "plays entry ${p.entry}, the queue stands at $here") }
+            if p.entry != d.p.entry {
+                let mine = d.now < d.turned_at + 3000 * MS || obeyed != d.p.obeyed
+                let marked = d.marked_song == d.p.song && d.now < d.marked_at + 1000 * MS
+                if d.p.entry != 0 && p.entry != 0 && !mine && !marked && d.place + 700 < d.p.length_ms {
+                    blame(mut d, "left the song at ${d.place} of ${d.p.length_ms} ms by itself")
+                }
+                close_entry(mut d)
+                d.entries += 1
+            }
+            if d.p.playing && !p.playing && d.now > d.halted_at + 2500 * MS && !d.locks && d.row < 9 {
+                blame(mut d, "the music stopped by itself")
+            }
+            if p.moving && !d.p.moving { d.moves_since = d.now }
+            d.p = p
+        }
+        .Queue { list, at, .. } => {
+            d.queues += 1
+            let seen: Set<u64> = []
+            for x in list { if !seen.insert(x.key) { blame(mut d, "entry ${x.key} stands twice"); break } }
+            d.list = list.clone()
+            d.at = at
+        }
+        .Star { song, on } => if song.to_u64() < d.starred.len() { d.starred[song.to_u64()] = on }
+        .Marked { song, fault } => if fault != .Fine {
+            d.marks += 1
+            d.row += 1
+            d.marked_song = song
+            d.last_fault = fault
+            d.marked_at = d.now
+            say("MARK ${(d.now - d.begun) / MS} song $song $fault ${d.fault}")
+        }
+        .Plays { song, .. } => {
+            let heard = d.heard_ns / MS
+            if !d.unsure && song == d.p.song {
+                if d.counted { blame(mut d, "one listening counted twice") }
+                if heard + 400 < enough(d) { blame(mut d, "a play after $heard ms of ${enough(d)}") }
+            }
+            d.counted = true
+            d.plays.push(Heard { song: d.ids[song.to_u64()].clone(), wall: wall() })
+            say("P ${wall()} ${d.ids[song.to_u64()]}")
+        }
+        .Found { .. } => d.found += 1
+        .Cover { file, .. } => if file is .Some(_) { d.covers += 1 }
+        .Door { door, fault } => {
+            if d.door is .Open && door is .Shut && !d.locks { blame(mut d, "signed out, $fault") }
+            d.door = door
+        }
+        .Trouble(t) => {
+            d.trouble = t
+            say("TROUBLE ${(d.now - d.begun) / MS} $t")
+        }
+        .Over => d.over = true
+        _ => {}
+    }
+}
+
+// ---- the listener ----
+
+priv fn some_songs(mut d: Day, most: u64) -> Vec<u32> {
+    if d.albums.len() > 0 && d.dice.chance(50) {
+        let i = d.dice.below(d.albums.len())
+        return d.albums[i].clone()
+    }
+    let out: Vec<u32> = []
+    for _ in 0..1 + d.dice.below(most) {
+        let i = d.dice.below(d.order.len())
+        out.push(d.order[i])
+    }
+    out
+}
+
+priv fn some_key(mut d: Day) -> u64 {
+    let i = d.dice.below(d.list.len())
+    if d.list.len() == 0 { 0 } else { d.list[i].key }
+}
+
+/// Does one thing and answers how many milliseconds to leave it at that.
+priv fn act(c: core.Core, mut d: Day, hands: bool) -> u64 {
+    if d.door is .Shut {
+        if d.fault.is_empty() {
+            sign_in(c, mut d)
+            d.locks = false
+        }
+        return 2000
+    }
+    if d.order.is_empty() { return 500 }
+    let turns = false
+    let halts = false
+    if d.list.is_empty() || (!d.p.playing && d.dice.chance(60)) {
+        if d.list.is_empty() || d.dice.chance(30) {
+            let songs = some_songs(mut d, 30)
+            let at = d.dice.below(songs.len()).to_u32()
+            c.send(.Play { songs, at, source: "soak" })
+        } else { c.send(.Resume) }
+        d.turned_at = d.now
+        d.asked_at = d.now
+        d.halted_at = d.now
+        d.sent += 1
+        d.actions += 1
+        return 1500
+    }
+    if !hands { return 500 }
+    let r = d.dice.below(100)
+    let cmd: core.Command = if r < 8 {
+        turns = true
+        let songs = some_songs(mut d, 30)
+        let at = d.dice.below(songs.len()).to_u32()
+        .Play { songs, at, source: "soak" }
+    } else if r < 20 {
+        turns = true
+        .Next
+    } else if r < 24 {
+        turns = true
+        .Previous
+    } else if r < 32 {
+        turns = true
+        .SeekTo(d.dice.below(d.p.length_ms + 500))
+    } else if r < 38 {
+        turns = true
+        .SeekBy(d.dice.below(20_000).to_i64() - 8000)
+    } else if r < 43 {
+        turns = true
+        let key = some_key(mut d)
+        if key == d.p.entry { d.unsure = true }
+        .Jump(key)
+    } else if r < 47 { .PlayNext(some_songs(mut d, 3)) }
+    else if r < 51 { .Append(some_songs(mut d, 5)) }
+    else if r < 56 {
+        turns = true
+        halts = true
+        .Remove(some_key(mut d))
+    } else if r < 60 { .Move { key: some_key(mut d), to: d.dice.below(d.list.len()) } }
+    else if r < 64 {
+        turns = true
+        halts = true
+        .Undo
+    } else if r < 67 {
+        halts = true
+        .Pause
+    } else if r < 70 {
+        halts = true
+        .Toggle
+    } else if r < 73 {
+        turns = true
+        .Shuffle { songs: some_songs(mut d, 60), source: "soak" }
+    } else if r < 76 { .SetShuffle(d.dice.chance(50)) }
+    else if r < 78 {
+        turns = true
+        let i = d.dice.below(d.order.len())
+        let song = if d.dice.chance(40) { d.p.song } else { d.order[i] }
+        d.carries = song == d.p.song
+        .Radio(song)
+    } else if r < 84 {
+        let i = d.dice.below(d.order.len())
+        let song = if d.dice.chance(40) { d.p.song } else { d.order[i] }
+        .Star { song, on: !d.starred[song.to_u64()] }
+    } else if r < 88 { .Volume(d.dice.below(101).to_f32() / 100.0) }
+    else if r < 90 { .Mute(d.dice.chance(30)) }
+    else if r < 94 { .Search(["a", "ma", "lin", "the", "zz"][d.dice.below(5)].clone()) }
+    else if r < 96 { .Refresh }
+    else if r < 97 {
+        halts = true
+        .Sleep
+    } else if r < 98 { .Wake }
+    else {
+        let asks: Vec<core.CoverAsk> = []
+        for _ in 0..20 { asks.push(core.CoverAsk { cover: 1 + d.dice.below(200).to_u32(), size: 300 }) }
+        c.send(.Covers(asks))
+        d.actions += 1
+        return 100
+    }
+    c.send(move cmd)
+    d.sent += 1
+    d.actions += 1
+    d.row = 0
+    if turns { d.turned_at = d.now }
+    if halts { d.halted_at = d.now }
+    d.asked_at = d.now
+    // Bursts, and long whiles of just listening.
+    if d.dice.chance(35) { d.dice.below(120) } else if d.dice.chance(12) { 4000 + d.dice.below(9000) } else { 200 + d.dice.below(1800) }
+}
+
+// ---- the weather ----
+
+priv const FIELDS: [str; 12] = ["id", "title", "duration", "size", "suffix", "songs", "song", "playCount", "count", "lastScan", "updatedAt", "albumId"]
+
+/// One fault of this kind, as the mock takes it.
+priv fn fault_of(mut d: Day, kind: str) -> str {
+    let near = d.dice.below(200_000)
+    let far = d.dice.below(3_000_000)
+    let at = if d.dice.chance(50) { near } else { far }
+    // Only what matters for plays: answers that get lost before or after the server counted.
+    if kind == "mail" { return "path=/rest/scrobble&kind=${["cut&at=0", "refuse", "latency&ms=4000", "status&n=502", "html", "status&n=500"][d.dice.below(6)]}&pct=${50 + d.dice.below(51)}" }
+    let what = match kind {
+        "latency" => "ms=${200 + d.dice.below(3000)}&n=500"
+        "slow" => "ms=${1 + d.dice.below(8)}"
+        "bandwidth" => "n=${20_000 + d.dice.below(300_000)}"
+        "stall" => "at=$at&ms=${1000 + d.dice.below(8000)}"
+        "truncate" => if d.dice.chance(20) { "at=0" } else { "at=$at" }
+        "cut" => "at=$at"
+        "length" => if d.dice.chance(50) { "n=${1 + at}" } else { "at=${1 + near}" }
+        "corrupt" => "at=$at&n=${1 + d.dice.below(5000)}"
+        "status" => "n=${[500u64, 502, 503, 504, 429, 403, 404][d.dice.below(7)]}&ms=${d.dice.below(2) * 1000}"
+        "error" => "n=${[0u64, 10, 40, 50, 70][d.dice.below(5)]}"
+        "redirect" => if d.dice.chance(50) { "to=/app/" } else { "to=http://127.0.0.1:1/" }
+        "field" => "to=${FIELDS[d.dice.below(FIELDS.len())]}&n=${d.dice.below(4)}"
+        _ => ""
+    }
+    // `expired` is the server's own API saying that the pass is too old; `field` means nothing in a stream.
+    let path = if kind == "expired" { "/api/" } else if kind == "field" { ["/api/", "/rest/", ""][d.dice.below(3)] }
+        else if d.dice.chance(45) { "/rest/stream" } else if d.dice.chance(50) { "" }
+        else { ["/api/", "/rest/getCoverArt", "/rest/scrobble", "/rest/getScanStatus", "/rest/star", "/rest/savePlayQueue", "/rest/getLyrics", "/rest/report"][d.dice.below(8)] }
+    if kind == "error" && what == "n=40" { d.locks = true }
+    if d.dice.chance(30) { "kind=$kind&path=$path&$what&pct=50" } else { "kind=$kind&path=$path&$what" }
+}
+
+// ---- the books ----
+
+/// After a kill: the queue, the place in it and the plays must be what the last run had.
+priv fn look_back(c: core.Core, mut d: Day, last: str) needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Net, std.tasks.Tasks } {
+    let text = std.sys.Fs.read_text(last) ?? ""
+    let queues: Vec<Vec<str>> = []
+    let end: i64 = 0
+    for line in text.lines() {
+        let w = line.split(" ")
+        if w.len() < 3 { continue }
+        if w[0] == "P" {
+            d.plays.push(Heard { song: w[2].clone(), wall: w[1].parse_i64() ?? 0 })
+            end = w[1].parse_i64() ?? end
+        }
+        if w[0] == "Q" && w.len() == 6 {
+            end = w[1].parse_i64() ?? end
+            queues.push(move w)
+        }
+    }
+    if queues.is_empty() { return }
+    let want = queues[queues.len() - 1].clone()
+    if want[3] != "0" && !tend_until(c, mut d, 3000, { d => d.queues > 0 }) {
+        blame(mut d, "the queue of ${want[3]} songs is gone")
+        return
+    }
+    let _ = tend_until(c, mut d, 300, { _d => false })
+    if d.p.playing { blame(mut d, "music by itself after a start") }
+    let sum = "${sum_of(d.list, d.ids)}"
+    // An edit is on the disk 300 ms later at most, and the last one may be younger than that.
+    let known = false
+    let place: u64 = 0
+    for q in queues {
+        if q[2] == sum && end - (q[1].parse_i64() ?? 0) < 1600 { known = true }
+        if q[2] == sum { place = q[5].parse_u64() ?? 0 }
+    }
+    if !known { blame(mut d, "after the kill the queue has ${d.list.len()} songs, sum $sum; the last run said ${want[3]} songs, sum ${want[2]}") }
+    say("BACK queue ${d.list.len()} at ${d.at} was ${want[4]}, ms ${d.p.at_ms} was $place of ${d.p.length_ms}")
+    if known && "${d.at}" == want[4] {
+        let off = if place > d.p.at_ms { place - d.p.at_ms } else { d.p.at_ms - place }
+        if off > 6000 { blame(mut d, "back at ${d.p.at_ms} ms, was at $place") }
+    }
+}
+
+/// The server's plays, stars and queue against ours, once it had time to hear of them.
+priv fn settle_books(c: core.Core, mut d: Day) needs {
+    std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks, http.Client,
+} {
+    if d.door is .Shut {
+        sign_in(c, mut d)
+        let _ = tend_until(c, mut d, 5000, { d => d.door is .Open })
+    }
+    c.send(.Pause)
+    d.sent += 1
+    d.halted_at = d.now
+    let t = d.now
+    if !tend_until(c, mut d, 70_000, { d => d.trouble is .None }) { blame(mut d, "still ${d.trouble}") }
+    say("WELL again after ${(d.now - t) / MS} ms")
+    let .Ok(s) = move try nav.sign_in(d.url, "demo", "demo") else {
+        blame(mut d, "the mock does not let us in")
+        return
+    }
+    let since: i64 = std.i64.MAX
+    for p in d.plays { since = std.num.min(since, p.wall) }
+    let until = std.sys.Clock.now() + 40_000 * MS
+    let said = ""
+    loop {
+        let _ = tend_until(c, mut d, 500, { _d => false })
+        said = compare_plays(d, mut s, since)
+        if said.is_empty() || d.now > until { break }
+    }
+    if !said.is_empty() { blame(mut d, said) }
+    say("BOOKS closed after ${(d.now - t) / MS} ms")
+    let _ = tend_until(c, mut d, 4000, { _d => false })
+    let stars = try nav.load_starred(s)
+    if stars is .Ok(got) {
+        let off: u64 = 0
+        for i in 0..d.ids.len() { if d.starred[i] != got.songs.contains(d.ids[i]) { off += 1 } }
+        if off > 0 { blame(mut d, "$off stars differ from the server's") }
+    }
+    let kept = try nav.load_queue(s)
+    if kept is .Ok(q) {
+        let same = q.songs.len() == d.list.len()
+        if same { for i in 0..d.list.len() { if q.songs.id(i) != d.ids[d.list[i].song.to_u64()] { same = false } } }
+        if !same { blame(mut d, "the server has a queue of ${q.songs.len()}, here are ${d.list.len()}") }
+        else if q.current != d.at { blame(mut d, "the server stands at ${q.current}, here is ${d.at}") }
+    }
+}
+
+/// Every play once: empty when the server has just what was counted here.
+priv fn compare_plays(d: Day, mut s: nav.Session, since: i64) -> str needs { std.tasks.Tasks, std.sys.Random, http.Client } {
+    if d.plays.is_empty() { return "" }
+    // A play is dated by its beginning.
+    let there = nav.load_plays(mut s, since - 30_000, 1000) catch { e => return "the server's plays: $e" }
+    let left: Vec<str> = []
+    for p in there { left.push(p.song.clone()) }
+    let missing: u64 = 0
+    for p in d.plays {
+        let found = left.find_index({ x => x == p.song })
+        if found is .Some(i) { let _ = try left.swap_remove(i) } else { missing += 1 }
+    }
+    if missing == 0 && left.is_empty() { "" } else { "of ${d.plays.len()} plays the server lacks $missing and has ${left.len()} too many" }
+}

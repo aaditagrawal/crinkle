@@ -1,0 +1,111 @@
+/// The board of dots.
+///
+/// A design writes `size` and `light` of every dot, 0 to 1. `light` is brightness as the eye takes it, not as the
+/// screen's lamps do. A dot that is off is still there: that is up to the design, which gives it a small size and a
+/// little light.
+namespace viz
+
+@derive(Copy, Eq)
+pub enum Shape {
+    Disc
+    Square
+    /// A hole punched in a strip that runs sideways: wider than tall.
+    Slot
+}
+
+/// Width and height of the mark in a cell, 0 to 1, and whether it is round.
+priv fn outline(s: Shape, size: f32) -> (f32, f32, bool) {
+    match s {
+        .Disc => (size, size, true)
+        .Square => (size, size, false)
+        .Slot => (size, size * 0.66, false)
+    }
+}
+
+/// A colour as a direction away from grey, so that it can be shown at any brightness.
+@derive(Copy)
+pub struct Ink {
+    pub r: f32 = 0.0
+    pub g: f32 = 0.0
+    pub b: f32 = 0.0
+    /// How strong it can be before a channel is full, for a dot of light 0.5.
+    reach: f32 = 1000.0
+}
+
+/// From sRGB values 0 to 1.
+pub fn Ink.of(r: f32, g: f32, b: f32) -> Ink {
+    let y = 0.299 * r + 0.587 * g + 0.114 * b
+    // Near black there is no telling the hue.
+    let k = ramp(0.01, 0.12, y) / (y + 0.02)
+    let dr = (r - y) * k
+    let dg = (g - y) * k
+    let db = (b - y) * k
+    let most = std.f32.max(dr, std.f32.max(dg, db))
+    Ink { r: dr, g: dg, b: db, reach: if most < 0.001 { 1000.0 } else { 1.0 / most } }
+}
+
+/// The most dots a board has.
+pub const MOST_COLS: u64 = 320
+pub const MOST_ROWS: u64 = 180
+
+pub struct Field {
+    pub cols: u64
+    pub rows: u64
+    pub shape: Shape
+    /// These three have room up to the next multiple of eight.
+    pub size: Vec<f32>
+    pub light: Vec<f32>
+    /// Which ink every dot has.
+    pub hue: Vec<u32>
+    pub inks: Vec<Ink>
+    /// Whether the inks are used. Without them all is grey.
+    pub coloured: bool = false
+    /// Takes light from the whole board: 1 while playing.
+    pub dim: f32 = 1.0
+    /// Counts the changes of `inks`.
+    dyed: u64 = 0
+}
+
+pub fn Field.new(cols: u64, rows: u64, shape: Shape) -> Field {
+    let n = eights(cols * rows)
+    Field { cols, rows, shape, size: plane(n, 0.0), light: plane(n, 0.0), hue: Vec.filled(n, 0), inks: [Ink {}] }
+}
+
+pub fn Field.dots(f: Field) -> u64 { f.cols * f.rows }
+
+@inline
+pub fn Field.set(mut f: Field, i: u64, size: f32, light: f32) {
+    f.size[i] = size
+    f.light[i] = light
+}
+
+/// A few inks for all dots, which pick one by `hue`.
+pub fn Field.dip(mut f: Field, inks: [Ink]) {
+    f.inks = [k for k in inks]
+    for h in mut f.hue { h = 0 }
+    f.dyed += 1
+}
+
+/// The colour of ink `hue` at a light of 0 to 1, as 0x00BBGGRR.
+@inline
+priv fn colour(f: Field, hue: u64, light: f32) -> u32 {
+    let l = light * 0.97
+    let k = f.inks[hue]
+    let t = std.f32.min(1.0, (1.0 / (l + 0.001) - 1.0) * k.reach)
+    byte_of(l * (1.0 + k.r * t)) | (byte_of(l * (1.0 + k.g * t)) << 8) | (byte_of(l * (1.0 + k.b * t)) << 16)
+}
+
+@inline
+priv fn byte_of(x: f32) -> u32 { (unit(x) * 255.0 + 0.5).to_u32() }
+
+test "an ink keeps the brightness" {
+    let f = Field.new(1, 1, .Square)
+    f.inks[0] = Ink.of(0.9, 0.2, 0.1)
+    let ok = true
+    for l in 1..20 {
+        let c = colour(f, 0, l.to_f32() / 20.0)
+        let y = 0.299 * (c & 255).to_f32() + 0.587 * ((c >> 8) & 255).to_f32() + 0.114 * ((c >> 16) & 255).to_f32()
+        if std.f32.abs(y / 255.0 - l.to_f32() / 20.0 * 0.97) > 0.02 { ok = false }
+    }
+    assert ok
+}

@@ -111,6 +111,7 @@ test "a song that left is on no list but keeps its row and its cover" {
     let l = build_library(songs.renew(sent("$BAY,$COVE,$DUNE")?), [], mut covers, JUNE)
     assert l.songs.len() == 4 && l.songs[0].gone && l.songs[0].title == "Ash" && l.songs[0].cover == before.songs[0].cover
     assert l.order == [1, 2, 3] && l.albums[1].songs == [1] && l.rings[0].is_empty()
-    let facts = facts_of(songs.renew(sent("$BAY")?))
+    let left = songs.renew(sent("$BAY")?)
+    let facts = facts_of(left, build_library(left, [], mut covers, JUNE))
     assert facts[0].gone && !facts[1].gone && facts[1].ms == 90_000
 }

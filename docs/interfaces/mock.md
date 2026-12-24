@@ -67,7 +67,7 @@ as a query: `curl '127.0.0.1:4590/_mock/fault?kind=stall&path=/rest/stream&at=10
 | `redirect` | 302 to `to` |
 | `html` | status 200 and a web page |
 | `gone` | the song is listed but not on the disk: status 200 with an error, as the real one answers |
-| `field` | the JSON field `to` is left out; `n` 1 is null, 2 an empty text, 3 another type |
+| `field` | the JSON field `to` is left out; `n` 1 is null, 2 an empty text, 3 another type, 4 and 5 a number a tenth too small or too large |
 
 All take `path` (any part of the path and query; empty is every request), `after` (let so many pass), `times`
 (strike so often, 0 for always) and `pct` (strike so many in a hundred). Several can apply to one answer. Byte

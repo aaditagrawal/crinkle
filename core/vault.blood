@@ -66,7 +66,7 @@ struct Shelf {
 }
 
 /// Changes with the layout: a file of another version reads as none.
-const SHELF_MAGIC: u64 = 0x3143_4C4C_4948_4301
+const SHELF_MAGIC: u64 = 0x3143_4C4C_4948_4302
 const LIBRARY_MAX: u64 = 1_073_741_824
 
 priv fn put_str(mut b: std.bytes.Bytes, s: str) {
@@ -93,7 +93,7 @@ fn save_library(path: str, songs: Catalog, shelf: Shelf) needs { std.sys.Fs } fa
         put_str(mut b, p.name)
         b.push_u64_le(std.num.max<i64>(p.stamp, 0).to_u64())
         b.push_u32_le(p.count)
-        b.push_u32_le(if p.smart { 1 } else { 0 })
+        b.push_u32_le((if p.smart { 1u32 } else { 0 }) | (if p.fixed { 2 } else { 0 }))
         b.push_u32_le(p.songs.len().to_u32())
         for s in p.songs { put_str(mut b, s) }
     }
@@ -116,7 +116,10 @@ fn load_library(path: str) -> Option<(Catalog, Shelf)> needs { std.sys.Fs } {
     let r = std.bytes.Reader.new(file.view_range(16, file.len()))
     let shelf = Shelf { mark: nav.Mark { scanned: r.i64_le()?, songs: r.u64_le()?, folders: r.u64_le()? } }
     for _ in 0..r.u32_le()? {
-        let p = PlaylistFile { id: read_str(mut r)?, name: read_str(mut r)?, stamp: r.i64_le()?, count: r.u32_le()?, smart: r.u32_le()? != 0 }
+        let p = PlaylistFile { id: read_str(mut r)?, name: read_str(mut r)?, stamp: r.i64_le()?, count: r.u32_le()? }
+        let flags = r.u32_le()?
+        p.smart = flags & 1 != 0
+        p.fixed = flags & 2 != 0
         for _ in 0..r.u32_le()? { p.songs.push(read_str(mut r)?) }
         shelf.lists.push(move p)
     }

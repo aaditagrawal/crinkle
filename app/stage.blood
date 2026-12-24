@@ -11,6 +11,7 @@ pub const MIN_H: f32 = 600.0
 /// Registers Geist from the folder `dir`. Without the files the system sans stands in, so nothing is unreadable.
 pub fn install_fonts(mut r: ui.app.Runner<Win, Msg>, dir: Option<str>) needs { ui.WindowHost } {
     let files: [str; 5] = ["Geist-Light.ttf", "Geist-Regular.ttf", "Geist-Medium.ttf", "Geist-SemiBold.ttf", "GeistMono-Regular.ttf"]
+    r.font(EMOJI, if dir is .Some(folder) { "${folder}/NotoEmoji-Regular.ttf" } else { "Noto Emoji" })
     for i in 0u64..5 {
         let face = LIGHT + i.to_u8()
         match dir {

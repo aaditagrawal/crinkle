@@ -1,0 +1,292 @@
+/// The cover as material: its light and its colours.
+namespace viz
+
+const SIDE: u64 = 160
+
+pub struct Cover {
+    r: Vec<f32>
+    g: Vec<f32>
+    b: Vec<f32>
+    /// Brightness, stretched so that it runs from black to white.
+    light: Vec<f32>
+    /// The colours that make this cover this cover, the strongest first.
+    pub inks: [Ink; 3]
+}
+
+/// No cover: an even grey slope, so that every design still has something to stand on.
+pub fn Cover.none() -> Cover {
+    let px: Vec<u8> = Vec.with_capacity(32 * 32 * 4)
+    for i in 0..1024 {
+        let x = (i % 32).to_f32() / 31.0 - 0.35
+        let y = (i / 32).to_f32() / 31.0 - 0.3
+        let v = (255.0 * unit(1.0 - std.f32.sqrt(x * x + y * y))).to_u8()
+        for _ in 0..3 { px.push(v) }
+        px.push(255)
+    }
+    Cover.from_rgba(px, 32, 32)
+}
+
+/// From tight sRGB pixels of any size.
+pub fn Cover.from_rgba(px: [u8], w: u64, h: u64) -> Cover {
+    let n = SIDE * SIDE
+    let c = Cover { r: plane(n, 0.0), g: plane(n, 0.0), b: plane(n, 0.0), light: plane(n, 0.0), inks: [Ink {}, Ink {}, Ink {}] }
+    if w == 0 || h == 0 || px.len() < w * h * 4 { return c }
+    // The middle square, averaged.
+    let side = std.num.min(w, h)
+    let x0 = (w - side) / 2
+    let y0 = (h - side) / 2
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let xa = x * side / SIDE
+            let xb = std.num.max(xa + 1, (x + 1) * side / SIDE)
+            let ya = y * side / SIDE
+            let yb = std.num.max(ya + 1, (y + 1) * side / SIDE)
+            let r: u64 = 0
+            let g: u64 = 0
+            let b: u64 = 0
+            for j in ya..yb {
+                for i in xa..xb {
+                    let at = ((y0 + j) * w + x0 + i) * 4
+                    r += px[at].to_u64()
+                    g += px[at + 1].to_u64()
+                    b += px[at + 2].to_u64()
+                }
+            }
+            let k = 1.0 / (255.0 * ((xb - xa) * (yb - ya)).to_f32())
+            let o = y * SIDE + x
+            c.r[o] = r.to_f32() * k
+            c.g[o] = g.to_f32() * k
+            c.b[o] = b.to_f32() * k
+            c.light[o] = 0.299 * c.r[o] + 0.587 * c.g[o] + 0.114 * c.b[o]
+        }
+    }
+    stretch(mut c.light)
+    c.inks = strongest(c)
+    c
+}
+
+/// Spreads the values so that all but the outer two in a hundred fill 0 to 1.
+priv fn stretch(mut xs: [f32]) {
+    let bins: Vec<u64> = Vec.filled(256, 0)
+    for x in xs { bins[(unit(x) * 255.0).to_u64()] = bins[(unit(x) * 255.0).to_u64()] + 1 }
+    let cut = xs.len() / 50
+    let lo: u64 = 0
+    let sum: u64 = bins[0]
+    while sum < cut && lo < 254 {
+        lo += 1
+        sum += bins[lo]
+    }
+    let hi: u64 = 255
+    sum = bins[255]
+    while sum < cut && hi > lo + 1 {
+        hi -= 1
+        sum += bins[hi]
+    }
+    // A cover with hardly any contrast isn't blown up to full contrast.
+    let a = lo.to_f32() / 255.0
+    let span = std.f32.max(0.20, (hi - lo).to_f32() / 255.0)
+    for x in mut xs { x = unit((x - a) / span) }
+}
+
+const K: u64 = 5
+
+/// Five colours by repeated averaging, then the three with the most colour in them.
+priv fn strongest(c: Cover) -> [Ink; 3] {
+    let m: [f32; 15] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let step: u64 = 7
+    let most: f32 = -1.0
+    let pick: u64 = 0
+    for i in 0..SIDE * SIDE {
+        let v = chroma_of(c.r[i], c.g[i], c.b[i])
+        if v > most {
+            most = v
+            pick = i
+        }
+    }
+    for k in 0..K {
+        m[3 * k] = c.r[pick]
+        m[3 * k + 1] = c.g[pick]
+        m[3 * k + 2] = c.b[pick]
+        // The next one is the colour farthest from those there are.
+        let far: f32 = -1.0
+        let i: u64 = 0
+        while i < SIDE * SIDE {
+            let near: f32 = 1000.0
+            for j in 0..k + 1 { near = std.f32.min(near, apart(c, i, m[3 * j], m[3 * j + 1], m[3 * j + 2])) }
+            if near > far {
+                far = near
+                pick = i
+            }
+            i += step
+        }
+    }
+    let count: [f32; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+    for _ in 0..8 {
+        let s: [f32; 15] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        count = [0.0, 0.0, 0.0, 0.0, 0.0]
+        let i: u64 = 0
+        while i < SIDE * SIDE {
+            let best: u64 = 0
+            let near: f32 = 1000.0
+            for k in 0..K {
+                let d = apart(c, i, m[3 * k], m[3 * k + 1], m[3 * k + 2])
+                if d < near {
+                    near = d
+                    best = k
+                }
+            }
+            s[3 * best] = s[3 * best] + c.r[i]
+            s[3 * best + 1] = s[3 * best + 1] + c.g[i]
+            s[3 * best + 2] = s[3 * best + 2] + c.b[i]
+            count[best] = count[best] + 1.0
+            i += step
+        }
+        for k in 0..K {
+            if count[k] > 0.0 { for j in 0..3 { m[3 * k + j] = s[3 * k + j] / count[k] } }
+        }
+    }
+    let out: [Ink; 3] = [Ink {}, Ink {}, Ink {}]
+    for o in 0..3 {
+        let best: u64 = 0
+        let top: f32 = -1.0
+        for k in 0..K {
+            let v = chroma_of(m[3 * k], m[3 * k + 1], m[3 * k + 2]) * std.f32.sqrt(count[k])
+            if v > top {
+                top = v
+                best = k
+            }
+        }
+        out[o] = Ink.of(m[3 * best], m[3 * best + 1], m[3 * best + 2])
+        count[best] = 0.0
+    }
+    out
+}
+
+@inline
+priv fn chroma_of(r: f32, g: f32, b: f32) -> f32 { std.f32.max(r, std.f32.max(g, b)) - std.f32.min(r, std.f32.min(g, b)) + 0.02 }
+
+@inline
+priv fn apart(c: Cover, i: u64, r: f32, g: f32, b: f32) -> f32 {
+    let x = c.r[i] - r
+    let y = c.g[i] - g
+    let z = c.b[i] - b
+    x * x + y * y + z * z
+}
+
+@inline
+priv fn read(xs: [f32], u: f32, v: f32) -> f32 {
+    let top = (SIDE - 1).to_f32()
+    let x = std.f32.min(top - 0.001, std.f32.max(0.0, u * SIDE.to_f32() - 0.5))
+    let y = std.f32.min(top - 0.001, std.f32.max(0.0, v * SIDE.to_f32() - 0.5))
+    let i = x.to_u64()
+    let j = y.to_u64()
+    let at = j * SIDE + i
+    let fx = x - i.to_f32()
+    mix(mix(xs[at], xs[at + 1], fx), mix(xs[at + SIDE], xs[at + SIDE + 1], fx), y - j.to_f32())
+}
+
+/// Where the cover lies on a board: its left upper corner and its side, in dots. It may reach beyond the board.
+@derive(Copy)
+pub struct Place {
+    pub x: f32
+    pub y: f32
+    pub side: f32
+}
+
+/// On a board that is much wider than tall, or the other way round, the whole cover hangs in the middle. Otherwise it
+/// fills the board, and what is cut off is where the least is to be seen.
+pub fn Cover.place(c: Cover, cols: u64, rows: u64) -> Place {
+    let w = cols.to_f32()
+    let h = rows.to_f32()
+    let short = std.f32.min(w, h)
+    let side = std.f32.max(w, h)
+    if side > 1.45 * short {
+        // A margin, as much of it as there is room for.
+        let s = if short >= 24.0 { std.f32.floor(short * 0.92) } else { short }
+        return Place { x: std.f32.floor((w - s) * 0.5), y: std.f32.floor((h - s) * 0.5), side: s }
+    }
+    let off = c.busiest(short / side, w < h) * side
+    if w < h { Place { x: -off, y: 0.0, side } } else { Place { x: 0.0, y: -off, side } }
+}
+
+/// Where the strip that is `part` of the cover's side wide holds the most edges, the middle being preferred.
+priv fn Cover.busiest(c: Cover, part: f32, sideways: bool) -> f32 {
+    let sums = plane(SIDE, 0.0)
+    let all: f32 = 0.0001
+    for i in 0..SIDE {
+        for j in 1..SIDE {
+            let a = if sideways { j * SIDE + i } else { i * SIDE + j }
+            let d = std.f32.abs(c.light[a] - c.light[if sideways { a - SIDE } else { a - 1 }])
+            sums[i] = sums[i] + d
+            all += d
+        }
+    }
+    let wide = std.num.min((part * SIDE.to_f32()).to_u64(), SIDE)
+    let best: f32 = -1.0
+    let at: u64 = 0
+    for o in 0..SIDE - wide + 1 {
+        let s: f32 = 0.0
+        for i in o..o + wide { s += sums[i] }
+        let off = std.f32.abs((2 * o + wide).to_f32() / SIDE.to_f32() - 1.0)
+        let v = s / all - 0.25 * off
+        if v > best {
+            best = v
+            at = o
+        }
+    }
+    at.to_f32() / SIDE.to_f32()
+}
+
+/// The cover's brightness on a board of `cols` by `rows` dots, with edges made a little clearer. -1 beside it.
+pub fn Cover.lay(c: Cover, cols: u64, rows: u64, p: Place, mut out: [f32]) {
+    let d = 1.0 / p.side
+    for i in 0..cols * rows {
+        let u = ((i % cols).to_f32() + 0.5 - p.x) * d
+        let v = ((i / cols).to_f32() + 0.5 - p.y) * d
+        if u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0 {
+            out[i] = -1.0
+            continue
+        }
+        let s: f32 = 0.0
+        for k in 0..9 {
+            s += read(c.light, u + ((k % 3).to_f32() - 1.0) * d / 3.0, v + ((k / 3).to_f32() - 1.0) * d / 3.0)
+        }
+        out[i] = s / 9.0
+    }
+    // Unsharp, against the mean of the neighbourhood.
+    let r = std.num.max(1, (p.side / 40.0).to_u64())
+    let soft = plane(cols * rows, 0.0)
+    for i in 0..cols * rows {
+        if out[i] < 0.0 { continue }
+        let x = i % cols
+        let y = i / cols
+        let s: f32 = 0.0
+        let n: f32 = 0.0
+        for j in (if y > r { y - r } else { 0 })..std.num.min(rows, y + r + 1) {
+            for k in (if x > r { x - r } else { 0 })..std.num.min(cols, x + r + 1) {
+                let v = out[j * cols + k]
+                if v >= 0.0 {
+                    s += v
+                    n += 1.0
+                }
+            }
+        }
+        soft[i] = s / n
+    }
+    for i in 0..cols * rows { if out[i] >= 0.0 { out[i] = unit(out[i] + 0.7 * (out[i] - soft[i])) } }
+}
+
+/// Gives every dot the colour the cover has there. Beside the cover it is that of the nearest edge, half as strong.
+pub fn Cover.tint(c: Cover, p: Place, mut f: Field) {
+    let inks: Vec<Ink> = Vec.with_capacity(f.dots())
+    let d = 1.0 / p.side
+    for i in 0..f.dots() {
+        let u = ((i % f.cols).to_f32() + 0.5 - p.x) * d
+        let v = ((i / f.cols).to_f32() + 0.5 - p.y) * d
+        let k = Ink.of(read(c.r, u, v), read(c.g, u, v), read(c.b, u, v))
+        if u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0 { k = Ink { r: k.r * 0.5, g: k.g * 0.5, b: k.b * 0.5, reach: k.reach * 2.0 } }
+        inks.push(k)
+    }
+    f.dip(inks)
+    for i in 0..f.dots() { f.hue[i] = i.to_u32() }
+}

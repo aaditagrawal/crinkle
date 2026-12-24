@@ -286,7 +286,7 @@ priv const NO: f32 = 40.0
 @inline
 priv fn too_soon(mine: u32, rest: u32, gap: u32, run: u32, far: u32, price: f32) -> f32 {
     let others = rest - mine
-    if gap == 1 { return if run * others < mine { - NO } else { NO } }
+    if gap == 1 { return if run.to_u64() * others.to_u64() < mine.to_u64() { - NO } else { NO } }
     // More of them than of all others: every place without one makes a pair later.
     if mine > others { return - NO }
     if gap == 0 || gap > far { return 0.0 }

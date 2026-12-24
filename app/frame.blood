@@ -13,7 +13,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             _ => browse(mut v, s, g)
         }
     }
-    keys(mut v, s)
+    keys(mut v, s, g)
 }
 
 fn browse(mut v: ui.View<Msg>, s: State, g: Grid) {
@@ -27,11 +27,12 @@ fn browse(mut v: ui.View<Msg>, s: State, g: Grid) {
         player_bar(mut v, s, g, true)
     }
     if g.compact { peek(mut v, s, g) }
+    held(mut v, s, g)
 }
 
 /// Keys that work wherever the focus is. Quit comes first and is bound in every state of the window; letters
 /// step aside while a field has the caret.
-fn keys(mut v: ui.View<Msg>, s: State) {
+fn keys(mut v: ui.View<Msg>, s: State, g: Grid) {
     let plain = ui.Mods {}
     let cmd = ui.Mods { cmd: true }
     v.key(char_key("q"), cmd, .Quit)
@@ -40,6 +41,8 @@ fn keys(mut v: ui.View<Msg>, s: State) {
         return
     }
     v.key(.Escape, plain, .Back)
+    // With something in the hand only quitting and letting go make sense.
+    if s.carried() is .Some(_) { return }
     v.key(char_key("f"), cmd, .Find)
     v.key(.Right, cmd, .Next)
     v.key(.Left, cmd, .Previous)
@@ -74,8 +77,12 @@ fn keys(mut v: ui.View<Msg>, s: State) {
     v.key(char_key("l"), plain, .FoldLyrics)
     v.key(char_key("s"), plain, .ShufflePage)
     v.key(char_key("r"), plain, .Radio)
-    v.key(char_key("f"), plain, .Star)
+    // Over a visualiser F is for the whole window; the star has its button.
+    v.key(char_key("f"), plain, if s.page is .Playing && s.board.up { .VastBoard } else { .Star })
+    if s.page is .Playing || s.slot_height(s.grid()) > 0.0 { v.key(char_key("v"), plain, .NextBoard) }
     v.key(char_key("m"), plain, .Mute)
+    v.key(char_key("o"), plain, .Repeat)
+    hand_keys(mut v, s, g)
 }
 
 fn char_key(c: str) -> ui.KeyIn { .Char { ch: c.byte(0).to_u32() } }
@@ -85,8 +92,8 @@ fn top_bar(mut v: ui.View<Msg>, s: State, g: Grid) {
     v.stack("top", tall(TOP_H)) { mut v =>
         v.row("in", ui.Box.fill()) { mut v =>
             v.row("home", ui.Box { w: .Fixed { pt: g.rail }, h: .Fill, align: .Center }) { mut v =>
-                gap(mut v, "in", 16.0)
-                mark(mut v, "mark", 24.0)
+                gap(mut v, "in", if g.compact { 14.0 } else { 16.0 })
+                mark(mut v, "mark", 2.0)
                 if !g.compact {
                     gap(mut v, "gap", 16.0)
                     line(mut v, "trouble", why, 13.0, MEDIUM, TEXT, TOP_H)
@@ -162,82 +169,5 @@ fn typing(kind: ui.InputKind) -> ui.Reply<Msg> {
         .Focus => .Send(.Typing(true))
         .Blur => .Send(.Typing(false))
         _ => .Pass
-    }
-}
-
-/// The playlists. On a narrow window only their covers stay, and a name shows beside the one in question.
-fn rail(mut v: ui.View<Msg>, s: State, g: Grid) {
-    let n = s.lib.playlists.len()
-    let y = v.spring("rail", s.rail_scroll, ROLL)
-    v.stack("rail", ui.Box { w: .Fixed { pt: g.rail }, h: .Fill, style: clipped(mut v) }) { mut v =>
-        if n > 0 {
-            let first = std.num.min<u64>((y / RAIL_ROW_H).to_u64(), n - 1)
-            let end = std.num.min<u64>(((y + g.body) / RAIL_ROW_H).to_u64() + 1, n)
-            v.list("lists", ui.Box.fill(), ui.ListAt { first, end, anchor: first, top: first.to_f32() * RAIL_ROW_H - y, sticky: .None, count: n }) { mut v =>
-                for i in first..end { rail_row(mut v, s, g, i) }
-            }
-        }
-        hairline(mut v, "edge", .Right)
-    }
-    v.on_input() { move e =>
-        match e.kind {
-            .Wheel { dy, .. } => .Send(.ScrollRail(dy))
-            _ => .Pass
-        }
-    }
-}
-
-fn rail_row(mut v: ui.View<Msg>, s: State, g: Grid, i: u64) {
-    let p = s.lib.playlists[i]
-    let ix = i.to_u32()
-    let open = s.page == Page.Playlist { ix }
-    let lit = s.source == ix && s.player.song != NONE
-    v.stack_ix(i, tall(RAIL_ROW_H)) { mut v =>
-        let name = if g.compact { "Open playlist ${p.name}" } else { p.name.clone() }
-        if open { bed(mut v, PAPER) }
-        v.row("in", ui.Box { h: .Fill, align: .Center }) { mut v =>
-            v.decorative()
-            gap(mut v, "in", if g.compact { 8.0 } else { 16.0 })
-            cover(mut v, s, "cover", p.cover, 40.0, lit)
-            if !g.compact {
-                gap(mut v, "gap", 12.0)
-                v.col("names", ui.Box { w: .Fixed { pt: g.rail - 84.0 }, h: .Hug, style: clipped(mut v) }) { mut v =>
-                    line(mut v, "name", p.name, 14.0, MEDIUM, if open { INK } else if lit { PAPER } else { TEXT }, 20.0)
-                    song_count(mut v, "count", p.songs.len(), 12.0, if open { MUTE } else if lit { PAPER } else { MUTE }, 16.0)
-                }
-            }
-        }
-        act(mut v, name, if open { .Paper } else { .Dark }, .Open(.Playlist { ix }))
-        if g.compact { v.on_input() { move e =>
-            match e.kind {
-                .Focus => .Send(.Peek(ix))
-                .Blur => .Send(.Peek(NONE))
-                _ => .Pass
-            }
-        } }
-    }
-}
-
-/// The name of the rail entry under the pointer or the keyboard, beside its cover.
-fn peek(mut v: ui.View<Msg>, s: State, g: Grid) {
-    let list = root_id().child("body").child("mid").child("rail").child("lists")
-    let ix = s.peek
-    for i in 0..s.lib.playlists.len() {
-        if v.hover_within(list.index(i)) { ix = i.to_u32() }
-    }
-    if ix.to_u64() >= s.lib.playlists.len() { return }
-    let name = s.lib.playlists[ix.to_u64()].name
-    let w = std.num.min<f32>(text_width(mut v, name, 14.0, MEDIUM), g.w * 0.5)
-    let y = TOP_H + ix.to_f32() * RAIL_ROW_H - s.rail_scroll
-    v.col("peek", ui.Box.fill()) { mut v =>
-        v.decorative()
-        drop(mut v, "above", y)
-        v.row("at", tall(RAIL_ROW_H)) { mut v =>
-            gap(mut v, "rail", g.rail)
-            let st = v.style(ui.Style { bg: .Some(RAISED), pad: ui.Insets.xy(16.0, 0.0), clip_children: true })
-            v.row("label", ui.Box { w: .Fixed { pt: w + 32.0 }, h: .Fill, style: st }) { mut v =>
-                line(mut v, "name", name, 14.0, MEDIUM, TEXT, RAIL_ROW_H)
-            }
-        }
     }
 }

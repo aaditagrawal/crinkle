@@ -1,0 +1,240 @@
+/// Files with a good checksum and any contents, first starts at the same moment, and disks that fill up at the wrong time.
+namespace store
+
+/// A sealed frame file with some of its body overwritten, cut or doubled.
+priv fn forge(path: str, kind: Kind, version: u32, mut r: std.rand.Rng) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.read(path)?
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(file)
+    for _ in 0..1 + r.below(3) {
+        if b.len() < HEADER + 9 { break }
+        let at = HEADER + r.below(b.len() - HEADER - 8)
+        match r.below(5) {
+            0 => b.put_u64_le(at, std.u64.MAX)
+            1 => b.put_u32_le(at, std.u32.MAX)
+            2 => b.put_u32_le(at, r.below(9).to_u32())
+            3 => b.put_u64_le(at, r.next())
+            _ => b.resize(at, 0)
+        }
+    }
+    seal_frame(mut b, kind, version)
+    std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move b))?
+}
+
+/// What a run of the app does with a queue file.
+priv fn go_on(mut f: QueueFile) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = f.load()
+    f.save_place(0, 1)?
+    f.save(sample_queue())?
+    f.save_place(2, 77)?
+}
+
+test "fuzz: a queue file and a place file with any contents under good checksums" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    provide { std.sys.MemFs } {
+        let a = mem_account()?
+        for round in 0..400u64 {
+            {
+                let f = QueueFile.open(a)?
+                defer QueueFile.close(move f)
+                f.save(sample_queue())?
+                f.save_place(2, 5)?
+            }
+            if round % 2 == 0 { forge("/a/state/queue", .Queue, QUEUE_VERSION, mut r)? }
+            let raw = std.sys.Fs.read("/a/state/place")?
+            for slot in 0..2u64 {
+                let at = slot * PLACE_GAP
+                if raw.len() < at + PLACE_SIZE { continue }
+                let b = std.bytes.Bytes.new()
+                b.push_bytes(raw[at..at + PLACE_SIZE])
+                b.put_u64_le(r.below(4) * 8, if r.below(2) == 0 { std.u64.MAX } else { r.next() })
+                b.put_u64_le(32, std.hash.xxh64(b.view_range(0, 32), MAGIC))
+                for i in 0..PLACE_SIZE { raw[at + i] = b.view_of()[i] }
+            }
+            std.sys.Fs.write("/a/state/place", raw)?
+            let f = QueueFile.open(a)?
+            let ran = try go_on(mut f)
+            QueueFile.close(move f)
+            assert ran.is_ok()
+            assert queue_now(a)? is .Some(q) && q.position_ms == 77
+        }
+    }
+}
+
+test "fuzz: a pack whose index says anything under a good checksum" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    provide { std.sys.MemFs } {
+        let a = mem_account()?
+        for _ in 0..200 {
+            {
+                let p = Pack.open(a, "covers", 20_000)?
+                defer Pack.close(move p)
+                for i in 0..r.below(12) { let _ = p.put("k$i", blob(i, 900))? }
+                p.save()?
+            }
+            forge("/a/cache/covers.index", .PackIndex, PACK_VERSION, mut r)?
+            let p = Pack.open(a, "covers", 20_000)?
+            defer Pack.close(move p)
+            for i in 0..12 { if p.has("k$i") { let out = std.bytes.Bytes.new(); if p.get("k$i", mut out) { assert out.view_of() == blob(i, 900).view_of() } } }
+            for i in 0..30 {
+                assert p.put("n$i", blob(i, 700))?
+                assert holds(mut p, "n$i", i, 700)
+            }
+        }
+    }
+}
+
+test "a pack item with the highest number there is" {
+    provide { std.sys.MemFs } {
+        let a = mem_account()?
+        {
+            let p = Pack.open(a, "covers", 20_000)?
+            defer leave_pack(move p)
+            assert p.put("k", blob(1, 100))?
+        }
+        let b = std.bytes.Bytes.new()
+        b.push_bytes(std.sys.Fs.read("/a/cache/covers.pack")?)
+        b.put_u64_le(8, std.u64.MAX)
+        b.put_u32_le(36, std.hash.crc32(b.view_range(0, 36)))
+        std.sys.Fs.write("/a/cache/covers.pack", std.bytes.Bytes.into_vec(move b))?
+        let p = Pack.open(a, "covers", 20_000)?
+        defer Pack.close(move p)
+        assert p.put("n", blob(2, 100))?
+        assert holds(mut p, "n", 2, 100)
+    }
+}
+
+test "fuzz: a song's note with any contents under a good checksum" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    provide { std.sys.MemFs } {
+        let a = songs_in("/k")
+        std.sys.Fs.make_dir_all("/k")?
+        for _ in 0..200 {
+            {
+                let c = SongCache.open(a, 100_000)?
+                if !c.has("x", "v1") { let _ = refusal(mut c, "x", 1, 5_000, NOW)? }
+                fetch_part_of(mut c, "y")?
+            }
+            for key in ["x", "y"] { if std.sys.Fs.exists(note_path("/k/songs", key))? { forge(note_path("/k/songs", key), .SongMeta, SONG_VERSION, mut r)? } }
+            let c = SongCache.open(a, 100_000)?
+            let _ = c.bytes()
+            if c.has("x", "v1") { assert plays(mut c, "x", 1, 5_000, NOW) }
+            for key in ["x", "y"] { let _ = refusal(mut c, key, 1, 5_000, NOW)? }
+            c.trim()
+            for key in ["x", "y"] { c.discard(key) }
+        }
+    }
+}
+
+priv fn fetch_part_of(mut c: SongCache, key: str) needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let d = c.start(key, "v1", 5_000, NOW)?
+    let wrote = try d.write_at(1_000, blob(1, 5_000)[1_000..2_000])
+    let _ = c.finish(move d, NOW)
+    assert wrote.is_ok()
+}
+
+test "a list that could not be written costs no place saved after the next start" {
+    provide { std.sys.MemFs } {
+        let a = mem_account()?
+        {
+            let f = QueueFile.open(a)?
+            defer QueueFile.close(move f)
+            f.save(sample_queue())?
+            // A folder in the way of the new list stands for any disk that won't take it.
+            std.sys.Fs.rename("/a/state/queue", "/a/state/kept")?
+            std.sys.Fs.make_dir_all("/a/state/queue/x")?
+            assert (try f.save(Queue { songs: ["a", "b", "c"] })).is_err()
+            std.sys.Fs.remove_tree("/a/state/queue")?
+            std.sys.Fs.rename("/a/state/kept", "/a/state/queue")?
+            f.save_place(2, 60_000)?
+            f.save_place(2, 65_000)?
+        }
+        // The list on the disk is the old one, at its own place.
+        let f = QueueFile.open(a)?
+        defer QueueFile.close(move f)
+        assert f.load() is .Some(q) && q == sample_queue()
+        // From here on places count again.
+        f.save_place(1, 70_000)?
+        assert queue_now(a)? is .Some(q) && q.index == 1 && q.position_ms == 70_000
+        // And a new list is not taken for the one that never came.
+        f.save(Queue { songs: ["x", "y", "z"], index: 0, position_ms: 7 })?
+        assert queue_now(a)? is .Some(q) && q.songs[0] == "x" && q.index == 0 && q.position_ms == 7
+    }
+}
+
+test "a stream larger than the whole cache does not empty it" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/k")?
+        let c = SongCache.open(songs_in("/k"), 10_000)?
+        for i in 0..3 { assert fetch(mut c, "s$i", i, 3_000, NOW + i.to_i64())? }
+        let d = c.start("long", "v1", 0, NOW + 9)?
+        let ran = try d.write_at(0, blob(9, 12_000))
+        let told = try d.set_total(12_000)
+        assert !c.finish(move d, NOW + 9)
+        assert ran.is_ok() && told.is_ok()
+        assert !c.has("long", "v1")
+        for i in 0..3 { assert plays(mut c, "s$i", i, 3_000, NOW + 10) }
+    }
+}
+
+/// One launch: 1 when it got the lock, 0 when another has it, 2 when it failed.
+priv fn launch(dir: str) -> u64 needs { std.sys.Fs } {
+    match move try Lock.take(places_in(dir)) {
+        .Ok(.Some(l)) => {
+            // Stay a moment, so that the others find it taken.
+            let _ = try std.sys.Fs.list(dir)
+            Lock.release(move l)
+            1
+        }
+        .Ok(.None) => 0
+        .Err(_) => 2
+    }
+}
+
+test "two first starts at the same moment don't trip over each other's folders" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("cf-race")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let got: u64 = 0
+        let failed: u64 = 0
+        for round in 0..400u64 {
+            let dir = std.path.join(t.path(), "r$round/a/b")
+            let answers = scope {
+                let a = fork { launch(dir) }
+                let b = fork { launch(dir) }
+                let c = fork { launch(dir) }
+                [a.join_ok(), b.join_ok(), c.join_ok()]
+            }
+            for x in answers {
+                if x == 2 { failed += 1 }
+                if x == 1 { got += 1 }
+            }
+        }
+        assert failed == 0
+        assert got >= 400
+    }
+}
+
+test "files cut at every length under a good checksum" {
+    provide { std.sys.MemFs } {
+        let a = mem_account()?
+        let h = mem_home()?
+        a.save_library(sample_library())?
+        h.save_session(sample_session())?
+        h.save_settings(Settings { page: "home" })?
+        for (path, kind, version) in [("/a/cache/library", Kind.Library, LIBRARY_VERSION), (session_path(h), Kind.Session, SESSION_VERSION), (settings_path(h), Kind.Settings, SETTINGS_VERSION)] {
+            let file = std.sys.Fs.read(path)?
+            for n in HEADER..file.len() {
+                let b = std.bytes.Bytes.new()
+                b.push_bytes(file[..n])
+                seal_frame(mut b, kind, version)
+                std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move b))?
+                match kind {
+                    .Library => assert a.load_library().is_none()
+                    .Session => assert h.load_session().is_none()
+                    _ => assert h.load_settings() == Settings {}
+                }
+            }
+        }
+    }
+}

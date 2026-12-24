@@ -306,9 +306,7 @@ priv fn Worker.unqueue(mut w: Worker, c: Core) {
                 c.last.store(was, .Release)
                 continue
             }
-            // Where the rate changed, the output thread may have turned to the new one already.
-            let rate = w.songs[i - 1].reader.shape().rate
-            w.rate = rate
+            w.rate = w.songs[i - 1].reader.shape().rate
         }
         w.drop_from(i)
         return

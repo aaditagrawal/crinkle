@@ -8,8 +8,24 @@ pub fn body_id() -> ui.Id { root_id().child("body") }
 
 pub fn search_id() -> ui.Id { body_id().child("top").child("in").child("find").child("in").child("query") }
 
+/// The button of the entry at `place` in Up next.
+pub fn next_id(place: u64) -> ui.Id { next_row_id(place).child("act") }
+
+pub fn next_row_id(place: u64) -> ui.Id { body_id().child("mid").child("side").child("in").child("next").child("rows").index(place) }
+
+/// A row of the centre.
+pub fn row_id(row: u64) -> ui.Id { body_id().child("mid").child("centre").child("rows").index(row) }
+
+/// The rail's rows, the cell that makes a new playlist behind them.
+pub fn rail_row_id(i: u64) -> ui.Id { body_id().child("mid").child("rail").child("lists").index(i) }
+
+/// The field that names a new playlist: in its cell, or beside it when the rail has no room.
+pub fn name_id(s: State, g: Grid) -> ui.Id {
+    if g.compact { root_id().child("naming").child("at").child("label").child("name") } else { rail_row_id(s.lib.playlists.len()).child("in").child("name") }
+}
+
 /// The button of cell `cell` in row `row` of the centre.
-pub fn cell_id(row: u64, cell: u64) -> ui.Id { body_id().child("mid").child("centre").child("rows").index(row).index(cell).child("act") }
+pub fn cell_id(row: u64, cell: u64) -> ui.Id { row_id(row).index(cell).child("act") }
 
 /// The parts of the player bar that keep their width, left to right.
 @derive(Copy, Eq)
@@ -28,7 +44,7 @@ pub fn Deck.of(g: Grid, full: bool) -> Deck {
     let play: f32 = if g.compact { 48.0 } else { 56.0 }
     let title: f32 = if !full { 0.0 } else if g.compact { 160.0 } else { std.f32.floor(std.num.clamp<f32>(232.0 + (g.w - 1280.0) * 0.25, 200.0, 360.0) / 4.0) * 4.0 }
     let cover = if full { PLAYER_H } else { 0.0 }
-    let left = cover + title + small * 4.0 + play
+    let left = cover + title + small * 5.0 + play
     Deck { title, small, play, bars: std.num.max<f32>(g.w - g.side - left - 32.0, 60.0), side: g.side }
 }
 

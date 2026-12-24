@@ -1,0 +1,121 @@
+/// Overstrike. A nine-pin head prints the cover over the length of the song, page over page. Every strike is as hard as
+/// the music in that pin's range: a quiet passage leaves a pale band, a loud one a scar, right across the paper. Behind
+/// the head the ink is still hot and moves with the sound, then it cools into the print.
+namespace viz
+
+const PINS: u64 = 9
+
+pub struct Overstrike {
+    /// The cover, -1 beside it.
+    want: Vec<f32>
+    rank: Vec<f32>
+    ink: Vec<f32>
+    /// How the ink looks, and how hot it still is.
+    cold: Vec<f32>
+    hot: Vec<f32>
+    lines: u64
+    pages: u64
+    at: u64
+    begun: bool
+}
+
+pub fn Overstrike.open(cols: u64, rows: u64, seed: u64, length: f32) -> Overstrike {
+    let n = eights(cols * rows)
+    let lines = (rows + PINS - 1) / PINS
+    // The head makes about 40 steps a second, however long the song is.
+    let pages = std.num.clamp((40.0 * length / (lines * cols).to_f32() + 0.5).to_u64(), 4, 9)
+    Overstrike { want: plane(n, 0.0), rank: ranks(seed), ink: plane(n, 0.0), cold: plane(n, 0.0), hot: plane(n, 0.0), lines, pages, at: 0, begun: false }
+}
+
+pub fn Overstrike.dress(mut s: Overstrike, c: Cover, mut f: Field) {
+    let p = c.place(f.cols, f.rows)
+    c.tint(p, mut f)
+    c.lay(f.cols, f.rows, p, mut s.want)
+}
+
+pub fn Overstrike.step(mut s: Overstrike, now: Frame, dt: f32, mut f: Field) {
+    let cols = f.cols
+    let page = s.lines * cols
+    let all = page * s.pages
+    let to = std.num.min((unit(now.at / std.f32.max(now.length, 1.0)) * all.to_f32()).to_u64(), all - 1)
+    if !s.begun || to < s.at || to > s.at + cols * 2 {
+        // What nobody saw is printed evenly.
+        if to > s.at {
+            for k in s.at..to { s.strike(k, now, true, f) }
+            flood(mut s.hot, 0.0)
+        }
+        s.at = to
+        s.begun = true
+    }
+    while s.at < to {
+        s.strike(s.at, now, false, f)
+        s.at += 1
+    }
+    s.show(now, dt, mut f)
+    // The head: its nine pins, waiting.
+    let line = (s.at / cols) % s.lines
+    let along = s.at % cols
+    let head = if line % 2 == 0 { along } else { cols - 1 - along }
+    for p in 0..PINS {
+        let y = line * PINS + p
+        if y < f.rows {
+            let i = y * cols + head
+            let e = now.level[(PINS - 1 - p) * 7 + 3]
+            f.set(i, std.f32.max(f.size[i], 0.40 + 0.60 * e), std.f32.max(f.light[i], 0.40 + 0.60 * e))
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn Overstrike.show(mut s: Overstrike, now: Frame, dt: f32, mut f: Field) {
+    let keep = std.simd.f32x8.splat(std.f32.exp(-dt / 0.9))
+    let less = std.simd.f32x8.splat(0.02 * dt)
+    let zero = std.simd.f32x8.splat(0.0)
+    let one = std.simd.f32x8.splat(1.0)
+    let i: u64 = 0
+    while i < s.hot.len() {
+        std.simd.f32x8.store_slice(std.simd.f32x8.max(std.simd.f32x8.load_slice(s.hot, i) * keep - less, zero), mut s.hot, i)
+        i += 8
+    }
+    let pale = std.simd.f32x8.splat(0.70 + 0.30 * now.stage)
+    for y in 0..f.rows {
+        // The ink of every pin glows with that pin's range.
+        let e = now.level[(PINS - 1 - y % PINS) * 7 + 3]
+        let glow = std.simd.f32x8.splat(0.55 + 0.45 * e)
+        let x: u64 = 0
+        while x < f.cols {
+            // The last eight overlap the ones before.
+            let k = y * f.cols + std.num.min(x, f.cols - 8)
+            let v = std.simd.f32x8.max(std.simd.f32x8.load_slice(s.cold, k) * pale, std.simd.f32x8.load_slice(s.hot, k) * glow)
+            std.simd.f32x8.store_slice(std.simd.f32x8.splat(0.16) + std.simd.f32x8.splat(0.44) * std.simd.f32x8.min(one, v * std.simd.f32x8.splat(5.0)) + std.simd.f32x8.splat(0.40) * v, mut f.size, k)
+            std.simd.f32x8.store_slice(std.simd.f32x8.splat(0.12) + std.simd.f32x8.splat(0.88) * v, mut f.light, k)
+            x += 8
+        }
+    }
+}
+
+priv fn Overstrike.strike(mut s: Overstrike, at: u64, now: Frame, even: bool, f: Field) {
+    let cols = f.cols
+    let line = at / cols
+    let page = line / s.lines
+    let along = at % cols
+    let row = line % s.lines
+    // One way, then the other.
+    let x = if row % 2 == 0 { along } else { cols - 1 - along }
+    for p in 0..PINS {
+        let y = row * PINS + p
+        if y >= f.rows { break }
+        let i = y * cols + x
+        let r = std.f32.fract(s.rank[(y % RANKS) * RANKS + x % RANKS] + 0.618034 * page.to_f32())
+        let e = if even { 0.55 } else { now.level[(PINS - 1 - p) * 7 + 3] }
+        let big = if even { 0.6 } else { now.stage }
+        // Beside the cover only the song itself is printed.
+        let w = if s.want[i] < 0.0 { 0.50 * big * e } else { s.want[i] }
+        if w > 0.05 + 0.95 * r {
+            let hard = 0.16 + 0.84 * big * (0.30 + 0.70 * e)
+            s.ink[i] = s.ink[i] + 2.6 / s.pages.to_f32() * hard * (1.0 - s.ink[i])
+            s.cold[i] = 0.76 * std.f32.sqrt(s.ink[i])
+            s.hot[i] = 0.35 + 0.65 * hard
+        }
+    }
+}

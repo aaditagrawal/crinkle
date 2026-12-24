@@ -82,6 +82,40 @@ pub fn fixture_library(n: u64) -> Library {
     lib
 }
 
+/// Invented names in many scripts: title, artist, album.
+const WORLD: [(str, str, str); 18] = [
+    ("夜の港、朝の灯台", "紙の船", "静かな機械"), ("종이배와 등대", "느린 신호", "유리 항구"), ("雨后的灯塔ㄅ", "慢速信号", "玻璃港口"),
+    ("काग़ज़ की नाव", "धीमी रोशनी", "रात का स्टेशन"), ("قارب من ورق", "الضوء البطيء", "ميناء الزجاج"), ("סירת נייר", "אור איטי", "נמל הזכוכית"),
+    ("เรือกระดาษในคืนฝนตก", "แสงช้า ๆ", "ท่าเรือแก้ว"), ("Бумажный кораблик", "Медленный свет", "Стеклянная гавань"), ("Χάρτινο καράβι", "Αργό φως", "Γυάλινο λιμάνι"),
+    ("Paper Boat 紙の船 (Live 2024)", "Hana & 静かな機械", "Glass Harbour 硝子の港"), ("Rain 🌧️ on the Roof ☂", "Tin Observatory 🔭", "Weather ☀️ Report"),
+    ("Bên bờ sông đêm", "Ánh sáng chậm", "Bến cảng thủy tinh"), ("Slow Light الضوء البطيء (Remix)", "Marlo Vesk", "Two Harbours"),
+    ("காகிதப் படகு", "மெதுவான ஒளி", "கண்ணாடித் துறைமுகம்"), ("কাগজের নৌকা", "ধীর আলো", "কাচের বন্দর"), ("★ Star ♪ Song ♥", "Łódź Ünïon", "Ça et là"),
+    ("夜の港から朝の灯台まで歩いて帰る長い長い道のり、そして雨 (Extended Version)", "The Tall Ferns with 紙の船 and the 静かな機械 Orchestra", "Everything 全部"),
+    ("قارب من ورق يبحر في ميناء الزجاج تحت ضوء القمر البطيء حتى يصل الصباح أخيرا", "الضوء البطيء وأصدقاء الميناء القديم", "رحلة طويلة جدا إلى المدينة البعيدة"),
+]
+
+/// Gives the first songs, albums, artists and playlists of the library names in other scripts.
+pub fn fixture_world(mut s: State) {
+    for i in 0..WORLD.len() {
+        let (title, artist, album) = WORLD[i]
+        let song = s.lib.order[i].to_u64()
+        s.lib.songs[song].title = title.clone()
+        s.lib.songs[song].artist = artist.clone()
+        s.lib.songs[song].album = album.clone()
+        s.lib.songs[song].fault = .Fine
+        s.lib.albums[i].title = album.clone()
+        s.lib.albums[i].artist = artist.clone()
+        if i < s.lib.artists.len() { s.lib.artists[i].name = artist.clone() }
+        if i < s.lib.playlists.len() { s.lib.playlists[i].name = title.clone() }
+        if i > 0 && i + s.at < s.queue.len() { s.queue[s.at + i] = song.to_u32() }
+    }
+    s.player.song = s.lib.order[9]
+    s.lyrics = Lyrics { synced: true }
+    for i in 0..WORLD.len() { s.lyrics.lines.push(Line { at_ms: (i * 6_000).to_u32(), text: WORLD[(i + 9) % WORLD.len()].0.clone() }) }
+    s.player.at_ms = 12_500
+    s.player.length_ms = 180_000
+}
+
 const LINES: [str; 12] = [
     "First line of the song", "Second line of the song", "The third line is a little longer than the others", "A short one",
     "Fifth line of the song", "Line six repeats line five", "Line six repeats line five", "Something like a chorus begins here",

@@ -83,7 +83,7 @@ pub fn World.radio(w: World, s: Session, count: u64, seed: u64) -> Vec<u32> {
     for x in out { given[x.to_u64()] = true }
     for i in 0..n { if !given[i] && w.barred[i] == 0 { rest.push(i.to_u32()) } }
     behind.append_copy(out)
-    out.append_copy(walk(w, w.want, rest, welcome, .Chosen, Deal { count: count - out.len(), seed: seed + 1, wander: RADIO_WANDER }, behind))
+    out.append_copy(walk(w, w.want, rest, welcome, .Chosen, Deal { count: count - out.len(), seed: seed ^ 1, wander: RADIO_WANDER }, behind))
     out
 }
 

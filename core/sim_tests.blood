@@ -43,6 +43,12 @@ priv struct Sim {
     more: Vec<u32> = []
     /// Work that is dropped on purpose.
     dead_disk: bool = false
+    /// Writes that are refused.
+    full_disk: bool = false
+    /// The playlists at the server.
+    lists: Vec<Playlist> = []
+    made: u64 = 0
+    edited: u64 = 0
 }
 
 priv fn new_sim(songs: u32, w: Weather) -> Sim {
@@ -72,6 +78,32 @@ priv fn engine_set(mut s: Sim, pos: u64, runs: bool) {
     s.runs = runs
 }
 
+priv fn sim_lists(s: Sim) -> Vec<Playlist> { s.lists.clone() }
+
+/// The server's side of a playlist: an edit is lost, refused, or done once.
+priv fn sim_edit(mut s: Sim, mut t: std.Tape, ticket: u64, list: str, edit: Edit) {
+    let r = t.pick(100)
+    let d = lag(mut t, s)
+    if r < s.weather.lose_request {
+        post(mut s, d, .Listed { ticket, answer: if r % 3 == 0 { .Never } else { .Later }, list: .None })
+        return
+    }
+    s.edited += 1
+    let id = list.clone()
+    if edit is .New { name, songs } {
+        s.made += 1
+        id = "made${s.made}"
+        s.lists.push(Playlist { id: id.clone(), name: name.clone(), songs: songs.clone() })
+    }
+    let got: Option<Playlist> = .None
+    for p in mut s.lists {
+        if p.id != id { continue }
+        apply(mut p, edit)
+        got = .Some(p.clone())
+    }
+    post(mut s, d, .Listed { ticket, answer: if got is .Some(_) { .Done } else { .Never }, list: got })
+}
+
 /// Carries out what the mind asked for.
 priv fn work_all(mut s: Sim, mut t: std.Tape) {
     for w in move s.m.take() {
@@ -93,7 +125,7 @@ priv fn work_all(mut s: Sim, mut t: std.Tape) {
             } else {
                 let facts = sim_facts(s)
                 let d = lag(mut t, s)
-                post(mut s, d, .Library { turn, facts })
+                post(mut s, d, .Library { turn, facts, lists: sim_lists(s) })
                 post(mut s, d, .Synced { turn, ok: true })
             }
             .Probe => if !chance(mut t, s.weather.lose_request) { post(mut s, lag(mut t, s), .Reached) } else { post(mut s, 1, .Lost(.Offline)) }
@@ -139,7 +171,7 @@ priv fn work_all(mut s: Sim, mut t: std.Tape) {
                 post(mut s, 1, .Clock { token, ms, moving: s.runs })
             }
             .Volume { .. } | .Pin { .. } | .Warm { .. } | .Heard { .. } | .Report { .. } => {}
-            .SaveSettings => if !s.dead_disk { post(mut s, 2, .SettingsSaved) }
+            .SaveSettings => if !s.dead_disk { post(mut s, 2, .SettingsSaved(!s.full_disk)) }
             .Unload => {
                 s.token = 0
                 s.follow = 0
@@ -175,9 +207,10 @@ priv fn work_all(mut s: Sim, mut t: std.Tape) {
                     post(mut s, lag(mut t, s), .Starred { song, on, answer: .Done })
                 }
             }
+            .EditList { ticket, list, edit } => sim_edit(mut s, mut t, ticket, list, edit)
             .SaveQueue | .SavePlace { .. } => {
                 s.saved += 1
-                if !s.dead_disk { post(mut s, 2, .QueueSaved) }
+                if !s.dead_disk { post(mut s, 2, .QueueSaved(!s.full_disk)) }
             }
             .PushQueue => {
                 s.pushed += 1
@@ -302,13 +335,14 @@ fn Mind.fault(m: Mind) -> str {
     if m.next is .Some(n) {
         if m.cur is .None { return "a next song without a current one" }
         let .Some(i) = m.queue.find(n.key) else { return "the next song is not in the queue" }
-        if i <= m.queue.at { return "the next song is behind" }
+        if i < m.queue.at || (i == m.queue.at && m.repeat != n.key) { return "the next song is behind" }
     }
     if m.moving && !m.playing { return "the place moves while paused" }
     if m.moving && m.cur is .None { return "the place moves without a song" }
     if m.playing && m.queue.len() == 0 { return "playing nothing" }
     if m.playing && m.cur is .None && !m.hungry { return "wants music and does nothing about it" }
     if m.hungry && m.more_turn == 0 { return "waits for songs nobody was asked for" }
+    if m.repeat != 0 && !(m.queue.now() is .Some(e) && e.key == m.repeat) { return "repeats a song that is not current" }
     if m.over && m.quit_at == 0 { return "over without being asked" }
     if m.stars.len() != m.facts.len() || m.faults.len() < m.facts.len() { return "marks and songs differ" }
     ""

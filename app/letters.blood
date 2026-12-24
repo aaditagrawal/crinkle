@@ -1,0 +1,461 @@
+/// Text in any script. The window's text engine draws a run in one face, so a line that Geist can't write is cut into
+/// pieces, each with a face of its own, and the pieces stand side by side on one baseline. A line that Geist can write,
+/// which is nearly every one, stays a single run and costs one look at its bytes.
+namespace app
+
+/// The monochrome Noto Emoji that comes with the app: pictures in the tone of the text around them.
+pub const EMOJI: u8 = 21
+/// The system's sans, for letters Geist lacks and no script of `desk.FOREIGN` claims: Greek, Georgian, stars and notes.
+priv const PLAIN: u8 = 0
+/// Four faces for each foreign script, after Geist's: regular, medium, semibold and one spare.
+priv const FOREIGN: u8 = 32
+priv const WEIGHTS: u8 = 4
+
+/// The slot that holds the system's face for `s` in weight 0, 1 or 2.
+pub fn foreign_face(s: desk.Script, weight: u8) -> u8 { FOREIGN + s.index() * WEIGHTS + weight }
+
+priv fn weight_of(face: u8) -> u8 { if face == SEMIBOLD { 2 } else if face == MEDIUM { 1 } else { 0 } }
+
+/// Letters Geist has past Latin-1 and Latin Extended-A, as pairs of first and last.
+priv const GEIST: [(u32, u32); 58] = [
+    (0x18f, 0x18f), (0x192, 0x192), (0x1a0, 0x1a1), (0x1af, 0x1b0), (0x1cd, 0x1ce), (0x1e4, 0x1e9), (0x218, 0x21b), (0x237, 0x237),
+    (0x259, 0x259), (0x2b9, 0x2b9), (0x2bc, 0x2bc), (0x2c6, 0x2c8), (0x2d8, 0x2dd), (0x400, 0x45f), (0x462, 0x463), (0x46a, 0x46b),
+    (0x472, 0x475), (0x490, 0x493), (0x496, 0x497), (0x49a, 0x49b), (0x4a2, 0x4a3), (0x4ae, 0x4b3), (0x4b6, 0x4b7), (0x4ba, 0x4bb),
+    (0x4c0, 0x4c0), (0x4cf, 0x4cf), (0x4d8, 0x4d9), (0x4e2, 0x4e3), (0x4e8, 0x4e9), (0x4ee, 0x4ef), (0x1e20, 0x1e21), (0x1e80, 0x1e85),
+    (0x1e9e, 0x1e9e), (0x1ea0, 0x1ef9), (0x2000, 0x200a), (0x2013, 0x2014), (0x2018, 0x201a), (0x201c, 0x201e), (0x2020, 0x2022), (0x2026, 0x2026),
+    (0x2028, 0x2029), (0x2030, 0x2030), (0x2032, 0x2033), (0x2039, 0x203a), (0x2044, 0x2044), (0x2070, 0x2070), (0x2074, 0x2079), (0x2080, 0x2089),
+    (0x20ac, 0x20ac), (0x2116, 0x2117), (0x2122, 0x2122), (0x2153, 0x2155), (0x215b, 0x215e), (0x2190, 0x2199), (0x2211, 0x2212), (0x221a, 0x221a),
+    (0x221e, 0x221e), (0x2260, 0x2260),
+]
+
+/// Whether a letter below U+0180 is one of the eighteen Geist leaves out.
+priv fn missing_latin(c: u32) -> bool {
+    c == 0x114 || c == 0x115 || c == 0x12c || c == 0x12d || c == 0x138 || c == 0x13f || c == 0x140 || c == 0x149 || c == 0x14e || c == 0x14f || c == 0x17f
+}
+
+priv fn in_geist(c: u32) -> bool {
+    if c < 0x180 { return !missing_latin(c) }
+    let (lo, hi): (u64, u64) = (0, GEIST.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let (first, last) = GEIST[mid]
+        if c > last { lo = mid + 1 } else if c < first { hi = mid } else { return true }
+    }
+    false
+}
+
+/// Joiners, marks and variation signs, which belong to the letter before them.
+priv fn clings(c: u32) -> bool { (c >= 0x300 && c < 0x370) || (c >= 0x200b && c < 0x200e) || (c >= 0xfe00 && c < 0xfe10) || c == 0x20e3 || (c >= 0x1f3fb && c < 0x1f400) || (c >= 0xe0020 && c < 0xe0080) }
+
+/// What Noto Emoji draws and Geist does not. Arrows and signs Geist has stay letters.
+priv fn is_picture(c: u32) -> bool {
+    if c >= 0x1f000 { return c < 0x1fb00 }
+    if c < 0x231a || c > 0x3299 { return c == 0x203c || c == 0x2049 }
+    c == 0x231a || c == 0x231b || c == 0x2328 || c == 0x23cf || (c >= 0x23e9 && c < 0x23fb) || c == 0x24c2 || (c >= 0x25fb && c < 0x25ff)
+        || (c >= 0x2600 && c < 0x2605) || c == 0x260e || c == 0x2611 || c == 0x2614 || c == 0x2615 || c == 0x2618 || c == 0x261d || c == 0x2620
+        || c == 0x2622 || c == 0x2623 || c == 0x2626 || c == 0x262a || c == 0x262e || c == 0x262f || c == 0x2638 || c == 0x2640 || c == 0x2642
+        || (c >= 0x2648 && c < 0x2654) || c == 0x265f || c == 0x2660 || c == 0x2663 || c == 0x2665 || c == 0x2666 || c == 0x2668 || c == 0x267b
+        || c == 0x267e || c == 0x267f || (c >= 0x2692 && c < 0x2698) || c == 0x2699 || c == 0x269b || c == 0x269c || c == 0x26a0 || c == 0x26a1
+        || c == 0x26a7 || c == 0x26aa || c == 0x26ab || c == 0x26b0 || c == 0x26b1 || c == 0x26bd || c == 0x26be || c == 0x26c4 || c == 0x26c5
+        || c == 0x26c8 || c == 0x26ce || c == 0x26cf || c == 0x26d1 || c == 0x26d3 || c == 0x26d4 || c == 0x26e9 || c == 0x26ea || (c >= 0x26f0 && c < 0x26fe && c != 0x26f6 && c != 0x26fb && c != 0x26fc)
+        || c == 0x2702 || c == 0x2705 || (c >= 0x2708 && c < 0x270e) || c == 0x270f || c == 0x2712 || c == 0x2714 || c == 0x2716 || c == 0x271d
+        || c == 0x2721 || c == 0x2728 || c == 0x2733 || c == 0x2734 || c == 0x2744 || c == 0x2747 || c == 0x274c || c == 0x274e || (c >= 0x2753 && c < 0x2756)
+        || c == 0x2757 || c == 0x2763 || c == 0x2764 || (c >= 0x2795 && c < 0x2798) || c == 0x27a1 || c == 0x27b0 || c == 0x27bf || c == 0x2934 || c == 0x2935
+        || (c >= 0x2b05 && c < 0x2b08) || c == 0x2b1b || c == 0x2b1c || c == 0x2b50 || c == 0x2b55 || c == 0x3297 || c == 0x3299
+}
+
+/// Whether Geist writes all of `text`. Looks at whole letters only past U+017F and Cyrillic, so it is one pass over bytes.
+pub fn is_plain(text: str) -> bool {
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        let b = text.byte(i)
+        if b < 0x80 { i += 1; continue }
+        // The Latin and Russian letters, two bytes each.
+        if b == 0xc3 || b == 0xd0 { i += 2; continue }
+        let d = std.text.decode_char(text, i)
+        if !in_geist(d.c) && !(d.c >= 0x300 && d.c < 0x30d) { return false }
+        i += d.len
+    }
+    true
+}
+
+@derive(Copy, Eq)
+priv enum Way { Space, Sign, Digit, Letter, Backward }
+
+/// How a letter behaves in a line that runs both ways.
+priv fn way_of(c: u32) -> Way {
+    if c == 0x20 || c == 0xa0 || c == 0x3000 { return .Space }
+    if c >= '0' && c <= '9' { return .Digit }
+    if c < 'A' || (c > 'Z' && c < 'a') || (c > 'z' && c < 0xaa) || (c >= 0x2010 && c < 0x2040) { return .Sign }
+    if (c >= 0x590 && c < 0x900) || (c >= 0xfb1d && c < 0xfe00) || (c >= 0xfe70 && c < 0xfeff) { return .Backward }
+    .Letter
+}
+
+/// Whether the first letter of `text` belongs to a script written from right to left, and so the whole line does.
+/// macOS turns lines round by itself.
+pub fn runs_back(text: str) -> bool {
+    if std.os.target() is .MacOs { return false }
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        match way_of(d.c) {
+            .Letter => return false
+            .Backward => return true
+            _ => i += d.len
+        }
+    }
+    false
+}
+
+/// Bytes `from..to` of a line, to be drawn in one face.
+@derive(Copy, Eq, Show)
+pub struct Piece {
+    pub from: u64 = 0
+    pub to: u64 = 0
+    pub face: u8 = REGULAR
+    /// Written from right to left.
+    pub back: bool = false
+    /// A space parts it from the piece before it.
+    pub apart: bool = false
+}
+
+/// Which face a letter outside `desk.FOREIGN` wants.
+priv fn own_face(c: u32, face: u8) -> u8 {
+    if in_geist(c) || std.os.target() is .MacOs { return face }
+    PLAIN + weight_of(face)
+}
+
+/// The piece that starts at byte `from`, or `None` when only spaces are left. `back` is the line's direction.
+pub fn next_piece(text: str, from: u64, face: u8, back: bool) -> Option<Piece> {
+    let n = text.len()
+    let i = from
+    while i < n {
+        let d = std.text.decode_char(text, i)
+        if !(way_of(d.c) is .Space) { break }
+        i += d.len
+    }
+    if i >= n { return .None }
+    let apart = i > from && from > 0
+    let head = std.text.decode_char(text, i)
+    if is_picture(head.c) || is_keycap(text, i) {
+        let at = i
+        while at < n {
+            let d = std.text.decode_char(text, at)
+            // A joiner ties the next picture to this one.
+            if !is_picture(d.c) && !clings(d.c) && !is_keycap(text, at) { break }
+            at += d.len
+        }
+        return .Some(Piece { from: i, to: at, face: EMOJI, apart })
+    }
+    // In a line that runs back, signs before such a word go with it, so its engine can turn brackets round.
+    let word = if back { past_signs(text, i) } else { i }
+    let lead = if word < n && word > i && way_of(std.text.decode_char(text, word).c) is .Backward { word } else { i }
+    let .Some(run) = desk.next_run(text, lead) else { return .None }
+    if run.script is .Arabic || run.script is .Hebrew {
+        let to = run.to
+        loop {
+            let after = past_signs(text, to)
+            if after >= n {
+                if back { to = n }
+                break
+            }
+            if !(way_of(std.text.decode_char(text, after).c) is .Backward) { break }
+            let .Some(more) = desk.next_run(text, after) else { break }
+            if more.script != run.script { break }
+            to = more.to
+        }
+        return .Some(Piece { from: i, to: trimmed(text, i, to), face: foreign_face(run.script, weight_of(face)), back: true, apart })
+    }
+    if !(run.script is .Own) {
+        return .Some(Piece { from: i, to: trimmed(text, i, run.to), face: foreign_face(run.script, weight_of(face)), apart })
+    }
+    let mine = own_face(head.c, face)
+    let at = i + head.len
+    while at < run.to {
+        let d = std.text.decode_char(text, at)
+        if is_picture(d.c) || is_keycap(text, at) { break }
+        if !clings(d.c) && !(way_of(d.c) is .Space) && own_face(d.c, face) != mine { break }
+        at += d.len
+    }
+    .Some(Piece { from: i, to: trimmed(text, i, at), face: mine, apart })
+}
+
+/// A digit in a box: the digit, then U+FE0F and U+20E3.
+priv fn is_keycap(text: str, at: u64) -> bool {
+    let b = text.byte(at)
+    if b >= 0x40 || at + 4 > text.len() { return false }
+    let next = std.text.decode_char(text, at + 1)
+    next.c == 0x20e3 || (next.c == 0xfe0f && at + 1 + next.len < text.len() && std.text.decode_char(text, at + 1 + next.len).c == 0x20e3)
+}
+
+/// The first letter or digit from `at` on.
+priv fn past_signs(text: str, at: u64) -> u64 {
+    let i = at
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        match way_of(d.c) {
+            .Space | .Sign => i += d.len
+            _ => return i
+        }
+    }
+    i
+}
+
+/// `to` without the spaces before it.
+priv fn trimmed(text: str, from: u64, to: u64) -> u64 {
+    let t = to
+    while t > from && text.byte(t - 1) == ' ' { t -= 1 }
+    t
+}
+
+// ---- one line ----
+
+/// Pieces one line is cut into at most; what is left over goes with the last.
+priv const MOST: u64 = 16
+/// The text engine cuts a run with an ellipsis only in a box wider than 20 points.
+priv const CUT_LEAST: f32 = 28.0
+
+@derive(Copy)
+priv struct Slip { p: Piece = Piece {}, w: f32 = 0.0 }
+
+priv struct Strip {
+    slips: [Slip; 16] = [Slip {}; 16]
+    len: u64 = 0
+    /// The line was cut, and an ellipsis of its own follows.
+    dots: bool = false
+}
+
+priv fn part_width(mut v: ui.View<Msg>, text: str, from: u64, to: u64, pt: f32, face: u8) -> f32 {
+    let part: view str = text[from..to]
+    v.measure_text(part, ui.Font.sized(pt, face))
+}
+
+/// How wide `text` is in one line, in whatever faces it needs.
+pub fn words_width(mut v: ui.View<Msg>, text: str, pt: f32, face: u8) -> f32 {
+    if is_plain(text) { return v.measure_text(text, ui.Font.sized(pt, face)) }
+    let back = runs_back(text)
+    let gap_w = v.measure_text(" ", ui.Font.sized(pt, face))
+    let w: f32 = 0.0
+    let at: u64 = 0
+    while next_piece(text, at, face, back) is .Some(p) {
+        w += part_width(mut v, text, p.from, p.to, pt, p.face) + (if p.apart { gap_w } else { 0.0 })
+        at = p.to
+    }
+    w
+}
+
+/// Cuts `text[from..end]` into pieces that fit in `w`, in reading order.
+priv fn strip_of(mut v: ui.View<Msg>, text: str, pt: f32, face: u8, back: bool, w: f32, gap_w: f32) -> Strip {
+    let out = Strip {}
+    let at: u64 = 0
+    let total: f32 = 0.0
+    while next_piece(text, at, face, back) is .Some(got) {
+        let p = if out.len == MOST - 1 { Piece { to: trimmed(text, got.from, text.len()), ..got } } else { got }
+        let wide = part_width(mut v, text, p.from, p.to, pt, p.face)
+        out.slips[out.len] = Slip { p, w: wide }
+        out.len += 1
+        total += wide + (if p.apart { gap_w } else { 0.0 })
+        at = p.to
+        if out.len == MOST { break }
+    }
+    if total <= w + 0.5 { return out }
+    let dots_w = v.measure_text("…", ui.Font.sized(pt, face))
+    let x: f32 = 0.0
+    for i in 0..out.len {
+        let one = out.slips[i]
+        x += if one.p.apart { gap_w } else { 0.0 }
+        let last = i + 1 == out.len
+        // Room for this piece and for enough of the next to be worth starting.
+        if !last && x + one.w + CUT_LEAST <= w {
+            x += one.w
+            continue
+        }
+        let room = std.num.max<f32>(w - x, 0.0)
+        out.len = i + 1
+        if one.p.back {
+            // The engine would cut away the beginning, which is on the right. So whole words go, from the end.
+            let (to, wide) = words_in(mut v, text, one.p, pt, room - dots_w)
+            out.slips[i] = Slip { p: Piece { to, ..one.p }, w: wide }
+            if to == one.p.from { out.len = i }
+            out.dots = true
+        } else if one.w <= CUT_LEAST || room <= CUT_LEAST {
+            if one.w + dots_w > room { out.len = i }
+            out.dots = true
+        } else {
+            // Narrower than the run, so that the engine ends it with its own ellipsis.
+            out.slips[i].w = std.num.min<f32>(room, one.w - 1.5)
+        }
+        break
+    }
+    out
+}
+
+/// How many of the words of `p` fit in `room`: the byte after them and their width.
+priv fn words_in(mut v: ui.View<Msg>, text: str, p: Piece, pt: f32, room: f32) -> (u64, f32) {
+    let to = p.from
+    let w: f32 = 0.0
+    let i = p.from
+    while i < p.to {
+        let j = i + 1
+        while j < p.to && text.byte(j) != ' ' { j += 1 }
+        // With the space before it, as the run has it.
+        let more = part_width(mut v, text, i, j, pt, p.face)
+        if w + more > room { break }
+        w += more
+        to = j
+        i = j
+    }
+    (to, w)
+}
+
+/// The order of the pieces from left to right. Among pieces against the line's direction the reading order turns round.
+priv fn placed(s: Strip, back: bool) -> [u64; 16] {
+    let out: [u64; 16] = [0u64; 16]
+    for i in 0..s.len { out[i] = if back { s.len - 1 - i } else { i } }
+    let i: u64 = 0
+    while i < s.len {
+        if s.slips[out[i]].p.back == back { i += 1; continue }
+        let j = i
+        while j < s.len && s.slips[out[j]].p.back != back { j += 1 }
+        let (a, b) = (i, j - 1)
+        while a < b {
+            let t = out[a]
+            out[a] = out[b]
+            out[b] = t
+            a += 1
+            b -= 1
+        }
+        i = j
+    }
+    out
+}
+
+/// One line of any text, `w` by `h`, on its capitals like `line`. Too long ends in an ellipsis.
+pub fn words(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, ink: ui.Color, w: f32, h: f32) {
+    if is_plain(text) {
+        line_in(mut v, key, text, pt, face, ink, w, h, .Left)
+        return
+    }
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center }) { mut v => pieces(mut v, text, pt, face, ink, w, h) }
+}
+
+/// The pieces of a line in the row it is in. Each has room for tall letters above and below the line, and all stand on
+/// the baseline a run of `face` would have.
+priv fn pieces(mut v: ui.View<Msg>, text: str, pt: f32, face: u8, ink: ui.Color, w: f32, h: f32) {
+    let back = runs_back(text)
+    let gap_w = v.measure_text(" ", ui.Font.sized(pt, face))
+    let s = strip_of(mut v, text, pt, face, back, w, gap_w)
+    let order = placed(s, back)
+    let tall_ = h + std.f32.ceil(pt * 0.5) * 4.0
+    let less = h + std.f32.ceil(pt * 0.5) * 3.0
+    v.row("on", ui.Box { w: .Hug, h: .Fixed { pt: tall_ }, align: .Baseline }) { mut v =>
+        // Nothing to see: it holds the baseline.
+        piece(mut v, "base", "x", pt, face, ui.Color.clear(), 0.5, tall_)
+        if s.dots && back { piece(mut v, "dots", "…", pt, face, ink, v.measure_text("…", ui.Font.sized(pt, face)), less) }
+        for k in 0..s.len {
+            let one = s.slips[order[k]]
+            // The space between two neighbours is the one before the later of them.
+            let later = if k == 0 { 0 } else { std.num.max<u64>(order[k], order[k - 1]) }
+            if k > 0 && s.slips[later].p.apart { v.row_at("gap", k, fixed(gap_w, 1.0)) { mut v => {} } }
+            v.row_at("run", k, ui.Box { w: .Fixed { pt: one.w }, h: .Fixed { pt: less } }) { mut v =>
+                let part: view str = text[one.p.from..one.p.to]
+                // A hair wider than measured, so that rounding never costs the last letter.
+                piece(mut v, "in", part, pt, one.p.face, ink, if one.p.to == s.slips[s.len - 1].p.to { one.w } else { one.w + 0.5 }, less)
+            }
+        }
+        if s.dots && !back { piece(mut v, "dots", "…", pt, face, ink, v.measure_text("…", ui.Font.sized(pt, face)), less) }
+    }
+}
+
+priv fn piece(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, ink: ui.Color, w: f32, h: f32) {
+    let st = v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(ink), text_trim: .Cap })
+    v.text_box(key, text, .Fixed { pt: w }, .Fixed { pt: h }, st)
+}
+
+/// A line of text that is a button: it brightens from `ink` to `hot` under the pointer.
+pub fn words_button(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, ink: ui.Color, hot: ui.Color, w: f32, h: f32, move msg: Msg) {
+    let clear = ui.Color.clear()
+    if is_plain(text) {
+        let st = v.style(ui.Style {
+            font: ui.Font.sized(pt, face), color: .Some(ink), hover_color: .Some(hot), text_trim: .Cap, pad: ui.Insets.zero(), clip_children: true
+            bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear)
+        })
+        v.button_box(key, text, .Fixed { pt: w }, .Fixed { pt: h }, st, move msg)
+        return
+    }
+    v.stack(key, fixed(w, h)) { mut v =>
+        let lit = v.hover_within(v.scope_id())
+        v.row("text", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center }) { mut v =>
+            v.decorative()
+            pieces(mut v, text, pt, face, if lit { hot } else { ink }, w, h)
+        }
+        act(mut v, text, .Still, move msg)
+    }
+}
+
+// ---- several lines ----
+
+/// The one face that writes all of `text`, if there is one and it runs from left to right.
+pub fn whole_face(text: str, face: u8) -> Option<u8> {
+    if is_plain(text) { return .Some(face) }
+    let back = runs_back(text)
+    let .Some(p) = next_piece(text, 0, face, back) else { return .Some(face) }
+    if p.back || next_piece(text, p.to, face, back) is .Some(_) { return .None }
+    .Some(p.face)
+}
+
+/// The end of the line that starts at `from` and fits in `w`. Breaks at spaces, and anywhere between Chinese characters.
+priv fn break_at(mut v: ui.View<Msg>, text: str, from: u64, pt: f32, face: u8, w: f32) -> u64 {
+    let x: f32 = 0.0
+    let i = from
+    let good = from
+    let gap_w = v.measure_text(" ", ui.Font.sized(pt, face))
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        if is_wide(d.c) {
+            if x + pt > w && i > from { return i }
+            x += pt
+            i += d.len
+            good = i
+            continue
+        }
+        if d.c == ' ' {
+            x += gap_w
+            i += 1
+            good = i
+            continue
+        }
+        // A word: to the next space or wide character.
+        let j = i
+        while j < text.len() {
+            let e = std.text.decode_char(text, j)
+            if e.c == ' ' || is_wide(e.c) { break }
+            j += e.len
+        }
+        let word: view str = text[i..j]
+        x += words_width(mut v, word, pt, face)
+        if x > w && good > from { return good }
+        i = j
+        good = j
+    }
+    text.len()
+}
+
+/// Kana and Chinese characters, which are as wide as they are tall and may start any line.
+priv fn is_wide(c: u32) -> bool { (c >= 0x2e80 && c < 0xa000 && c != 0x3001 && c != 0x3002) || (c >= 0xf900 && c < 0xfb00) || (c >= 0x20000 && c < 0x32000) }
+
+/// Any text over as many lines as it takes in `w`, `pitch` apart, but at most `most` of them.
+pub fn words_over(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, ink: ui.Color, w: f32, pitch: f32, most: u64) {
+    v.col(key, ui.Box { w: .Fixed { pt: w } }) { mut v =>
+        let from: u64 = 0
+        let k: u64 = 0
+        while from < text.len() && k < most {
+            let to = if k + 1 == most { text.len() } else { break_at(mut v, text, from, pt, face, w) }
+            let part: view str = text[from..to]
+            v.stack_at("line", k, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: pitch } }) { mut v => words(mut v, "words", part, pt, face, ink, w, pitch) }
+            from = to
+            k += 1
+        }
+    }
+}

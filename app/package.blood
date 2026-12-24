@@ -2,6 +2,7 @@
 Package {
     name: "app"
     entry: "app.main"
+    ffi: Ffi { symbols: ["setenv", "unsetenv", "dlopen"] }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
@@ -10,6 +11,7 @@ Package {
         Dep { name: "core", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "desk", allow_ffi: true, caps: [.Net, .Fs, .Env, .Clock, .Scheduler] }
         Dep { name: "store" }
+        Dep { name: "viz" }
         Dep { name: "sound", allow_ffi: true, caps: [.Clock, .Scheduler] }
         Dep { name: "objc", source: .Blood, allow_ffi: true }
     ]

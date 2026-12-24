@@ -4,24 +4,38 @@ namespace app
 const NEXT_ROWS: u64 = 5
 
 pub fn side(mut v: ui.View<Msg>, s: State, g: Grid) {
-    let ahead = if s.queue.len() > s.at + 1 { s.queue.len() - s.at - 1 } else { 0 }
+    let ahead = s.ahead()
     let words = !s.lyrics.lines.is_empty()
-    let open = words && !s.lyrics_folded
+    // While something is held over it the whole column belongs to Up next.
+    let reaching = s.reaching(g)
+    let open = words && !s.lyrics_folded && !reaching
     v.stack("side", wide(g.side)) { mut v =>
         v.col("in", ui.Box.fill()) { mut v =>
             let left = g.body
-            if ahead > 0 {
-                // Without lyrics to show, the list takes the column.
-                let room = ((left - HEAD_H * (if words { 2.0 } else { 1.0 })) / NEXT_ROW_H).to_u64()
-                let n = std.num.min<u64>(ahead, if open { NEXT_ROWS } else { room })
+            if ahead > 0 || reaching {
                 heading(mut v, "next head", "Up next")
-                for k in 0..n { next_row(mut v, s, g, k) }
-                left -= HEAD_H + n.to_f32() * NEXT_ROW_H
+                let room = s.next_room(g)
+                next_list(mut v, s, g, room)
+                left -= HEAD_H + room
             }
-            if words {
+            if words && !reaching {
                 lyrics_head(mut v, s, ahead > 0)
                 left -= HEAD_H
                 if open { lyrics(mut v, s, g.side, left, 22.0, 30.0, 16.0) }
+            }
+            // A song without words leaves the place to the visualiser.
+            let slot = s.slot_height(g)
+            if slot > 0.0 && !reaching {
+                v.stack("slot", tall(slot)) { mut v =>
+                    v.col("under", ui.Box.fill()) { mut v =>
+                        drop(mut v, "line", 1.0)
+                        v.row("in", tall(slot - 1.0)) { mut v =>
+                            gap(mut v, "line", 1.0)
+                            board(mut v, s, g.side - 1.0, slot - 1.0)
+                        }
+                    }
+                    if ahead > 0 { hairline(mut v, "over", .Top) }
+                }
             }
         }
         hairline(mut v, "edge", .Left)
@@ -35,24 +49,99 @@ fn heading(mut v: ui.View<Msg>, key: str, text: str) {
     }
 }
 
-fn next_row(mut v: ui.View<Msg>, s: State, g: Grid, k: u64) {
-    let song = s.lib.songs[s.queue[s.at + 1 + k].to_u64()]
-    let faulty = !(song.fault is .Fine)
-    v.stack_at("next", k, tall(NEXT_ROW_H)) { mut v =>
-        v.row("in", ui.Box.fill()) { mut v =>
-            v.decorative()
-            gap(mut v, "edge", 1.0)
-            v.stack("art", wide(NEXT_ROW_H)) { mut v =>
-                cover_box(mut v, s, "cover", song.cover, NEXT_ROW_H, NEXT_ROW_H - SEAM, NEXT_ROW_H, false)
-                if faulty { sign(mut v, .Muted, 16.0, PAPER, NEXT_ROW_H, NEXT_ROW_H) }
+/// What comes next, in a box `room` tall that scrolls through all of it. Rows are named by their place in the queue.
+fn next_list(mut v: ui.View<Msg>, s: State, g: Grid, room: f32) {
+    let base = s.next_place()
+    let n = s.ahead()
+    let y = v.spring("next", s.next_y(g), ROLL)
+    v.stack("next", ui.Box { h: .Fixed { pt: room }, style: clipped(mut v) }) { mut v =>
+        if n > 0 {
+            let first = std.num.min<u64>((y / NEXT_ROW_H).to_u64(), n - 1)
+            let end = std.num.min<u64>(((y + room) / NEXT_ROW_H).to_u64() + 1, n)
+            let held = held_away(s, base + first, base + end)
+            let sticky: Option<ui.Sticky> = match held {
+                .Some(row) => .Some(ui.Sticky { row, y: -4.0 * NEXT_ROW_H })
+                .None => .None
             }
-            gap(mut v, "gap", 15.0)
-            v.col("names", ui.Box { w: .Fixed { pt: g.side - NEXT_ROW_H - 32.0 }, h: .Fill, pad: ui.Insets.xy(0.0, 4.0), style: clipped(mut v) }) { mut v =>
-                line(mut v, "title", song.title, 13.0, MEDIUM, TEXT, 16.0)
-                line(mut v, "artist", if faulty { song.fault.line() } else { song.artist }, 12.0, REGULAR, SOFT, 16.0)
+            v.list("rows", ui.Box.fill(), ui.ListAt { first: base + first, end: base + end, anchor: base + first, top: first.to_f32() * NEXT_ROW_H - y, sticky, count: base + n }) { mut v =>
+                for k in first..end { next_row(mut v, s, g, base + k) }
+                if held is .Some(place) { next_row(mut v, s, g, place) }
             }
         }
-        act(mut v, song.spoken, .Dark, .Skip { ahead: k.to_u32() + 1 })
+        if s.goal(g) is .Next { place } { landing(mut v, (place - base).to_f32() * NEXT_ROW_H - y, room) }
+    }
+    v.on_input() { move e =>
+        match e.kind {
+            .Wheel { dy, .. } => .Send(.ScrollNext(dy))
+            _ => .Pass
+        }
+    }
+}
+
+/// The entry in the hand when its row is not among `first..end`. It stays declared, or the toolkit lets go of it.
+fn held_away(s: State, first: u64, end: u64) -> Option<u64> {
+    let .Some(p) = s.press else { return .None }
+    match p.load {
+        .Next(place) if place >= s.next_place() && place < s.queue.len() && (place < first || place >= end) => .Some(place)
+        _ => .None
+    }
+}
+
+/// The line where a song would come to stand.
+fn landing(mut v: ui.View<Msg>, y: f32, room: f32) {
+    v.col("landing", ui.Box.fill()) { mut v =>
+        v.decorative()
+        drop(mut v, "above", std.f32.round(std.num.clamp<f32>(y - 1.0, 0.0, room - 2.0)))
+        v.rect("line", ui.Box { style: tone(mut v, PAPER), h: .Fixed { pt: 2.0 } })
+    }
+}
+
+/// The room of the cross at the end of a row.
+const CROSS_W: f32 = 48.0
+
+fn next_row(mut v: ui.View<Msg>, s: State, g: Grid, place: u64) {
+    let i = s.queue[place]
+    let song = s.lib.songs[i.to_u64()]
+    let faulty = !(song.fault is .Fine)
+    v.stack_ix(place, tall(NEXT_ROW_H)) { mut v =>
+        let over = s.press is .None && v.hover_within(v.scope_id())
+        let away = s.carried() is .Some(p) && p.load == Load.Next(place)
+        let w = g.side - 68.0 - (if over { CROSS_W } else { 16.0 })
+        v.row("in", ui.Box { h: .Fill, align: .Center, style: if away { v.style(ui.Style { opacity: 0.3 }) } else { ui.StyleId.none() } }) { mut v =>
+            v.decorative()
+            gap(mut v, "edge", 16.0)
+            v.stack("art", fixed(40.0, 40.0)) { mut v =>
+                cover(mut v, s, "cover", song.cover, 40.0, false)
+                if faulty { sign(mut v, .Muted, 16.0, PAPER, 40.0, 40.0) }
+            }
+            gap(mut v, "gap", 12.0)
+            v.col("names", ui.Box { w: .Fixed { pt: w }, h: .Hug, style: clipped(mut v) }) { mut v =>
+                line_in(mut v, "title", song.title, 14.0, MEDIUM, TEXT, w, 20.0, .Left)
+                let below = if faulty { song.fault.line() } else { song.artist }
+                if faulty || song.artist_ix == NONE { line_in(mut v, "artist", below, 12.0, REGULAR, SOFT, w, 16.0, .Left) } else { drop(mut v, "artist", 16.0) }
+            }
+        }
+        act(mut v, song.spoken, s.quiet(.Dark), .Jump(place))
+        takes(mut v, .Next(place), .Jump(place))
+        v.on_input() { move e =>
+            match e.kind {
+                .Focus => .Send(.NextFocus(place))
+                .Blur => .Send(.NextBlur(place))
+                _ => .Pass
+            }
+        }
+        glow(mut v, over)
+        if !faulty && song.artist_ix != NONE {
+            link(mut v, "by", song.artist, Link { x: 68.0, y: 30.0, most: w, h: 16.0, pt: 12.0, bright: if s.carried() is .Some(_) { SOFT } else { TEXT } }, .Next(place), .Artist { ix: song.artist_ix })
+        }
+        if over {
+            let name = "Remove "
+            name.push(song.title)
+            v.row("end", ui.Box.fill()) { mut v =>
+                gap(mut v, "to", g.side - CROSS_W)
+                icon_button(mut v, "cross", name, CROSS_W, NEXT_ROW_H, Sign { icon: .Close, side: 16.0, ink: TEXT }, .Drop(place))
+            }
+        }
     }
 }
 
@@ -78,8 +167,11 @@ pub fn lyrics(mut v: ui.View<Msg>, s: State, w: f32, h: f32, pt: f32, pitch: f32
     if !s.lyrics.synced {
         v.scroll("words", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, pad: ui.Insets.xy(pad, 16.0), gap: 8.0 }) { mut v =>
             for i in 0..s.lyrics.lines.len() {
-                let st = v.style(ui.Style { font: ui.Font.sized(pt, MEDIUM), color: .Some(SOFT) })
-                v.item_styled(i, s.lyrics.lines[i].text, st)
+                let text = s.lyrics.lines[i].text
+                if whole_face(text, MEDIUM) is .Some(face) {
+                    let st = v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(SOFT) })
+                    v.item_styled(i, text, st)
+                } else { v.stack_ix(i, ui.Box {}) { mut v => words_over(mut v, "over", text, pt, MEDIUM, SOFT, w - pad * 2.0, pitch, 24) } }
             }
         }
         return
@@ -104,15 +196,26 @@ pub fn lyrics(mut v: ui.View<Msg>, s: State, w: f32, h: f32, pt: f32, pitch: f32
                 let glide = v.style(ui.Style { animate: true, transition: .Curve(GLIDE), pad: ui.Insets.xy(pad, 6.0) })
                 v.col_ix(i, ui.Box { style: glide }) { mut v =>
                     let clear = ui.Color.clear()
+                    let whole = whole_face(line.text, MEDIUM)
                     let st = v.style(ui.Style {
-                        font: ui.Font.sized(pt, MEDIUM)
+                        font: ui.Font.sized(pt, whole ?? MEDIUM)
                         color: .Some(if current { PAPER } else { MUTE })
                         hover_color: .Some(if current { PAPER } else { SOFT })
                         bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(RAISED), pad: ui.Insets.zero()
                     })
                     let say = "Seek to "
                     say.push(clock(line.at_ms.to_u64() / 1000))
-                    if line.text.is_empty() { drop(mut v, "rest", pitch) } else {
+                    if line.text.is_empty() { drop(mut v, "rest", pitch) } else if whole is .None {
+                        v.stack("say", ui.Box {}) { mut v =>
+                            let lit = current || v.hover_within(v.scope_id())
+                            v.col("text", ui.Box {}) { mut v =>
+                                v.decorative()
+                                words_over(mut v, "over", line.text, pt, MEDIUM, if current { PAPER } else if lit { SOFT } else { MUTE }, w - pad * 2.0, pitch, 24)
+                            }
+                            act(mut v, line.text, .Still, .SeekTo { ms: line.at_ms.to_u64() })
+                            v.describe(if current { ui.SELECTED } else { 0 }, say)
+                        }
+                    } else {
                         v.text("say", line.text, st)
                         v.on_click(.SeekTo { ms: line.at_ms.to_u64() })
                         v.describe(if current { ui.SELECTED } else { 0 }, say)

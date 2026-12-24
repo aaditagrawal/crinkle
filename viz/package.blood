@@ -1,3 +1,5 @@
+/// Dot fields that follow the music: PCM in, dots out. Everything here is pure, time and seeds are arguments.
+/// Only `viz.sheet` (a program for looking at the designs) touches files.
 Package {
     name: "viz"
 }

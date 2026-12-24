@@ -198,10 +198,14 @@ pub fn Queue.undo(mut q: Queue) -> Undone {
     let from = if heard { q.at + 1 } else { e.from }
     let songs: Vec<u32> = []
     let keys: Vec<u32> = []
+    // How often each of them was heard: a song that was there twice and heard once still comes once.
+    let again: Map<u32, u32> = Map.new()
+    if heard { for k in e.from..from { again.insert(q.songs[k], (again.lookup(q.songs[k]) ?? 0) + 1) } }
     for i in 0..e.was.len() {
-        let again = false
-        if heard { for k in e.from..from { if q.songs[k] == e.was[i] { again = true } } }
-        if !again {
+        let times = again.lookup(e.was[i]) ?? 0
+        if times > 0 {
+            again.insert(e.was[i], times - 1)
+        } else {
             songs.push(e.was[i])
             keys.push(e.was_keys[i])
         }

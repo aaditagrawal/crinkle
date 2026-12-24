@@ -7,7 +7,7 @@ const TITLE_LEAST: f32 = 28.0
 
 /// The largest size, in steps of 2 points, at which `text` fits in `w`.
 pub fn fit_title(mut v: ui.View<Msg>, text: str, w: f32, most: f32, face: u8) -> f32 {
-    let full = v.measure_text(text, ui.Font.sized(most, face))
+    let full = words_width(mut v, text, most, face)
     if full <= w { return most }
     std.num.max<f32>(std.f32.floor(most * w / full / 2.0) * 2.0, TITLE_LEAST)
 }
@@ -36,11 +36,13 @@ fn title(mut v: ui.View<Msg>, text: str, w: f32, h: f32) {
     let pt = fit_title(mut v, text, w - 32.0, TITLE_MOST, SEMIBOLD)
     let bearing = std.f32.round(pt * air(text))
     v.col("title", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, justify: .End, pad: ui.Insets { left: 16.0 - bearing, top: 0.0, right: 16.0, bottom: 0.0 }, style: clipped(mut v) }) { mut v =>
-        if pt >= TITLE_ONE_LINE { line(mut v, "text", text, pt, SEMIBOLD, PAPER, std.f32.ceil(pt * 1.25)) } else {
+        if pt >= TITLE_ONE_LINE { words(mut v, "text", text, pt, SEMIBOLD, PAPER, w - 32.0 + bearing, std.f32.ceil(pt * 1.25)) } else {
             // Two lines at 36, or three at 24 when it is longer than that.
-            let long = v.measure_text(text, ui.Font.sized(36.0, SEMIBOLD)) > (w - 32.0) * 1.8
+            let long = words_width(mut v, text, 36.0, SEMIBOLD) > (w - 32.0) * 1.8
             let st = v.style(ui.Style { font: ui.Font.sized(if long { 24.0 } else { 36.0 }, SEMIBOLD), color: .Some(PAPER) })
-            v.text_box("text", text, .Fill, .Fixed { pt: 96.0 }, st)
+            if whole_face(text, SEMIBOLD) == Option<u8>.Some(SEMIBOLD) { v.text_box("text", text, .Fill, .Fixed { pt: 96.0 }, st) } else {
+                words_over(mut v, "text", text, if long { 24.0 } else { 36.0 }, SEMIBOLD, PAPER, w - 32.0, if long { 32.0 } else { 48.0 }, if long { 3 } else { 2 })
+            }
             drop(mut v, "foot", 8.0)
         }
     }
@@ -62,16 +64,28 @@ pub fn hero(mut v: ui.View<Msg>, s: State, g: Grid) {
             hero_of(mut v, s, g, p.name, p.cover, .None, NONE, 0)
         }
         .Ring { ring } => {
-            let first = if s.rows.is_empty() { 0 } else { s.lib.songs[s.rows[0].to_u64()].cover }
-            hero_of(mut v, s, g, ring.name(), first, .None, NONE, 0)
+            hero_of(mut v, s, g, ring.name(), page_cover(s), .None, NONE, 0)
         }
         _ => {}
+    }
+}
+
+/// The cover that stands for the open page.
+fn page_cover(s: State) -> u32 {
+    match s.page {
+        .Album { ix } if ix < s.lib.albums.len() => s.lib.albums[ix.to_u64()].cover
+        .Artist { ix } if ix < s.lib.artists.len() => s.lib.artists[ix.to_u64()].cover
+        .Playlist { ix } if ix < s.lib.playlists.len() => s.lib.playlists[ix.to_u64()].cover
+        _ => if s.rows.is_empty() { 0 } else { s.lib.songs[s.rows[0].to_u64()].cover }
     }
 }
 
 fn hero_of(mut v: ui.View<Msg>, s: State, g: Grid, name: str, cover: u32, by: Option<str>, by_ix: u32, year: u32) {
     v.stack("hero", ui.Box.fill()) { mut v =>
         light(mut v, s, cover, g.centre)
+        // All of the page's songs can be taken along by the hero.
+        v.rect("grip", ui.Box { style: tone(mut v, ui.Color.clear()), h: .Fill })
+        if !s.rows.is_empty() { takes(mut v, .Page, .None) }
         v.col("in", ui.Box.fill()) { mut v =>
             v.row("top", tall(HERO_H - BLOCK)) { mut v =>
                 title(mut v, name, g.centre, HERO_H - BLOCK)
@@ -107,7 +121,9 @@ fn artist_link(mut v: ui.View<Msg>, name: str, ix: u32, most: f32) {
         font: ui.Font.sized(14.0, MEDIUM), color: .Some(TEXT), hover_color: .Some(PAPER), text_trim: .Cap
         bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(LINE), pad: ui.Insets.zero(), clip_children: true
     })
-    if ix == NONE { v.text_box("by", name, .Fixed { pt: w }, .Fixed { pt: 32.0 }, st) } else {
+    if ix == NONE { words(mut v, "by", name, 14.0, MEDIUM, TEXT, w, 32.0) } else if !is_plain(name) {
+        words_button(mut v, "by", name, 14.0, MEDIUM, TEXT, PAPER, w, 32.0, .Open(.Artist { ix }))
+    } else {
         v.button_box("by", name, .Fixed { pt: w }, .Fixed { pt: 32.0 }, st, .Open(.Artist { ix }))
     }
 }

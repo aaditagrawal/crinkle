@@ -1,0 +1,117 @@
+namespace app
+
+/// `text` cut into pieces, written as the piece and the face it is drawn in.
+priv fn cut(text: str) -> Vec<(str, u8)> {
+    let out: Vec<(str, u8)> = []
+    let at: u64 = 0
+    let back = runs_back(text)
+    while next_piece(text, at, MEDIUM, back) is .Some(p) {
+        assert p.from >= at && p.to > p.from
+        out.push((text[p.from..p.to].clone(), p.face))
+        at = p.to
+    }
+    assert only_spaces(text, at, text.len())
+    out
+}
+
+priv fn only_spaces(text: str, from: u64, to: u64) -> bool {
+    let i = from
+    while i < to {
+        let d = std.text.decode_char(text, i)
+        if !(way_of(d.c) is .Space) { return false }
+        i += d.len
+    }
+    true
+}
+
+priv fn med(s: desk.Script) -> u8 { foreign_face(s, 1) }
+
+test "what Geist can write stays one run" {
+    for text in ["Tide Tables", "Déjà vu — No. 2 ‘live’…", "Привет, мир", "Lodz Łódź İzmir", "Việt Nam", "", "∞", "A → B"] { assert is_plain(text) }
+    for text in ["Tide 東京", "Ωδή", "한강", "🌊", "★", "سلام", "नदी", "น้ำ", "1️⃣"] { assert !is_plain(text) }
+}
+
+test "a mixed name is cut where the face changes, and spaces are nobody's" {
+    if std.os.target() is .MacOs { return }
+    assert cut("Tide 東京の夜 (Live)") == [("Tide", MEDIUM), ("東京の夜", med(.Japanese)), ("(Live)", MEDIUM)]
+    assert cut("한강 Song") == [("한강", med(.Hangul)), ("Song", MEDIUM)]
+    assert cut("नदी के पार") == [("नदी के पार", med(.Devanagari))]
+    assert cut("Ωδή") == [("Ωδή", 1)]
+    assert cut("Star ★ one") == [("Star", MEDIUM), ("★", 1), ("one", MEDIUM)]
+}
+
+test "pictures keep their joiners, skins, flags and boxes" {
+    assert cut("Sea 🌊️ day") == [("Sea", MEDIUM), ("🌊️", EMOJI), ("day", MEDIUM)]
+    assert cut("👩‍🚀👍🏽") == [("👩‍🚀👍🏽", EMOJI)]
+    assert cut("🇯🇵 trip") == [("🇯🇵", EMOJI), ("trip", MEDIUM)]
+    assert cut("No 1️⃣") == [("No", MEDIUM), ("1️⃣", EMOJI)]
+    assert cut("No 12") == [("No 12", MEDIUM)]
+}
+
+priv fn reads(text: str) -> str {
+    let s = Strip {}
+    let back = runs_back(text)
+    let at: u64 = 0
+    while next_piece(text, at, MEDIUM, back) is .Some(p) {
+        s.slips[s.len] = Slip { p, w: 1.0 }
+        s.len += 1
+        at = p.to
+    }
+    let order = placed(s, back)
+    let out = ""
+    for k in 0..s.len {
+        if k > 0 { out.push("|") }
+        let p = s.slips[order[k]].p
+        out.push(text[p.from..p.to])
+    }
+    out
+}
+
+test "words from right to left stand in their order, and the rest around them in its own" {
+    if std.os.target() is .MacOs { return }
+    assert reads("Tide سلام (Live)") == "Tide|سلام|(Live)"
+    assert reads("سلام Tide") == "Tide|سلام"
+    // Brackets and the end of the line go with the words, whose engine turns them round.
+    assert reads("سلام (قمر)") == "سلام (قمر)"
+    assert reads("سلام 24 Tide قمر") == "قمر|24 Tide|سلام"
+    assert reads("Tide سلام שלום end") == "Tide|שלום|سلام|end"
+}
+
+test "fuzz: any text is cut into pieces that lose nothing but spaces" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let text = ""
+    for _ in 0u64..60 {
+        let c: u32 = match rng.below(8) {
+            0 => 0x20 + rng.below(0x5f).to_u32()
+            1 => 0x590 + rng.below(0x300).to_u32()
+            2 => 0x900 + rng.below(0x500).to_u32()
+            3 => 0x3000 + rng.below(0x200).to_u32()
+            4 => 0x2000 + rng.below(0xc00).to_u32()
+            5 => 0x1f000 + rng.below(0xb00).to_u32()
+            6 => 0xfe00 + rng.below(0x20).to_u32()
+            _ => 0x20
+        }
+        text.push_char(std.text.Char(c))
+    }
+    let at: u64 = 0
+    let back = runs_back(text)
+    while next_piece(text, at, REGULAR, back) is .Some(p) {
+        assert only_spaces(text, at, p.from)
+        assert p.to > p.from && text.is_char_boundary(p.to)
+        at = p.to
+    }
+    assert only_spaces(text, at, text.len())
+}
+
+@budget(max_heap_allocs: 0)
+priv fn walk(text: str) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    while next_piece(text, at, REGULAR, false) is .Some(p) {
+        at = p.to
+        n += 1
+    }
+    n
+}
+
+test "cutting allocates nothing" { assert walk("Tide 東京の夜 🌊 (Live) سلام") >= 2 }

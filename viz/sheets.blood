@@ -1,0 +1,134 @@
+/// Two sheets. The left channel and the right channel each punch their own strip of paper, one runs in from the left and
+/// one from the right, and light only comes through where two holes meet. A steady beat then stands still as columns of
+/// light although all the paper moves.
+namespace viz
+
+/// Rows of dots to a lane.
+const TALL: u64 = 2
+
+pub struct Sheets {
+    lanes: u64
+    /// Free rows above the lanes, for the feed holes.
+    top: u64
+    /// Holes of the last `cols` columns, per lane, in turn and twice: 2 for a strike, 1 for a note that is held. The
+    /// sheet that runs in from the left is written backwards, so that both read from left to right.
+    a: Vec<f32>
+    b: Vec<f32>
+    head: u64
+    /// For how many columns each lane has sounded, and for how many it had been silent before.
+    held: Vec<u64>
+    idle: Vec<u64>
+    due: f32
+    usual: Vec<f32>
+    lit: Vec<f32>
+    /// One lane of `lit`, one frame on.
+    next: Vec<f32>
+}
+
+pub fn Sheets.open(cols: u64, rows: u64) -> Sheets {
+    let lanes = (rows - 2) / TALL
+    Sheets {
+        lanes, top: (rows - lanes * TALL) / 2, a: plane(lanes * cols * 2, 0.0), b: plane(lanes * cols * 2, 0.0), head: 0
+        held: Vec.filled(lanes * 2, 0), idle: Vec.filled(lanes * 2, 99), due: 0.0, usual: plane(lanes * 2, 0.3), lit: plane(cols * lanes, 0.0), next: plane(cols, 0.0)
+    }
+}
+
+/// A strike is a hole two columns long, a held note a row of short ones, or the paper would tear. The strikes of a roll
+/// count as one held note.
+priv fn Sheets.punch(mut s: Sheets, lane: u64, v: f32) -> f32 {
+    if v <= s.usual[lane] + 0.10 || v <= 0.24 {
+        s.idle[lane] = if s.held[lane] > 0 { 1 } else { s.idle[lane] + 1 }
+        s.held[lane] = 0
+        return 0.0
+    }
+    s.held[lane] = s.held[lane] + 1
+    let n = s.held[lane]
+    if n > 2 { return if n % 3 == 1 { 1.0 } else { 0.0 } }
+    if s.idle[lane] > 3 { 2.0 } else { 1.0 }
+}
+
+/// 0 at the bottom, 1 at the top.
+@inline
+priv fn Sheets.height(s: Sheets, lane: u64) -> f32 { ((s.lanes - 1 - lane).to_f32() + 0.5) / s.lanes.to_f32() }
+
+pub fn Sheets.dress(s: Sheets, c: Cover, mut f: Field) {
+    // The paper keeps one ink and the light another, so that a column is one thing.
+    f.dip(c.inks)
+    for i in 0..f.dots() { f.hue[i] = 1 }
+    for y in 0..s.top { for x in 0..f.cols { f.hue[y * f.cols + x] = 2 } }
+}
+
+pub fn Sheets.step(mut s: Sheets, now: Frame, dt: f32, mut f: Field) {
+    let cols = f.cols
+    s.due += dt * 24.0
+    while s.due >= 1.0 {
+        s.due -= 1.0
+        s.head = (s.head + 1) % cols
+        for k in 0..s.lanes {
+            let x = s.height(k)
+            let l = s.punch(2 * k, now.ear(x, -1.0))
+            let r = s.punch(2 * k + 1, now.ear(x, 1.0))
+            let o = 2 * k * cols + s.head
+            let back = 2 * k * cols + (cols - 1 - s.head)
+            s.a[back] = l
+            s.a[back + cols] = l
+            s.b[o] = r
+            s.b[o + cols] = r
+        }
+    }
+    let ease = toward(dt, 1.5)
+    for k in 0..s.lanes {
+        let x = s.height(k)
+        s.usual[2 * k] = s.usual[2 * k] + (now.ear(x, -1.0) - s.usual[2 * k]) * ease
+        s.usual[2 * k + 1] = s.usual[2 * k + 1] + (now.ear(x, 1.0) - s.usual[2 * k + 1]) * ease
+        // The low lanes carry the beat: they shine brightest and longest. The high ones only glint.
+        let low = 1.0 - ramp(0.35, 0.75, x)
+        let bright = (0.44 + 0.56 * now.crest()) * (0.56 + 0.44 * low)
+        s.shine(k, bright, std.f32.exp(-dt / (0.14 + 0.22 * low)), mut f)
+    }
+    // The small holes that carry the paper: above for one sheet, below for the other.
+    for x in 0..cols {
+        let u: f32 = if (x + cols * 3 - s.head) % 4 == 0 { 0.5 } else { 0.0 }
+        let d: f32 = if (x + s.head) % 4 == 0 { 0.5 } else { 0.0 }
+        for y in 0..s.top { f.set(y * cols + x, u, 0.30) }
+        for y in s.top + s.lanes * TALL..f.rows { f.set(y * cols + x, d, 0.30) }
+    }
+}
+
+@overflow(wrap)
+priv fn Sheets.shine(mut s: Sheets, k: u64, bright: f32, fade: f32, mut f: Field) {
+    let cols = f.cols
+    let row = 2 * k * cols
+    let both = std.simd.f32x8.splat(3.5)
+    let one = std.simd.f32x8.splat(1.0)
+    let zero = std.simd.f32x8.splat(0.0)
+    let less = std.simd.f32x8.splat(fade)
+    let x: u64 = 0
+    while x < cols {
+        // The last eight overlap the ones before, so what fades goes to a line of its own first.
+        let from = std.num.min(x, cols - 8)
+        let a = std.simd.f32x8.load_slice(s.a, row + (cols - 1 - s.head) + from)
+        let b = std.simd.f32x8.load_slice(s.b, row + s.head + 1 + from)
+        let sum = a + b
+        // Two strikes shine, a held note under one glows a little.
+        let shines = std.simd.f32x8.select(sum > both, one, std.simd.f32x8.select(sum > std.simd.f32x8.splat(2.5), std.simd.f32x8.splat(0.45), std.simd.f32x8.splat(0.28)))
+        let meet = std.simd.f32x8.select(a > zero, std.simd.f32x8.select(b > zero, shines, zero), zero) * std.simd.f32x8.splat(bright)
+        let o = k * cols + from
+        let v = std.simd.f32x8.max(std.simd.f32x8.load_slice(s.lit, o) * less, meet)
+        std.simd.f32x8.store_slice(v, mut s.next, from)
+        let hole = std.simd.f32x8.min(sum, one)
+        let size = std.simd.f32x8.splat(0.24) + std.simd.f32x8.splat(0.20) * hole
+        let light = std.simd.f32x8.splat(0.17) + std.simd.f32x8.splat(0.10) * hole
+        size = size + (one - size) * std.simd.f32x8.min(one, std.simd.f32x8.splat(1.5) * v)
+        light = light + (one - light) * v
+        let hue = std.simd.u32x8.select(v > std.simd.f32x8.splat(0.12), std.simd.u32x8.splat(0), std.simd.u32x8.splat(1))
+        for j in 0..TALL {
+            let i = (s.top + k * TALL + j) * cols + from
+            std.simd.f32x8.store_slice(size, mut f.size, i)
+            std.simd.f32x8.store_slice(light, mut f.light, i)
+            std.simd.u32x8.store_slice(hue, mut f.hue, i)
+        }
+        x += 8
+    }
+    for x in 0..cols { s.lit[k * cols + x] = s.next[x] }
+}

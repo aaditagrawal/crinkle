@@ -1,0 +1,136 @@
+/// Small sums that every design needs.
+namespace viz
+
+/// How far a value moves towards its target in `dt` when it closes the gap with time constant `tau`.
+@inline
+pub fn toward(dt: f32, tau: f32) -> f32 { 1.0 - std.f32.exp(-dt / tau) }
+
+@inline
+pub fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+@inline
+pub fn unit(x: f32) -> f32 { std.f32.min(1.0, std.f32.max(0.0, x)) }
+
+/// 0 below `a`, 1 above `b`, smooth between.
+@inline
+pub fn ramp(a: f32, b: f32, x: f32) -> f32 {
+    let t = unit((x - a) / (b - a))
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// A whole number to a chance of 0 up to 1, always the same for the same three numbers.
+@overflow(wrap)
+@inline
+pub fn hash(seed: u64, x: u64, y: u64) -> f32 {
+    let h = seed * 0x9E3779B97F4A7C15 + x * 0xBF58476D1CE4E5B9 + y * 0x94D049BB133111EB
+    h = (h ^ (h >> 30)) * 0xBF58476D1CE4E5B9
+    h = (h ^ (h >> 27)) * 0x94D049BB133111EB
+    h = h ^ (h >> 31)
+    (h >> 40).to_f32() / 16777216.0
+}
+
+/// The next multiple of eight.
+@inline
+pub fn eights(n: u64) -> u64 { (n + 7) / 8 * 8 }
+
+/// A field of zeros, or of one value.
+pub fn plane(n: u64, x: f32) -> Vec<f32> { Vec.filled(n, x) }
+
+pub fn flood(mut xs: [f32], v: f32) { for x in mut xs { x = v } }
+
+/// Dots of rank below a tone are lit: 32 by 32 ranks, 0 up to 1, spread so that any tone is even
+/// (void and cluster, on a torus).
+pub const RANKS: u64 = 32
+
+pub fn ranks(seed: u64) -> Vec<f32> {
+    let n = RANKS * RANKS
+    // What one lit dot adds to the crowding around it.
+    let bump = plane(n, 0.0)
+    for i in 0..n {
+        let x = std.num.min(i % RANKS, RANKS - i % RANKS).to_f32()
+        let y = std.num.min(i / RANKS, RANKS - i / RANKS).to_f32()
+        bump[i] = std.f32.exp(-(x * x + y * y) / 4.5)
+    }
+    let crowd = plane(n, 0.0)
+    let lit: Vec<bool> = Vec.filled(n, false)
+    let out = plane(n, 0.0)
+    // A tenth at random, then moved from clusters into voids until nothing moves.
+    let first: u64 = n / 10
+    let put: u64 = 0
+    let at: u64 = 0
+    while put < first {
+        let i = std.num.min((hash(seed, at, 7) * n.to_f32()).to_u64(), n - 1)
+        at += 1
+        if !lit[i] {
+            lit[i] = true
+            heap(mut crowd, bump, i, 1.0)
+            put += 1
+        }
+    }
+    for _ in 0..400 {
+        let a = extreme(crowd, lit, true)
+        lit[a] = false
+        heap(mut crowd, bump, a, -1.0)
+        let b = extreme(crowd, lit, false)
+        lit[b] = true
+        heap(mut crowd, bump, b, 1.0)
+        if a == b { break }
+    }
+    let start = lit.clone()
+    let held = crowd.clone()
+    for k in 0..first {
+        let a = extreme(crowd, lit, true)
+        lit[a] = false
+        heap(mut crowd, bump, a, -1.0)
+        out[a] = (first - 1 - k).to_f32() / n.to_f32()
+    }
+    lit = move start
+    crowd = move held
+    for k in first..n {
+        let b = extreme(crowd, lit, false)
+        lit[b] = true
+        heap(mut crowd, bump, b, 1.0)
+        out[b] = k.to_f32() / n.to_f32()
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn heap(mut crowd: [f32], bump: [f32], i: u64, by: f32) {
+    let ix = i % RANKS
+    let iy = i / RANKS
+    for y in 0..RANKS {
+        let row = ((y + RANKS - iy) % RANKS) * RANKS
+        for x in 0..RANKS { crowd[y * RANKS + x] += by * bump[row + (x + RANKS - ix) % RANKS] }
+    }
+}
+
+/// The most crowded lit dot, or the loneliest dark one.
+priv fn extreme(crowd: [f32], lit: [bool], most: bool) -> u64 {
+    let best: u64 = 0
+    let v: f32 = if most { -1000000.0 } else { 1000000.0 }
+    for i in 0..crowd.len() {
+        if lit[i] == most && (if most { crowd[i] > v } else { crowd[i] < v }) {
+            v = crowd[i]
+            best = i
+        }
+    }
+    best
+}
+
+test "ranks hold every tone once" {
+    let r = ranks(1)
+    let seen: Vec<bool> = Vec.filled(RANKS * RANKS, false)
+    for x in r { seen[(x * (RANKS * RANKS).to_f32() + 0.5).to_u64()] = true }
+    let all = true
+    for s in seen { if !s { all = false } }
+    assert all
+}
+
+test "hash is even and stays put" {
+    let sum: f32 = 0.0
+    for i in 0..1000 { sum += hash(3, i, i * 7) }
+    assert std.f32.abs(sum / 1000.0 - 0.5) < 0.04
+    assert hash(3, 4, 5) == hash(3, 4, 5)
+    assert hash(3, 4, 5) != hash(3, 5, 4)
+}
