@@ -20,7 +20,7 @@ enum Next {
 @derive(Copy)
 struct Player {
     rate: u32 = 0
-    /// How open the tap is, 0 to 1.
+    /// How far the sound is faded in, 0 to 1.
     fade: f64 = 0.0
     volume: f64 = 1.0
     /// Enough was buffered to start.
@@ -53,6 +53,8 @@ fn Player.next(mut p: Player, c: Core) -> Next {
         let rate = (turn & 0xF_FFFF).to_u32()
         if rate != p.rate { return if wants { .Turn(rate) } else { .Quiet } }
         let _ = c.turn.compare_exchange(turn, 0, .AcqRel, .Relaxed)
+        // Done with, so it is no reason to start on whatever little has been buffered.
+        turn = 0
     }
     if !wants && p.fade <= 0.0 { return .Quiet }
     if p.fresh && wants { p.fade = 1.0 }

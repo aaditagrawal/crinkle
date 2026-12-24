@@ -1,0 +1,162 @@
+/// What is being heard, for the picture: a `Tap` reads the samples out of the ring the music plays
+/// from. It only looks. Neither thread of the engine knows that taps exist, let alone waits for one:
+///
+/// - The decoder thread writes only slots further than `hold` frames behind the output thread's
+///   `tail`, and it loads that tail, then a release fence, before it writes. So a tap that saw a frame
+///   replaced under its eyes sees, after its own acquire fence, that very tail or a later one, and
+///   `from + hold >= tail` proves that no frame from `from` on was replaced.
+/// - Frames the decoder thread takes back and writes anew (`Core.take_back`) are the other way for a
+///   slot to change. It changes the song table first, behind a release fence too, so the table's
+///   sequence number tells.
+///
+/// Both are checked after the copy, before anything is handed out.
+namespace sound
+
+/// How far in front of the listener a passage reaches.
+priv const AHEAD_MS: u64 = 120
+/// How late a reader may be and still get every frame.
+priv const BEHIND_MS: u64 = 250
+/// A song that changes under this many copies in a row is left for the next call.
+priv const TRIES: u64 = 4
+
+/// Where the listener is, and the samples around it that the last passage did not have yet.
+@derive(Copy, Eq, Show)
+pub struct Passage {
+    /// The music moves only while this is `Playing`.
+    pub phase: Phase = .Idle
+    pub link: Link = .Follows
+    /// The song, 0 for none.
+    pub key: u64 = 0
+    pub generation: u64 = 0
+    /// Of the song's samples; 0 until its file's head was read, and never 0 when there are frames.
+    pub rate: u32 = 0
+    /// The moment of the song that is heard, in seconds: the same place `Status.position` tells.
+    pub now: f64 = 0.0
+    /// The song's frame that `Tap.samples` begins with, and how many it holds.
+    pub first: u64 = 0
+    pub frames: u64 = 0
+}
+
+/// How a passage joins the one before it.
+@derive(Copy, Eq, Show)
+pub enum Link {
+    /// Its first sample comes right after the last one that was given.
+    Follows
+    /// The song goes on elsewhere: a seek, or samples that were lost.
+    Jumped
+    /// Another song, or none.
+    Song
+}
+
+/// The time in the song of the passage's first sample, in seconds.
+pub fn Passage.start(p: Passage) -> f64 { if p.rate == 0 { 0.0 } else { p.first.to_f64() / p.rate.to_f64() } }
+
+/// One reader's ear at the engine. Costs nothing until it is read, and the engine nothing ever.
+pub linear struct Tap {
+    priv core: Shared<Core>
+    priv cup: Cup
+}
+
+/// What a tap remembers.
+struct Cup {
+    /// Ring position behind the last frame that was given.
+    next: u64 = 0
+    /// Frames of the song `last` names were given.
+    given: bool = false
+    last: Passage = Passage {}
+    pcm: Vec<f32> = []
+}
+
+/// Listens in; any number of taps may. Like a `Deck`, a tap goes to another thread through a channel.
+pub fn Deck.tap(d: Deck) -> Tap { Tap { core: d.core.share(), cup: Cup {} } }
+
+/// Another tap at the same engine, which has read nothing yet.
+pub fn Tap.share(t: Tap) -> Tap { Tap { core: t.core.share(), cup: Cup {} } }
+
+pub fn Tap.close(move t: Tap) {
+    let Tap { core, .. } = move t
+    Shared.release(move core)
+}
+
+/// Where the listener is now, and every sample up to 0.12 s in front of them that this tap did not
+/// give yet: `Tap.samples`. One passage is of one song. The samples are as they were decoded, with
+/// ReplayGain, but without the volume and the fades. Never waits; allocates only for the first samples
+/// and for those of a higher rate.
+pub fn Tap.read(mut t: Tap) -> Passage {
+    let cup = std.mem.replace(mut t.cup, Cup {})
+    let p = t.core.with({ c => c.pour(mut cup, std.perf.now_ns()) })
+    t.cup = move cup
+    p
+}
+
+/// The samples of the last passage: left, right, left..., full scale being 1.
+pub fn Tap.samples(t: Tap) -> [f32] { t.cup.pcm.view_of()[0..t.cup.last.frames * 2] }
+
+fn Core.pour(c: Core, mut u: Cup, now_ns: u64) -> Passage {
+    for _ in 0..TRIES {
+        if c.try_pour(mut u, now_ns) is .Some(p) {
+            u.last = p
+            return p
+        }
+    }
+    u.last.link = .Follows
+    u.last.frames = 0
+    u.last
+}
+
+/// `None` when something changed meanwhile, and then the samples in the cup are worth nothing.
+fn Core.try_pour(c: Core, mut u: Cup, now_ns: u64) -> Option<Passage> {
+    // First of all: a head from before this moment could still count frames that were taken back.
+    let seq = c.rows_seq.load(.Acquire)
+    if (seq & 1) == 1 { return .None }
+    let head = c.head.value.load(.Acquire)
+    // A skip begins with one slot that is no music. Until the end is known, the newest frame may be it.
+    if c.last.load(.Acquire) != head { head = head.saturating_sub(1) }
+    let s = c.scene(now_ns)
+    if s.torn { return .None }
+    let row = s.row
+    let p = Passage {
+        phase: s.phase, key: row.key, generation: row.generation, rate: s.rate()
+        now: s.position().to_f64() / std.num.max(row.rate, 1).to_f64()
+    }
+    let same = row.generation == u.last.generation
+    let given = same && u.given
+    if !same { p.link = .Song }
+    let from: u64 = 0
+    let rate = p.rate.to_u64()
+    if rate != 0 && !s.waits {
+        let end = std.num.min(std.num.min(head, c.next_start(row.start)), s.heard + rate * AHEAD_MS / 1000)
+        // Frames that will still be there when they are copied, though the listener moves on.
+        let oldest = c.tail.value.load(.Acquire).saturating_sub(c.hold - c.hold / 8)
+        let least = std.num.max(row.start, oldest)
+        from = if given { u.next } else { row.start }
+        if from < std.num.max(least, s.heard.saturating_sub(rate * BEHIND_MS / 1000)) { from = std.num.max(least, s.heard) }
+        p.frames = end.saturating_sub(from)
+    }
+    if p.frames > 0 {
+        if same && (!given || from != u.next) { p.link = .Jumped }
+        p.first = row.base + (from - row.start)
+        let most = (rate * (AHEAD_MS + BEHIND_MS) / 1000 + 2) * 2
+        if u.pcm.len() < most { u.pcm = Vec.filled(most, 0.0f32) }
+        c.copy_ring(from, p.frames, mut u.pcm)
+    }
+    std.sync.fence(.Acquire)
+    if c.rows_seq.load(.Relaxed) != seq { return .None }
+    if p.frames > 0 {
+        if c.tail.value.load(.Relaxed) > from + c.hold { return .None }
+        u.next = from + p.frames
+    }
+    u.given = given || p.frames > 0
+    .Some(p)
+}
+
+@overflow(wrap)
+priv fn Core.copy_ring(c: Core, from: u64, count: u64, mut out: [f32]) {
+    let ring = c.ring.view_of()
+    let unit: f32 = 1.0 / 2147483648.0
+    for i in 0..count {
+        let frame = ring[(from + i) & c.mask].load(.Relaxed)
+        out[2 * i] = frame.to_u32().to_i32().to_f32() * unit
+        out[2 * i + 1] = (frame >> 32).to_u32().to_i32().to_f32() * unit
+    }
+}

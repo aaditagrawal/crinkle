@@ -28,6 +28,7 @@ Deck.set_volume(d, level: f32)                                            // 0..
 Deck.status(d) -> Status                                                  // no lock, no allocation: every frame if you like
 Deck.next_event(d, ms: u64) -> Option<Event>                              // waits; None also when the engine is gone
 Deck.bars(d, key: u64, mut out: Vec<Bar>) -> bool                         // waveform so far of the last four songs
+Deck.tap(d) -> Tap                                                        // the samples that are heard now: see Tap
 ```
 
 `Engine` and `Deck` are linear. A linear value cannot be captured by `fork`: send it through a `std.sync.Channel` and take it
@@ -91,7 +92,7 @@ The worker's loop: `next` waits for an order; request `Range: bytes=<from>-`; `s
 - No length at all (transcode): just `done` at the end. With a known length, `done` too early counts as `lost`.
 - An error page needs no care: it fails as `NotAudio`. For a 404 or 403 call `refuse(code)`: `Failed { Refused { code } }`.
 - Closing a feed without `done` or `refuse` leaves the song starving for ever.
-- With the 4 MB ring a song is decoded 12 s ahead at 44.1 kHz and 2.7 s at 192 kHz: have the next song's first bytes by then.
+- With the 4 MB ring a song is decoded 8.9 s ahead at 44.1 kHz and 2 s at 192 kHz: have the next song's first bytes by then.
 
 ## Waveforms
 
@@ -103,6 +104,42 @@ waveform(move file: Vec<u8>) -> Vec<Bar>  fails { Fault }                 // who
 
 `body` is what looks like the song; peaks of modern masters are 1 nearly everywhere. `status.bars_version` changes when more was
 drawn. Buckets not decoded yet are 0. A song whose length is unknown draws nothing.
+
+## Tap: the samples that are heard now, for the visualisers
+
+```blood
+pub linear struct Tap        Tap.share(t) -> Tap        Tap.close(move t)
+Tap.read(mut t) -> Passage                                                // never waits; once a frame
+Tap.samples(t) -> [f32]                                                   // of the last passage: left, right, .. 1 is full scale
+pub struct Passage { pub phase: Phase, pub link: Link, pub key: u64, pub generation: u64, pub rate: u32, pub now: f64, pub first: u64, pub frames: u64 }
+pub enum Link { Follows, Jumped, Song }        Passage.start(p) -> f64    // time of the first sample; `now` is what is heard. Seconds
+```
+
+- A passage holds what this tap was not given yet, up to 0.12 s in front of the listener, of one song at that song's rate, with
+  ReplayGain but without volume and fades. The frames between two songs come at the change: the new song from its first one.
+- `Follows`: joins the last one without a gap. `Jumped`: a seek, or a reader more than 0.25 s late lost some. `Song`: another song,
+  or none (`key` 0). Pause, loading, starving and the end are `phase`; `frames` is often 0 then, and `rate` 0 while loading.
+- `core`, in `open`: put `deck.tap()` into a `Channel<sound.Tap>` of 1, as with the decks; `Core.tap(c) -> Option<sound.Tap>` takes it out.
+- `app` keeps that one unread for its life. Picture opens: `let t = home.share()`; every frame as below; picture closes: `t.close()`.
+
+```blood
+let p = t.read()
+if p.link is .Song { deck.start(seed, length); ear.start(length) }
+if p.frames > 0 {                                                         // whatever the phase: they are not given again
+    if p.rate != ear.rate { ear = viz.Ear.open(p.rate) catch { _ => return }; ear.start(length) }
+    if !(p.link is .Follows) { ear.seek(p.start()) }
+    ear.push(t.samples())
+}
+if p.phase is .Playing { ear.look(p.now) } else { ear.rest(dt) }
+```
+
+- How it is safe: a tap only looks at the ring. The decoder thread always leaves the last quarter behind the output thread alone,
+  and after its copy the tap checks that nothing it copied was overwritten or taken back, else it tries again. No thread of
+  the engine knows of taps: with or without one they run the same instructions.
+- Cost, measured over 55 s of Null at 44.1 kHz: decoder 0.08 % and output 0.10 % of a core, both with a reader, without one and
+  before there were taps. A read at 60 a second takes 5 µs. A tap's buffer is 131 KB at 44.1 kHz, 568 KB at 192 kHz, made by the first
+  read that has samples.
+- The soak: `CHILLIFRIES_SOAK=60 blood test sound/ -k "60 calls" --show-output`: 0 underruns, 0 allocations in any thread.
 
 ## Threads and costs
 

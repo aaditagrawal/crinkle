@@ -544,14 +544,14 @@ priv fn Reader.seek_on(mut r: Reader, s: Source, h: Hunt) -> Option<Step> {
         }
     }
     r.scanned = 0
-    // A header found by searching must prove itself.
-    if !h.walking && size != 0 && !r.crc_fits(size) {
+    // A header found by searching must prove itself, and so must one behind a hole that holds the target.
+    if (!h.walking || f.first > h.target) && size != 0 && !r.crc_fits(size) {
         r.lo += 1
         return .None
     }
     let at = SeekPoint { first: f.first, offset: r.base + r.lo }
     if (f.first <= h.target && h.target < f.first + f.block) || (size == 0 && f.first <= h.target)
-        || (f.first > h.target && at.offset <= h.low.offset) {
+        || (f.first > h.target && (h.walking || at.offset <= h.low.offset)) {
         r.hunt = .None
         r.next = f.first
         r.unsure = false
@@ -565,10 +565,10 @@ priv fn Reader.seek_on(mut r: Reader, s: Source, h: Hunt) -> Option<Step> {
         r.go(s, Hunt { high: at, ..h })
         return .None
     }
-    let rate = if h.high.first > f.first && h.high.offset > at.offset {
-        (h.high.offset - at.offset) * (h.target - f.first) / (h.high.first - f.first)
+    let ahead = if h.high.first > f.first && h.high.offset > at.offset {
+        ((h.high.offset - at.offset).to_f64() * (h.target - f.first).to_f64() / (h.high.first - f.first).to_f64()).to_u64()
     } else { 0 }
-    if rate <= WALK || h.tries >= 12 {
+    if ahead <= WALK || h.tries >= 12 {
         r.hunt = .Some(Hunt { low: at, walking: true, ..h })
     } else {
         r.go(s, Hunt { low: at, ..h })
@@ -598,7 +598,8 @@ priv fn Reader.chunk(mut r: Reader, s: Source) -> Option<Step> {
         r.finish = r.audio + size
         // A writer that streamed did not know the size.
         if size == 0 || size >= 0xFFFF_FF00 { r.finish = if total != 0 { total } else { std.u64.MAX } }
-        if total != 0 { r.finish = std.num.min(r.finish, total) }
+        // The length the app was told can be another file's, shorter even than this head.
+        if total != 0 { r.finish = std.num.max(std.num.min(r.finish, total), r.audio) }
         if r.finish != std.u64.MAX { r.info.total = (r.finish - r.audio) / r.wav.stride }
         r.stage = .Samples
         return .None

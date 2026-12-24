@@ -5,6 +5,9 @@
 /// Ring positions count frames since the engine opened and never go back; `position & mask` is the
 /// slot. One slot is one stereo frame: left in the low 32 bits, right in the high 32, both signed
 /// and left-justified, which in memory is exactly interleaved 32-bit little-endian PCM.
+///
+/// The writer always leaves the last `hold` frames the output thread took as they are: they are what
+/// the device plays now, and what a `Tap` shows. See tap.blood.
 namespace sound
 
 const NEVER: u64 = 18446744073709551615
@@ -15,6 +18,8 @@ priv const ROW_WORDS: u64 = 8
 pub struct Core {
     ring: Vec<Atomic<u64>>
     mask: u64
+    /// Frames behind `tail` that the writer does not touch: a quarter of the ring.
+    hold: u64
 
     // Written by the decoder thread.
     /// Frames written.
@@ -70,9 +75,9 @@ pub struct Core {
     out_allocs: Atomic<u64>
 
     /// What the Memory output was given, and how much it may take. Its size is 0 for the others.
-    tap: Vec<Atomic<u64>>
-    tap_count: Atomic<u64>
-    tap_allow: Atomic<u64>
+    tape: Vec<Atomic<u64>>
+    tape_count: Atomic<u64>
+    tape_allow: Atomic<u64>
     /// Test outputs act as if the device was unplugged.
     unplugged: Atomic<u32>
 
@@ -82,11 +87,11 @@ pub struct Core {
     bars_done: Atomic<u64>
 }
 
-fn Core.new(ring_frames: u64, tap_frames: u64 = 0) -> Core {
+fn Core.new(ring_frames: u64, tape_frames: u64 = 0) -> Core {
     let size: u64 = 1024
     while size < ring_frames { size *= 2 }
     Core {
-        ring: Vec.zeroed_atomic_u64(size), mask: size - 1
+        ring: Vec.zeroed_atomic_u64(size), mask: size - 1, hold: size / 4
         head: std.sync.CachePadded.new(move Atomic.new(0u64))
         limit: Atomic.new(NEVER), last: Atomic.new(NEVER)
         skip: Atomic.new(0u64), turn: Atomic.new(0u64)
@@ -100,17 +105,20 @@ fn Core.new(ring_frames: u64, tap_frames: u64 = 0) -> Core {
         clock_seq: Atomic.new(0u64), clock_taken: Atomic.new(0u64), clock_lag: Atomic.new(0u64)
         clock_at: Atomic.new(0u64), clock_rate: Atomic.new(0u64)
         xruns: Atomic.new(0u64), opens: Atomic.new(0u64), out_allocs: Atomic.new(0u64)
-        tap: Vec.zeroed_atomic_u64(tap_frames), tap_count: Atomic.new(0u64)
-        tap_allow: Atomic.new(NEVER), unplugged: Atomic.new(0u32)
+        tape: Vec.zeroed_atomic_u64(tape_frames), tape_count: Atomic.new(0u64)
+        tape_allow: Atomic.new(NEVER), unplugged: Atomic.new(0u32)
         bars: Vec.zeroed_atomic_u32(BAR_SLOTS * BARS)
         bars_key: Vec.zeroed_atomic_u64(BAR_SLOTS)
         bars_done: Atomic.new(0u64)
     }
 }
 
-/// Slots the writer may fill now.
+/// Slots the writer may fill now. It asks here before it touches any slot.
 fn Core.space(c: Core) -> u64 {
-    (c.mask + 1).saturating_sub(c.head.value.load(.Relaxed) - c.tail.value.load(.Acquire))
+    let tail = c.tail.value.load(.Acquire)
+    // Whoever sees what is written next also sees this tail, or a later one: a `Tap` relies on it.
+    std.sync.fence(.Release)
+    (c.mask + 1 - c.hold).saturating_sub(c.head.value.load(.Relaxed) - tail)
 }
 
 /// One song's row in the position table.
@@ -232,6 +240,20 @@ fn Core.row_at(c: Core, at: u64) -> Option<Row> {
         std.sync.fence(.Acquire)
         if (seq & 1) == 0 && c.rows_seq.load(.Relaxed) == seq { return found }
     }
+}
+
+/// Where the row after the one that starts at `start` begins, `NEVER` when there is none. Only good
+/// while `rows_seq` stands still, which the caller must see to.
+fn Core.next_start(c: Core, start: u64) -> u64 {
+    let rows = c.rows.view_of()
+    let end: u64 = NEVER
+    let n = c.row_count.load(.Relaxed)
+    for i in 0..std.num.min(n, ROWS) {
+        let at = rows[((n - 1 - i) % ROWS) * ROW_WORDS].load(.Relaxed)
+        if at <= start { break }
+        end = at
+    }
+    end
 }
 
 /// What the output thread last said: `lag` of the frames taken were not heard yet at `at_ns`.

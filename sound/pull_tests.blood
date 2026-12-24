@@ -62,7 +62,8 @@ test "at full volume every bit passes, around the ring's end too" {
         seen += 700
         assert round < 20
     }
-    assert c.space() == 1024
+    // But for what a tap may still read.
+    assert c.space() == 768
 }
 
 test "pause fades out without a click and play fades in where it stopped" {

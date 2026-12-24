@@ -11,8 +11,9 @@ pub bundle Native = { AlsaSys, QueueSys }
 
 pub struct EngineOptions {
     pub output: Output = .System { device: "default" }
-    /// Decoded frames held ahead, rounded up to a power of two: 8 bytes each. The default is 12 s
-    /// at 44.1 kHz and 2.7 s at 192 kHz, in 4 MB.
+    /// Decoded frames held, rounded up to a power of two: 8 bytes each. Three quarters of them are
+    /// ahead: by default 8.9 s at 44.1 kHz and 2 s at 192 kHz, in 4 MB. The rest is what the device
+    /// plays now, kept for a `Tap`.
     pub ring_frames: u64 = 524288
     /// First size of the device's buffer; it doubles up to 500 when the machine cannot keep up.
     pub buffer_ms: u64 = 120
@@ -100,8 +101,8 @@ fn run_worker(c: Core, mut w: Worker, inbox: std.sync.Channel<Command>) {
 /// An engine and its controls: silent, paused, with nothing loaded.
 pub fn Engine.new(move options: EngineOptions = EngineOptions {}) -> (Engine, Deck) {
     let EngineOptions { output, ring_frames, buffer_ms } = move options
-    let tap: u64 = if output is .Memory { frames } { frames } else { 0 }
-    let core = Shared.new(Core.new(ring_frames, tap))
+    let tape: u64 = if output is .Memory { frames } { frames } else { 0 }
+    let core = Shared.new(Core.new(ring_frames, tape))
     let inbox: std.sync.Channel<Command> = std.sync.Channel.new(64)
     let bell: std.sync.Channel<u8> = std.sync.Channel.new(1)
     let events: std.sync.Channel<Event> = std.sync.Channel.new(256)
@@ -201,7 +202,7 @@ pub fn Deck.enqueue(d: Deck, move track: Track) -> u64 {
 pub fn Deck.unqueue(d: Deck) { d.send(.Unqueue) }
 
 /// Goes to a place in the current song. The status shows the new place at once.
-pub fn Deck.seek(d: Deck, ms: u64) { d.send(.Seek(ms)) }
+pub fn Deck.seek(d: Deck, ms: u64) { d.send(.Seek(std.num.min(ms, MOST_MS))) }
 
 /// Unloads everything and pauses.
 pub fn Deck.stop(d: Deck) {
@@ -253,15 +254,47 @@ pub fn Deck.bars(d: Deck, key: u64, mut out: Vec<Bar>) -> bool {
 
 pub fn Deck.status(d: Deck) -> Status { d.core.with({ c => c.status(std.perf.now_ns()) }) }
 
-fn Core.status(c: Core, now_ns: u64) -> Status {
+/// Which song is where at a moment.
+@derive(Copy)
+struct Scene {
+    phase: Phase
+    /// Its `generation` is 0 when nothing is loaded.
+    row: Row
+    /// The ring position that is heard.
+    heard: u64
+    /// The song has no sound in the ring yet.
+    waits: bool
+    /// The listener is past a skip whose song the table does not show yet, so `row` is not theirs.
+    torn: bool
+}
+
+/// The frame of the song that is heard.
+fn Scene.position(s: Scene) -> u64 {
+    if s.row.generation == 0 { return 0 }
+    let at = s.row.base + (if s.waits { 0 } else { s.heard - s.row.start })
+    if s.row.total != 0 { std.num.min(at, s.row.total) } else { at }
+}
+
+/// A row without a sample width was made up before the file's head was read.
+fn Scene.rate(s: Scene) -> u32 { if s.row.bits == 0 { 0 } else { s.row.rate } }
+
+fn Core.scene(c: Core, now_ns: u64) -> Scene {
     let playing = c.play.load(.Acquire) != 0
     let mark = c.last_mark()
     // A skip counts as done at once, though the old place is heard for a moment longer.
-    let heard = std.num.max(mark.heard(now_ns), c.skip.load(.Acquire) >> 1)
+    let skip = c.skip.load(.Acquire) >> 1
+    let heard = std.num.max(mark.heard(now_ns), skip)
     let waiting = c.pending_row()
     let row = match waiting {
         .Some(r) => r
         .None => c.row_at(heard) ?? Row {}
+    }
+    let torn = false
+    if waiting is .None && row.generation != 0 && row.start < skip {
+        // The decoder thread is between the skip and its song's row: this is still the old place.
+        heard = mark.heard(now_ns)
+        row = c.row_at(heard) ?? Row {}
+        torn = heard >= skip && row.start < skip
     }
     let last = c.last.load(.Acquire)
     let phase: Phase = if row.key == 0 && row.generation == 0 {
@@ -279,16 +312,20 @@ fn Core.status(c: Core, now_ns: u64) -> Status {
     } else {
         .Playing
     }
-    let position = row.base + (if waiting is .Some(_) { 0 } else { heard - row.start })
-    if row.total != 0 { position = std.num.min(position, row.total) }
+    Scene { phase, row, heard, waits: waiting is .Some(_), torn }
+}
+
+fn Core.status(c: Core, now_ns: u64) -> Status {
+    let scene = c.scene(now_ns)
+    let row = scene.row
+    let position = scene.position()
     let rate = std.num.max(row.rate.to_u64(), 1)
     Status {
-        phase, key: row.key, generation: row.generation
+        phase: scene.phase, key: row.key, generation: row.generation
         position, position_ms: position * 1000 / rate
         buffered_ms: c.reach.load(.Relaxed) * 1000 / rate
         length_ms: row.total * 1000 / rate
-        // A row without a sample width was made up before the file's head was read.
-        rate: if row.bits == 0 { 0 } else { row.rate }
+        rate: scene.rate()
         channels: row.channels, bits: row.bits
         xruns: c.xruns.load(.Relaxed).to_u32()
         bars_version: c.bars_done.load(.Relaxed).to_u32()
@@ -299,11 +336,11 @@ fn Core.status(c: Core, now_ns: u64) -> Status {
 /// 32 bits.
 pub fn Deck.captured(d: Deck, from: u64 = 0) -> Vec<i32> {
     d.core.with({ c =>
-        let tap = c.tap.view_of()
-        let end = std.num.min(c.tap_count.load(.Acquire), tap.len())
+        let tape = c.tape.view_of()
+        let end = std.num.min(c.tape_count.load(.Acquire), tape.len())
         let out: Vec<i32> = []
         for i in from..end {
-            let frame = tap[i].load(.Relaxed)
+            let frame = tape[i].load(.Relaxed)
             out.push(frame.to_u32().to_i32())
             out.push((frame >> 32).to_u32().to_i32())
         }
@@ -312,7 +349,7 @@ pub fn Deck.captured(d: Deck, from: u64 = 0) -> Vec<i32> {
 }
 
 /// Makes the Memory output wait once it holds `frames` frames, so a test can act at a known sample.
-pub fn Deck.allow(d: Deck, frames: u64) { d.core.with({ c => c.tap_allow.store(frames, .Release) }) }
+pub fn Deck.allow(d: Deck, frames: u64) { d.core.with({ c => c.tape_allow.store(frames, .Release) }) }
 
 /// Makes the Null or Memory output act as if its device was unplugged, or came back.
 pub fn Deck.unplug(d: Deck, gone: bool) {

@@ -155,17 +155,17 @@ priv fn Device.write(mut d: Device, c: Core, bell: std.sync.Channel<u8>, frames:
             true
         }
         .Memory => {
-            let at = c.tap_count.load(.Relaxed)
-            while at + frames > c.tap_allow.load(.Acquire) {
+            let at = c.tape_count.load(.Relaxed)
+            while at + frames > c.tape_allow.load(.Acquire) {
                 if c.quit.load(.Acquire) != 0 || c.unplugged.load(.Acquire) != 0 { return false }
                 let _ = bell.recv_timeout(1_000_000)
             }
             if c.unplugged.load(.Acquire) != 0 { return false }
-            let tap = c.tap.view_of()
+            let tape = c.tape.view_of()
             for i in 0..frames {
-                if at + i < tap.len() { tap[at + i].store(std.bytes.load_u64_le(d.block, i * 8), .Relaxed) }
+                if at + i < tape.len() { tape[at + i].store(std.bytes.load_u64_le(d.block, i * 8), .Relaxed) }
             }
-            c.tap_count.store(at + frames, .Release)
+            c.tape_count.store(at + frames, .Release)
             true
         }
     }

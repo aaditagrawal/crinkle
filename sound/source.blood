@@ -127,8 +127,11 @@ priv fn Reel.room(mut r: Reel) -> u64 {
 /// The next thing to fetch, or none while nothing is needed.
 priv fn Reel.want(mut r: Reel) -> bool {
     if r.order != 0 || (r.total_known && r.end >= r.total) { return false }
-    let left = if r.total_known { r.total - r.end } else { r.window }
-    r.room() >= std.num.min(left, r.window / 8)
+    let need = std.num.min(if r.total_known { r.total - r.end } else { r.window }, r.window / 8)
+    if r.room() >= need { return true }
+    // A transfer can break off before the window was ever full. Then nothing makes room but this.
+    r.start = std.num.max(r.start, std.num.min(r.cursor.saturating_sub(r.window / 4), r.end))
+    r.window - (r.end - r.start) >= need
 }
 
 @derive(Copy)

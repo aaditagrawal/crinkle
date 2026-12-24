@@ -485,7 +485,7 @@ test "the position follows the clock and leaves out the device's delay" {
 
 test "the waveform is drawn while the song decodes and matches the one of the whole file" {
     provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
-        assert with_engine(memory(200000), { d =>
+        assert with_engine(EngineOptions { output: .Memory { frames: 200000 }, ring_frames: FULL * 2 }, { d =>
             let file = flac_of(0, 60000)
             let drawn: Result<Vec<Bar>, Fault> = try { .Ok(waveform(file.clone())?) } catch { e => .Err(e) }
             let .Ok(whole) = move drawn else { assert false; return }
@@ -511,6 +511,34 @@ test "after the first second neither thread allocates and the device never runs 
             let (work2, out2) = d.core.with({ c => (c.work_allocs.load(.Relaxed), c.out_allocs.load(.Relaxed)) })
             assert out2 == out && work2 == work
             assert d.status().xruns == 0
+        })
+    }
+}
+
+test "songs loaded over a full ring are heard and told of at once, and never starve" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(EngineOptions { output: .Null }, { d =>
+            d.play()
+            let rates: [u32; 5] = [44100, 44100, 96000, 96000, 44100]
+            for i in 0u64..5 {
+                // Longer than the ring, so the decoder thread sleeps when the next song comes.
+                let next = Track.new(i + 1, move Source.from_bytes(wav_of(Vec.filled(700000 * 4, 0u8), rates[i], 16)))
+                let asked = std.perf.now_ns()
+                let g = d.load(move next)
+                let starved: u64 = 0
+                let told = false
+                while !told && std.perf.now_ns() - asked < 4_000_000_000 {
+                    match d.next_event(20) {
+                        .Some(.Started { generation, .. }) => { told = generation == g }
+                        .Some(.Starved { .. }) => { starved += 1 }
+                        _ => {}
+                    }
+                }
+                assert told && starved == 0
+                // What the ring held of the old song is thrown away, not waited for.
+                assert std.perf.now_ns() - asked < 1_000_000_000
+                assert settle(d, { s => s.position_ms > 700 })
+            }
         })
     }
 }

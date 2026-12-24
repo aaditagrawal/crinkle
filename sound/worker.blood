@@ -24,9 +24,14 @@ pub struct TrackOptions {
     pub from_ms: u64 = 0
 }
 
+/// No song is longer than this. Later places count as this one, so frames and milliseconds of any place fit.
+const MOST_MS: u64 = 4294967295
+
 /// `key` is the app's own name for the song, not 0: it comes back in events, status and waveforms.
 pub fn Track.new(key: u64, move source: Source, options: TrackOptions = TrackOptions {}) -> Track {
-    Track { key, source, options }
+    let begin_ms = std.num.min(options.begin_ms, MOST_MS)
+    let from_ms = std.num.min(options.from_ms, MOST_MS)
+    Track { key, source, options: TrackOptions { begin_ms, from_ms, ..options } }
 }
 
 /// What the engine tells the app. `generation` is what `load` or `enqueue` answered for the song.
@@ -92,6 +97,8 @@ priv linear struct Song {
     reader: Reader
     gain: f64
     begin_ms: u64
+    /// Where it starts to play when it follows another song.
+    from_ms: u64
     sketch: Sketch = Sketch {}
     /// Decoded samples that wait for room: `left` of them, from `at` in the last step, which are
     /// the song's from `first` on.
@@ -124,7 +131,8 @@ priv fn Song.new(move t: Track, generation: u64) -> Song {
     let Track { key, source, options } = move t
     Song {
         key, generation, source, reader: Reader.new(), gain: gain_of(options.gain_db, options.peak)
-        begin_ms: options.begin_ms, sought: if options.from_ms > options.begin_ms { .Some(options.from_ms) } else { .None }
+        begin_ms: options.begin_ms, from_ms: options.from_ms
+        sought: if options.from_ms > options.begin_ms { .Some(options.from_ms) } else { .None }
     }
 }
 
@@ -298,7 +306,9 @@ priv fn Worker.unqueue(mut w: Worker, c: Core) {
                 c.last.store(was, .Release)
                 continue
             }
-            w.rate = w.songs[i - 1].reader.shape().rate
+            // Where the rate changed, the output thread may have turned to the new one already.
+            let rate = w.songs[i - 1].reader.shape().rate
+            w.rate = rate
         }
         w.drop_from(i)
         return
@@ -324,7 +334,7 @@ priv fn Worker.seek(mut w: Worker, c: Core, ms: u64) {
         let read = w.songs[i].placed || w.songs[i].left > 0
         w.songs[i].placed = false
         w.songs[i].end = NEVER
-        if read && !w.songs[i].go_to(0) {
+        if read && !w.songs[i].go_to(w.songs[i].frame_at(w.songs[i].from_ms)) {
             w.say(.Failed { key: w.songs[i].key, generation: w.songs[i].generation, fault: .Damaged })
             w.drop_from(i)
         }

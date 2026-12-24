@@ -1,0 +1,413 @@
+namespace sound
+
+priv const RATE: u64 = 48000
+/// Any moment.
+priv const T0: u64 = 5_000_000_000
+
+/// Puts `count` frames into the ring whose left tells their position and whose right is `tag`.
+priv fn write_marked(c: Core, count: u64, tag: u64) {
+    let _ = c.space()
+    let head = c.head.value.load(.Relaxed)
+    let ring = c.ring.view_of()
+    for i in 0..count { ring[(head + i) & c.mask].store(marked(head + i, tag), .Relaxed) }
+    c.head.value.store(head + count, .Release)
+}
+
+/// Small enough for an `f32` to hold it exactly.
+priv fn marked(at: u64, tag: u64) -> u64 { ((at % 4194304) << 8) | (((tag % 4194304) << 8) << 32) }
+
+/// Samples of the cup that are not the frames from ring position `at` on, marked with `tag`.
+priv fn unlike(u: Cup, at: u64, tag: u64) -> u64 {
+    let bad: u64 = 0
+    for i in 0..u.last.frames {
+        let left = (u.pcm[2 * i].to_f64() * 8388608.0).to_u64()
+        let right = (u.pcm[2 * i + 1].to_f64() * 8388608.0).to_u64()
+        if left != (at + i) % 4194304 || right != tag % 4194304 { bad += 1 }
+    }
+    bad
+}
+
+/// The output thread has taken all before `tail` and the device still holds `lag` of it at `T0`.
+priv fn stand(c: Core, tail: u64, lag: u64) {
+    c.tail.value.store(tail, .Release)
+    c.mark(Mark { taken: tail, lag, at_ns: T0, rate: RATE })
+}
+
+/// A song from position 0 on, which is its own second 10.
+priv fn staged(ring: u64 = 65536) -> Core {
+    let c = Core.new(ring)
+    c.play.store(1, .Relaxed)
+    c.put_row(Row { start: 0, key: 7, generation: 1, base: 10 * RATE, rate: RATE.to_u32(), channels: 2, bits: 16 })
+    c
+}
+
+test "a passage begins at what is heard, not at what was handed over, and the next follows it" {
+    let c = staged()
+    write_marked(c, 40000, 1)
+    // 120 ms are in the device.
+    stand(c, 20000, 5760)
+    let u = Cup {}
+    let a = c.pour(mut u, T0)
+    assert a == Passage { phase: .Playing, link: .Song, key: 7, generation: 1, rate: 48000, now: 494240.0 / 48000.0, first: 494240, frames: 5760 }
+    assert unlike(u, 14240, 1) == 0
+    // Nothing new in the same moment, a picture's worth 1/60 s later.
+    assert c.pour(mut u, T0) == Passage { link: .Follows, first: 0, frames: 0, ..a }
+    let b = c.pour(mut u, T0 + 1_000_000_000 / 60)
+    assert b.link == .Follows && b.first == 500000 && b.frames >= 799 && b.frames <= 800 && unlike(u, 20000, 1) == 0
+}
+
+test "a late reader misses nothing, a very late one is told so" {
+    let c = staged()
+    write_marked(c, 40000, 1)
+    stand(c, 13000, 0)
+    let u = Cup {}
+    let a = c.pour(mut u, T0)
+    // The cup reaches to 18760. 230 ms behind that:
+    stand(c, 29800, 0)
+    let b = c.pour(mut u, T0)
+    assert a.frames == 5760 && b.link == .Follows && b.first == 480000 + 18760 && b.frames == 16800 && unlike(u, 18760, 1) == 0
+    // The cup reaches to 35560. 251 ms behind that:
+    write_marked(c, 16000, 1)
+    stand(c, 47610, 0)
+    let d = c.pour(mut u, T0)
+    assert d.link == .Jumped && d.first == 480000 + 47610 && d.frames == 5760 && unlike(u, 47610, 1) == 0
+}
+
+test "frames the decoder may write over are not given, however long the device's delay" {
+    let c = staged(4096)
+    for _ in 0..20 {
+        write_marked(c, 1000, 1)
+        stand(c, c.head.value.load(.Relaxed) - 100, 0)
+    }
+    write_marked(c, c.space(), 1)
+    // The device claims to hold more than the ring keeps.
+    stand(c, 19900, 1500)
+    let u = Cup {}
+    let a = c.pour(mut u, T0)
+    // 18400 is heard, and gone; 1024 are held, and an eighth of them may go during the copy.
+    assert a.now == 498400.0 / 48000.0 && a.first == 480000 + 19900 - 896 && a.frames > 0 && unlike(u, 19900 - 896, 1) == 0
+}
+
+test "the newest frame waits until it is known to be music" {
+    let c = staged()
+    write_marked(c, 1000, 1)
+    stand(c, 0, 0)
+    let u = Cup {}
+    assert c.pour(mut u, T0).frames == 999
+    c.last.store(1000, .Release)
+    let a = c.pour(mut u, T0)
+    assert a.link == .Follows && a.first == 480999 && a.frames == 1
+}
+
+test "a seek shows nothing of the old place and not the silent slot before the new one" {
+    let c = staged()
+    write_marked(c, 10000, 1)
+    stand(c, 9000, 0)
+    let u = Cup {}
+    // So early in a song its beginning is still there.
+    assert c.pour(mut u, T0).frames == 9999
+    // What `Worker.cut` does, with the reader coming by after each step.
+    let ring = c.ring.view_of()
+    ring[10000].store(0, .Relaxed)
+    c.head.value.store(10001, .Release)
+    let a = c.pour(mut u, T0)
+    assert a.link == .Follows && a.frames == 1 && unlike(u, 9999, 1) == 0
+    c.skip.store((10001 << 1) | 1, .Release)
+    let b = c.pour(mut u, T0)
+    assert b.frames == 0 && b.now == a.now && c.status(T0).position == 489000
+    stand(c, 10001, 0)
+    assert c.pour(mut u, T0) == b
+    c.put_pending(Row { start: 10001, key: 7, generation: 1, base: 50 * RATE, rate: RATE.to_u32(), channels: 2, bits: 16 })
+    let d = c.pour(mut u, T0)
+    assert d.phase == .Loading && d.link == .Follows && d.frames == 0 && d.now == 50.0
+    c.put_row(Row { start: 10001, key: 7, generation: 1, base: 50 * RATE, rate: RATE.to_u32(), channels: 2, bits: 16 })
+    assert c.pour(mut u, T0).frames == 0
+    write_marked(c, 501, 1)
+    let e = c.pour(mut u, T0)
+    assert e.phase == .Playing && e.link == .Jumped && e.first == 50 * RATE && e.start() == 50.0 && e.frames == 500 && unlike(u, 10001, 1) == 0
+}
+
+test "a passage ends with its song, and what follows starts at its first sample even when it was swapped" {
+    let c = staged()
+    write_marked(c, 10000, 1)
+    c.put_row(Row { start: 10000, key: 8, generation: 2, rate: 96000, channels: 2, bits: 24 })
+    write_marked(c, 20000, 2)
+    stand(c, 9500, 0)
+    let u = Cup {}
+    let a = c.pour(mut u, T0)
+    assert a.key == 7 && a.frames == 10000 && unlike(u, 0, 1) == 0
+    // The first song played out, and nothing of the second.
+    stand(c, 10000, 0)
+    let b = c.pour(mut u, T0)
+    assert b.key == 8 && b.link == .Song && b.rate == 96000 && b.first == 0 && b.frames == 11520 && unlike(u, 10000, 2) == 0
+    // Now another is to follow instead.
+    assert c.take_back(10000)
+    c.put_row(Row { start: 10000, key: 9, generation: 3, rate: 48000, channels: 2, bits: 16 })
+    write_marked(c, 20000, 3)
+    let d = c.pour(mut u, T0)
+    assert d.key == 9 && d.link == .Song && d.rate == 48000 && d.first == 0 && d.frames == 5760 && unlike(u, 10000, 3) == 0
+}
+
+test "a reader beside a racing engine never gets a frame that is not what it says" {
+    // The ring holds 1.5 passages behind the listener and is written around thousands of times.
+    let c = Core.new(1024)
+    c.play.store(1, .Relaxed)
+    let row = Row { start: 0, key: 1, generation: 1, rate: 1000, channels: 2, bits: 16 }
+    c.put_row(row)
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        scope {
+            let reading = fork {
+                let u = Cup {}
+                let bad: u64 = 0
+                let good: u64 = 0
+                let refused: u64 = 0
+                while c.quit.load(.Acquire) == 0 {
+                    u.last.frames = 0
+                    match c.try_pour(mut u, std.perf.now_ns()) {
+                        .Some(p) => {
+                            u.last = p
+                            if p.frames > 0 { good += 1 }
+                            // The base of every row is its start.
+                            bad += unlike(u, p.first, p.generation)
+                        }
+                        .None => { refused += 1 }
+                    }
+                }
+                (bad, good, refused)
+            }
+            let generation: u64 = 1
+            for round in 0..1000000 {
+                write_marked(c, c.space(), generation)
+                let next = c.tail.value.load(.Relaxed) + 60
+                if round % 5 == 0 && c.take_back(next) {
+                    // Another song after all, from the middle of what the reader copies.
+                    generation += 1
+                    c.put_row(Row { start: next, key: 1, generation, base: next, rate: 1000, channels: 2, bits: 16 })
+                    write_marked(c, c.space(), generation)
+                }
+                let tail = c.tail.value.load(.Relaxed) + 97
+                c.tail.value.store(tail, .Release)
+                c.mark(Mark { taken: tail, lag: 40, at_ns: std.perf.now_ns(), rate: 0 })
+            }
+            c.quit.store(1, .Release)
+            let (bad, good, refused) = reading.join_ok()
+            assert bad == 0
+            // It was a race, and the reader got something out of it.
+            assert good > 1000 && refused > 100
+        }
+    }
+}
+
+/// Samples of the tap's last passage that are not the wave's, whose frame `begin` is the song's first.
+priv fn unlike_wave(t: Tap, p: Passage, begin: u64, bits: u8 = 16) -> u64 {
+    let got = t.samples()
+    if got.len() != p.frames * 2 { return 1 }
+    let bad: u64 = 0
+    for i in 0..p.frames {
+        let (left, right) = wave_frame(begin + p.first + i, p.rate, bits)
+        if got[2 * i] != left.to_f32() / 2147483648.0 || got[2 * i + 1] != right.to_f32() / 2147483648.0 { bad += 1 }
+    }
+    bad
+}
+
+test "through a gapless change a tap gives every frame of both songs once, whatever the volume" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(memory(100000), { d =>
+            let t = d.tap()
+            assert t.read() == Passage {}
+            d.set_volume(0.3)
+            d.allow(0)
+            let _ = d.load(tone(1, 0, 33333))
+            let _ = d.enqueue(tone(2, 33333, 44444))
+            d.play()
+            let next: u64 = 0
+            let key: u64 = 0
+            let bad: u64 = 0
+            let songs: u64 = 0
+            let whole: u64 = 0
+            for step in 1..100 {
+                d.allow(step * 1000)
+                assert settle(d, { s => s.phase == .Ended || d.core.with({ c => c.tape_count.load(.Acquire) + 1323 > step * 1000 }) })
+                let p = t.read()
+                if p.link == .Song {
+                    songs += 1
+                    if key != 0 { whole += next }
+                    key = p.key
+                    next = 0
+                } else if p.link == .Jumped && next != 0 {
+                    bad += 1
+                }
+                if p.frames > 0 {
+                    if p.first != next { bad += 1 }
+                    next = p.first + p.frames
+                }
+                bad += unlike_wave(t, p, if p.key == 2 { 33333 } else { 0 })
+            }
+            // The volume is heard, though.
+            assert off(d.captured(), 5000, 5000, 1000) > 900
+            assert bad == 0 && songs == 2 && whole == 33333 && next == 44444
+            t.close()
+        })
+    }
+}
+
+test "taps that come and go around a gapless change of rate change nothing and see what is there" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(memory(100000), { d =>
+            d.allow(0)
+            let _ = d.load(tone(1, 0, 30000))
+            let _ = d.enqueue(tone(2, 700, 30000, 96000, 24))
+            let idle = d.tap()
+            d.play()
+            let bad: u64 = 0
+            let seen1: u64 = 0
+            let seen2: u64 = 0
+            for step in 1..80 {
+                d.allow(step * 900)
+                let _ = settle(d, { s => s.phase == .Ended || d.core.with({ c => c.tape_count.load(.Acquire) + 2880 > step * 900 }) })
+                // Gone for two steps of every three.
+                if step % 3 == 0 {
+                    let t = idle.share()
+                    let p = t.read()
+                    if p.link != .Song || p.rate != (if p.key == 2 { 96000 } else { 44100 }) { bad += 1 }
+                    if p.key == 2 { seen2 += p.frames } else { seen1 += p.frames }
+                    bad += unlike_wave(t, p, if p.key == 2 { 700 } else { 0 }, if p.key == 2 { 24 } else { 16 })
+                    t.close()
+                }
+            }
+            idle.close()
+            assert bad == 0 && seen1 > 10000 && seen2 > 10000
+            let got = d.captured()
+            assert got.len() == 60000 * 2 && off(got, 0, 0, 30000) == 0 && off(got, 30000, 700, 30000, 96000, 24) == 0
+        })
+    }
+}
+
+test "pause, play, a slow reader, a seek and a stop are all told" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(EngineOptions { output: .Null }, { d =>
+            let _ = d.load(tone(1, 0, 441000))
+            d.play()
+            assert settle(d, { s => s.position_ms > 300 })
+            let t = d.tap()
+            let a = t.read()
+            assert a.phase == .Playing && a.link == .Song && a.now > 0.3 && a.frames > 0 && unlike_wave(t, a, 0) == 0
+            d.pause()
+            nap(300)
+            let _ = t.read()
+            nap(30)
+            let b = t.read()
+            assert b.phase == .Paused && b.link == .Follows && b.frames == 0
+            nap(30)
+            assert t.read() == b
+            d.play()
+            assert settle(d, { s => s.position.to_f64() / 44100.0 > b.now + 0.05 })
+            assert t.read().phase == .Playing && t.samples().len() > 0
+            // Away for longer than anything is kept.
+            nap(600)
+            let e = t.read()
+            assert e.phase == .Playing && e.link == .Jumped && e.frames > 0 && unlike_wave(t, e, 0) == 0
+            assert e.start() - e.now < 0.001 && e.now - e.start() < 0.001
+            d.seek(7000)
+            assert settle(d, { s => s.phase == .Playing && s.position_ms >= 7000 })
+            let f = t.read()
+            // The place is shown before its first sample is there.
+            for _ in 0..1000 {
+                if f.frames > 0 { break }
+                nap(1)
+                f = t.read()
+            }
+            assert f.link == .Jumped && f.first >= 7 * 44100 && f.first < 7 * 44100 + 4410 && f.frames > 0 && unlike_wave(t, f, 0) == 0
+            d.stop()
+            assert settle(d, { s => s.phase == .Idle })
+            assert t.read() == Passage { link: .Song }
+            t.close()
+        })
+    }
+}
+
+/// What another thread sees through the tap it was handed.
+priv fn glance(hand: std.sync.Channel<Tap>) -> Passage {
+    let .Ok(t) = move hand.try_recv() else { return Passage {} }
+    let p = t.read()
+    t.close()
+    p
+}
+
+test "a tap goes to another thread through a channel, and still answers when the engine is gone" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        let hand: std.sync.Channel<Tap> = std.sync.Channel.new(1)
+        assert with_engine(memory(30000), { d =>
+            let _ = d.load(tone(5, 0, 20000))
+            d.play()
+            assert settle(d, { s => s.phase == .Ended })
+            match move hand.try_send(d.tap()) {
+                .Ok(_) => {}
+                .Err(.Full { item }) => item.close()
+                .Err(.Closed { item }) => item.close()
+            }
+        })
+        scope {
+            let window = fork { glance(hand) }
+            let p = window.join_ok()
+            assert p.key == 5 && p.generation == 1 && p.link == .Song && p.frames == 0
+        }
+        hand.close_drain({ move t => t.close() })
+    }
+}
+
+/// Seconds the soak takes: `CHILLIFRIES_SOAK=60` for the real one.
+priv fn soak_seconds() -> u64 needs { std.sys.Env } {
+    let .Some(text) = std.sys.Env.var("CHILLIFRIES_SOAK") else { return 4 }
+    std.num.parse_u64(text) ?? 4
+}
+
+test "with a reader at 60 calls a second nothing runs dry and nobody allocates" {
+    let seconds = provide { std.sys.Host } { soak_seconds() }
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        let file = flac_of(0, 44100 * (seconds + 3))
+        assert with_engine(EngineOptions { output: .Null }, { d =>
+            let _ = d.load(Track.new(1, move Source.from_bytes(file)))
+            d.play()
+            let t = d.tap()
+            // The decoder's count is told when it has filled the ring and sleeps.
+            assert settle(d, { s => s.position_ms > 1000 && d.core.with({ c => c.work_allocs.load(.Relaxed) != 0 }) })
+            let _ = t.read()
+            let (work, out) = d.core.with({ c => (c.work_allocs.load(.Relaxed), c.out_allocs.load(.Relaxed)) })
+            let next: u64 = 0
+            let mine: u64 = 0
+            let calls: u64 = 0
+            let spent: u64 = 0
+            let longest: u64 = 0
+            let frames: u64 = 0
+            let jumps: u64 = 0
+            let bad: u64 = 0
+            let begin = std.perf.now_ns()
+            while std.perf.now_ns() - begin < seconds * 1_000_000_000 {
+                nap(16)
+                let allocs = std.perf.heap_allocs()
+                let t0 = std.perf.now_ns()
+                let p = t.read()
+                let took = std.perf.now_ns() - t0
+                mine += std.perf.heap_allocs() - allocs
+                calls += 1
+                spent += took
+                longest = std.num.max(longest, took)
+                if p.link != .Follows { jumps += 1 } else if next != 0 && p.frames > 0 && p.first != next { bad += 1 }
+                if p.frames > 0 {
+                    next = p.first + p.frames
+                    frames += p.frames
+                    // Every sample would take longer than the music does.
+                    let (left, _) = wave_frame(p.first, 44100, 16)
+                    if t.samples()[0] != left.to_f32() / 2147483648.0 { bad += 1 }
+                }
+            }
+            let (work2, out2) = d.core.with({ c => (c.work_allocs.load(.Relaxed), c.out_allocs.load(.Relaxed)) })
+            let xruns = d.status().xruns
+            dbg("${seconds} s: $calls calls, $frames frames, $jumps jumps, ${spent / calls} ns a call, longest $longest ns; $xruns xruns, allocations: decoder ${work2 - work}, output ${out2 - out}, reader $mine")
+            assert xruns == 0 && work2 == work && out2 == out && mine == 0 && bad == 0
+            assert frames > 44100 * seconds * 9 / 10
+            t.close()
+        })
+    }
+}
