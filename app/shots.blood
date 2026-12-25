@@ -200,12 +200,12 @@ fn point(name: str, s: app.State, scene: ui.Scene<app.Msg>) -> Vec<ui.Input> {
     let plus = if app.Grid.of(s.w, s.h).compact { app.rail_row_id(s.lib.playlists.len()) } else { app.rail_plus_id() }
     let g = app.Grid.of(s.w, s.h)
     let at: Option<(f32, f32)> = match name {
-        "hov-cover" => .Some((60.0, s.h - 30.0))
+        "hov-cover" => .Some((50.0, s.h - 50.0))
         "hov-bars" => .Some((s.w * 0.62, s.h - 40.0))
         "hov-tab" => .Some((g.rail + 110.0, 28.0))
         "hov-album" => .Some((g.rail + 90.0, 180.0))
         "hov-ring" => .Some((g.rail + g.centre * 0.62, 400.0))
-        "hov-rail" => .Some((g.rail * 0.4, 56.0 * 4.0))
+        "hov-rail" => .Some((g.rail * 0.4, app.TOP_H + app.RAIL_TOP + app.RAIL_ROW_H * 2.5))
         "hov-hero" => .Some((g.rail + g.centre - 36.0, 56.0 + 232.0 - 30.0))
         "hov-lyric" => .Some((app.art_side(g) + 90.0, s.h * 0.62))
         "hov-star" => .Some((s.w * 0.29, s.h - 40.0))
