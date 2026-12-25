@@ -1,6 +1,6 @@
 # Feishin and Crinkle, side by side
 
-One command, on an idle machine on mains power, with nobody touching it (about 29 minutes):
+One command, on an idle machine on mains power, with nobody touching it (about 32 minutes):
 
     scripts/build-linux.sh && uv run bench/compare.py prepare && uv run bench/compare.py all
 
@@ -42,7 +42,7 @@ and in Feishin the page under its two bars, 870 x 570.
 | `scroll` | The wheel, turned so that the full song list moves 10,000 points a second, to its end | Time between frames that reached the screen; share later than 25 ms; CPU per frame; `content_complete_after_stop`: from the last move of the list to the last cover, to 20 ms | 3 passes |
 | `pages` | Click on a page's name | `changed`: the page area first differs. `done`: it has reached its final picture, covers included, and then stood still for a second. First visits apart | 5 laps of 4 pages |
 | `search` | Last letter of a word, with the results for the letters before it on screen | same two moments in the result area, with the pointer out of it | 6 words |
-| `click` | Press on a song row (Feishin: second press of its double click) | The clicked song's first sample above -80 dBFS at the null sink. `uncached`: song never fetched, listened for up to 10 s. `cached`: same songs again. `wrong_sound_before`: other sound between click and song. `dropouts`: silence in its first 3.5 s that the file doesn't have, a swallowed beginning included | 2 x 5 songs, each twice |
+| `click` | Press on a song row (Feishin: second press of its double click) | The clicked song's first sample above -80 dBFS at the null sink. `uncached`: song never fetched, listened for up to 10 s. `cached`: same songs again. `wrong_sound_before`: other sound between click and song. `dropouts`: silence in its first 3.5 s that the file doesn't have, a swallowed beginning included. `server_answer` as in `cold`, before each uncached click | 4 x 5 songs, each twice |
 | `seek` | Click in the seek bar while playing | First sound from the new place, to 2 ms. `landed_off_by_s` shows where it landed, `fell_silent` whether the seek ended the sound | 2 x 10 seeks |
 
 For `click` and `seek` the recording is compared with the decoded song, because sound alone proves nothing: in rehearsal Crinkle, clicked while
@@ -98,7 +98,8 @@ Words to search for are picked by the server's answers: their last letter must c
 the bench tells the server "now playing" and leaves a play queue there, as any use of the apps does; no song plays long enough to count.
 
 A virtual screen has no display to wait for, so frame times say what the app delivers at 62.5 Hz, not what a monitor would show. All network times
-depend on the server and the hour; the apps take turns, so a slow minute hits both. `frame_ms` is 16.0 at best in the median, so look at late frames and CPU per frame.
+depend on the server and the hour; the apps take turns, so a slow minute hits both. `uncached` clicks swing most: in rehearsals of five songs the medians were 290 to 610 ms for
+Crinkle and 320 to 1000 for Feishin, and either came out ahead. So give their ratio only with `server_answer` and the quartiles beside it. `frame_ms` is 16.0 at best in the median, so look at late frames and CPU per frame.
 
 ## Files
 

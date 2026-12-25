@@ -362,9 +362,11 @@ def click(app, o):
     try:
         chain = ear.self_test(app.stage)
         full = sound_ready(app, album)
-        got = {"uncached_ms": [], "cached_ms": [], "wrong_sound_before_ms": [], "uncached_dropouts_ms": [], "cached_dropouts_ms": []}
+        got = {"uncached_ms": [], "cached_ms": [], "wrong_sound_before_ms": [], "uncached_dropouts_ms": [], "cached_dropouts_ms": [], "server_answer_ms": []}
         for name in ("uncached", "cached"):
             for s, x in zip(songs, music):
+                if name == "uncached":
+                    got["server_answer_ms"].append(ms(library.answer_time()))
                 ear.hush()
                 t = app.play_row(s["row"])
                 time.sleep(3.6)
@@ -427,7 +429,7 @@ def size(app, o):
 RUN = {"cold": lambda a, o: start(a, o, True), "warm": lambda a, o: start(a, o, False), "memory": memory, "cpu": cpu, "scroll": scroll,
        "pages": pages, "search": search, "click": click, "seek": seek, "size": size}
 RUNS = {"cold": 5, "warm": 5, "memory": 1, "pages": 5}
-TIMES = {"memory": 3, "scroll": 3, "click": 2, "seek": 2}  # how often `all` repeats a scenario from a fresh start
+TIMES = {"memory": 3, "scroll": 3, "click": 4, "seek": 2}  # how often `all` repeats a scenario from a fresh start
 
 
 def busy():
