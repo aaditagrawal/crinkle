@@ -31,6 +31,8 @@ pub enum Tap {
     /// Plays the entry at this place of the queue.
     Jump(u64)
     Open(Page)
+    /// Puts the caret into the title of the open playlist.
+    Name
 }
 
 @derive(Copy)
@@ -49,6 +51,8 @@ pub struct Press {
     since_ns: u64 = 0
     /// The song that lay at a `Load.Next`, to know the entry again after the queue moved on.
     song: u32 = NONE
+    /// The row of the open playlist it came from, when that can be put in another order.
+    row: u64 = NO_ROW
 }
 
 /// Where the load would go if it were let go now.
@@ -61,6 +65,8 @@ pub enum Goal {
     List { ix: u32 }
     /// Into a playlist still to be named.
     NewList
+    /// Before the song at this place of the open playlist, or behind the last.
+    Row { place: u64 }
 }
 
 /// The songs a load stands for.
@@ -146,7 +152,7 @@ pub fn State.goal(s: State, g: Grid) -> Goal {
         if row < n && !s.lib.playlists[row].fixed { return .List { ix: row.to_u32() } }
         return if row == n && g.compact { .NewList } else { .None }
     }
-    if p.x < g.side_x() { return .None }
+    if p.x < g.side_x() { return row_goal(s, p) }
     let y = p.y - TOP_H - SIDE_HEAD_H + s.next_y(g)
     let row = std.num.min<u64>(std.f32.round(std.num.max<f32>(y, 0.0) / NEXT_ROW_H).to_u64(), s.ahead())
     let place = s.next_place() + row
@@ -196,10 +202,15 @@ fn hand_keys(mut v: ui.View<Msg>, s: State, g: Grid) {
     let plain = ui.Mods {}
     let shift = ui.Mods { shift: true }
     v.key(char_key("z"), ui.Mods { cmd: true }, .Undo)
+    if s.can_edit() { v.key(.F { n: 2 }, plain, .BeginName) }
     let song: u32 = match row_in_hand(mut v, s, g) {
         .None => NONE
         .Row { from, ix } if ix < s.song_count(from) => {
             if s.can_edit() { v.key(.Delete, plain, .TakeOut(ix)) }
+            if s.can_order() && from is .Page {
+                v.key(.Up, ui.Mods { opt: true }, .NudgeRow { at: ix, down: false })
+                v.key(.Down, ui.Mods { opt: true }, .NudgeRow { at: ix, down: true })
+            }
             s.song_at(from, ix)
         }
         .Row { .. } => NONE
@@ -231,7 +242,7 @@ fn grab(mut s: State, load: Load, tap: Tap, x: f32, y: f32) {
     }
     s.keys = false
     s.next_focus = .None
-    s.press = .Some(Press { load, tap, from_x: x, from_y: y, x, y, song, since_ns: s.now_ns })
+    s.press = .Some(Press { load, tap, from_x: x, from_y: y, x, y, song, since_ns: s.now_ns, row: row_taken(s, load, tap, x, y) })
 }
 
 fn carry(mut s: State, x: f32, y: f32, mut cmds: ui.Cmds<Msg>) {
@@ -267,6 +278,7 @@ fn let_go(mut s: State, mut cmds: ui.Cmds<Msg>) {
             .Play { from, at } => on(mut s, .Play { from, at }, mut cmds)
             .Jump(place) => on(mut s, .Jump(place), mut cmds)
             .Open(page) => on(mut s, .Open(page), mut cmds)
+            .Name => on(mut s, .BeginName, mut cmds)
         }
         return
     }
@@ -280,6 +292,8 @@ fn let_go(mut s: State, mut cmds: ui.Cmds<Msg>) {
         }
         .List { ix } => add_to_list(mut s, ix, s.songs_in(p.load))
         .NewList => begin_list(mut s, s.songs_in(p.load), mut cmds)
+        // The list may have been changed elsewhere while the song was in the air.
+        .Row { place } => if p.load is .Song(song) && p.row < s.rows.len() && s.rows[p.row] == song { let _ = move_row(mut s, p.row, if place > p.row { place - 1 } else { place }) }
     }
 }
 
@@ -290,6 +304,9 @@ fn edge_pull(s: State) -> f32 {
     if !over_body(g, p) { return 0.0 }
     let (top, room, y, tall) = if p.x < g.centre_x() { (TOP_H + RAIL_TOP, rail_room(g), s.rail_scroll, s.rail_rows(g).to_f32() * RAIL_ROW_H) } else if p.x >= g.side_x() {
         (TOP_H + SIDE_HEAD_H, s.next_room(g), s.next_y(g), s.ahead().to_f32() * NEXT_ROW_H)
+    } else if p.row != NO_ROW && s.can_order() {
+        // Its head stays at the top.
+        (TOP_H + HEAD_H, g.body - HEAD_H, s.scroll, sheet_of(s, g).height() - HEAD_H)
     } else { return 0.0 }
     let most = std.num.max<f32>(tall - room, 0.0)
     let (up, down) = (top + EDGE - p.y, p.y - (top + room - EDGE))
@@ -305,7 +322,10 @@ fn edge_tick(mut s: State, mut cmds: ui.Cmds<Msg>) {
     if pull == 0.0 { return }
     let g = s.grid()
     let .Some(p) = s.press else { return }
-    if p.x < g.centre_x() { scroll_rail(mut s, pull) } else { scroll_next(mut s, pull) }
+    if p.x < g.centre_x() { scroll_rail(mut s, pull) } else if p.x < g.side_x() {
+        s.scroll += pull
+        settle_scroll(mut s)
+    } else { scroll_next(mut s, pull) }
     cmds.after(std.time.millis(16), .EdgeTick)
 }
 
@@ -337,8 +357,9 @@ pub fn rest_focus(mut w: ui.Scene<Msg>, mut s: State) -> bool {
     let shown = if w.focus_visible() { w.focused() } else { ui.Id.none() }
     let anew = shown != s.focus
     s.focus = shown
-    if s.mark_query && w.focused() == search_id() {
+    if (s.mark_query && w.focused() == search_id()) || (s.mark_name && w.focused() == title_id()) {
         s.mark_query = false
+        s.mark_name = false
         put_in(mut w, mut s, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
         return anew
     }

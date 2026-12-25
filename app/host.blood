@@ -157,6 +157,14 @@ pub fn Host.obey(mut h: Host, mut s: State, mut out: Vec<core.Command>) {
                 if !id.is_empty() { out.push(.RemoveFromPlaylist { list: move id, at, song }) }
             }
             .Quit => out.push(.Quit)
+            .Rename { id, name } => out.push(.RenamePlaylist { list: move id, name: move name })
+            .DeleteList { id } => out.push(.DeletePlaylist(move id))
+            .RestoreList { id, name, songs } => out.push(.RestorePlaylist { list: move id, name: move name, songs: move songs })
+            .Reorder { id, from, to, song } => out.push(.MoveInPlaylist { list: move id, from, to, song })
+            .ClearNext => {
+                if h.list.len() > s.at + 1 { h.list.truncate(s.at + 1) }
+                out.push(.ClearNext)
+            }
         }
     }
     h.sent += out.len() - before

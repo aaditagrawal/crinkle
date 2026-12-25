@@ -1,6 +1,6 @@
 namespace core
 
-priv fn facts_of() -> Vec<Fact> {
+priv fn kinds_of() -> Vec<Fact> {
     let out: Vec<Fact> = []
     for i in 0u32..30 { out.push(Fact { ms: 1000, cover: i + 100 }) }
     out
@@ -10,7 +10,7 @@ priv fn three() -> Lists {
     let l = Lists {}
     l.renew([
         Playlist { id: "a", name: "Ash", songs: [1, 2, 3, 2] }, Playlist { id: "m", name: "Mist", songs: [9], fixed: true }, Playlist { id: "z", name: "zinc", songs: [4] },
-    ], 0, facts_of())
+    ], 0, kinds_of())
     l
 }
 
@@ -21,7 +21,7 @@ priv fn names(l: Lists) -> str {
 }
 
 test "another name shows at once in its place, stays when the server took it, and goes when it refused" {
-    let facts = facts_of()
+    let facts = kinds_of()
     let l = three()
     assert !l.rename(1, "m", "Fog", facts) && !l.rename(1, "a", "  ", facts) && !l.rename(1, "a", "Ash", facts) && !l.rename(1, "nobody", "x", facts)
     assert l.rename(1, "a", " Moss ", facts)
@@ -38,7 +38,7 @@ test "another name shows at once in its place, stays when the server took it, an
 }
 
 test "a deleted list is gone at once, comes back when the server refuses, and an older library does not bring it back" {
-    let facts = facts_of()
+    let facts = kinds_of()
     let l = three()
     assert !l.delete(1, "m", facts) && !l.delete(1, "nobody", facts)
     assert l.delete(1, "a", facts) && names(l) == "Mist zinc "
@@ -55,7 +55,7 @@ test "a deleted list is gone at once, comes back when the server refuses, and an
 }
 
 test "a list is had back as itself while the server was not told, and else as one like it" {
-    let facts = facts_of()
+    let facts = kinds_of()
     let l = three()
     assert l.delete(1, "a", facts) && l.restore(2, "a", "Ash", [1, 2, 3, 2], facts)
     assert l.pending() == 0 && l.shown[0].id == "a" && l.shown[0].songs == [1, 2, 3, 2]
@@ -67,7 +67,7 @@ test "a list is had back as itself while the server was not told, and else as on
 }
 
 test "a song moved in a list shows at once, and the cover follows the first song" {
-    let facts = facts_of()
+    let facts = kinds_of()
     for from in 0u64..4 { for to in 0u64..4 {
         let l = three()
         let was = l.shown[0].songs.clone()
@@ -96,7 +96,7 @@ test "a move is worked out in the list as it is on the server, whoever changed i
 }
 
 test "what is not answered comes back after a restart" {
-    let facts = facts_of()
+    let facts = kinds_of()
     let l = three()
     assert l.rename(1, "a", "Moss", facts) && l.reorder(2, "a", 0, 1, 1, facts) && l.delete(3, "z", facts)
     let kept = l.promises()

@@ -173,11 +173,12 @@ fn hero_of(mut v: ui.View<Msg>, s: State, g: Grid, name: str, cover_id: u32, by:
                 if sleeve { v.col("who", ui.Box { pad: LED, ..tall(BY_H) }) { mut v =>
                     if by is .Some(artist) && !artist.is_empty() { artist_link(mut v, s, artist, by_ix, w) }
                 } }
-                v.row("top", tall(set.h())) { mut v => title(mut v, name, w, set) }
+                v.row("top", tall(set.h())) { mut v => title_or_field(mut v, s, name, w, set) }
                 v.row("foot", ui.Box { pad: LED, ..tall(FOOT_H) }) { mut v =>
                     v.row("facts", ui.Box { h: .Fill, align: .Center, style: clipped(mut v) }) { mut v =>
                         line(mut v, "songs", s.facts(year), 14.0, REGULAR, TEXT, 20.0)
                     }
+                    if s.own_list() is .Some(_) { bin(mut v, s, name) }
                     blocks(mut v, name, !s.rows.is_empty())
                 }
             }
