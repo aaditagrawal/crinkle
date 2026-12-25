@@ -61,7 +61,8 @@ priv fn Kind.pitch(k: Kind, small: bool) -> u64 {
         .Rooms => if small { 6 } else { 14 }
         .Recall => if small { 8 } else { 12 }
         .Strata => if small { 6 } else { 10 }
-        .Globe | .Tide => if small { 8 } else { 12 }
+        .Globe => if small { 8 } else { 12 }
+        .Tide => if small { 6 } else { 12 }
     }
 }
 

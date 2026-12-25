@@ -18,13 +18,69 @@ pub fn Field.free(mut f: Field, n: u64) {
 pub const GLOWS: u64 = 16
 
 pub fn Field.glow(mut f: Field, c: Cover, most: f32) {
-    let k = c.inks[0]
+    let k = c.lively()
     let inks: Vec<Ink> = Vec.with_capacity(GLOWS)
     for i in 0..GLOWS {
         let by = most * i.to_f32() / (GLOWS - 1).to_f32()
-        inks.push(Ink { r: k.r * by, g: k.g * by, b: k.b * by, reach: k.reach / std.f32.max(by, 0.001) })
+        inks.push(Ink { r: k.r * by, g: k.g * by, b: k.b * by, reach: std.f32.min(1000.0, k.reach / std.f32.max(by, 0.001)) })
     }
     f.dip(inks)
+}
+
+const HUES: u64 = 24
+
+/// The colour a cover is remembered by: the most frequent of its lively hues, made strong enough to be seen on a small
+/// dot. A cover without colour gives grey.
+priv fn Cover.lively(c: Cover) -> Ink {
+    // Weight, red, green and blue of every hue.
+    let sum = plane(HUES * 4, 0.0)
+    for i in 0..c.r.len() {
+        let r = c.r[i]
+        let g = c.g[i]
+        let b = c.b[i]
+        let top = std.f32.max(r, std.f32.max(g, b))
+        let span = top - std.f32.min(r, std.f32.min(g, b))
+        if span < 0.06 { continue }
+        let turn = if top == r { (g - b) / span } else if top == g { 2.0 + (b - r) / span } else { 4.0 + (r - g) / span }
+        let h = std.num.min((std.f32.fract(turn / 6.0 + 1.0) * HUES.to_f32()).to_u64(), HUES - 1) * 4
+        let w = span * span
+        sum[h] = sum[h] + w
+        sum[h + 1] = sum[h + 1] + w * r
+        sum[h + 2] = sum[h + 2] + w * g
+        sum[h + 3] = sum[h + 3] + w * b
+    }
+    let best: u64 = 0
+    let most: f32 = 0.0
+    for h in 0..HUES {
+        let w = sum[4 * h] + 0.6 * (sum[4 * ((h + 1) % HUES)] + sum[4 * ((h + HUES - 1) % HUES)])
+        if w > most {
+            most = w
+            best = h
+        }
+    }
+    let w = sum[4 * best]
+    if w <= 0.0 || most / c.r.len().to_f32() < 0.0004 { return Ink {} }
+    let r = sum[4 * best + 1] / w
+    let g = sum[4 * best + 2] / w
+    let b = sum[4 * best + 3] / w
+    let y = 0.299 * r + 0.587 * g + 0.114 * b
+    let span = std.f32.max(r, std.f32.max(g, b)) - std.f32.min(r, std.f32.min(g, b))
+    // As a part of its brightness: 1.25 is a clear colour, not a neon one.
+    let k = 1.25 * ramp(0.0004, 0.004, most / c.r.len().to_f32()) / std.f32.max(span, 0.01)
+    let top = std.f32.max(r - y, std.f32.max(g - y, b - y)) * k
+    Ink { r: (r - y) * k, g: (g - y) * k, b: (b - y) * k, reach: if top < 0.001 { 1000.0 } else { 1.0 / top } }
+}
+
+/// The spectrum without its smallest teeth.
+pub fn blurred(xs: [f32], mut out: [f32]) {
+    let n = xs.len()
+    for i in 0..n {
+        let a = xs[if i > 0 { i - 1 } else { 0 }]
+        let b = xs[std.num.min(i + 1, n - 1)]
+        let c = xs[if i > 1 { i - 2 } else { 0 }]
+        let d = xs[std.num.min(i + 2, n - 1)]
+        out[i] = 0.34 * xs[i] + 0.22 * (a + b) + 0.11 * (c + d)
+    }
 }
 
 /// The ink for a glow of 0 to 1.
@@ -93,8 +149,8 @@ pub fn Screen.scatter(mut s: Screen, f: Field) -> bool {
 priv fn reach_of(k: u64, wide: u64, high: u64) -> (u64, u64, u64, u64) {
     let x = k & 0xFFFF
     let y = (k >> 16) & 0xFFFF
-    // Half the width and the soft edge, in eighths.
-    let r = ((k >> 32) & 0xFFF) / 4 + 6
+    // Half the width in eighths. The soft edge is half a pixel, and so far is a pixel's middle from its corner.
+    let r = ((k >> 32) & 0xFFF) / 4 + 1
     let x0 = if x > r { (x - r) / 8 } else { 0 }
     let y0 = if y > r { (y - r) / 8 } else { 0 }
     let many = ((x + r) / 8 + 8 - x0) / 8
@@ -115,36 +171,31 @@ priv fn wipe(k: u64, mut px: [u8], wide: u64, high: u64) {
     }
 }
 
-const STEPS_ACROSS: [f32; 8] = [0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5]
+const ACROSS: [u32; 8] = [0, 8, 16, 24, 32, 40, 48, 56]
 
 /// A round dot with a soft edge. Where it meets another the more solid pixel stays, and of two solid ones the lighter.
+/// All in whole numbers, eighths of a pixel: how solid a pixel is falls from the middle to the rim with the square of
+/// its distance, which is as good as a root where it matters.
 @overflow(wrap)
 priv fn disc(k: u64, c: u32, mut px: [u8], wide: u64, high: u64) {
     let b = reach_of(k, wide, high)
-    let r = ((k >> 32) & 0xFFF).to_f32() / (2.0 * PARTS)
-    let cx = (k & 0xFFFF).to_f32() / 8.0
-    let cy = ((k >> 16) & 0xFFFF).to_f32() / 8.0
-    let full = std.simd.f32x8.splat(255.0)
-    let zero = std.simd.f32x8.splat(0.0)
-    let magic = std.simd.f32x8.splat(8388608.0)
+    let r = std.num.max(((k >> 32) & 0xFFF).to_u32() / 4, 1)
+    let cy = ((k >> 16) & 0xFFFF).to_u32()
+    let most = std.simd.u32x8.splat(255)
     let ink = std.simd.u32x8.splat(c)
-    // The distance to the rim, near enough where it matters, without a root.
-    let slope = std.simd.f32x8.splat(-255.0 / (2.0 * r))
-    let bits: [u8; 32] = [0; 32]
-    let across = std.simd.f32x8.load_slice(STEPS_ACROSS, 0) + std.simd.f32x8.splat(b.0.to_f32() - cx)
-    for y in b.1..b.3 {
-        let dy = y.to_f32() + 0.5 - cy
-        let base = std.simd.f32x8.splat(255.0 * (r * 0.5 + 0.5 - dy * dy / (2.0 * r)))
-        let dx = across
-        let at = (y * wide + b.0) * 4
-        for _ in 0..b.2 {
-            let a = std.simd.f32x8.min(std.simd.f32x8.max(base + dx * dx * slope, zero), full)
-            std.simd.f32x8.store(a + magic, mut bits, 0)
-            let new = (std.simd.u32x8.load(bits, 0) << 24) | ink
-            let old = std.simd.u32x8.load(px, at)
-            std.simd.u32x8.store(std.simd.u32x8.select(new > old, new, old), mut px, at)
-            dx = dx + std.simd.f32x8.splat(8.0)
-            at += 32
+    let steep = std.simd.u32x8.splat((255 << 16) / (16 * r))
+    let rim = std.simd.u32x8.splat(r * r + 8 * r)
+    let first = std.simd.u32x8.load_slice(ACROSS, 0) + std.simd.u32x8.splat(b.0.to_u32() * 8 + 4 - (k & 0xFFFF).to_u32())
+    for v in 0..b.2 {
+        let dx = first + std.simd.u32x8.splat(v.to_u32() * 64)
+        let far = dx * dx
+        let at = (b.1 * wide + b.0 + 8 * v) * 4
+        for y in b.1..b.3 {
+            let dy = y.to_u32() * 8 + 4 - cy
+            let inside = std.simd.u32x8.sat_sub(rim, far + std.simd.u32x8.splat(dy * dy))
+            let a = std.simd.u32x8.min((inside * steep) >> 16, most)
+            std.simd.u32x8.store(std.simd.u32x8.max(std.simd.u32x8.load(px, at), (a << 24) | ink), mut px, at)
+            at += wide * 4
         }
     }
 }
@@ -180,8 +231,8 @@ test "dots of their own places: drawn once, wiped when they move, in any order" 
     let any = false
     for p in s.pixels { if p != 0 { any = true } }
     assert !any
-    f.x[0] = 7.9
-    f.y[0] = 7.9
+    f.x[0] = 7.5
+    f.y[0] = 7.5
     f.set(0, 400.0, 1.0)
     assert s.paint(f, false)
 }

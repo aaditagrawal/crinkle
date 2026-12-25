@@ -3,8 +3,8 @@
 /// a kick runs over the land as light, and what is behind a hill cannot be seen.
 namespace viz
 
-const MOST_ROLL: u64 = 54
-const MOST_WIDE: u64 = 132
+const MOST_ROLL: u64 = 48
+const MOST_WIDE: u64 = 112
 /// Seconds from the horizon to the viewer.
 const LASTS: f32 = 4.2
 /// How much nearer the front is than the horizon.
@@ -22,8 +22,14 @@ pub struct Tide {
     side: Vec<f32>
     note: Vec<f32>
     tall: Vec<f32>
+    /// The light at the two sides goes out.
+    rim: Vec<f32>
     /// The highest that was drawn so far, per cell across, from the front to the back.
     ridge: Vec<f32>
+    /// The spectrum of the left and of the right ear.
+    left: Vec<f32>
+    right: Vec<f32>
+    raw: Vec<f32>
     low: f32
     runs: f32
     force: f32
@@ -35,7 +41,7 @@ pub fn Tide.open(cols: u64, rows: u64) -> Tide {
     let side = [2.0 * (c.to_f32() + 0.5) / wide.to_f32() - 1.0 for c in 0..wide]
     Tide {
         wide, deep, land: plane(wide * deep, 0.0), head: 0, part: 0.0, note: [std.f32.pow(std.f32.abs(s), 0.85) * 0.94 for s in side]
-        tall: [1.0 - ramp(0.72, 1.0, std.f32.abs(s)) for s in side], side: move side, ridge: plane(cols + 1, 0.0), low: 1000.0, runs: 100.0, force: 0.0
+        tall: [1.0 - ramp(0.72, 1.0, std.f32.abs(s)) for s in side], rim: [1.0 - 0.75 * ramp(0.80, 1.0, std.f32.abs(s)) for s in side], side: move side, ridge: plane(cols + 1, 0.0), left: plane(BANDS, 0.0), right: plane(BANDS, 0.0), raw: plane(BANDS, 0.0), low: 1000.0, runs: 100.0, force: 0.0
     }
 }
 
@@ -59,12 +65,20 @@ pub fn Tide.step(mut t: Tide, now: Frame, dt: f32, mut f: Field) {
         for c in 0..t.wide { t.land[t.head * t.wide + c] = t.land[(t.head + 1) % t.deep * t.wide + c] }
     }
     // The row on the horizon is what sounds now. It keeps what was loudest in its time.
-    let up = toward(dt, 0.016)
-    let down = toward(dt, 0.130)
+    let up = toward(dt, 0.022)
+    let down = toward(dt, 0.170)
     let high = 0.35 + 0.65 * now.stage
+    for b in 0..BANDS { t.raw[b] = now.level[b] * std.f32.min(1.0, 1.0 - now.pan[b]) }
+    blurred(t.raw, mut t.left)
+    blurred(t.left, mut t.raw)
+    blurred(t.raw, mut t.left)
+    for b in 0..BANDS { t.raw[b] = now.level[b] * std.f32.min(1.0, 1.0 + now.pan[b]) }
+    blurred(t.raw, mut t.right)
+    blurred(t.right, mut t.raw)
+    blurred(t.raw, mut t.right)
     for c in 0..t.wide {
-        let v = now.ear(t.note[c], if t.side[c] < 0.0 { -1.0 } else { 1.0 })
-        v = v * v * (1.5 - 0.5 * v) * t.tall[c] * high
+        let v = if t.side[c] < 0.0 { sample(t.left, t.note[c]) } else { sample(t.right, t.note[c]) }
+        v = 1.25 * v * v * v * (1.8 - 0.8 * v) * t.tall[c] * high
         let at = t.head * t.wide + c
         let was = t.land[at]
         let new = was + (v - was) * (if v > was { up } else { down })
@@ -84,7 +98,7 @@ priv fn Tide.draw(mut t: Tide, now: Frame, mut f: Field) {
     flood(mut t.ridge, 1000000.0)
     let mid = 0.5 * w
     let horizon = 0.37 * h
-    let floor = 0.70 * h
+    let floor = 0.76 * h
     let beat = now.low.pulse(0.14)
     // The light of a kick leaves the horizon at once and is with the viewer half a second later.
     let front = t.runs / 0.62
@@ -116,13 +130,13 @@ priv fn Tide.draw(mut t: Tide, now: Frame, mut f: Field) {
             f.y[i] = y
             let seen: f32 = 1.0
             if x > 0.0 && x < w { seen = 1.0 - ramp(0.0, 0.9, y - t.ridge[x.to_u64()]) }
-            // Hills are light on top and where they rise.
-            let edge = 1.0 - ramp(0.80, 1.0, std.f32.abs(t.side[c]))
-            let crest = ramp(0.04, 0.62, up)
-            let v = 0.25 + 0.05 * q + crest * (0.40 + 0.16 * young) + (0.16 + 0.40 * crest) * wave + 0.10 * young * beat
-            v = std.f32.min(1.0, v) * fog * seen * (0.25 + 0.75 * edge)
+            // Hills are light on their tops, and what stands out beside its neighbours is one.
+            let beside = 0.5 * (t.land[from + (if c >= 5 { c - 5 } else { 0 })] + t.land[from + std.num.min(c + 5, t.wide - 1)])
+            let crest = ramp(0.03, 0.50, up) * (0.30 + 0.70 * ramp(-0.06, 0.10, up - beside))
+            let v = 0.25 + 0.05 * q + crest * (0.52 + 0.14 * young) + (0.16 + 0.40 * crest) * wave + 0.24 * std.f32.exp(-q * 4.0) * beat
+            v = std.f32.min(1.0, v) * fog * seen * t.rim[c]
             f.light[i] = v
-            f.size[i] = gap * (0.30 + 0.62 * v) * (1.15 - 0.45 * q)
+            f.size[i] = std.f32.min(3.9, gap * (0.30 + 0.62 * v) * (1.15 - 0.45 * q))
             f.hue[i] = glow_at(0.08 + 1.10 * crest + 0.25 * wave)
         }
         // Afterwards, so that a row never hides itself.
