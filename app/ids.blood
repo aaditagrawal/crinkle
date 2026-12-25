@@ -24,7 +24,7 @@ pub fn form_id(line: FormLine) -> ui.Id {
 /// The button of the entry at `place` in Up next.
 pub fn next_id(place: u64) -> ui.Id { next_row_id(place).child("act") }
 
-pub fn next_row_id(place: u64) -> ui.Id { body_id().child("mid").child("side").child("in").child("next").child("rows").index(place) }
+pub fn next_row_id(place: u64) -> ui.Id { body_id().child("mid").child("side").child("in").child("up next").child("next").child("rows").index(place) }
 
 /// A row of the centre.
 pub fn row_id(row: u64) -> ui.Id { body_id().child("mid").child("centre").child("rows").index(row) }
@@ -46,7 +46,9 @@ pub fn cell_id(row: u64, cell: u64) -> ui.Id { row_id(row).index(cell).child("ac
 /// The parts of the player bar that keep their width, left to right.
 @derive(Copy, Eq)
 pub struct Deck {
-    /// The cover and the title, which now playing leaves out.
+    /// The cover and the air around it, or only the air before the first button.
+    pub lead: f32
+    /// The title, which now playing leaves out with the cover.
     pub title: f32
     pub small: f32
     pub play: f32
@@ -58,18 +60,22 @@ pub struct Deck {
 
 /// `full`: with cover and title. The bars take what is left, up to the side column.
 pub fn Deck.of(g: Grid, full: bool) -> Deck {
-    let small: f32 = 40.0
-    let play: f32 = if g.compact { 48.0 } else { 56.0 }
-    let title: f32 = if !full { 0.0 } else if g.compact { 160.0 } else { std.f32.floor(std.num.clamp<f32>(200.0 + (g.w - 1280.0) * 0.25, 200.0, 360.0) / 4.0) * 4.0 }
-    let cover = if full { PLAYER_H } else { 0.0 }
+    let small: f32 = if g.compact { 38.0 } else { 44.0 }
+    let play: f32 = if g.compact { 56.0 } else { 64.0 }
+    let title: f32 = if !full { 0.0 } else if g.compact { 148.0 } else { std.f32.floor(std.num.clamp<f32>(200.0 + (g.w - 1280.0) * 0.25, 200.0, 360.0) / 4.0) * 4.0 }
+    let lead: f32 = if full { DECK_PAD + DECK_COVER + DECK_PAD } else { DECK_PAD }
     // On a narrow window the bars get the room of the repeat mark, except in now playing.
     let repeat = !full || !g.compact
-    let left = cover + title + small * (if repeat { 5.0 } else { 4.0 }) + play
-    Deck { title, small, play, bars: std.num.max<f32>(g.w - g.side - left - 32.0, 60.0), side: g.side, repeat }
+    let left = BRINK + lead + title + small * (if repeat { 5.0 } else { 4.0 }) + play
+    Deck { lead, title, small, play, bars: std.num.max<f32>(g.side_x() - left - 32.0, 60.0), side: g.side, repeat }
 }
 
-/// One bar every 3 points: 2 of ink and 1 of air.
-pub const TICK: f32 = 3.0
+/// The cover in the player's tile, and the air around it.
+pub const DECK_COVER: f32 = 60.0
+pub const DECK_PAD: f32 = 12.0
+
+/// One bar every 5 points: 3 of ink and 2 of air.
+pub const TICK: f32 = 5.0
 
 /// How many bars the waveform has room for on this page.
 pub fn State.ticks(s: State) -> u64 { (Deck.of(s.grid(), !(s.page is .Playing)).bars / TICK).to_u64() }

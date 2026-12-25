@@ -20,7 +20,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 fn browse(mut v: ui.View<Msg>, s: State, g: Grid) {
     v.col("body", ui.Box.fill()) { mut v =>
         top_bar(mut v, s, g)
-        v.row("mid", tall(g.body)) { mut v =>
+        v.row("mid", ui.Box { h: .Fixed { pt: g.body }, gap: GUT, pad: ui.Insets.xy(BRINK, 0.0) }) { mut v =>
             rail(mut v, s, g)
             centre(mut v, s, g)
             // With nothing in it the column is not there, but it comes as soon as something is held that it would take.

@@ -38,6 +38,20 @@ pub fn drop(mut v: ui.View<Msg>, key: str, h: f32) { v.spacer(key, .Fill, .Fixed
 /// A plain area of one tone.
 pub fn tone(mut v: ui.View<Msg>, c: ui.Color) -> ui.StyleId { v.style(ui.Style { bg: .Some(c) }) }
 
+/// A tone with round corners.
+pub fn round_tone(mut v: ui.View<Msg>, c: ui.Color, r: f32) -> ui.StyleId { v.style(ui.Style { bg: .Some(c), radius: r }) }
+
+/// The look of a tile: one flat fill, round corners, a faint light along its edge. What is inside is cut at the corners.
+pub fn panel_look(fill: ui.Color, r: f32) -> ui.Style {
+    ui.Style { bg: .Some(fill), radius: r, border_w: 1.0, border: .Some(RIM_LIGHT), clip_children: true }
+}
+
+/// A tile, as a stack.
+pub fn panel(mut v: ui.View<Msg>, key: str, box: ui.Box, fill: ui.Color, r: f32, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(panel_look(fill, r))
+    v.stack(key, ui.Box { style: st, ..box }) { mut v => body(mut v) }
+}
+
 /// Clips what is inside to the box.
 pub fn clipped(mut v: ui.View<Msg>) -> ui.StyleId { v.style(ui.Style { clip_children: true }) }
 
@@ -83,8 +97,10 @@ const PAPER_TINTED: ui.Color = ui.Color { r: 0.92, g: 0.92, b: 0.92, a: 1.0 }
 
 /// Covers the outer `RIM` points of the button declared before it in the same stack. The frame of a button on paper is
 /// that much thicker, so what is left of it stands inside the block.
-pub fn rim(mut v: ui.View<Msg>, ink: ui.Color) {
-    let st = v.style(ui.Style { border_w: RIM, border: .Some(ink) })
+pub fn rim(mut v: ui.View<Msg>, ink: ui.Color) { rim_round(mut v, 0.0, ink) }
+
+priv fn rim_round(mut v: ui.View<Msg>, r: f32, ink: ui.Color) {
+    let st = v.style(ui.Style { radius: r, border_w: RIM, border: .Some(ink) })
     v.stack("rim", ui.Box { h: .Fill, style: st }) { mut v => v.decorative() }
 }
 
@@ -96,7 +112,10 @@ priv fn has_frames(v: ui.View<Msg>) -> bool { v.decl.kind.len() > 1 && v.decl.ki
 
 /// The button of a composed view. It fills the stack it is declared last in, so its tint and its frame lie over
 /// the content; it carries the spoken name and shows no text.
-pub fn act(mut v: ui.View<Msg>, name: str, under: Under, move msg: Msg) {
+pub fn act(mut v: ui.View<Msg>, name: str, under: Under, move msg: Msg) { act_round(mut v, name, under, 0.0, move msg) }
+
+/// `act` whose tint and frame have round corners.
+pub fn act_round(mut v: ui.View<Msg>, name: str, under: Under, r: f32, move msg: Msg) {
     let framed = has_frames(v)
     let clear = ui.Color.clear()
     let tint = match under {
@@ -110,16 +129,19 @@ pub fn act(mut v: ui.View<Msg>, name: str, under: Under, move msg: Msg) {
         .Cursor => clear
     }
     let st = v.style(ui.Style {
-        font: ui.Font.sized(0.0, REGULAR), pad: ui.Insets.zero()
+        font: ui.Font.sized(0.0, REGULAR), pad: ui.Insets.zero(), radius: r
         bg: .Some(clear), hover_bg: .Some(tint), pressed_bg: .Some(tint)
         border_w: if !framed { 0.0 } else if under is .Paper { RIM + FRAME_W } else { FRAME_W }, border: .Some(clear), hover_border: .Some(clear), pressed_border: .Some(frame)
     })
     v.button_box("act", name, .Fill, .Fill, st, move msg)
-    if framed && under is .Paper { rim(mut v, if v.is_hovered(v.scope_id().child("act")) { PAPER_TINTED } else { PAPER }) }
+    if framed && under is .Paper { rim_round(mut v, r, if v.is_hovered(v.scope_id().child("act")) { PAPER_TINTED } else { PAPER }) }
 }
 
 /// A tone behind the content of a stack; clear draws nothing.
 pub fn bed(mut v: ui.View<Msg>, c: ui.Color) { if c.a > 0.0 { v.rect("bed", ui.Box { style: tone(mut v, c), h: .Fill }) } }
+
+/// `bed` with round corners.
+pub fn bed_round(mut v: ui.View<Msg>, c: ui.Color, r: f32) { if c.a > 0.0 { v.rect("bed", ui.Box { style: round_tone(mut v, c, r), h: .Fill }) } }
 
 @derive(Copy)
 pub struct Sign {
@@ -138,6 +160,42 @@ pub fn icon_button(mut v: ui.View<Msg>, key: str, name: str, w: f32, h: f32, loo
     }
 }
 
+/// A round button `d` across: `PAPER` or `RAISED` in `look.rest`, or clear, where only the pointer shows its shape.
+pub fn round_button(mut v: ui.View<Msg>, key: str, name: str, d: f32, look: Sign, move msg: Msg) {
+    v.stack(key, fixed(d, d)) { mut v =>
+        bed_round(mut v, look.rest, d * 0.5)
+        sign(mut v, look.icon, look.side, look.ink, d, d)
+        act_round(mut v, name, if look.rest == PAPER { .Paper } else { .Dark }, d * 0.5, move msg)
+    }
+}
+
+/// How wide a pill with these words is.
+pub fn pill_width(mut v: ui.View<Msg>, text: str) -> f32 { text_width(mut v, text, 14.0, MEDIUM) + 32.0 }
+
+/// A choice as a pill `h` tall: paper when it is the chosen one, raised otherwise.
+pub fn pill(mut v: ui.View<Msg>, key: str, text: str, h: f32, on: bool, move msg: Msg) {
+    let w = pill_width(mut v, text)
+    v.stack(key, fixed(w, h)) { mut v =>
+        bed_round(mut v, if on { PAPER } else { RAISED }, h * 0.5)
+        line_in(mut v, "text", text, 14.0, MEDIUM, if on { INK } else { TEXT }, w, h, .Center)
+        act_round(mut v, text, if on { .Paper } else { .Dark }, h * 0.5, move msg)
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    }
+}
+
+const TURN: f32 = 6.2831855
+
+/// A thick arc with round ends around `(x, y)`, which starts at the top and goes `sweep` of the way round (1 is a whole
+/// ring), filled up to `share` of that over a track.
+pub fn thick_arc(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, w: f32, sweep: f32, share: f32, ink: ui.Color, track: ui.Color) {
+    let at = ui.canvas.Pt.new(x, y)
+    let from = -TURN * 0.25
+    let look = ui.canvas.StrokeStyle { width: w, ink: track, caps: ui.CAP_ROUND }
+    if track.a > 0.0 { c.arc(at, r, from, from + TURN * sweep, look) }
+    let part = std.num.clamp<f32>(share, 0.0, 1.0)
+    if part > 0.0 { c.arc(at, r, from, from + TURN * sweep * std.num.max<f32>(part, 0.004), ui.canvas.StrokeStyle { ink, ..look }) }
+}
+
 /// Centres an icon in a `w` by `h` area, on whole points.
 pub fn sign(mut v: ui.View<Msg>, icon: Icon, side: f32, ink: ui.Color, w: f32, h: f32) {
     let x = std.f32.floor((w - side) * 0.5)
@@ -148,45 +206,47 @@ pub fn sign(mut v: ui.View<Msg>, icon: Icon, side: f32, ink: ui.Color, w: f32, h
     }
 }
 
-/// A cover `side` points square. Gray, and in colour over it while its song plays: the colour floods in and
-/// drains away. A cover that is missing or on its way is a quiet box of the same size.
-pub fn cover(mut v: ui.View<Msg>, s: State, key: str, id: u32, side: f32, lit: bool) { cover_box(mut v, s, key, id, side, side, side, lit) }
+/// The corners of a cover shown `side` points large.
+pub fn art_r(side: f32) -> f32 { if side >= 100.0 { ART_R } else { std.num.min<f32>(ART_SMALL_R, std.f32.round(side * 0.2)) } }
 
-/// The cover of the playing song where it never stands in gray. The gray one is there until the colour has flooded in,
-/// and is then let go.
-pub fn colour_cover(mut v: ui.View<Msg>, s: State, key: str, id: u32, side: f32) {
-    let px = art_px(side, s.scale)
-    let st = v.style(ui.Style { bg: .Some(RAISED), clip_children: true })
-    v.stack(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, style: st }) { mut v =>
-        v.decorative()
-        let size = ui.Size { w: side, h: side }
-        let colour = s.covers.get(Art { cover: id, px, look: .Colour })
-        let full = v.spring("full", if colour.is_none() { 0.0 } else { 1.0 }, FLOODED)
-        if colour.is_none() || full < 1.0 {
-            let gray = s.covers.get(Art { cover: id, px, look: .Gray })
-            if !gray.is_none() { v.image("gray", size, gray) }
-        }
-        let flood = v.style(ui.Style { fade_enter: true, fade_exit: true, transition: .Curve(FLOOD) })
-        if !colour.is_none() { v.image_styled("colour", size, colour, flood) }
-    }
-}
+/// A cover `side` points square, in its colours, with round corners. With `lit` its song plays: a small one says so with
+/// three bars. A cover that is missing or on its way is a quiet box of the same size.
+pub fn cover(mut v: ui.View<Msg>, s: State, key: str, id: u32, side: f32, lit: bool) { cover_round(mut v, s, key, id, side, art_r(side), lit) }
+
+/// `cover` with corners of its own, as an album's sleeve has.
+pub fn cover_round(mut v: ui.View<Msg>, s: State, key: str, id: u32, side: f32, r: f32, lit: bool) { cover_in(mut v, s, key, id, side, side, side, r, lit) }
+
+/// The cover of what plays, for the player and for now playing.
+pub fn colour_cover(mut v: ui.View<Msg>, s: State, key: str, id: u32, side: f32) { cover(mut v, s, key, id, side, false) }
 
 /// The pixels to a side of a cover shown `side` points large.
 fn art_px(side: f32, scale: f32) -> u32 { std.num.min<u32>(std.f32.round(side * scale).to_u32(), ART_MOST) }
 
 /// `cover` in a box that may differ from the picture by the point that makes grid cells come out even.
-pub fn cover_box(mut v: ui.View<Msg>, s: State, key: str, id: u32, w: f32, h: f32, side: f32, lit: bool) {
-    let px = art_px(side, s.scale)
-    let st = v.style(ui.Style { bg: .Some(RAISED), clip_children: true })
+pub fn cover_box(mut v: ui.View<Msg>, s: State, key: str, id: u32, w: f32, h: f32, side: f32, lit: bool) { cover_in(mut v, s, key, id, w, h, side, art_r(side), lit) }
+
+priv fn cover_in(mut v: ui.View<Msg>, s: State, key: str, id: u32, w: f32, h: f32, side: f32, r: f32, lit: bool) {
+    let st = v.style(ui.Style { bg: .Some(RAISED), radius: r, clip_children: true })
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: st }) { mut v =>
         v.decorative()
-        let size = ui.Size { w: side, h: side }
-        let gray = s.covers.get(Art { cover: id, px, look: .Gray })
-        if !gray.is_none() { v.image("gray", size, gray) }
-        if lit {
-            let colour = s.covers.get(Art { cover: id, px, look: .Colour })
-            let flood = v.style(ui.Style { fade_enter: true, fade_exit: true, transition: .Curve(FLOOD) })
-            if !colour.is_none() { v.image_styled("colour", size, colour, flood) }
+        let image = s.covers.get(Art { cover: id, px: art_px(side, s.scale), look: .Colour })
+        if !image.is_none() { v.image_styled("colour", ui.Size { w: side, h: side }, image, v.style(ui.Style { radius: r })) }
+        if lit && side < 100.0 {
+            v.rect("dim", ui.Box { style: tone(mut v, INK.with_alpha(0.72)), h: .Fill })
+            playing_sign(mut v, "plays", w, h, s.player.playing, PAPER)
+        }
+    }
+}
+
+/// The sign of the song that plays, in the middle of a box: three round-ended bars, level while it rests. They stand
+/// still, for a sign that moves would keep the whole window drawing.
+pub fn playing_sign(mut v: ui.View<Msg>, key: str, w: f32, h: f32, playing: bool, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w, h }) { mut c =>
+        let foot = std.f32.round(h * 0.5) + 6.0
+        for (i, tall_) in [(0u64, 7.0f32), (1, 12.0), (2, 9.0)] {
+            let x = std.f32.round(w * 0.5) + (i.to_f32() - 1.0) * 5.0
+            let up: f32 = if playing { tall_ } else { 4.0 }
+            c.line(ui.canvas.Pt.new(x, foot - up + 1.5), ui.canvas.Pt.new(x, foot - 1.5), ui.canvas.StrokeStyle { width: 3.0, ink, caps: ui.CAP_ROUND })
         }
     }
 }
@@ -206,13 +266,16 @@ pub fn song_count(mut v: ui.View<Msg>, key: str, n: u64, pt: f32, ink: ui.Color,
 /// The strip at the very edge where nothing shows.
 const SUNK: f32 = 10.0
 
-/// Lets what scrolls under it sink into the ground along the top or the bottom of the stack it is in. The first
+/// Lets what scrolls under it sink into its tile along the top or the bottom of the stack it is in. The first
 /// `inset` points from the left stay clear of it, for the bar of the keyboard.
-pub fn sink(mut v: ui.View<Msg>, key: str, edge: Edge, h: f32, inset: f32) {
-    let clear = GROUND.with_alpha(0.0)
-    let (from, to) = if edge == .Top { (GROUND, clear) } else { (clear, GROUND) }
+pub fn sink(mut v: ui.View<Msg>, key: str, edge: Edge, h: f32, inset: f32) { sink_into(mut v, key, edge, h, inset, PANEL) }
+
+/// `sink` on a tile of another fill.
+pub fn sink_into(mut v: ui.View<Msg>, key: str, edge: Edge, h: f32, inset: f32, fill: ui.Color) {
+    let clear = fill.with_alpha(0.0)
+    let (from, to) = if edge == .Top { (fill, clear) } else { (clear, fill) }
     let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from, to, vertical: true }) })
-    let shut = tone(mut v, GROUND)
+    let shut = tone(mut v, fill)
     // Blending is linear, so one even fade leaves cut letters readable near the edge. Two shorter ones take
     // them away, and at the edge itself the ground is whole.
     for (layer, tall) in [("far", h), ("near", h * 0.7), ("nearest", h * 0.5)] {
@@ -238,11 +301,13 @@ pub fn takes(mut v: ui.View<Msg>, load: Load, tap: Tap) {
 }
 
 /// Keeps a row lit while the pointer is on one of the smaller controls that lie over it.
-pub fn glow(mut v: ui.View<Msg>, over: bool) {
+pub fn glow(mut v: ui.View<Msg>, over: bool) { glow_round(mut v, over, 0.0) }
+
+pub fn glow_round(mut v: ui.View<Msg>, over: bool, r: f32) {
     if !over || v.is_hovered(v.scope_id().child("act")) { return }
     v.stack("glow", ui.Box.fill()) { mut v =>
         v.decorative()
-        v.rect("tint", ui.Box { style: tone(mut v, HOVER), h: .Fill })
+        v.rect("tint", ui.Box { style: round_tone(mut v, HOVER, r), h: .Fill })
     }
 }
 
