@@ -55,7 +55,8 @@ priv fn Kind.pitch(k: Kind, small: bool) -> u64 {
         .Spectrum | .Scope => if small { 5 } else { 7 }
         .Waterfall | .Recorder => if small { 4 } else { 6 }
         .Phase | .Network => if small { 5 } else { 7 }
-        .Globe | .Tide => if small { 8 } else { 12 }
+        .Tide => if small { 6 } else { 12 }
+        .Globe => if small { 8 } else { 12 }
     }
 }
 
