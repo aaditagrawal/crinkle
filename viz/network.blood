@@ -245,13 +245,18 @@ priv fn Network.edge(mut s: Network, a: u64, b: u64, xs: [f32; 12], ys: [f32; 12
     let half = (0.5 + 0.034 * s.r * strong * strong) * long / steps
     let da: [f32; 4] = [0.0; 4]
     let db: [f32; 4] = [0.0; 4]
-    let any = false
+    let at: [f32; 4] = [0.0; 4]
+    let much: [f32; 4] = [0.0; 4]
+    let some: u64 = 0
     for k in 0..FRONTS {
         if left[k] < 0.02 { continue }
-        any = true
         let q = s.root[k]
-        da[k] = std.f32.sqrt((xs[a] - xs[q]) * (xs[a] - xs[q]) + (ys[a] - ys[q]) * (ys[a] - ys[q]))
-        db[k] = std.f32.sqrt((xs[b] - xs[q]) * (xs[b] - xs[q]) + (ys[b] - ys[q]) * (ys[b] - ys[q]))
+        let m = some
+        some += 1
+        at[m] = gone[k]
+        much[m] = left[k]
+        da[m] = std.f32.sqrt((xs[a] - xs[q]) * (xs[a] - xs[q]) + (ys[a] - ys[q]) * (ys[a] - ys[q]))
+        db[m] = std.f32.sqrt((xs[b] - xs[q]) * (xs[b] - xs[q]) + (ys[b] - ys[q]) * (ys[b] - ys[q]))
     }
     let tail = 0.22 * s.r
     let cols = s.tube.cols.to_i64()
@@ -261,16 +266,25 @@ priv fn Network.edge(mut s: Network, a: u64, b: u64, xs: [f32; 12], ys: [f32; 12
         let x = xs[a] + dx * t
         let y = ys[a] + dy * t
         let run: f32 = 0.0
-        if any {
-            for k in 0..FRONTS {
-                if left[k] < 0.02 { continue }
+        if some > 0 {
+            for k in 0..some {
                 // Reached from the nearer end; bright at the front, with a tail behind it.
-                let d = gone[k] - std.f32.min(da[k] + long * t, db[k] + long * (1.0 - t))
+                let d = at[k] - std.f32.min(da[k] + long * t, db[k] + long * (1.0 - t))
                 if d > -1.0 && d < 4.0 * tail {
-                    let glow = left[k] * (0.30 + 0.70 * std.f32.max(strong, if da[k] < 0.5 || db[k] < 0.5 { 0.8 } else { 0.0 })) * (if d < 0.0 { 1.0 + d } else { std.f32.exp(-d / tail) })
+                    let glow = much[k] * (0.30 + 0.70 * std.f32.max(strong, if da[k] < 0.5 || db[k] < 0.5 { 0.8 } else { 0.0 })) * (if d < 0.0 { 1.0 + d } else { std.f32.exp(-d / tail) })
                     run = std.f32.max(run, glow)
                 }
             }
+        }
+        if run < 0.02 && strong <= 0.0 {
+            // A thin row of dots.
+            let px = (x + 0.5).to_u64()
+            let py = (y + 0.5).to_u64()
+            if px < s.tube.cols && py < s.tube.rows {
+                let c = py * s.tube.cols + px
+                if v > s.tube.charge[c] { s.tube.charge[c] = v }
+            }
+            continue
         }
         let light = std.f32.min(1.0, v + run)
         let h = half + 0.9 * run
