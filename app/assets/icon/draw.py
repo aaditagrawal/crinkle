@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["resvg-py==0.6.0"]
 # ///
-"""Draws the Chillifries icon and writes every file beside this one.
+"""Draws the Crinkle icon and writes every file beside this one.
 
     uv run --script app/assets/icon/draw.py
 
@@ -78,17 +78,17 @@ LINUX = {16: (2, 1), 22: (2, 2), 24: (2, 2), 32: (4, 2), 48: (6, 2), 64: (6, 3),
 MAC = {16: (1, 2, 2, THREE), 32: (3, 2, 2), 64: (6, 6, 2), 128: (12, 10, 5), 256: (25, 20, 10), 512: (50, 40, 20), 1024: (100, 80, 40)}
 
 if __name__ == "__main__":
-    for old in ("hicolor", "Chillifries.iconset"):
+    for old in ("hicolor", "Crinkle.iconset"):
         shutil.rmtree(HERE / old, ignore_errors=True)
     for size, (fry, gap) in LINUX.items():
-        png(square(size, fry, gap), HERE / f"hicolor/{size}x{size}/apps/chillifries.png")
-    text(square(128, *LINUX[128]), HERE / "hicolor/scalable/apps/chillifries.svg")
+        png(square(size, fry, gap), HERE / f"hicolor/{size}x{size}/apps/crinkle.png")
+    text(square(128, *LINUX[128]), HERE / "hicolor/scalable/apps/crinkle.svg")
     # One ink on nothing: the desktop recolours it.
     text(tile(16, "", 2, 1, late_ink=f'fill="{PAPER}" fill-opacity=".45"').replace(PAPER, "#2E3436"),
-         HERE / "hicolor/symbolic/apps/chillifries-symbolic.svg")
-    text(mac(1024, *MAC[1024]), HERE / "chillifries-macos.svg")
+         HERE / "hicolor/symbolic/apps/crinkle-symbolic.svg")
+    text(mac(1024, *MAC[1024]), HERE / "crinkle-macos.svg")
     for size, spec in MAC.items():
         if size <= 512 and size != 64:
-            png(mac(size, *spec), HERE / f"Chillifries.iconset/icon_{size}x{size}.png")
+            png(mac(size, *spec), HERE / f"Crinkle.iconset/icon_{size}x{size}.png")
         if size not in (16, 128):
-            png(mac(size, *spec), HERE / f"Chillifries.iconset/icon_{size // 2}x{size // 2}@2x.png")
+            png(mac(size, *spec), HERE / f"Crinkle.iconset/icon_{size // 2}x{size // 2}@2x.png")

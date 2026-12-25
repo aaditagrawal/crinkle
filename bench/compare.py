@@ -2,11 +2,11 @@
 # requires-python = ">=3.12"
 # dependencies = ["numpy>=2", "websockets>=14"]
 # ///
-"""Feishin and Chillifries, measured the same way from the outside.
+"""Feishin and Crinkle, measured the same way from the outside.
 
   uv run bench/compare.py prepare            once per app: sign in, set up, keep that state as the template
   uv run bench/compare.py all                every scenario for both apps, turn by turn; writes bench/results/
-  uv run bench/compare.py SCENARIO [--app feishin|chillifries] [--runs N] [--input real]
+  uv run bench/compare.py SCENARIO [--app feishin|crinkle] [--runs N] [--input real]
   uv run bench/compare.py report FILE        the medians side by side
 
 Scenarios: cold warm memory cpu scroll pages search click seek size. Each prints one line of JSON per app.
@@ -312,7 +312,7 @@ def search(app, o):
 
 
 def sound_ready(app, album):
-    """A fresh start without any cached song, at full volume, on the album's page. Chillifries keeps its queue on the
+    """A fresh start without any cached song, at full volume, on the album's page. Crinkle keeps its queue on the
     server and fetches the song it left off at when it starts, so it is first left on one that is not measured."""
     app.reset()
     if app.restores_queue:
@@ -460,12 +460,12 @@ def report(path):
     for r in map(json.loads, path.read_text().splitlines()):
         if r.get("rehearsal_under_load") and r["load_at_start"] <= 1.5:
             print(f"DISTURBED {r['app']} {r['scenario']}: other programs used {r['others_busy_percent']} % of the machine; run it again")
-    print("\n| Scenario | Number | Feishin | Chillifries | Times better |\n| --- | --- | ---: | ---: | ---: |")
+    print("\n| Scenario | Number | Feishin | Crinkle | Times better |\n| --- | --- | ---: | ---: | ---: |")
     for (scenario, k), v in rows.items():
         s = {a: spread(x) for a, x in v.items()}
         cell = lambda a: "" if a not in s else "no sample" if not s[a]["n"] else f"{s[a]['median']:g} ({s[a]['p25']:g} to {s[a]['p75']:g}, n {s[a]['n']}" + (f", {s[a]['missing']} missing)" if s[a]["missing"] else ")")
-        f, c = (s.get(a, {}).get("median") for a in ("feishin", "chillifries"))
-        print(f"| {scenario} | {k} | {cell('feishin')} | {cell('chillifries')} | {f'{f / c:.1f}' if f and c else ''} |")
+        f, c = (s.get(a, {}).get("median") for a in ("feishin", "crinkle"))
+        print(f"| {scenario} | {k} | {cell('feishin')} | {cell('crinkle')} | {f'{f / c:.1f}' if f and c else ''} |")
 
 
 def stopped(*_):

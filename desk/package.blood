@@ -1,4 +1,4 @@
-/// `desk`: where Chillifries meets the desktop. Media keys and panels, sleep, one running copy,
+/// `desk`: where Crinkle meets the desktop. Media keys and panels, sleep, one running copy,
 /// and the bundled typeface. A program that uses it provides `desk.Host`, and lists
 /// `desk` and `objc` in its `deps` with `allow_ffi: true`.
 Package {

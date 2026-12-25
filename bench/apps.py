@@ -302,21 +302,21 @@ class Feishin(App):
         return [p for p in self.profile.glob("config/*/*") if p.name in ("Cache", "Media Cache", "Service Worker")]
 
 
-class Chillifries(App):
+class Crinkle(App):
     """Places follow docs/DESIGN.md at 1280 x 800: rail 232, side 344, top 56, player 88."""
-    name = "chillifries"
+    name = "crinkle"
     restores_queue = True
-    cmd = [os.environ.get("BENCH_CHILLIFRIES", str(pathlib.Path(__file__).resolve().parent.parent / "build/chillifries-linux/bin/chillifries"))]
+    cmd = [os.environ.get("BENCH_CRINKLE", str(pathlib.Path(__file__).resolve().parent.parent / "build/crinkle-linux/bin/crinkle"))]
     centre = (232, 56, 936, 712)
     rows = (340, 100, 600, 700)
     results = centre
     tabs = {"home": 272, "albums": 358, "artists": 448, "songs": 534}
 
     def files(self):
-        """Its tree or folder, or what BENCH_CHILLIFRIES_FILES lists, and every library it brings that no distribution has."""
+        """Its tree or folder, or what BENCH_CRINKLE_FILES lists, and every library it brings that no distribution has."""
         if not os.access(self.cmd[0], os.X_OK):
-            raise RuntimeError(f"no Chillifries at {self.cmd[0]}; name it with BENCH_CHILLIFRIES")
-        given = os.environ.get("BENCH_CHILLIFRIES_FILES")
+            raise RuntimeError(f"no Crinkle at {self.cmd[0]}; name it with BENCH_CRINKLE")
+        given = os.environ.get("BENCH_CRINKLE_FILES")
         here = pathlib.Path(self.cmd[0]).resolve().parent
         if here.name == "bin" and (here.parent / "share").is_dir():
             here = here.parent  # an installed tree: bin and share
@@ -416,17 +416,17 @@ class Chillifries(App):
                 self.key({":": "colon", "/": "slash", ".": "period", "-": "minus", " ": "space"}.get(c, c), *(["Shift_L"] if c.isupper() or c == ":" else []))
                 time.sleep(0.02)
         self.key("Return")
-        kept = lambda: [f for f in (self.profile / "cache/chillifries").rglob("*") if f.is_file() and f.name != "lock"]
+        kept = lambda: [f for f in (self.profile / "cache/crinkle").rglob("*") if f.is_file() and f.name != "lock"]
         try:
-            wait_for("Chillifries to keep a library, so to be signed in", kept, 40)
+            wait_for("Crinkle to keep a library, so to be signed in", kept, 40)
         finally:
-            self.picture("chillifries-prepared")
+            self.picture("crinkle-prepared")
         time.sleep(8)
         for p in PAGES:
             self.tab(p)
             self.settle(1.0)
         ok = self.full_volume()
-        self.picture("chillifries-prepared")
+        self.picture("crinkle-prepared")
         self.stage.stop_app()
         shutil.copytree(self.profile, self.template, symlinks=True)
         return ok
@@ -435,4 +435,4 @@ class Chillifries(App):
         return [p for p in (self.profile / "cache").rglob("songs*")]
 
 
-APPS = {"feishin": Feishin, "chillifries": Chillifries}
+APPS = {"feishin": Feishin, "crinkle": Crinkle}

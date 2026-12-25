@@ -393,7 +393,7 @@ fn shoot(mut s: app.State, page: str, path: str, jobs: std.sync.Channel<app.Art>
     s.now_ns = NOW_NS
     s.player.since_ns = NOW_NS
     while r.next(mut s,
-        { _, mut sh => sh.window_with(.Main, "Chillifries", ui.app.WindowSpec.standard(w, h)) },
+        { _, mut sh => sh.window_with(.Main, "Crinkle", ui.app.WindowSpec.standard(w, h)) },
         { _, s, mut v => app.draw(s, mut v) },
         { mut s, move msg, mut cmds => app.on(mut s, move msg, mut cmds) }) {
         bell.hush()

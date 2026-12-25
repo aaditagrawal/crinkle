@@ -2,7 +2,7 @@
 namespace desk
 
 test "a length and a position beyond all songs are told and answered" {
-    let who = Identity { name: "Chillifries", entry: "chillifries" }
+    let who = Identity { name: "Crinkle", entry: "crinkle" }
     let n = song()
     n.length_ms = std.u64.MAX
     n.position_ms = std.u64.MAX
@@ -39,12 +39,12 @@ priv fn doze(ms: u64) needs { std.tasks.Tasks } { std.tasks.sleep(std.time.milli
 
 /// The last moments of a copy that is quitting: nobody reads at its door any more, and its lock goes last.
 priv fn quit_slowly(dir: str, with_socket: bool, ms: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Unix, std.tasks.Tasks } fails { std.sys.IoError } {
-    let lock = std.sys.Fs.open("$dir/chillifries.lock", .ReadWriteCreateNoFollow)?
+    let lock = std.sys.Fs.open("$dir/crinkle.lock", .ReadWriteCreateNoFollow)?
     defer std.sys.Fs.close_quiet(move lock)
     std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?
-    let door: Option<std.os.Fd> = if with_socket { .Some(listen("$dir/chillifries.sock")?) } else { .None }
+    let door: Option<std.os.Fd> = if with_socket { .Some(listen("$dir/crinkle.sock")?) } else { .None }
     doze(ms)
-    std.sys.Fs.remove("$dir/chillifries.sock") ?? ()
+    std.sys.Fs.remove("$dir/crinkle.sock") ?? ()
     drop_fd(move door)
     doze(100)
 }
@@ -79,7 +79,7 @@ test "a frozen first copy holds up no launch, however many there were" {
         defer desk.close()
         // Guests who gave up, until the queue at the door is full.
         for _ in 0..20u64 {
-            let guest: Option<std.os.Fd> = try { .Some(dial("${t.path()}/chillifries.sock")?) } catch { std.os.Errno { .. } => .None }
+            let guest: Option<std.os.Fd> = try { .Some(dial("${t.path()}/crinkle.sock")?) } catch { std.os.Errno { .. } => .None }
             drop_fd(move guest)
         }
         let from = std.sys.Clock.now()

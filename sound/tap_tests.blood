@@ -356,9 +356,9 @@ test "a tap goes to another thread through a channel, and still answers when the
     }
 }
 
-/// Seconds the soak takes: `CHILLIFRIES_SOAK=60` for the real one.
+/// Seconds the soak takes: `CRINKLE_SOAK=60` for the real one.
 priv fn soak_seconds() -> u64 needs { std.sys.Env } {
-    let .Some(text) = std.sys.Env.var("CHILLIFRIES_SOAK") else { return 4 }
+    let .Some(text) = std.sys.Env.var("CRINKLE_SOAK") else { return 4 }
     std.num.parse_u64(text) ?? 4
 }
 

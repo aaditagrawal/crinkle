@@ -1,6 +1,6 @@
 # store
 
-Everything Chillifries keeps on disk. `needs { std.sys.Fs }` on every call that touches a file; `fails` is always
+Everything Crinkle keeps on disk. `needs { std.sys.Fs }` on every call that touches a file; `fails` is always
 `std.sys.IoError` unless a line says otherwise. A missing, damaged or other-version file reads as absent, never as a
 crash. Provide `std.sys.Host` in the app, `std.sys.MemFs` in tests.
 
@@ -9,7 +9,7 @@ crash. Provide `std.sys.Host` in the app, `std.sys.MemFs` in tests.
 ```blood
 pub struct Places { pub config: str, pub state: str, pub cache: str }     // build one by hand in tests
 Places.find() -> Places  needs { std.sys.Env } fails { NoHome }           // XDG, or ~/Library on macOS
-Lock.take(p: Places) -> Option<Lock>  fails                               // .None: another Chillifries runs
+Lock.take(p: Places) -> Option<Lock>  fails                               // .None: another Crinkle runs
 Lock.home(l: Lock) -> Home                                                // clone it into workers
 Lock.release(move l: Lock)                                                // last, after every writer stopped
 Home.account(h: Home, server: str, user: str) -> Account  fails           // spell server the same way every time

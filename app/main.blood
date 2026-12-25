@@ -1,4 +1,4 @@
-/// Chillifries: the window, the player behind it and the desktop around it.
+/// Crinkle: the window, the player behind it and the desktop around it.
 namespace app
 
 /// How long the first frame may wait for what the disk knows.
@@ -27,13 +27,13 @@ pub fn main() -> u8 {
 }
 
 priv fn failed(why: str) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("chillifries: $why")
+    std.sys.Stdio.eprintln("crinkle: $why")
     1
 }
 
-/// `CHILLIFRIES_OUTPUT` names another ALSA device or, with `null`, plays into nothing.
+/// `CRINKLE_OUTPUT` names another ALSA device or, with `null`, plays into nothing.
 priv fn output() -> sound.Output needs { std.sys.Env } {
-    match std.sys.Env.var("CHILLIFRIES_OUTPUT") {
+    match std.sys.Env.var("CRINKLE_OUTPUT") {
         .Some(name) => if name == "null" { .Null } else { .System { device: name } }
         .None => .System { device: "default" }
     }
@@ -45,7 +45,7 @@ priv fn font_places() -> Vec<str> needs { std.sys.Fs, desk.Sys } {
     let dir = std.path.parent(desk.program()) ?? ""
     if !dir.is_empty() {
         out.push(std.path.join(dir, "fonts"))
-        out.push(std.path.join(dir, "../share/chillifries/fonts"))
+        out.push(std.path.join(dir, "../share/crinkle/fonts"))
         out.push(std.path.join(dir, "../Resources/fonts"))
     }
     out.push("app/assets/fonts")
@@ -141,7 +141,7 @@ priv fn attend(c: core.Core, d: desk.Desk, shop: Shop, bell: Bell, leaving: std.
     s.w = std.num.max(kept.width.to_f32(), MIN_W)
     s.h = std.num.max(kept.height.to_f32(), MIN_H)
     r.sh.clear()
-    r.sh.window_with(.Main, "Chillifries", ui.app.WindowSpec {
+    r.sh.window_with(.Main, "Crinkle", ui.app.WindowSpec {
         kind: .Standard { initial_size: ui.app.Size { w: s.w, h: s.h }, min: .Some(ui.app.Size { w: MIN_W, h: MIN_H }) }
     })
     r.sh.on_change() { info => .Window(info) }

@@ -30,8 +30,8 @@ thread never decodes, reads a file or waits for a lock held during I/O.
 
 ## Environment
 
-`CHILLIFRIES_OUTPUT`: another ALSA device, or `null` to play into nothing at the speed of music.
-`CHILLIFRIES_TRACE=1`: the start as lines `trace NAME NANOSECONDS` on stderr, by the monotonic clock (`app/timeline.blood`).
+`CRINKLE_OUTPUT`: another ALSA device, or `null` to play into nothing at the speed of music.
+`CRINKLE_TRACE=1`: the start as lines `trace NAME NANOSECONDS` on stderr, by the monotonic clock (`app/timeline.blood`).
 
 ## Names in other scripts
 

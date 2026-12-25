@@ -1,15 +1,15 @@
-# Chillifries
+# Crinkle
 
 A music player for [Navidrome](https://www.navidrome.org), for Linux and macOS, written in [Blood](https://blood-lang.org).
 
-![Home, an album, now playing and a visualiser, with invented music](docs/pictures/chillifries.png)
+![Home, an album, now playing and a visualiser, with invented music](docs/pictures/crinkle.png)
 
 ## Run
 
 ```
 scripts/build-wgpu.sh      # Linux, once: the graphics library (needs Docker)
-scripts/build-linux.sh     # build/chillifries-linux/bin/chillifries
-scripts/build-macos.sh     # build/Chillifries.app
+scripts/build-linux.sh     # build/crinkle-linux/bin/crinkle
+scripts/build-macos.sh     # build/Crinkle.app
 ```
 
 What each system needs is in [docs/BUILD.md](docs/BUILD.md). To install on Linux, copy `bin` and `share` into `~/.local`.

@@ -4,7 +4,7 @@ namespace mock
 const NONE: u64 = 0xFFFF_FFFF
 const DAY: u64 = 86_400_000
 const PAD: u64 = 1024
-const VENDOR: str = "chillifries mock 1"
+const VENDOR: str = "crinkle mock 1"
 const GENRES: [str; 18] = [
     "Ambient", "Electronic", "Jazz", "Folk", "Rock", "Classical", "Hip-Hop", "Soul", "Metal", "World", "Soundtrack",
     "Pop", "Dub", "Choral", "Blues", "House", "Techno", "Country",

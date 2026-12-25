@@ -1,4 +1,4 @@
-# Chillifries: design
+# Crinkle: design
 
 A desktop player for one Navidrome server. Linux and macOS. Blood, native GPU window, no web view.
 It is its own product: own name, own mark, own layout decisions. References set the mood only.

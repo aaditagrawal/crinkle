@@ -51,7 +51,7 @@ pub fn pretend(mut s: State) -> bool {
 
 namespace app.demo
 
-const PLACES: [str; 2] = ["app/assets/fonts", "../share/chillifries/fonts"]
+const PLACES: [str; 2] = ["app/assets/fonts", "../share/crinkle/fonts"]
 
 pub fn main() -> u8 {
     provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, app.KeySys } {

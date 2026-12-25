@@ -15,7 +15,7 @@ Package {
             "dispatch_release",
             "dispatch_time",
             "memmove",
-            "chillifries_sound_*",
+            "crinkle_sound_*",
         ]
         linux: Link { libs: ["asound"] }
         macos: Link { frameworks: ["AudioToolbox", "CoreAudio", "CoreFoundation"] }

@@ -35,8 +35,8 @@ Call `start` before opening the window, so a second launch never flashes one.
 pub fn start(o: Options) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, Sys, Panel } fails { std.sys.IoError }
 pub enum Start { First { desk: Desk }, Second }
 pub struct Options {
-    name: str = "Chillifries"            // shown to people
-    entry: str = "chillifries"           // desktop file without .desktop, and the end of the bus name
+    name: str = "Crinkle"            // shown to people
+    entry: str = "crinkle"           // desktop file without .desktop, and the end of the bus name
     note: str = ""                       // handed to the running copy, up to NOTE_MAX (4096) bytes
     session_bus: Bus = .Default          // .Default | .None | .At { address: "unix:path=..." }
     system_bus: Bus = .Default

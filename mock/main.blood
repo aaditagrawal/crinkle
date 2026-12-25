@@ -10,7 +10,7 @@ const HELP: str = "mock: a stand-in for Navidrome 0.65 with an invented library
   --admin           the user may manage the server
   --base PATH       live under a path such as /music
   --logins N        sign-ins allowed in 20 seconds, 0 for any number (5)
-  --cache DIR       where the encoded sound is kept (~/.cache/chillifries-mock, 500 MB)
+  --cache DIR       where the encoded sound is kept (~/.cache/crinkle-mock, 500 MB)
   --now MS          the library's clock, in milliseconds since 1970
   --other N         songs in a thousand that are WAV or MP3 (40)
   --short           only songs of 1 to 24 seconds
@@ -25,7 +25,7 @@ const HELP: str = "mock: a stand-in for Navidrome 0.65 with an invented library
 struct Args {
     lib: Options
     conf: Conf
-    /// Empty is `chillifries-mock` in the user's cache folder.
+    /// Empty is `crinkle-mock` in the user's cache folder.
     cache: str = ""
     faults: Vec<Fault>
 }
@@ -88,7 +88,7 @@ fn read_args(args: Vec<str>) -> Args fails { std.sys.IoError } {
 fn cache_dir() -> str needs { std.sys.Env } {
     let set = std.os.env("XDG_CACHE_HOME") ?? ""
     let base = if set.is_empty() { std.path.join(std.os.env("HOME") ?? ".", ".cache") } else { set }
-    std.path.join(base, "chillifries-mock")
+    std.path.join(base, "crinkle-mock")
 }
 
 /// Connections served at once. Browsers open six to a host.

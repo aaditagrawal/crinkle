@@ -1,6 +1,6 @@
 namespace desk
 
-priv fn me() -> Identity { Identity { name: "Chillifries", entry: "chillifries" } }
+priv fn me() -> Identity { Identity { name: "Crinkle", entry: "crinkle" } }
 
 /// An invented song.
 priv fn song() -> NowPlaying {
@@ -91,7 +91,7 @@ priv fn set_position(path: str, to_us: i64) -> Vec<Event> fails { Bad } {
 
 test "SetPosition only moves the song it names" {
     let here = track_path("a-1")
-    assert here == "/org/chillifries/song/a_2d1"
+    assert here == "/org/crinkle/song/a_2d1"
     assert set_position(here, 60_000_000)? == [.SeekTo { ms: 60_000 }]
     assert set_position(here, -1)?.is_empty()
     assert set_position(here, 201_000_000)?.is_empty()
@@ -159,7 +159,7 @@ test "the song is described in full, and an empty player only says so" {
     let m = call("GetAll", "org.freedesktop.DBus.Properties", "s")
     put_str(mut m, "org.mpris.MediaPlayer2.Player")
     let full = ask(move m, song())?.out
-    for t in ["Paper Boats", "Nobody Real", "Test Tide", "file:///tmp/a%20b/%c3%bc.jpg", "/org/chillifries/song/a_2d1", "Playing"] {
+    for t in ["Paper Boats", "Nobody Real", "Test Tide", "file:///tmp/a%20b/%c3%bc.jpg", "/org/crinkle/song/a_2d1", "Playing"] {
         assert holds(full, t)
     }
     let e = call("GetAll", "org.freedesktop.DBus.Properties", "s")
@@ -238,14 +238,14 @@ priv fn connected(role: Role) -> Peer fails { Bad } {
 test "signs in, asks for its name, and lives beside a namesake" {
     let p = connected(.Session)?
     let first = sent(mut p)?
-    assert holds(first, "org.mpris.MediaPlayer2.chillifries") && holds(first, "RequestName")
+    assert holds(first, "org.mpris.MediaPlayer2.crinkle") && holds(first, "RequestName")
     let taken: std.bytes.Bytes = std.bytes.Bytes.new()
     begin(mut taken, RETURN, 78, "u", reply_to: read_head(first)?.serial)
     put_u32(mut taken, 3)
     finish(mut taken)
     let ev: Vec<Event> = []
     p.feed(taken, NowPlaying {}, 0, mut ev)
-    assert holds(sent(mut p)?, "org.mpris.MediaPlayer2.chillifries.instance4242")
+    assert holds(sent(mut p)?, "org.mpris.MediaPlayer2.crinkle.instance4242")
 }
 
 test "a bus that says no is left alone" {

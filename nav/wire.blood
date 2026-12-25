@@ -1,6 +1,6 @@
 namespace nav
 
-pub const CLIENT: str = "Chillifries"
+pub const CLIENT: str = "Crinkle"
 priv const API: str = "1.16.1"
 
 /// The HTTP layer settings this client is made for. Wire them once, at the top of `main`:

@@ -1,7 +1,7 @@
 namespace desk
 
 priv fn talk() -> Peer fails { Bad } {
-    let p = Peer.new(.Session, 1000, 7, Identity { name: "Chillifries", entry: "chillifries" })
+    let p = Peer.new(.Session, 1000, 7, Identity { name: "Crinkle", entry: "crinkle" })
     let ev: Vec<Event> = []
     p.wrote(p.pending().len())
     p.feed("OK 12\r\n", NowPlaying {}, 0, mut ev)

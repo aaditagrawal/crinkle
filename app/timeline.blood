@@ -1,11 +1,11 @@
-/// Where the start goes, for the one who measures it: with `CHILLIFRIES_TRACE=1` every mark is a line
+/// Where the start goes, for the one who measures it: with `CRINKLE_TRACE=1` every mark is a line
 /// `trace NAME NANOSECONDS` on the error output, by the machine's steady clock. Otherwise a mark costs one test.
 namespace app
 
 @derive(Copy)
 pub struct Timeline { priv on: bool }
 
-pub fn Timeline.open() -> Timeline needs { std.sys.Env } { Timeline { on: std.sys.Env.var("CHILLIFRIES_TRACE") is .Some("1") } }
+pub fn Timeline.open() -> Timeline needs { std.sys.Env } { Timeline { on: std.sys.Env.var("CRINKLE_TRACE") is .Some("1") } }
 
 pub fn Timeline.mark(t: Timeline, name: str) needs { std.sys.Stdio } {
     if t.on { std.sys.Stdio.eprintln("trace $name ${std.perf.now_ns()}") }

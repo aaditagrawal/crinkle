@@ -9,7 +9,7 @@ pub struct Options {
     pub output: sound.Output = .System { device: "default" }
 }
 
-/// Another Chillifries has these folders open, or the disk refuses them.
+/// Another Crinkle has these folders open, or the disk refuses them.
 @derive(Copy, Eq, Show)
 pub enum OpenError { Busy, Disk }
 

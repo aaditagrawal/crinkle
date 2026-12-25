@@ -19,7 +19,7 @@ pub shareable extern service AlsaSys {
     priv fn prepare(pcm: std.ffi.Ptr<()>) -> i32 = "snd_pcm_prepare"
     priv fn resume(pcm: std.ffi.Ptr<()>) -> i32 = "snd_pcm_resume"
     priv fn on_error(handler: std.ffi.CFn<fn(Option<std.ffi.Ptr<u8>>, i32, Option<std.ffi.Ptr<u8>>, i32, Option<std.ffi.Ptr<u8>>) -> ()>) -> i32 = "snd_lib_error_set_handler"
-    @c_symbol("chillifries_sound_hush")
+    @c_symbol("crinkle_sound_hush")
     priv fn hush() -> std.ffi.CFn<fn(Option<std.ffi.Ptr<u8>>, i32, Option<std.ffi.Ptr<u8>>, i32, Option<std.ffi.Ptr<u8>>) -> ()>
     priv fn rewindable(pcm: std.ffi.Ptr<()>) -> i64 = "snd_pcm_rewindable"
     priv fn rewind(pcm: std.ffi.Ptr<()>, frames: u64) -> i64 = "snd_pcm_rewind"
@@ -30,7 +30,7 @@ pub shareable extern service AlsaSys {
 /// libasound explains every failed call on standard error unless told otherwise; a missing device
 /// is tried again twice a second. Its further arguments are the message's and stay unread.
 @target(os: "linux")
-@c_fn("chillifries_sound_hush")
+@c_fn("crinkle_sound_hush")
 pub fn on_alsa_error(_file: Option<std.ffi.Ptr<u8>>, _line: i32, _function: Option<std.ffi.Ptr<u8>>, _code: i32, _format: Option<std.ffi.Ptr<u8>>) {}
 
 priv const EPIPE: i32 = -32

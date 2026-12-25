@@ -12,7 +12,7 @@ cd mock && blood build --release -o /tmp/mock
 ```
 
 It prints one line on stderr when it is ready, and takes connections from then on. Stop it with a signal; it
-stores nothing but the encoded sound (500 MB in `~/.cache/chillifries-mock`, about 1.3 s to make on eight cores,
+stores nothing but the encoded sound (500 MB in `~/.cache/crinkle-mock`, about 1.3 s to make on eight cores,
 reused by every later start). `--help` lists every flag.
 
 | Flag | |

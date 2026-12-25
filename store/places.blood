@@ -1,4 +1,4 @@
-/// Where Chillifries keeps its files, and the lock that lets one process at a time write them.
+/// Where Crinkle keeps its files, and the lock that lets one process at a time write them.
 namespace store
 
 /// The three folders the app writes to. `Places.find` follows XDG on Linux and `~/Library` on macOS;
@@ -20,7 +20,7 @@ pub struct NoHome {}
 priv fn xdg(name: str, home: str, fallback: str) -> str needs { std.sys.Env } {
     let base = std.sys.Env.var(name) ?? ""
     if !base.starts_with("/") { base = std.path.join(home, fallback) }
-    std.path.join(base, "chillifries")
+    std.path.join(base, "crinkle")
 }
 
 /// The folders for this user on this system. Nothing is created yet.
@@ -28,11 +28,11 @@ pub fn Places.find() -> Places needs { std.sys.Env } fails { NoHome } {
     let home = std.sys.Env.var("HOME") ?? ""
     if !home.starts_with("/") { fail NoHome {} }
     if std.os.target() is .MacOs {
-        let support = std.path.join(home, "Library/Application Support/Chillifries")
+        let support = std.path.join(home, "Library/Application Support/Crinkle")
         return Places {
             config: support.clone()
             state: support
-            cache: std.path.join(home, "Library/Caches/Chillifries")
+            cache: std.path.join(home, "Library/Caches/Crinkle")
         }
     }
     Places {
@@ -88,7 +88,7 @@ priv fn try_lock(path: str) -> Option<std.os.Fd> needs { std.sys.Fs } fails { st
     .Some(move fd)
 }
 
-/// Makes the folders and takes the lock. `.None`: another Chillifries holds it.
+/// Makes the folders and takes the lock. `.None`: another Crinkle holds it.
 pub fn Lock.take(p: Places) -> Option<Lock> needs { std.sys.Fs } fails { std.sys.IoError } {
     make_private_dir(p.config)?
     make_private_dir(p.state)?

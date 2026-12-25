@@ -1,4 +1,4 @@
-The graphics library inside chillifries (wgpu-native) contains these Rust crates.
+The graphics library inside crinkle (wgpu-native) contains these Rust crates.
 Where a crate offers a choice of licences, the MIT licence is taken;
 gpu-descriptor, gpu-descriptor-types and profiling come without a licence file and are taken under Apache 2.0.
 The Rust standard library is inside too: MIT OR Apache-2.0, copyright The Rust Project contributors.

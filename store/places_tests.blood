@@ -27,12 +27,12 @@ test "Places.find follows XDG and ignores a relative one" {
     provide { std.sys.Env.Fixed(move env) } {
         let p = Places.find()?
         if std.os.target() is .Linux {
-            assert p.config == "/home/ana/.config/chillifries"
-            assert p.state == "/home/ana/.local/state/chillifries"
-            assert p.cache == "/fast/cache/chillifries"
+            assert p.config == "/home/ana/.config/crinkle"
+            assert p.state == "/home/ana/.local/state/crinkle"
+            assert p.cache == "/fast/cache/crinkle"
         } else {
-            assert p.config == "/home/ana/Library/Application Support/Chillifries"
-            assert p.cache == "/home/ana/Library/Caches/Chillifries"
+            assert p.config == "/home/ana/Library/Application Support/Crinkle"
+            assert p.cache == "/home/ana/Library/Caches/Crinkle"
         }
     }
 }

@@ -107,7 +107,7 @@ fn whole_frame(n: u64, world: bool) needs { ui.WindowHost, desk.FontSys, std.sys
     let began: u64 = 0
     let spent: u64 = 0
     while r.next(mut s,
-        { _, mut sh => sh.window_with(.Main, "Chillifries", ui.app.WindowSpec.standard(1280.0, 800.0)) },
+        { _, mut sh => sh.window_with(.Main, "Crinkle", ui.app.WindowSpec.standard(1280.0, 800.0)) },
         { _, s, mut v => app.draw(s, mut v) },
         { mut s, move msg, mut cmds => app.on(mut s, move msg, mut cmds) }) {
         count += 1

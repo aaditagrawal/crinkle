@@ -71,15 +71,15 @@ pub shareable extern service QueueSys {
     priv fn wait(semaphore: std.ffi.Ptr<u8>, until: u64) -> i64 = "dispatch_semaphore_wait"
     priv fn after(from: u64, ns: i64) -> u64 = "dispatch_time"
     priv fn release(object: std.ffi.Ptr<u8>) = "dispatch_release"
-    priv fn make_ready(buffer: std.ffi.Ptr<u8>, bytes: u32) -> std.ffi.Ptr<u8> = "chillifries_sound_buffer_ready"
+    priv fn make_ready(buffer: std.ffi.Ptr<u8>, bytes: u32) -> std.ffi.Ptr<u8> = "crinkle_sound_buffer_ready"
     priv fn copy_bytes(to: std.ffi.Ptr<u8>, @ptr from: [u8], bytes: u64) -> std.ffi.Ptr<u8> = "memmove"
-    @c_symbol("chillifries_sound_buffer_done")
+    @c_symbol("crinkle_sound_buffer_done")
     priv fn on_done() -> std.ffi.CFn<fn(Option<std.ffi.Ptr<u8>>, Option<std.ffi.Ptr<u8>>, Option<std.ffi.Ptr<u8>>) -> ()>
 }
 
 /// AudioQueue's callback: a buffer has been played and is free again. `user` is the semaphore.
 @target(os: "macos")
-@c_fn("chillifries_sound_buffer_done")
+@c_fn("crinkle_sound_buffer_done")
 pub fn on_buffer_done(user: Option<std.ffi.Ptr<u8>>, _queue: Option<std.ffi.Ptr<u8>>, _buffer: Option<std.ffi.Ptr<u8>>) needs { QueueSys } {
     if std.os.target() is .MacOs {
         if user is .Some(semaphore) { let _ = QueueSys.signal(semaphore) }
@@ -89,7 +89,7 @@ pub fn on_buffer_done(user: Option<std.ffi.Ptr<u8>>, _queue: Option<std.ffi.Ptr<
 /// Writes the byte count into a queue buffer's head and answers where its samples go. Apple hands
 /// out the head as a bare pointer, and only a C-callable root may look behind one.
 @target(os: "macos")
-@c_fn("chillifries_sound_buffer_ready")
+@c_fn("crinkle_sound_buffer_ready")
 pub fn on_buffer_ready(buffer: std.ffi.MutPtr<QueueBuffer>, bytes: u32) -> std.ffi.Ptr<u8> {
     provide { std.Unsafe } {
         let head = buffer.read()

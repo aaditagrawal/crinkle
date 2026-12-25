@@ -1,6 +1,6 @@
 #!/bin/bash
-# Builds Chillifries for Linux on x86-64: scripts/build-linux.sh [OUTDIR]     (default build)
-# Writes OUTDIR/chillifries-linux/{bin,share}, which runs from any folder or copied into /usr or ~/.local.
+# Builds Crinkle for Linux on x86-64: scripts/build-linux.sh [OUTDIR]     (default build)
+# Writes OUTDIR/crinkle-linux/{bin,share}, which runs from any folder or copied into /usr or ~/.local.
 # Needs Blood 0.0.22, git, clang, binutils and the headers named in docs/BUILD.md. No root.
 #   ENTRY=app.main        what to build, for example app.demo.main for the window on invented songs
 #   VERSION=1.2.3         default: `version` in app/package.blood, else 0.1.0
@@ -8,7 +8,7 @@
 #   DEV=DIR               prefix with the development headers and libraries (default /usr)
 #   CLANG=PATH            default: clang in DEV/bin or on PATH
 #   DB=DIR                Blood's store (default .blood-linux)
-#   TAR=1                 also writes OUTDIR/chillifries-VERSION-linux-x86_64.tar.gz
+#   TAR=1                 also writes OUTDIR/crinkle-VERSION-linux-x86_64.tar.gz
 set -euo pipefail
 die() { echo "build-linux: $*" >&2; exit 1; }
 
@@ -99,35 +99,35 @@ chmod +x "$cc/bin/cc"
 # The new tree grows beside the old one and replaces it only when it is whole.
 work=$(mktemp -d "$OUT/.linux.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-tree=$work/chillifries-linux
-mkdir -p "$tree/bin" "$tree/share/chillifries" "$tree/share/licenses/chillifries"
+tree=$work/crinkle-linux
+mkdir -p "$tree/bin" "$tree/share/crinkle" "$tree/share/licenses/crinkle"
 
 blood pkg fetch >/dev/null # the packages package.lock names, on a fresh checkout
-BLOOD_CC=$cc/bin/cc blood --db "$DB" build "${ENTRY:-app.main}" -o "$tree/bin/chillifries"
+BLOOD_CC=$cc/bin/cc blood --db "$DB" build "${ENTRY:-app.main}" -o "$tree/bin/crinkle"
 
-if [ -d "$WGPU/licenses" ]; then cp -R "$WGPU/licenses" "$tree/share/licenses/chillifries/wgpu-native"; fi
-install -Dm644 -t "$tree/share/licenses/chillifries" packaging/licenses/*.txt
-install -Dm644 -t "$tree/share/applications" packaging/linux/chillifries.desktop
-install -Dm644 -t "$tree/share/metainfo" packaging/linux/com.chillifries.player.metainfo.xml
+if [ -d "$WGPU/licenses" ]; then cp -R "$WGPU/licenses" "$tree/share/licenses/crinkle/wgpu-native"; fi
+install -Dm644 -t "$tree/share/licenses/crinkle" packaging/licenses/*.txt
+install -Dm644 -t "$tree/share/applications" packaging/linux/crinkle.desktop
+install -Dm644 -t "$tree/share/metainfo" packaging/linux/com.crinkle.player.metainfo.xml
 if [ -d app/assets/icon/hicolor ]; then mkdir -p "$tree/share/icons"; cp -R app/assets/icon/hicolor "$tree/share/icons/"; fi
-if [ -d app/assets/fonts ]; then cp -R app/assets/fonts "$tree/share/chillifries/fonts"; fi
-if command -v desktop-file-validate >/dev/null; then desktop-file-validate "$tree/share/applications/chillifries.desktop"; fi
+if [ -d app/assets/fonts ]; then cp -R app/assets/fonts "$tree/share/crinkle/fonts"; fi
+if command -v desktop-file-validate >/dev/null; then desktop-file-validate "$tree/share/applications/crinkle.desktop"; fi
 
 # Nothing in the result may point back at this machine.
-dyn=$(objdump -p "$tree/bin/chillifries")
+dyn=$(objdump -p "$tree/bin/crinkle")
 if grep -E 'R(UN)?PATH' <<<"$dyn"; then die "the binary looks for libraries in a folder of its own"; fi
 if grep -q 'NEEDED.*wgpu' <<<"$dyn"; then die "the binary asks for a wgpu library"; fi
-glibc=$(objdump -T "$tree/bin/chillifries" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+glibc=$(objdump -T "$tree/bin/crinkle" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
 
 if [ "$(printf '%s\n' GLIBC_2.39 "$glibc" | sort -V | tail -1)" != GLIBC_2.39 ]; then
   echo "build-linux: this program needs ${glibc/_/ } and will not start on Ubuntu 24.04; see old-libm.s in scripts/build-linux.sh:" >&2
-  objdump -T "$tree/bin/chillifries" | grep -F "($glibc)" >&2
+  objdump -T "$tree/bin/crinkle" | grep -F "($glibc)" >&2
 fi
 
-rm -rf "$OUT/chillifries-linux"
-mv "$tree" "$OUT/chillifries-linux"
+rm -rf "$OUT/crinkle-linux"
+mv "$tree" "$OUT/crinkle-linux"
 if [ -n "${TAR:-}" ]; then
-  tar -C "$OUT" --owner=0 --group=0 --sort=name --transform "s,^chillifries-linux,chillifries-$VERSION," \
-    -czf "$OUT/chillifries-$VERSION-linux-x86_64.tar.gz" chillifries-linux
+  tar -C "$OUT" --owner=0 --group=0 --sort=name --transform "s,^crinkle-linux,crinkle-$VERSION," \
+    -czf "$OUT/crinkle-$VERSION-linux-x86_64.tar.gz" crinkle-linux
 fi
-echo "$OUT/chillifries-linux $VERSION, ${glibc/_/ } and newer, $(du -sk "$OUT/chillifries-linux" | cut -f1) KB"
+echo "$OUT/crinkle-linux $VERSION, ${glibc/_/ } and newer, $(du -sk "$OUT/crinkle-linux" | cut -f1) KB"

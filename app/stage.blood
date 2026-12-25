@@ -36,7 +36,7 @@ pub fn fonts_dir(places: [str]) -> Option<str> needs { std.sys.Fs } {
 /// Declares the window and its wakes for one turn: the next moment the picture changes by itself, and the bell.
 /// While paused there is no timer, and the window sleeps until something happens.
 pub fn stage(s: State, mut sh: ui.app.Shell<Win, Msg>, bell: i32) {
-    sh.window_with(.Main, "Chillifries", ui.app.WindowSpec {
+    sh.window_with(.Main, "Crinkle", ui.app.WindowSpec {
         kind: .Standard { initial_size: ui.app.Size { w: 1280.0, h: 800.0 }, min: .Some(ui.app.Size { w: MIN_W, h: MIN_H })
             // Gone at once on quitting; the last writes finish behind it.
             visible: !s.quitting }

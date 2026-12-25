@@ -21,7 +21,7 @@ WORDS = "love night light heart fire dance river summer golden blue rain dream h
 def _get(path, head=None, **q):
     salt = secrets.token_hex(6)
     q |= {"u": USER, "s": salt, "t": hashlib.md5((PASSWORD + salt).encode()).hexdigest(), "v": "1.16.1", "c": "bench", "f": "json"}
-    r = urllib.request.Request(f"{SERVER}/rest/{path}?{urllib.parse.urlencode(q)}", headers={"User-Agent": "chillifries-bench/1"} | (head or {}))
+    r = urllib.request.Request(f"{SERVER}/rest/{path}?{urllib.parse.urlencode(q)}", headers={"User-Agent": "crinkle-bench/1"} | (head or {}))
     with urllib.request.urlopen(r, timeout=30) as f:
         return f.read()
 
@@ -70,7 +70,7 @@ def lead_in(song):
 def once(name, make):
     """Both apps get the same choice, and the server is asked for it once per login. The note lives in the user's
     runtime folder: private, in memory, gone at logout."""
-    note = pathlib.Path(os.environ["XDG_RUNTIME_DIR"]) / f"chillifries-bench-{name}.json"
+    note = pathlib.Path(os.environ["XDG_RUNTIME_DIR"]) / f"crinkle-bench-{name}.json"
     try:
         return json.loads(note.read_text())
     except (OSError, ValueError):
@@ -93,7 +93,7 @@ def find_album(want=5):
     looked = 0
     every = ask("getAlbumList2", type="alphabeticalByName", size=500)["albumList2"]["album"]
     for a in sorted(every, key=lambda a: a["id"]):
-        # The name must lead a search to this album alone: Chillifries is driven by typing it.
+        # The name must lead a search to this album alone: Crinkle is driven by typing it.
         if not 7 <= a.get("songCount", 0) <= 40 or not 6 <= len(a["name"]) <= 30 or not (a["name"].isascii() and a["name"].replace(" ", "").isalpha()):
             continue
         found = ask("search3", query=a["name"], artistCount=5, albumCount=5, songCount=0).get("searchResult3", {})

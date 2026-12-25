@@ -175,7 +175,7 @@ test "keys travel in the body of a change and an error holds none of them" {
         save_queue(guest(), ["q1", "q2"], 1, 9000)?
         let sent = http.ClientStubCtrl.requests()
         assert sent[0].url == "https://music.test/rest/star"
-        assert sent[0].body is .Text(a) && a == "u=me&t=t0ken&s=pepper&v=1.16.1&c=Chillifries&f=json&id=a+b%26c&id=%C3%A9"
+        assert sent[0].body is .Text(a) && a == "u=me&t=t0ken&s=pepper&v=1.16.1&c=Crinkle&f=json&id=a+b%26c&id=%C3%A9"
         assert sent[1].body is .Text(b) && b.ends_with("&submission=true&id=x&time=1700000000123&id=y&time=1700000300000")
         assert sent[2].body is .Text(c) && c.ends_with("&playlistId=l1&songIndexToRemove=0&songIndexToRemove=3")
         assert sent[3].body is .Text(d) && d.ends_with("&id=q1&id=q2&currentIndex=1&position=9000")

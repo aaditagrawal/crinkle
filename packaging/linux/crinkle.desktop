@@ -1,12 +1,12 @@
 [Desktop Entry]
 Type=Application
 Version=1.5
-Name=Chillifries
+Name=Crinkle
 GenericName=Music Player
-Exec=chillifries
-Icon=chillifries
+Exec=crinkle
+Icon=crinkle
 Terminal=false
 Categories=AudioVideo;Audio;Player;Music;
 Keywords=music;song;album;playlist;lyrics;navidrome;subsonic;
-StartupWMClass=Chillifries
+StartupWMClass=Crinkle
 SingleMainWindow=true

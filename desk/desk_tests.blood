@@ -116,11 +116,11 @@ test "a crash leaves nothing in the way, and a bad folder stops nobody" {
         let t = short_dir("cf-crash")?
         defer std.r#test.TempDir.close_quiet(move t)
         // What a killed copy leaves: a lock file nobody holds and a socket nobody listens on.
-        std.sys.Fs.write("${t.path()}/chillifries.lock", b"")?
-        let dead = std.sys.Unix.listen("${t.path()}/chillifries.sock", 1)?
+        std.sys.Fs.write("${t.path()}/crinkle.lock", b"")?
+        let dead = std.sys.Unix.listen("${t.path()}/crinkle.sock", 1)?
         std.sys.Net.close_quiet(move dead)
         assert !turned_away(alone(t.path()))?
-        assert !std.sys.Fs.exists("${t.path()}/chillifries.sock")?
+        assert !std.sys.Fs.exists("${t.path()}/crinkle.sock")?
         assert !turned_away(alone("${t.path()}/nowhere"))?
     }
 }
@@ -132,7 +132,7 @@ test "strangers at the door bring no event and do not keep others out" {
         let d = first(alone(t.path()))?
         let .Some(desk) = move d else { assert false; return }
         defer desk.close()
-        let door = "${t.path()}/chillifries.sock"
+        let door = "${t.path()}/crinkle.sock"
         // One leaves at once, one claims an enormous note, one says half a note and stays.
         let a = std.sys.Unix.connect(door)?
         std.sys.Net.close_quiet(move a)
@@ -258,7 +258,7 @@ priv fn Side.welcome(mut s: Side) needs { std.sys.Net, std.sys.Poll } fails { st
     let h = read_head(name)?
     assert h.member.is(name, "RequestName")
     let r = h.reader()
-    assert r.str(name)?.is(name, "org.mpris.MediaPlayer2.chillifries")
+    assert r.str(name)?.is(name, "org.mpris.MediaPlayer2.crinkle")
     s.reply(name, "")?
     // Its questions about motion, which this bus leaves open.
     for member in ["AddMatch", "Read", "AddMatch", "Read"] {

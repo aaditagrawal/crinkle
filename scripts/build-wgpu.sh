@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the wgpu-native that Chillifries ships on Linux: the official C API, with less memory.
+# Builds the wgpu-native that Crinkle ships on Linux: the official C API, with less memory.
 #   scripts/build-wgpu.sh [OUTDIR]     (default build/wgpu-lean) gets include/ lib/ static/ licenses/ BUILD.txt
 # Needs git, patch and docker. It compiles in a pinned Debian 11 image, so the result runs on glibc 2.31 and newer.
 #   VARIANT=stock   upstream's source and features with our compiler flags, to compare against
@@ -44,7 +44,7 @@ if [ "$VARIANT" = lean ]; then
   flags+=" -C force-unwind-tables=no"
 fi
 
-docker build -q -t chillifries-wgpu-build - >/dev/null <<DOCKER
+docker build -q -t crinkle-wgpu-build - >/dev/null <<DOCKER
 FROM $IMAGE
 RUN printf 'deb http://snapshot.debian.org/archive/%s/$DEBIAN %s main\n' debian bullseye debian-security bullseye-security > /etc/apt/sources.list \
  && apt-get -o Acquire::Check-Valid-Until=false update -qq && apt-get install -qq -y --no-install-recommends libclang-11-dev
@@ -55,7 +55,7 @@ in_box() { docker run --rm --init -u "$(id -u):$(id -g)" -v "$WORK:/work" -w "/w
   -e SOURCE_DATE_EPOCH=0 -e RUSTFLAGS="$flags" -e CARGO_PROFILE_RELEASE_PANIC=$panic \
   -e CARGO_PROFILE_RELEASE_LTO=fat -e CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
   -e CARGO_PROFILE_RELEASE_OPT_LEVEL="$OPT" -e CARGO_PROFILE_RELEASE_STRIP=symbols \
-  chillifries-wgpu-build cargo "$@"; }
+  crinkle-wgpu-build cargo "$@"; }
 
 rm -rf "$WORK"/cargo/registry/src/*/{gpu-allocator-0.28.0,wgpu-hal-29.0.3} # unpacked anew, as they were
 in_box fetch --locked

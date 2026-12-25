@@ -52,15 +52,15 @@ priv const BEHIND: u64 = std.u64.MAX
 /// `XKB_STATE_MODS_EFFECTIVE`.
 priv const EFFECTIVE: i32 = 8
 
-priv const TYPING: std.ffi.CStr = c"CHILLIFRIES_TYPING"
-priv const HIDDEN: std.ffi.CStr = c"CHILLIFRIES_HIDDEN"
-priv const STIRRED: std.ffi.CStr = c"CHILLIFRIES_STIRRED"
+priv const TYPING: std.ffi.CStr = c"CRINKLE_TYPING"
+priv const HIDDEN: std.ffi.CStr = c"CRINKLE_HIDDEN"
+priv const STIRRED: std.ffi.CStr = c"CRINKLE_STIRRED"
 
 /// Puts the functions below in front of the libraries' and lays out the flags. Call it before any thread starts.
 pub fn stand_in() needs { KeySys } {
     if std.os.target() is .Linux {
         let _ = (KeySys.one_sym(), KeySys.utf32(), KeySys.poll())
-        for text in [c"CHILLIFRIES_TYPING=0", c"CHILLIFRIES_HIDDEN=0", c"CHILLIFRIES_STIRRED=0"] {
+        for text in [c"CRINKLE_TYPING=0", c"CRINKLE_HIDDEN=0", c"CRINKLE_STIRRED=0"] {
             if KeySys.strdup(text) is .Some(mine) { let _ = KeySys.putenv(mine) }
         }
     }

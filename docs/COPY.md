@@ -1,4 +1,4 @@
-# Chillifries copy
+# Crinkle copy
 
 Only text in backticks in the surface and error tables appears verbatim. The format table governs numbers.
 Names, titles, search input, credentials and lyrics come from the user or server. Preserve their spelling and case.
@@ -31,7 +31,7 @@ No other headings, hints, captions, tooltips, banners, confirmations or status m
 | Sign in | The greeting `Hello.` over persistent field labels `Server address`, `Username`, `Password`. One button, `Sign in`. The crew beside it says nothing, and screen readers pass over it. |
 | Offline or connection trouble | One connection error from the list below, beside the mark, below 1100 pt at the far end of the tabs, or under the server field at sign in. |
 | Song that can't play | Slashed speaker icon only in the index slot or over the cover in Up next. One playback error in place of the artist. |
-| Window title | `Chillifries` in every state. |
+| Window title | `Crinkle` in every state. |
 
 ## Accessible names
 

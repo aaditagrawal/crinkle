@@ -139,7 +139,7 @@ if p.phase is .Playing { ear.look(p.now) } else { ear.rest(dt) }
 - Cost, measured over 55 s of Null at 44.1 kHz: decoder 0.08 % and output 0.10 % of a core, both with a reader, without one and
   before there were taps. A read at 60 a second takes 5 µs. A tap's buffer is 131 KB at 44.1 kHz, 568 KB at 192 kHz, made by the first
   read that has samples.
-- The soak: `CHILLIFRIES_SOAK=60 blood test sound/ -k "60 calls" --show-output`: 0 underruns, 0 allocations in any thread.
+- The soak: `CRINKLE_SOAK=60 blood test sound/ -k "60 calls" --show-output`: 0 underruns, 0 allocations in any thread.
 ## Threads and costs
 - `run` makes its caller the decoder thread and forks the output thread, which takes one `PoolTasks` slot while music plays. It
   copies from a lock-free ring: no locks, no allocation, no I/O. With 16 spinning pool jobs, a song still started after 113 ms.
@@ -151,7 +151,7 @@ if p.phase is .Playing { ear.look(p.now) } else { ear.rest(dt) }
 - On a Mac the buffer is half of `buffer_ms`. A seek or skip fades out in the queue itself (8 ms), empties it and goes on in the
   same queue, which is heard after about 27 ms. The queue of another rate opens beside the old one, 80 to 420 ms the first time;
   up to three stay open without sound while music plays, so going back to a rate costs no more than any skip.
-- Playing through PipeWire: 0.7 % of one core at 16/44.1 and at 24/96. Memory: 4 MB ring (Chillifries asks for 2, 4.5 s ahead), plus the source windows,
+- Playing through PipeWire: 0.7 % of one core at 16/44.1 and at 24/96. Memory: 4 MB ring (Crinkle asks for 2, 4.5 s ahead), plus the source windows,
   which are taken in 256 KB pieces that go back to the system when read past. A paused player whose bytes are all there wakes nothing.
 
 ## For tests

@@ -1,4 +1,4 @@
-# Building Chillifries
+# Building Crinkle
 
 Both scripts take one argument, the folder for the result (default `build`), and settings from the environment.
 A finished result replaces the last one; a failed build leaves it alone.
@@ -14,8 +14,8 @@ Both need Blood 0.0.22 on `PATH` or in `~/.blood/bin`, and `git`, which Blood fe
 ## macOS
 
 ```
-scripts/build-macos.sh            # build/Chillifries.app
-ZIP=1 scripts/build-macos.sh      # and build/Chillifries-VERSION-macos-arm64.zip
+scripts/build-macos.sh            # build/Crinkle.app
+ZIP=1 scripts/build-macos.sh      # and build/Crinkle-VERSION-macos-arm64.zip
 ```
 
 Runs on a Mac with Apple silicon and the Command Line Tools (`xcode-select --install`). Xcode is not needed. The
@@ -32,8 +32,8 @@ lists "Playing music" while it plays.
 
 ```
 scripts/build-wgpu.sh             # once: build/wgpu-lean, the graphics library
-scripts/build-linux.sh            # build/chillifries-linux
-TAR=1 scripts/build-linux.sh      # and build/chillifries-VERSION-linux-x86_64.tar.gz
+scripts/build-linux.sh            # build/crinkle-linux
+TAR=1 scripts/build-linux.sh      # and build/crinkle-VERSION-linux-x86_64.tar.gz
 ```
 
 The build needs clang 19 or newer (`ui` uses `#embed`), binutils and these development packages:
@@ -50,12 +50,12 @@ with `include/webgpu` and `static/libwgpu_native.a`.
 The result, one stripped program with the graphics library inside:
 
 ```
-bin/chillifries
-share/chillifries/fonts/               found from where the program lies, so the folder can be anywhere
+bin/crinkle
+share/crinkle/fonts/               found from where the program lies, so the folder can be anywhere
 share/applications, share/metainfo, share/icons, share/licenses
 ```
 
-Copy `bin` and `share` into `~/.local` or `/usr` to install it. The menu entry starts `chillifries` by name, so
+Copy `bin` and `share` into `~/.local` or `/usr` to install it. The menu entry starts `crinkle` by name, so
 `bin` has to be on the session's `PATH`.
 
 The other machine needs glibc 2.34, a Haswell or Zen processor (Blood compiles for x86-64-v3), a Vulkan driver, and
@@ -75,8 +75,8 @@ it draws the sign-in page in its own faces.
 Every program with a window can draw into a file, on both systems and over ssh:
 
 ```
-HOME=$(mktemp -d) CHILLIFRIES_OUTPUT=null build/chillifries-linux/bin/chillifries --headless-render out.png --frames 20
-HOME=$(mktemp -d) CHILLIFRIES_OUTPUT=null build/Chillifries.app/Contents/MacOS/chillifries --headless-render out.png --frames 20
+HOME=$(mktemp -d) CRINKLE_OUTPUT=null build/crinkle-linux/bin/crinkle --headless-render out.png --frames 20
+HOME=$(mktemp -d) CRINKLE_OUTPUT=null build/Crinkle.app/Contents/MacOS/crinkle --headless-render out.png --frames 20
 ```
 
 The picture is 2560 by 1600. The empty `HOME` keeps it away from your own account and queue. On Linux also unset

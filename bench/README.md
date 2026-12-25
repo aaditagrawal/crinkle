@@ -1,10 +1,10 @@
-# Feishin and Chillifries, side by side
+# Feishin and Crinkle, side by side
 
 One command, on an idle machine on mains power, with nobody touching it (about 25 minutes):
 
     scripts/build-linux.sh && uv run bench/compare.py prepare && uv run bench/compare.py all
 
-That measures `build/chillifries-linux`; `BENCH_CHILLIFRIES=/path/to/bin/chillifries` names another build. "Installed size" counts the whole
+That measures `build/crinkle-linux`; `BENCH_CRINKLE=/path/to/bin/crinkle` names another build. "Installed size" counts the whole
 tree of `bin` and `share`, or else the program's folder.
 
 `all` waits up to 20 minutes for the load to fall to 1.5 and gives up otherwise. It writes every raw sample to `bench/results/DATE.jsonl` and ends with a table of
@@ -33,14 +33,14 @@ same window size, the same server and account, and a copy of the same prepared p
 | `cold` | Process start, after the app's files and profile left the page cache | `first_content`: more than 2 % of the screen shows something. `settled`: the last change of more than 2 % | 5 starts |
 | `warm` | The same with the files in memory | same | 5 starts |
 | `memory` | | PSS plus swapped pages of all processes, after the same walk: albums, artists, songs, an album, home. `gpu_mb` is what the apps got from the graphics driver, which PSS leaves out; without a graphics card of its own the machine pays for both, so look at `pss_and_gpu_mb` | 3 |
-| `cpu` | | Share of one core on the home page after that walk, silent, playing, and playing without the visualiser Chillifries shows beside the page (Feishin shows none there, so its number stands in both rows), windows of 4 s. Counted by the kernel for the control group, so helpers and dead processes are in | 4 windows each |
+| `cpu` | | Share of one core on the home page after that walk, silent, playing, and playing without the visualiser Crinkle shows beside the page (Feishin shows none there, so its number stands in both rows), windows of 4 s. Counted by the kernel for the control group, so helpers and dead processes are in | 4 windows each |
 | `scroll` | The wheel, turned so that the full song list moves 10,000 points a second, to its end | Time between frames that reached the screen; share later than 25 ms; CPU per frame; time until the covers are complete after the stop | 2 passes |
 | `pages` | Click on a page's name | `changed`: the page area first differs. `done`: it has reached its final picture, covers included. First visits apart | 5 laps of 4 pages |
 | `search` | Last letter of a word, with the results for the letters before it on screen | same two moments in the result area | 6 words |
 | `click` | Press on a song row (Feishin: second press of its double click) | The clicked song's first sample above -80 dBFS at the null sink. `uncached`: song never fetched. `cached`: same songs again. `wrong_sound_before`: other sound between click and song. `dropouts`: silence in its first 3.5 s that the file doesn't have | 2 x 5 songs, each twice |
 | `seek` | Click in the seek bar while playing | First sound from the new place, to 2 ms. `landed_off_by_s` shows where it landed, `fell_silent` whether the seek ended the sound | 2 x 10 seeks |
 
-For `click` and `seek` the recording is compared with the decoded song, because sound alone proves nothing: in rehearsal Chillifries, clicked while
+For `click` and `seek` the recording is compared with the decoded song, because sound alone proves nothing: in rehearsal Crinkle, clicked while
 paused, let out 150 ms of the song before first, and a plain "first non-silent sample" called that a 5 ms start. Repeated bars are told apart
 because the match must be near perfect. `holes_in_the_sound_ms` counts dropouts between the seek and the end of the recording.
 
@@ -57,12 +57,12 @@ Favours Feishin:
 - Its double click is timed from the second press, and its page switches from clicks aimed by the page's own layout.
 - Its sandbox is off, which saves processes, and its question "Discard the current queue?" is switched off, which would
   otherwise come between the click and the sound.
-- One wheel notch moves Feishin 120 points and Chillifries 24. The harness measures that and turns the wheel until both move alike, so
-  Chillifries gets five times the events. At the same speed its rows, 48 points to Feishin's 66, also go by faster.
+- One wheel notch moves Feishin 120 points and Crinkle 24. The harness measures that and turns the wheel until both move alike, so
+  Crinkle gets five times the events. At the same speed its rows, 48 points to Feishin's 66, also go by faster.
 - Chromium's own helper libraries are counted as installed, but so are our wgpu library and fonts; GTK, Mesa and the like are counted for neither,
   and stay in memory on a "cold" start.
 
-Favours Chillifries:
+Favours Crinkle:
 
 - Feishin's home page picks new albums and loads their covers at each start; ours shows what it had. That is the design, but part of `settled` is the network.
 - Feishin searches on the server, we search in memory. Its `search` time holds a debounce and a round trip.
@@ -70,7 +70,7 @@ Favours Chillifries:
   loads rows while scrolling; ours are all in memory.
 - Feishin's debugging port is open, which costs a little memory.
 
-Neither: the pointer rests on its target for 0.12 s before every click. Chillifries fetches the song it was left on when it starts, and
+Neither: the pointer rests on its target for 0.12 s before every click. Crinkle fetches the song it was left on when it starts, and
 learns which from the server; before `click` and `seek` it is left on a song that isn't measured, then its song cache is emptied. Playing for
 the bench tells the server "now playing" and leaves a play queue there, as any use of the apps does; no song plays long enough to count.
 
@@ -83,7 +83,7 @@ depend on the server and the hour; the apps take turns, so a slow minute hits bo
 `x11.py` input, pictures, repaint events · `ear.py` listening and seek matching · `library.py` what to play and type ·
 `measure.py` the older, simpler tool, which works on any program.
 
-Chillifries is driven by position, from `docs/DESIGN.md`: when the tabs or the song rows move, `tabs` and `play_row` in `apps.py` must follow.
+Crinkle is driven by position, from `docs/DESIGN.md`: when the tabs or the song rows move, `tabs` and `play_row` in `apps.py` must follow.
 The seek bar is found by two clicks and what MPRIS then says; volume and pause go through MPRIS, as they aren't timed. After
-`prepare`, look at `~/.local/share/chillifries-toolchain/bench/chillifries/chillifries-prepared.png`: it must show Home, signed in.
+`prepare`, look at `~/.local/share/chillifries-toolchain/bench/crinkle/crinkle-prepared.png`: it must show Home, signed in.
 Profiles live beside it. They hold a session and the library's names, so they stay out of the project; so do pictures from `--pictures`.

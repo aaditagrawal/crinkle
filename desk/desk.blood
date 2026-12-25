@@ -1,4 +1,4 @@
-/// Where Chillifries meets the desktop: one [[Desk]] for media keys, media panels, sleep and the
+/// Where Crinkle meets the desktop: one [[Desk]] for media keys, media panels, sleep and the
 /// single running copy. One thread waits on its sockets and wakes for nothing else; the app
 /// publishes what is playing and takes events when [[Desk.wake_fd]] turns readable.
 namespace desk
@@ -17,10 +17,10 @@ pub enum Bus {
 /// How to start.
 pub struct Options {
     /// Shown to people.
-    pub name: str = "Chillifries"
+    pub name: str = "Crinkle"
     /// The desktop file's name without `.desktop`, and the end of the bus name. Letters, digits,
     /// `-` and `_`.
-    pub entry: str = "chillifries"
+    pub entry: str = "crinkle"
     /// Passed to the running copy when there is one, at most [[NOTE_MAX]] bytes.
     pub note: str = ""
     pub session_bus: Bus = .Default

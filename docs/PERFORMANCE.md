@@ -1,6 +1,6 @@
 # Performance
 
-Chillifries beside Feishin 1.17.0. Measured on 25 December 2026 from 09:10 to 09:35 on one laptop (Core i5-10300H, 8 threads, Intel UHD
+Crinkle beside Feishin 1.17.0. Measured on 25 December 2026 from 09:10 to 09:35 on one laptop (Core i5-10300H, 8 threads, Intel UHD
 graphics, Fedora 45, on mains) with nothing else running: other programs used 0.8 % of the processor at most while anything was timed. Same server, same account,
 same library of 3,251 songs, same window of 1280 x 800, a fresh start for every run, both apps in turn.
 
@@ -8,7 +8,7 @@ same library of 3,251 songs, same window of 1280 x 800, a fresh start for every 
 
 Medians. How each number is taken, and what favours which side, is in [bench/README.md](../bench/README.md).
 
-| | Feishin | Chillifries | Times better |
+| | Feishin | Crinkle | Times better |
 | --- | ---: | ---: | ---: |
 | Installed, MB | 599.6 | 12.5 | 48 |
 | Cold start to first content, ms | 2979 | 110 | 27 |

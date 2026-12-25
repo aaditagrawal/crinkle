@@ -5,17 +5,17 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Chillifries</string>
+	<string>Crinkle</string>
 	<key>CFBundleExecutable</key>
-	<string>chillifries</string>
+	<string>crinkle</string>
 	<key>CFBundleIconFile</key>
-	<string>Chillifries</string>
+	<string>Crinkle</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.chillifries.player</string>
+	<string>com.crinkle.player</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Chillifries</string>
+	<string>Crinkle</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

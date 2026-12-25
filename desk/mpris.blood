@@ -95,7 +95,7 @@ priv const HEX: [u8; 16] = b"0123456789abcdef"
 pub fn track_path(id: str) -> str {
     if id.is_empty() { return "/org/mpris/MediaPlayer2/TrackList/NoTrack" }
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(24 + id.len())
-    out.push_str("/org/chillifries/song/")
+    out.push_str("/org/crinkle/song/")
     for i in 0..id.len() { push_escaped(mut out, id.byte(i), '_') }
     out.to_str() ?? ""
 }

@@ -1,17 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>com.chillifries.player</id>
+  <id>com.crinkle.player</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <name>Chillifries</name>
+  <name>Crinkle</name>
   <summary>Play music from your Navidrome server</summary>
   <description>
-    <p>Chillifries plays the music on a Navidrome server. FLAC and WAV files arrive as they are, without gaps between songs.</p>
+    <p>Crinkle plays the music on a Navidrome server. FLAC and WAV files arrive as they are, without gaps between songs.</p>
     <p>It needs a Navidrome server and an account on it.</p>
   </description>
-  <launchable type="desktop-id">chillifries.desktop</launchable>
-  <icon type="stock">chillifries</icon>
+  <launchable type="desktop-id">crinkle.desktop</launchable>
+  <icon type="stock">crinkle</icon>
   <provides>
-    <binary>chillifries</binary>
+    <binary>crinkle</binary>
   </provides>
   <categories>
     <category>AudioVideo</category>
