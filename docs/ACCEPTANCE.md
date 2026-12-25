@@ -230,14 +230,14 @@ the sound going nowhere: samples are compared only in `blood test sound`.
 
 | # | State | By |
 | ---: | --- | --- |
-| 1 | part | Random commands in three kinds of weather with `Mind.fault` after each step (`blood test core`). The app is not in it. |
+| 1 | part | Random commands in three kinds of weather with `Mind.fault` after each step (`blood test core`); about 2,000 random clicks and keys in the built app on a hidden screen. Not 100,000. |
 | 2 | part | 10 and 14 minutes of random clicks with all 16 faults coming and going, without a window: no crash, hang or growth. Not 8 hours. |
 | 3 | part | Fault `field` (left out, null, empty, other type, other number) while playing; every field in `blood test nav`. Not what is drawn. |
 | 6 | part | One song of every kind sounds for its whole length (@shapes); every sample in `blood test sound`. Not 30 songs through the whole core into a capture. |
 | 7 | holds | @cut: at 1, 50 and 99%, away for 1, 5 and 30 s; never marked, never cut short, on again about 4 s after the server at the latest when it was 30 s. |
 | 8 | part | @bad: 404, 403, missing file, error 70, HTML, empty file, noise, 500, a good song between each. Half a file only as a fault among others. The next begins within 2 s of the mark. An empty file takes up to 13 s of tries, which is silence only when the song was not fetched ahead. |
 | 9 | holds | @shapes: no length, too long, too short. |
-| 10 | part | @shapes: 16/44.1 to 24/192, mono, WAV, and MP3 through the server. 32 bit, 5.1, AAC, ALAC, Opus and Vorbis are not in the mock. |
+| 10 | part | @shapes: 16/44.1 to 24/192, mono, WAV, and MP3 through the server. MP3, AAC, Opus, Vorbis, WAV and FLAC, two songs each from a real Navidrome: start, a seek to the middle, end. 32 bit, 5.1 and ALAC are open. |
 | 12 | holds | @start: 500, 502, 503, 429, HTML, refused, silent, a redirect, an error in a 200. Library from the disk in 8 to 17 ms, session kept, no song marked, well again by itself. |
 | 13 | part | @renew: three times under covers, sync, star and skip. Not overnight. |
 | 14 | part | @names: trailing slash, sub-path, port, spaces, signs, Cyrillic, Japanese, `null`. No scheme only in `blood test nav`; IPv6 not at all. |
@@ -252,6 +252,7 @@ the sound going nowhere: samples are compared only in `blood test sound`.
 | 43 | part | The core is gone 0.2 s after `Quit` at the latest, with every fault. Not the keys, not a stuck device. |
 | 45 | part | 200,000 songs: plays, edits and syncs; 430 MB with the test's own books, which is far too much for the target. |
 | 48 | holds | @seek, original and converted, at 400 kB/s: 5 targets, back, 20 presses, paused, past the end. Within 50 ms by the clock; to the sample in `blood test sound`. |
+| 55 | part | On X11 each of 503 key presses and releases reached the app within 6 ms, 1 ms in the middle. Before this was measured some waited for the next one. |
 | 58 | part | 10 minutes: flat after the first three to seven, 42 MB when only listening, 52 MB with random clicks and two malloc arenas, 81 MB with glibc's own choice. |
 | 59 | part | kill -9 at random moments, over 500 times: same queue but for an edit of the last 0.3 s, same place but for a seek of the last 0.5 s. Before 05:17 the place could be written into the older list; fixed, then 140 kills and `blood test core` with the check for it. Power loss only in `blood test store`. |
 
@@ -271,16 +272,16 @@ The design does not say these yet. The checks assume them; change both together.
 Votes are thumbs and other reactions on the trackers above, so they show wishes, not use. Request counts are
 across all four trackers and include every request that touches the subject.
 
-### Must have to switch
+### Was a must to switch, and is in
 
-| Missing | Why |
+| Now there | How |
 | --- | --- |
-| Put a song in a playlist, take it out, make a new playlist | Our rail shows playlists nobody can fill. 125 requests touch playlists, the most of any subject, and filling one is a daily act. |
-| Play next, add to the end, remove and move in Up next | 58 requests. `core` can do all four already; the design gives them no key, button or gesture. |
-| Go to the album or the artist from a song, in a row and in the player bar | The most common step in browsing. Clicking the name is enough; it needs no new word. |
-| Repeat this song | Our endless radio covers "repeat all", nothing covers this. Broken repeat gets reported quickly ([F2483](https://github.com/jeffvli/feishin/issues/2483), [F414](https://github.com/jeffvli/feishin/issues/414)), so people use it. Desktops expect it too (`LoopStatus`). |
-| Sort Songs and Albums, at least by name, plays and date added | 66 requests. Clicking the header words we already show does it. |
-| Sign out | There is no way to change server or account short of deleting a file. |
+| Put a song in a playlist, take it out, make a new playlist | Drag it onto the rail; Delete on the playlist's page; the plus under the rail. |
+| Play next, add to the end, remove and move in Up next | N, Shift+N, Delete, Alt+Up and Alt+Down, or drag. Ctrl+Z takes it back. |
+| Go to the album or the artist from a song | Click the name, in a row or in the player bar. |
+| Repeat this song | O, or the mark in the player bar. |
+| Sort Songs | Click a column. |
+| Sign out | The door under the rail. |
 
 ### Nice
 
