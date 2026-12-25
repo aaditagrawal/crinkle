@@ -183,7 +183,8 @@ fn timed_lines(mut v: ui.View<Msg>, s: State, w: f32, h: f32, t: VerseLook) {
     }
 }
 
-/// How far from the edge a row of the words has to end. Nearer, the fade leaves its letters without their feet.
+/// How far from the edge a row of the words has to end. Nearer, the fade leaves its letters without their feet; the fade at
+/// the foot is the taller one and asks for more.
 const CLEAR: f32 = 18.0
 
 /// The lines of `first..end` that show whole once the words rest. One that the edge would cut goes out as it glides
@@ -204,7 +205,7 @@ fn whole_lines(mut v: ui.View<Msg>, s: State, anchor: u64, first: u64, end: u64,
     while to < end {
         let tall_ = line_height(mut v, s, to, opening, w, t)
         let seen = if to == anchor + 1 { y + air_ + t.pitch } else { y + tall_ - air_ }
-        if seen > h - CLEAR { break }
+        if seen > h - std.num.max<f32>(CLEAR, t.pitch * 0.7) { break }
         y += tall_
         to += 1
     }

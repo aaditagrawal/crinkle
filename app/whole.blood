@@ -235,7 +235,8 @@ pub fn sign_in(mut v: ui.View<Msg>, s: State, g: Grid) {
                 let st = field_style(mut v, s.password.value.is_empty(), REGULAR)
                 v.text_field("password", "Password", s.password.field, ui.FieldSpec { h: .Fixed { pt: FIELD_H_PT }, style: st }) { move c => .Password(move c) }
             }
-            line(mut v, "sign in fault", if s.sign_in_fault is .Rejected { s.sign_in_fault.line() } else { "" }, 13.0, MEDIUM, TEXT, 40.0)
+            line(mut v, "sign in fault", if s.sign_in_fault is .Rejected { s.sign_in_fault.line() } else { "" }, 13.0, MEDIUM, TEXT, 24.0)
+            drop(mut v, "gap c", 16.0)
             let st = v.style(ui.Style {
                 font: ui.Font.aligned(15.0, MEDIUM, .Center), text_trim: .Cap, pad: ui.Insets.zero(), radius: FIELD_H_PT * 0.5
                 bg: .Some(if s.signing_in { RAISED } else { PAPER }), hover_bg: .Some(if s.signing_in { RAISED } else { TEXT }), pressed_bg: .Some(if s.signing_in { RAISED } else { TEXT })
