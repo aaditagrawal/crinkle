@@ -47,7 +47,7 @@ fn open_wardrobe(mut s: State, open: bool, mut cmds: ui.Cmds<Msg>) {
     if open && (s.page is .SignIn || s.carried() is .Some(_)) { return }
     s.dressing = open
     s.typing = false
-    if open { focus_on(mut s, swatch_id(0, chosen_cell(s.palette, 0)), true, mut cmds) } else {
+    if open { focus_on(mut s, swatch_id(0, chosen_cell(s.worn(), 0)), true, mut cmds) } else {
         s.wish = ui.Id.none()
         cmds.focus(ui.Id.none())
     }
@@ -55,7 +55,7 @@ fn open_wardrobe(mut s: State, open: bool, mut cmds: ui.Cmds<Msg>) {
 
 /// Moves the keyboard from the swatch it is on, or from the base in use.
 fn reach(mut s: State, rows: i64, cells: i64, mut cmds: ui.Cmds<Msg>) {
-    let (row, cell) = (0u64, chosen_cell(s.palette, 0))
+    let (row, cell) = (0u64, chosen_cell(s.worn(), 0))
     for r in 0u64..3 { for c in 0..swatches(r) { if swatch_id(r, c) == s.focus { row = r; cell = c } } }
     let to = std.num.clamp<i64>(row.to_i64() + rows, 0, 2).to_u64()
     let at = std.num.clamp<i64>(cell.to_i64() + cells, 0, swatches(to).to_i64() - 1).to_u64()
@@ -76,9 +76,9 @@ fn wardrobe_keys(mut v: ui.View<Msg>) {
 
 /// Opens the tile: a disc, half of it full.
 pub fn wardrobe_button(mut v: ui.View<Msg>, s: State) {
-    let ink = if s.dressing { ink_tone() } else { soft_tone() }
+    let ink = if s.dressing { INK } else { SOFT }
     v.stack("colours", fixed(BAR_PILL, BAR_PILL)) { mut v =>
-        bed_round(mut v, if s.dressing { paper_tone() } else { panel_tone() }, BAR_PILL * 0.5)
+        bed_round(mut v, if s.dressing { PAPER } else { PANEL }, BAR_PILL * 0.5)
         v.canvas_static("sign", ui.Size { w: BAR_PILL, h: BAR_PILL }) { mut c =>
             let at = ui.canvas.Pt.new(BAR_PILL * 0.5, BAR_PILL * 0.5)
             c.arc(at, 7.5, 0.0, TURN, ui.canvas.StrokeStyle { width: 1.5, ink })
@@ -99,8 +99,8 @@ pub fn wardrobe(mut v: ui.View<Msg>, s: State, g: Grid) {
         let left = std.f32.floor(g.side_x() - GUT * 2.0 - WARDROBE_W)
         v.col("at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left, top: TOP_H - GUT, right: 0.0, bottom: 0.0 } }) { mut v =>
             // The gap between tiles goes all the way round it.
-            v.stack("edge", ui.Box { style: round_tone(mut v, ground_tone(), r + GUT), pad: ui.Insets.xy(GUT, GUT), ..fixed(WARDROBE_W + GUT * 2.0, WARDROBE_H + GUT * 2.0) }) { mut v =>
-                let look = v.style(panel_look(raised_tone(), r))
+            v.stack("edge", ui.Box { style: round_tone(mut v, GROUND, r + GUT), pad: ui.Insets.xy(GUT, GUT), ..fixed(WARDROBE_W + GUT * 2.0, WARDROBE_H + GUT * 2.0) }) { mut v =>
+                let look = v.style(panel_look(RAISED, r))
                 v.col("tile", ui.Box { h: .Fill, gap: ROW_AIR, style: look, pad: ui.Insets.xy(WARDROBE_PAD, WARDROBE_PAD) }) { mut v =>
                     for row in 0u64..3 {
                         v.row_ix(row, ui.Box { h: .Fixed { pt: SWATCH }, gap: SWATCH_GAP }) { mut v =>
@@ -114,19 +114,19 @@ pub fn wardrobe(mut v: ui.View<Msg>, s: State, g: Grid) {
 }
 
 fn swatch(mut v: ui.View<Msg>, s: State, row: u64, cell: u64) {
-    let to = s.palette.with_part(row, cell)
-    let on = to == s.palette
+    let to = s.worn().with_part(row, cell)
+    let on = to == s.worn()
     v.stack_ix(cell, fixed(SWATCH, SWATCH)) { mut v =>
         // The keyboard is a light behind the swatch, for the ring says which one is on.
         let here = s.focus == v.scope_id().child("act")
-        if here || v.is_hovered(v.scope_id().child("act")) { bed_round(mut v, text_tone().with_alpha(if here { 0.14 } else { 0.03 }), if here { ROW_R } else { SWATCH * 0.5 }) }
+        if here || v.is_hovered(v.scope_id().child("act")) { bed_round(mut v, TEXT.with_alpha(if here { 0.14 } else { 0.03 }), if here { ROW_R } else { SWATCH * 0.5 }) }
         let edge = (SWATCH - DISC) * 0.5
         v.stack("in", ui.Box { pad: ui.Insets.xy(edge, edge), ..ui.Box.fill() }) { mut v =>
             v.decorative()
             swatch_disc(mut v, s, to, row)
         }
         if on {
-            v.stack("ring", ui.Box { h: .Fill, style: v.style(ui.Style { radius: SWATCH * 0.5, border_w: 2.0, border: .Some(paper_tone()) }) }) { mut v => v.decorative() }
+            v.stack("ring", ui.Box { h: .Fill, style: v.style(ui.Style { radius: SWATCH * 0.5, border_w: 2.0, border: .Some(PAPER) }) }) { mut v => v.decorative() }
         }
         act_round(mut v, SPOKEN[row][cell], .Cursor, SWATCH * 0.5, .Wear(to))
         v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
@@ -136,9 +136,11 @@ fn swatch(mut v: ui.View<Msg>, s: State, row: u64, cell: u64) {
 /// The disc of a swatch: what the part of `row` looks like in the palette `p`.
 fn swatch_disc(mut v: ui.View<Msg>, s: State, p: Palette, row: u64) {
     let (body, tile, _) = p.base.swatch()
+    body = kept(body)
+    tile = kept(tile)
     let r = DISC * 0.5
     let cover: u32 = if s.song() is .Some(song) { song.cover } else { 0 }
-    let own = p.swatch(p.tint, s.covers.tint(cover))
+    let own = kept(p.swatch(p.tint, s.covers.tint(cover)))
     match row {
         0 => split(mut v, body, tile)
         1 => if p.tint is .Cover && cover != 0 { cover_round(mut v, s, "cover", cover, DISC, r, false) } else {
@@ -156,7 +158,7 @@ fn swatch_disc(mut v: ui.View<Msg>, s: State, p: Palette, row: u64) {
             v.rect("light", ui.Box { h: .Fill, style: v.style(ui.Style { radius: r, gradient: .Some(ui.Gradient { from, to: tile, vertical: true }) }) })
         }
     }
-    v.stack("rim", ui.Box { h: .Fill, style: v.style(ui.Style { radius: r, border_w: 1.0, border: .Some(text_tone().with_alpha(0.06)) }) }) { mut v => v.decorative() }
+    v.stack("rim", ui.Box { h: .Fill, style: v.style(ui.Style { radius: r, border_w: 1.0, border: .Some(TEXT.with_alpha(0.06)) }) }) { mut v => v.decorative() }
 }
 
 /// A disc of two halves: the body of the window, and a tile on it.
@@ -168,3 +170,9 @@ fn split(mut v: ui.View<Msg>, body: ui.Color, tile: ui.Color) {
         c.arc(at, DISC * 0.25, -TURN * 0.25, TURN * 0.25, ui.canvas.StrokeStyle { ink: tile, ..look })
     }
 }
+
+/// A colour that stays what it is on every base: [[State.dye]] knows the tones of the black one by their numbers, and a
+/// hair beside them it lets one be.
+fn kept(c: ui.Color) -> ui.Color { ui.Color { r: beside(c.r), g: beside(c.g), b: beside(c.b), a: c.a } }
+
+fn beside(x: f32) -> f32 { if x < 0.01 { x + 0.0004 } else if x < 0.1 { x + 0.001 } else { x - 0.004 } }

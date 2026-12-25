@@ -243,10 +243,7 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .StayIn => s.leaving = false
         .Wardrobe => open_wardrobe(mut s, !s.dressing, mut cmds)
         .Reach { rows, cells } => reach(mut s, rows, cells, mut cmds)
-        .Wear(p) => {
-            s.palette = p
-            wear(p)
-        }
+        .Wear(p) => s.wear(p)
     }
 }
 

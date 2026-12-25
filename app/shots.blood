@@ -181,14 +181,13 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         _ => {}
     }
     if name.starts_with("wardrobe") {
-        s.palette = app.Palette.parse(match name {
+        s.wear(app.Palette.parse(match name {
             "wardrobe-graphite" => "graphite+sea+tint"
             "wardrobe-paper" => "paper+ember+tint"
             _ => ""
-        })
+        }))
         s.dressing = true
     }
-    app.wear(s.palette)
     let _ = app.pretend(mut s)
     if name.starts_with("board-") || name.starts_with("vast") {
         s.board.up = true

@@ -3,22 +3,18 @@ namespace app
 
 priv const T_KEY: ui.KeyIn = .Char { ch: 116 }
 
-/// Leaves the process as it was found: a palette is worn by all of it.
-priv fn undress() { wear(Palette {}) }
-
 test "each part of the palette changes on its own" {
-    defer undress()
     let r = in_use(.Home)
     r.key(T_KEY)
-    assert r.s.dressing && r.s.palette == Palette {}
+    assert r.s.dressing && r.s.worn() == Palette {}
     r.click_on(swatch_id(1, 5))
-    assert r.s.palette == Palette { tint: .Sea } && r.s.dressing
+    assert r.s.worn() == Palette { tint: .Sea } && r.s.dressing
     r.click_on(swatch_id(0, 2))
-    assert r.s.palette == Palette { base: .Paper, tint: .Sea } && r.s.dressing
+    assert r.s.worn() == Palette { base: .Paper, tint: .Sea } && r.s.dressing
     r.click_on(swatch_id(2, 2))
-    assert r.s.palette == Palette { base: .Paper, tint: .Sea, glow: .Off } && worn() == r.s.palette
+    assert r.s.worn() == Palette { base: .Paper, tint: .Sea, glow: .Off } && r.s.dressing
     r.click_on(swatch_id(1, 0))
-    assert r.s.palette == Palette { base: .Paper, glow: .Off }
+    assert r.s.worn() == Palette { base: .Paper, glow: .Off }
 }
 
 test "the tile opens by key and button, and closes with T, Escape and a click beside it" {
@@ -45,7 +41,6 @@ test "the tile opens by key and button, and closes with T, Escape and a click be
 }
 
 test "every swatch is reached by arrows, and Enter puts it on" {
-    defer undress()
     let r = in_use(.Songs)
     r.key(T_KEY)
     assert r.w.focused() == swatch_id(0, 0)
@@ -53,10 +48,10 @@ test "every swatch is reached by arrows, and Enter puts it on" {
     for _ in 0u64..9 { r.key(.Right) }
     assert r.w.focused() == swatch_id(1, 6)
     r.key(.Enter)
-    assert r.s.palette == Palette { tint: .Iris } && r.s.dressing
+    assert r.s.worn() == Palette { tint: .Iris } && r.s.dressing
     r.key(.Down)
     r.key(.Enter)
-    assert r.w.focused() == swatch_id(2, 2) && r.s.palette == Palette { tint: .Iris, glow: .Off }
+    assert r.w.focused() == swatch_id(2, 2) && r.s.worn() == Palette { tint: .Iris, glow: .Off }
     r.key(.Up)
     r.key(.Up)
     r.key(.Left)
@@ -83,7 +78,6 @@ test "T is a letter while a field has the caret" {
 }
 
 test "the colours survive a restart" {
-    defer undress()
     let h = Host {}
     let s = fixture_state(40)
     // The first size is only what the window opened with.
@@ -91,7 +85,7 @@ test "the colours survive a restart" {
     let cmds = ui.Cmds.new<Msg>()
     on(mut s, .Wear(Palette { base: .Graphite, tint: .Leaf, glow: .Tint }), mut cmds)
     let .Some(look) = move h.new_look(s) else { assert false; return }
-    assert look.theme == "graphite+leaf+tint" && Palette.parse(look.theme) == s.palette
+    assert look.theme == "graphite+leaf+tint" && Palette.parse(look.theme) == s.worn()
     assert h.new_look(s) is .None
 }
 

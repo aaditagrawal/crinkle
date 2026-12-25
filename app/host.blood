@@ -919,16 +919,16 @@ priv fn Host.keep_size(mut h: Host, s: State, c: core.Core) {
 fn Host.new_look(mut h: Host, s: State) -> Option<core.Look> {
     let (w, tall) = (s.w.to_u32(), s.h.to_u32())
     let note = s.board.note()
-    if (w == h.w && tall == h.h && note == h.noted && s.chosen_scale == h.kept_scale && s.palette == h.kept_palette) || w == 0 || tall == 0 { return .None }
+    if (w == h.w && tall == h.h && note == h.noted && s.chosen_scale == h.kept_scale && s.worn() == h.kept_palette) || w == 0 || tall == 0 { return .None }
     let first = h.w == 0
     h.w = w
     h.h = tall
     h.noted = note.clone()
     h.kept_scale = s.chosen_scale
-    h.kept_palette = s.palette
+    h.kept_palette = s.worn()
     if first { return .None }
     h.sent += 1
-    .Some(core.Look { width: w, height: tall, page: note, scale: s.chosen_scale, theme: s.palette.text() })
+    .Some(core.Look { width: w, height: tall, page: note, scale: s.chosen_scale, theme: s.worn().text() })
 }
 
 /// Gives the window a size in points and tells its own view of it. On Linux nothing else does: on Wayland a program that
