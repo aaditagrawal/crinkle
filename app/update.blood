@@ -93,7 +93,7 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             // The first Escape only gives the keys back to the player.
             s.typing = false
             cmds.focus(ui.Id.none())
-        } else if s.is_vast() { s.board.vast = false } else { go_back(mut s) }
+        } else if !s.picks.is_empty() { s.picks.clear() } else if s.is_vast() { s.board.vast = false } else { go_back(mut s) }
         .Scroll(dy) => {
             // What is held must not slide away from the row it came from.
             if s.carried() is .Some(_) { return }
@@ -114,13 +114,22 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.lyric_shift = std.num.clamp<f32>(s.lyric_shift + dy, if s.lyrics.synced { -most } else { 0.0 }, most)
             s.lyric_hold_ms = s.now_ns / 1_000_000 + LYRIC_HOLD_MS
         }
-        .Step { rows, cells } => step_cursor(mut s, rows, cells, mut cmds)
+        .Step { rows, cells } => {
+            if rows != 0 { s.picks.clear() }
+            step_cursor(mut s, rows, cells, mut cmds)
+        }
         .Edge { end } => {
+            s.picks.clear()
             let rows = sheet_of(s, s.grid()).rows()
             if rows > 0 { move_cursor(mut s, if end { rows - 1 } else { 0 }, !end, mut cmds) }
         }
         .Submit => if s.naming is .Some(_) { make_list(mut s, mut cmds) } else if s.renaming is .Some(_) { end_name(mut s, true, mut cmds) } else { submit(mut s) }
         .Play { from, at } => play_from(mut s, from, at.to_u64())
+        .Submit => if s.naming is .Some(_) { make_list(mut s, mut cmds) } else { submit(mut s) }
+        .Play { from, at } => {
+            s.picks.clear()
+            play_from(mut s, from, at.to_u64())
+        }
         .Skip { ahead } => play_at(mut s, s.at + ahead.to_u64())
         .Jump(place) => play_at(mut s, place)
         .PlayPage => if !s.rows.is_empty() { play_from(mut s, .Page, 0) }
@@ -265,6 +274,15 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .GazeOff => s.crew.led = false
         .CrewLine { line, on } => crew_line(mut s, line, on)
         .CrewTick(at) => crew_tick(mut s, at)
+        .Rate { song, stars } => rate(mut s, song, stars)
+        .Pick { row, reach } => pick_row(mut s, row, reach)
+        .PickAll => pick_all(mut s)
+        .PickStep { down } => pick_step(mut s, down, mut cmds)
+        .PicksNext { last } => if last { append_songs(mut s, s.picked()) } else { insert_songs(mut s, s.picked(), s.next_place()) }
+        .PicksStar => star_picks(mut s)
+        .PicksRate(stars) => for song in s.picked() { rate(mut s, song, stars) }
+        .PicksOut => take_picks_out(mut s)
+        .Nap => step_nap(mut s)
     }
 }
 
@@ -278,6 +296,7 @@ fn open(mut s: State, page: Page) {
         // Asked for again, a page is as it was at first.
         s.scroll = 0.0
         s.sort = .None
+        s.picks.clear()
         lay_out(mut s)
         return
     }
@@ -289,6 +308,7 @@ fn open(mut s: State, page: Page) {
 /// Puts a page on screen with its songs, scrolled to where it was left.
 fn show(mut s: State, v: Visit) {
     s.page = v.page
+    s.picks.clear()
     s.board.vast = false
     s.renaming = .None
     s.dooming = false
@@ -347,6 +367,7 @@ fn forget_listener(mut s: State) {
 /// Lists the open page's songs again; the host calls it after the library changed under the page.
 pub fn State.refresh(mut s: State) {
     fill_rows(mut s)
+    keep_picks(mut s)
     settle_scroll(mut s)
 }
 
@@ -394,6 +415,7 @@ pub fn State.answer(mut s: State, query: str, move found: Found) {
     s.found = move found
     s.searched = true
     lay_out(mut s)
+    keep_picks(mut s)
     settle_scroll(mut s)
 }
 
@@ -618,6 +640,17 @@ fn shuffle_all(mut s: State) {
 /// When the display next changes by itself, by the host's clock: a second, a tick of the bars or a lyric line,
 /// whichever comes first. `None` while nothing moves, and then the window needs no timer at all.
 pub fn State.next_beat(s: State) -> Option<u64> {
+    if !s.is_vast() {
+        let (tick, nap) = (s.next_tick(), s.nap_beat())
+        return if tick is .Some(a) && nap is .Some(b) { .Some(std.num.min(a, b)) } else if tick is .Some(_) { tick } else { nap }
+    }
+    // Over a board that fills the window only the bar tells the time, and it has a time to go.
+    if !s.bar_shows() { return .None }
+    let gone = s.board.stir_ns + BAR_STAYS_NS
+    .Some(if s.next_tick() is .Some(at) { std.num.min(at, gone) } else { gone })
+}
+
+priv fn State.next_tick(s: State) -> Option<u64> {
     if !s.player.playing || s.player.song == NONE || s.player.length_ms == 0 { return .None }
     let ms = s.player.position(s.now_ns)
     if ms >= s.player.length_ms { return .None }

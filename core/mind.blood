@@ -41,11 +41,16 @@ priv fn Deck.reached(d: Deck, ms: u64, whole: bool) -> Deck {
 @derive(Copy, Eq)
 priv struct Mail { ticket: u64, busy: bool, kept: bool }
 
+/// What a wish is about: the star, as 0 or 1, or the rating.
+@derive(Copy, Eq)
+priv enum Trait { Star, Rating }
+
 @derive(Copy, Eq)
 priv struct Wish {
+    of: Trait = .Star
     song: u32
-    want: bool
-    server: bool
+    want: u8
+    server: u8
     busy: bool = false
     /// False once a request got no answer: it may have arrived, so `server` is a guess.
     sure: bool = true
@@ -162,6 +167,13 @@ pub struct Mind {
     priv seen_repeat: bool = false
     priv quit_at: u64 = 0
     priv owed: Owed = Owed {}
+    /// 0 to 5, by song. Shows what the listener did at once.
+    pub rates: Vec<u8> = []
+    priv parting_rates: Vec<(u32, u8)> = []
+    /// The sleep timer: what it was set to, when it is over, and how much of the volume it leaves meanwhile.
+    pub doze: u32 = 0
+    pub doze_until: u64 = 0
+    pub hush: f32 = 1.0
 }
 
 pub fn Mind.new(now: Now) -> Mind {
@@ -206,6 +218,8 @@ pub fn Mind.player(m: Mind) -> Player {
         can_undo: m.queue.can_undo()
         can_next: m.queue.left() > 0
         can_previous: m.queue.len() > 0
+        doze: m.doze
+        doze_until_ms: m.doze_until
     }
     if m.queue.now() is .Some(e) {
         p.entry = e.key
@@ -319,7 +333,7 @@ priv fn leave(mut m: Mind) {
 pub fn Mind.wake_at(m: Mind) -> Option<u64> {
     if m.over { return .None }
     let t: u64 = 0
-    let dues = [m.save_at, m.place_at, m.settings_at, m.push_at, m.probe_at, m.sync_at, m.mail_at, m.star_at, m.list_at, m.promise_at, m.quit_at]
+    let dues = [m.save_at, m.place_at, m.settings_at, m.push_at, m.probe_at, m.sync_at, m.mail_at, m.star_at, m.list_at, m.promise_at, m.quit_at, doze_due(m)]
     for i in 0..dues.len() { if dues[i] != 0 && (t == 0 || dues[i] < t) { t = dues[i] } }
     if m.moving && !m.counted {
         let due = m.now.ms + enough(m).saturating_sub(m.heard_ms)
@@ -350,6 +364,7 @@ priv fn backoff(tries: u32) -> u64 { std.num.min<u64>(1000 << std.num.min<u32>(t
 /// Makes the current entry the one that sounds, from `from_ms`.
 priv fn start(mut m: Mind, from_ms: u64) {
     leave(mut m)
+    if m.playing { lift(mut m) }
     let .Some(e) = m.queue.now() else {
         stop(mut m)
         return
@@ -444,6 +459,7 @@ priv fn resume(mut m: Mind) {
     m.playing = true
     m.fails = 0
     m.refused = NO_SONG
+    lift(mut m)
     if m.cur is .Some(d) {
         m.work.push(.Resume)
         if d.began { m.work.push(.Report { song: d.song, stand: .Playing, ms: m.at_ms }) }
@@ -515,6 +531,7 @@ pub fn Mind.obey(mut m: Mind, move c: Command, now: Now) {
     if m.over || m.is_quitting() { return }
     soak(mut m, now)
     let ms = m.position()
+    stir(mut m, c)
     match move c {
         .SignIn { .. } => {
             m.door = .Knocking
@@ -617,7 +634,7 @@ pub fn Mind.obey(mut m: Mind, move c: Command, now: Now) {
             m.muted = on
             loudness(mut m)
         }
-        .Star { song, on } => star(mut m, song, on)
+        .Star { song, on } => wish_for(mut m, .Star, song, if on { 1 } else { 0 })
         .Repeat(on) => m.repeat = if on && m.queue.now() is .Some(e) { e.key } else { 0 }
         .NewPlaylist { name, songs } => {
             let ticket = turn(mut m)
@@ -670,6 +687,8 @@ pub fn Mind.obey(mut m: Mind, move c: Command, now: Now) {
             if m.door is .Open && m.lists.reorder(ticket, list, from, to, song, m.facts) { edited(mut m) }
         }
         .Kin { .. } => {}
+        .Rate { song, stars } => wish_for(mut m, .Rating, song, std.num.min<u8>(stars, 5))
+        .Doze(minutes) => doze(mut m, minutes)
     }
     settle(mut m)
 }
@@ -682,13 +701,14 @@ priv fn forget_answers(mut m: Mind) {
 }
 
 priv fn loudness(mut m: Mind) {
-    m.work.push(.Volume { level: if m.muted { 0.0 } else { m.volume } })
+    sound_out(mut m)
     m.settings_at = soon(m, m.settings_at, 1000)
 }
 
 priv fn sign_out(mut m: Mind) {
     // Those of this listener stay on the disk for their next sign in.
     if m.vows != m.vows_kept && (m.vows_there || owes_edits(m)) {
+        m.parting_rates = m.promised_rates()
         m.parting = .Some(m.promises())
         m.owed.promises += 1
         m.work.push(.SavePromises)
@@ -712,6 +732,9 @@ priv fn put_away(mut m: Mind) {
     m.current = false
     m.facts = []
     m.stars = []
+    m.rates = []
+    m.doze = 0
+    m.doze_until = 0
     m.faults = []
     m.wishes = []
     m.mail = []
@@ -737,6 +760,7 @@ priv fn put_away(mut m: Mind) {
 }
 
 priv fn quit(mut m: Mind) {
+    m.doze = 0
     pause(mut m)
     if m.cur is .Some(d) { m.work.push(.Report { song: d.song, stand: .Stopped, ms: m.at_ms }) }
     let changed = m.queue.rev != m.seen_rev || (m.repeat != 0) != m.seen_repeat || m.save_at != 0
@@ -754,24 +778,34 @@ priv fn quit(mut m: Mind) {
 
 // ---- stars, plays, server ----
 
-priv fn star(mut m: Mind, song: u32, on: bool) {
+/// What the window shows of a song. `.None`: no such song.
+priv fn shown_of(m: Mind, of: Trait, song: u32) -> Option<u8> {
     let i = song.to_u64()
-    if i >= m.stars.len() { return }
-    let was = m.stars[i]
-    if was == on { return }
-    m.stars[i] = on
+    if i >= m.stars.len() || i >= m.rates.len() { return .None }
+    .Some(if of is .Rating { m.rates[i] } else if m.stars[i] { 1 } else { 0 })
+}
+
+priv fn show_of(mut m: Mind, of: Trait, song: u32, to: u8) {
+    if shown_of(m, of, song) is .None { return }
+    if of is .Rating { m.rates[song.to_u64()] = to } else { m.stars[song.to_u64()] = to != 0 }
+}
+
+priv fn wish_for(mut m: Mind, of: Trait, song: u32, want: u8) {
+    let .Some(was) = shown_of(m, of, song) else { return }
+    if was == want { return }
+    show_of(mut m, of, song, want)
     m.marks.push(song)
     m.vows += 1
     for w in mut m.wishes {
-        if w.song == song {
-            w.want = on
+        if w.song == song && w.of == of {
+            w.want = want
             w.tries = 0
             w.settled = 0
             m.star_at = m.now.ms
             return
         }
     }
-    m.wishes.push(Wish { song, want: on, server: was })
+    m.wishes.push(Wish { of, song, want, server: was })
     m.star_at = m.now.ms
 }
 
@@ -783,7 +817,7 @@ priv fn send_stars(mut m: Mind) {
         if w.busy { continue }
         if w.is_open() {
             w.busy = true
-            m.work.push(.Star { song: w.song, on: w.want })
+            m.work.push(if w.of is .Rating { .Rate { song: w.song, stars: w.want } } else { .Star { song: w.song, on: w.want != 0 } })
         } else if w.settled == 0 {
             // Set and taken back before anything was sent.
             w.settled = settled
@@ -792,36 +826,35 @@ priv fn send_stars(mut m: Mind) {
 }
 
 /// A star the last run could not tell the server, or got no answer for. What the server has is not known.
-priv fn star_again(mut m: Mind, song: u32, on: bool) {
-    let i = song.to_u64()
-    if i >= m.stars.len() { return }
+priv fn wish_again(mut m: Mind, of: Trait, song: u32, want: u8) {
+    let .Some(was) = shown_of(m, of, song) else { return }
     m.vows += 1
     m.star_at = m.now.ms
     for w in mut m.wishes {
-        if w.song == song {
+        if w.song == song && w.of == of {
             // The listener changed it again since.
             w.sure = false
             return
         }
     }
-    m.wishes.push(Wish { song, want: on, server: m.stars[i], sure: false })
-    if m.stars[i] != on {
-        m.stars[i] = on
+    m.wishes.push(Wish { of, song, want, server: was, sure: false })
+    if was != want {
+        show_of(mut m, of, song, want)
         m.marks.push(song)
     }
 }
 
-priv fn star_answer(mut m: Mind, song: u32, on: bool, answer: Answer) {
+priv fn wish_answer(mut m: Mind, of: Trait, song: u32, sent: u8, answer: Answer) {
     let undo = false
     let unsure = answer is .Later
     let settled = turn(mut m)
     m.vows += 1
     for w in mut m.wishes {
-        if w.song == song {
+        if w.song == song && w.of == of {
             w.busy = false
             match answer {
                 .Done => {
-                    w.server = on
+                    w.server = sent
                     w.sure = true
                 }
                 .Later => {
@@ -830,7 +863,7 @@ priv fn star_answer(mut m: Mind, song: u32, on: bool, answer: Answer) {
                     if m.trouble is .None && m.door is .Open { w.tries += 1 }
                     if w.tries >= 5 { undo = true }
                 }
-                .Never => undo = w.want == on
+                .Never => undo = w.want == sent
             }
             if undo {
                 if !w.sure { unsure = true }
@@ -838,7 +871,7 @@ priv fn star_answer(mut m: Mind, song: u32, on: bool, answer: Answer) {
                 w.sure = true
             }
             if undo && song.to_u64() < m.stars.len() {
-                m.stars[song.to_u64()] = w.server
+                if of is .Rating { m.rates[song.to_u64()] = w.server } else { m.stars[song.to_u64()] = w.server != 0 }
                 m.marks.push(song)
             }
             if !w.is_open() { w.settled = settled }
@@ -872,8 +905,16 @@ priv fn send_lists(mut m: Mind) {
 pub fn Mind.promises(m: Mind) -> (Vec<(u32, bool)>, Vec<Promise>) {
     if m.parting is .Some(p) { return p.clone() }
     let stars: Vec<(u32, bool)> = []
-    for w in m.wishes { if w.is_open() { stars.push((w.song, w.want)) } }
+    for w in m.wishes { if w.of is .Star && w.is_open() { stars.push((w.song, w.want != 0)) } }
     (stars, m.lists.promises())
+}
+
+/// The ratings the server has not taken.
+pub fn Mind.promised_rates(m: Mind) -> Vec<(u32, u8)> {
+    if m.parting is .Some(_) { return m.parting_rates.clone() }
+    let out: Vec<(u32, u8)> = []
+    for w in m.wishes { if w.of is .Rating && w.is_open() { out.push((w.song, w.want)) } }
+    out
 }
 
 /// There is a star or an edit the server has not taken.
@@ -1060,6 +1101,7 @@ pub fn Mind.hear(mut m: Mind, move n: News, now: Now) {
         }
         .Ended(token) => if m.cur is .Some(d) && d.token == token {
             heard_out(mut m)
+            if m.doze == TO_SONG_END { drowse(mut m) }
             advance(mut m)
         }
         .Failed { token, why } => fail_song(mut m, token, why)
@@ -1120,7 +1162,7 @@ pub fn Mind.hear(mut m: Mind, move n: News, now: Now) {
                 m.mail_at = m.now.ms
             }
         }
-        .Starred { song, on, answer } => star_answer(mut m, song, on, answer)
+        .Starred { song, on, answer } => wish_answer(mut m, .Star, song, if on { 1 } else { 0 }, answer)
         .Listed { ticket, answer, list } => {
             let stamp = turn(mut m)
             m.vows += 1
@@ -1138,7 +1180,7 @@ pub fn Mind.hear(mut m: Mind, move n: News, now: Now) {
             }
         }
         .Promised { stars, edits } => {
-            for (song, on) in stars { star_again(mut m, song, on) }
+            for (song, on) in stars { wish_again(mut m, .Star, song, if on { 1 } else { 0 }) }
             let tickets: Vec<u64> = []
             for _ in edits { tickets.push(turn(mut m)) }
             m.lists.take_up(edits, tickets, m.facts)
@@ -1160,6 +1202,11 @@ pub fn Mind.hear(mut m: Mind, move n: News, now: Now) {
             m.unpushed = if ok { 0 } else { m.unpushed + 1 }
             // The end of an outage sends it by itself.
             if !ok && m.unpushed <= PUSH_TRIES && m.trouble is .None && !m.is_quitting() { m.push_at = soon(m, m.push_at, backoff(m.unpushed)) }
+        }
+        .Rated { song, stars, answer } => wish_answer(mut m, .Rating, song, stars, answer)
+        .PromisedRates(rates) => {
+            for (song, stars) in rates { wish_again(mut m, .Rating, song, stars) }
+            m.vows_there = true
         }
     }
     settle(mut m)
@@ -1184,6 +1231,8 @@ priv fn began(mut m: Mind, token: u64) {
         m.since = began
         m.moving = m.playing
         if m.moving { heard_too(mut m, m.now.ms - began) }
+        // The song was over before the timer looked.
+        if m.doze == TO_SONG_END { drowse(mut m) }
     }
     if m.cur is .Some(d) && d.token == token {
         if !d.began { m.began_wall = m.now.wall }
@@ -1201,10 +1250,17 @@ priv fn library(mut m: Mind, asked: u64, move facts: Vec<Fact>) {
     if asked != 0 { forgive_all(mut m) }
     while m.faults.len() < m.facts.len() { m.faults.push(.Fine) }
     m.stars.clear()
-    for f in m.facts { m.stars.push(f.starred) }
+    m.rates.clear()
+    for f in m.facts {
+        m.stars.push(f.starred)
+        m.rates.push(f.rating)
+    }
     // What the listener did since it was asked for is newer than what it says.
     m.wishes.retain { w => w.settled == 0 || w.settled > asked }
-    for w in m.wishes { if w.song.to_u64() < m.stars.len() { m.stars[w.song.to_u64()] = w.want } }
+    for w in m.wishes {
+        if w.song.to_u64() >= m.stars.len() { continue }
+        if w.of is .Rating { m.rates[w.song.to_u64()] = w.want } else { m.stars[w.song.to_u64()] = w.want != 0 }
+    }
     if m.trouble is .NoLibrary { recover(mut m) }
     if old == 0 { m.barren = 0 }
 }
@@ -1239,6 +1295,7 @@ priv fn settle(mut m: Mind) {
         }
         return
     }
+    drift(mut m)
     if m.repeat != 0 && !(m.queue.now() is .Some(e) && e.key == m.repeat) { m.repeat = 0 }
     // More songs before the last one ends.
     if m.door is .Open && m.more_turn == 0 && m.queue.len() > 0 && runs_low(m) && (m.playing || m.cur is .Some(_)) {

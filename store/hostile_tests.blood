@@ -241,3 +241,20 @@ test "files cut at every length under a good checksum" {
         }
     }
 }
+
+test "ratings wait on the disk beside the stars" {
+    provide { std.sys.MemFs } {
+        let a = mem_account()?
+        let p = Promises { stars: [("s1", true)], rates: [("s1", 4), ("s2", 0)] }
+        save_promises(a, p)?
+        assert load_promises(a) == p && !load_promises(a).is_empty()
+        // A file of the version before had none, and its stars still count.
+        save_promises(a, Promises { stars: [("s1", true)] })?
+        let file = std.sys.Fs.read("/a/state/promises")?
+        let b = std.bytes.Bytes.new()
+        b.push_bytes(file[..file.len() - 4])
+        seal_frame(mut b, .Promises, 1)
+        std.sys.Fs.write("/a/state/promises", std.bytes.Bytes.into_vec(move b))?
+        assert load_promises(a) == Promises { stars: [("s1", true)] }
+    }
+}

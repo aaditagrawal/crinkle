@@ -311,7 +311,6 @@ across all four trackers and include every request that touches the subject.
 | Casting, UPnP, server jukebox | Each brings its own clock, gaps and bugs. The system's outputs are enough. |
 | Discord status, share links, remote control page | Social and server features. The desktop media interface feeds the tools that want them. |
 | Tag editing, smart playlist editor | Navidrome's own page does it. We play the result. |
-| Star ratings from 1 to 5 | One star: loved or not. Shuffle needs no finer answer. |
 | Folder view | The library is made of tags. Files are the server's business. |
 | Jellyfin and other servers, several at once | One server done well is the whole point. |
 | Tray icon, start hidden | GNOME has no tray, and trays cause a good share of the quitting reports. Media keys and a second launch do the work. |

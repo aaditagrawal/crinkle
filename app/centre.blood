@@ -169,7 +169,7 @@ const TITLE_COLUMN_MOST: f32 = 640.0
 /// counted from the block of a row, which stays `INSET` inside the tile.
 fn columns(g: Grid, own: bool) -> Columns {
     let left = g.margin() - INSET + INDEX_W + (if own { 0.0 } else { ROW_ART + 14.0 })
-    let free = columns_right(g) - PLAYS_W - left
+    let free = columns_right(g, own) - PLAYS_W - left
     if own { return Columns { left, title: free - 16.0, album: 0.0 } }
     let title = std.num.min<f32>(free - std.f32.floor(free * 0.4 / 4.0) * 4.0 - 16.0, TITLE_COLUMN_MOST)
     Columns { left, title, album: free - title - 16.0 }
@@ -189,6 +189,8 @@ fn table_head(mut v: ui.View<Msg>, s: State, g: Grid) {
             head_cell(mut v, "Song", c.title + 16.0, .Song, by, false)
             if c.album > 0.0 { head_cell(mut v, "Album", c.album, .Album, by, false) }
             head_cell(mut v, "Plays", PLAYS_W, .Plays, by, true)
+            let rate = rate_room(g, s.page is .Album { .. })
+            if rate > 0.0 { head_cell(mut v, "Rating", rate, .Rating, by, true) }
             head_cell(mut v, "Duration", TIME_W, .Time, by, true)
         }
     }
@@ -210,7 +212,7 @@ fn head_cell(mut v: ui.View<Msg>, name: str, w: f32, col: Column, by: Option<Sor
                 way(mut v, down)
                 gap(mut v, "gap", 5.0)
             }
-            if col is .Time { app.icon(mut v, "clock", .Clock, 14.0, ink, ui.StyleId.none()) } else {
+            if col is .Time | .Rating { app.icon(mut v, "clock", if col is .Time { .Clock } else { .Star }, 14.0, ink, ui.StyleId.none()) } else {
                 line_in(mut v, "word", name, 12.0, MEDIUM, ink, text_width(mut v, name, 12.0, MEDIUM), HEAD_H, .Left)
             }
             if on && !right {
@@ -224,7 +226,7 @@ fn head_cell(mut v: ui.View<Msg>, name: str, w: f32, col: Column, by: Option<Sor
         if !on && v.hover_within(v.scope_id()) { v.row("lit", ui.Box { h: .Fill, align: .Center }) { mut v =>
             v.decorative()
             if right { v.spacer("to", .Fill, .Fill) }
-            if col is .Time { app.icon(mut v, "clock", .Clock, 14.0, TEXT, ui.StyleId.none()) } else {
+            if col is .Time | .Rating { app.icon(mut v, "clock", if col is .Time { .Clock } else { .Star }, 14.0, TEXT, ui.StyleId.none()) } else {
                 line_in(mut v, "word", name, 12.0, MEDIUM, TEXT, text_width(mut v, name, 12.0, MEDIUM), HEAD_H, .Left)
             }
         } }
@@ -244,7 +246,8 @@ fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
     let song = s.lib.songs[i.to_u64()]
     let playing = i == s.player.song
     let cursor = has_cursor(s, at, 0)
-    let t = row_tones(cursor, playing)
+    let picked = s.is_picked(from, at.ix)
+    let t = if picked && !cursor { Tones { under: .Dark, ..row_tones(true, playing) } } else { row_tones(cursor, playing) }
     let own_album = s.page is .Album { .. }
     let c = columns(g, own_album)
     let faulty = !(song.fault is .Fine)
@@ -253,14 +256,15 @@ fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
     // Under the keyboard a title too long for its column takes the album's room.
     let wide_title = cursor && c.album > 0.0 && words_width(mut v, song.title, 14.0, MEDIUM) > c.title
     let title_w = if wide_title { c.title + c.album } else { c.title }
-    let load = Load.Song(i)
+    let load = if picked { Load.Picks } else { Load.Song(i) }
     let tap = Tap.Play { from, at: at.ix.to_u32() }
+    let rate = rate_room(g, own_album)
     v.stack_ix(0, row_box()) { mut v =>
         let over = s.press is .None && v.hover_within(v.scope_id())
         let cross = over && s.can_edit()
         let plays = grouped(song.plays.to_u64())
         let away = from is .Page && s.carried() is .Some(p) && p.row == at.ix
-        bed_round(mut v, t.rest, ROW_R)
+        if picked { picked_bed(mut v, s, from, at.ix) } else { bed_round(mut v, t.rest, ROW_R) }
         v.row("in", ui.Box { h: .Fill, align: .Center, style: if away { v.style(ui.Style { opacity: 0.3 }) } else { ui.StyleId.none() } }) { mut v =>
             v.decorative()
             gap(mut v, "edge", g.margin() - INSET)
@@ -282,9 +286,11 @@ fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
             }
             gap(mut v, "mid", 16.0 + c.title + c.album - title_w)
             if over { gap(mut v, "plays", PLAYS_W) } else { line_in(mut v, "plays", plays, 13.0, REGULAR, t.mute, PLAYS_W, ROW_H, .Right) }
+            if rate > 0.0 { gap(mut v, "rate", rate) }
             line_in(mut v, "time", clock(song.seconds.to_u64()), 13.0, REGULAR, t.soft, TIME_W, ROW_H, .Right)
         }
         act_round(mut v, song.spoken, s.quiet(t.under), ROW_R, .Play { from, at: at.ix.to_u32() })
+        if picked { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
         takes(mut v, load, tap)
         if !cursor { glow(mut v, over) }
         let bright = if s.carried() is .Some(_) { t.soft } else { t.text }
@@ -304,7 +310,22 @@ fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
                 }
             } else { link(mut v, "album", song.album, look, load, .Album { ix: song.album_ix }) }
         }
-        if over { actions(mut v, s, g, i, at.ix, cross, t) }
+        if over { actions(mut v, s, g, i, at.ix, cross, t, picked) }
+        if rate > 0.0 && (over || song.rating > 0) {
+            v.row("rate", ui.Box.fill()) { mut v =>
+                gap(mut v, "to", columns_right(g, own_album) + rate - STAR_W * 5.0 + (STAR_W - STAR_SIDE) * 0.5)
+                rating(mut v, song.title, song.rating, over, ROW_H, t.soft, MUTE) { n => if picked { .PicksRate(n) } else { .Rate { song: i, stars: n } } }
+            }
+        }
+    }
+    // With a key held a press chooses the row, wherever on it.
+    v.on_input() { move e =>
+        match e.kind {
+            .Down { button, .. } if button is .Left && (e.mods.cmd || e.mods.shift) && !e.mods.opt && from == table_of(s.page) => .Send(.Pick { row: at.ix.to_u32(), reach: e.mods.shift })
+            // The toolkit asks only the nearest listener about the wheel.
+            .Wheel { dy, .. } => .Send(.Scroll(dy))
+            _ => .Pass
+        }
     }
 }
 
@@ -328,24 +349,24 @@ fn State.is_by_album(s: State, song: Song) -> bool {
 const ACTION_W: f32 = 40.0
 
 /// What a hovered row offers, in place of its plays: play it next, and out of the open playlist.
-fn actions(mut v: ui.View<Msg>, s: State, g: Grid, i: u32, row: u64, cross: bool, t: Tones) {
+fn actions(mut v: ui.View<Msg>, s: State, g: Grid, i: u32, row: u64, cross: bool, t: Tones, picked: bool) {
     let song = s.lib.songs[i.to_u64()]
     v.row("do", ui.Box.fill()) { mut v =>
         // The arrow's own edge stands where the numbers end.
-        let right = columns_right(g) + (ACTION_W - 16.0) * 0.5
+        let right = columns_right(g, s.page is .Album { .. }) + (ACTION_W - 16.0) * 0.5
         gap(mut v, "to", right - ACTION_W * (if cross { 2.0 } else { 1.0 }))
         if cross {
             let name = "Remove "
             name.push(song.title)
-            icon_button(mut v, "cross", name, ACTION_W, ROW_H, Sign { icon: .Close, side: 16.0, ink: t.text }, .TakeOut(row))
+            icon_button(mut v, "cross", name, ACTION_W, ROW_H, Sign { icon: .Close, side: 16.0, ink: t.text }, if picked { .PicksOut } else { .TakeOut(row) })
         }
         let name = "Play ${song.title} next"
-        icon_button(mut v, "next", name, ACTION_W, ROW_H, Sign { icon: .Queue, side: 16.0, ink: t.text }, .PlayNext { song: i })
+        icon_button(mut v, "next", name, ACTION_W, ROW_H, Sign { icon: .Queue, side: 16.0, ink: t.text }, if picked { .PicksNext { last: false } } else { .PlayNext { song: i } })
     }
 }
 
 /// Where the column of plays ends, in a row's block.
-fn columns_right(g: Grid) -> f32 { g.centre - INSET - g.margin() - TIME_W }
+fn columns_right(g: Grid, own: bool) -> f32 { g.centre - INSET - g.margin() - TIME_W - rate_room(g, own) }
 
 /// A row of album covers, each with its title and artist under it.
 fn album_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {

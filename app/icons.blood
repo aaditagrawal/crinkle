@@ -34,6 +34,7 @@ pub enum Icon {
     Artists
     Songs
     Bin
+    Moon
 }
 
 /// Draws in the canvas' own box: `k` points to one unit of the 20 by 20 field.
@@ -228,6 +229,7 @@ pub fn draw_icon(mut c: ui.canvas.Ctx, icon: Icon, side: f32, w: f32, ink: ui.Co
             p.path(mut c, [(7.5, 5.5), (7.5, 2.75), (12.5, 2.75), (12.5, 5.5)], false)
             p.path(mut c, [(4.75, 5.5), (5.5, 17.25), (14.5, 17.25), (15.25, 5.5)], false)
         }
+        .Moon => draw_moon(mut c, side, w, ink)
     }
 }
 

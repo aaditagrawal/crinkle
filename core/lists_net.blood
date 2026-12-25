@@ -179,9 +179,10 @@ priv fn Core.change_list(c: Core, mut tried: Tried, ticket: u64, list: str, edit
 }
 
 /// Promises in the server's words: rows mean nothing to the next run.
-fn Core.written(c: Core, stars: [(u32, bool)], edits: [Promise]) -> store.Promises {
+fn Core.written(c: Core, stars: [(u32, bool)], rates: [(u32, u8)], edits: [Promise]) -> store.Promises {
     let out = store.Promises {}
     for (song, on) in stars { out.stars.push((c.id_of(song), on)) }
+    for (song, n) in rates { out.rates.push((c.id_of(song), n)) }
     for p in edits {
         let e = store.Edit { list: p.list.clone(), sent: p.sent, before: c.ids_of(p.before) }
         match p.edit {
@@ -226,4 +227,10 @@ fn Core.read_promises(c: Core, p: store.Promises) -> News {
         edits.push(Promise { list: e.list.clone(), edit, sent: e.sent, before: if known.is_empty() { c.rows_of(e.before) } else { [] }, known })
     }
     .Promised { stars, edits }
+}
+
+fn Core.read_rates(c: Core, p: store.Promises) -> News {
+    let rates: Vec<(u32, u8)> = []
+    for (id, n) in p.rates { for row in c.rows_of([id.clone()]) { rates.push((row, n)) } }
+    .PromisedRates(rates)
 }

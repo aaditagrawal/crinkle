@@ -247,3 +247,20 @@ priv fn read_plays(body: [u8]) -> Vec<Play> fails { Error } {
 priv fn moment(mut p: std.json.Pull) -> i64 fails { std.json.Bad } {
     if p.peek_kind()? is .Number { std.num.max(whole(p.read_f64()? * 1000.0), 0) } else { date(mut p)? }
 }
+
+/// The songs this user gave stars from 1 to 5. The server lists them by rating, so it is asked only as far as that goes.
+pub fn songs_rated(mut s: Session) -> Songs needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let size: u64 = 500
+    loop {
+        let a = native(s, "/api/song?_sort=rating&_order=DESC&_start=0&_end=$size")?
+        renew(mut s, a.pass)
+        let page = songs_of(a.body)?
+        let whole = page.len() < size || page.len() == 0 || page.list[page.len() - 1].rating == 0
+        if whole || size > MOST_ROWS {
+            page.list.retain({ x => x.rating > 0 })
+            reindex(mut page)
+            return page
+        }
+        size *= 4
+    }
+}

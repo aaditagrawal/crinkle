@@ -161,6 +161,19 @@ pub enum Msg {
     GazeOff
     CrewLine { line: FormLine, on: bool }
     CrewTick(u64)
+    /// 1 to 5 stars, or 0 for none.
+    Rate { song: u32, stars: u8 }
+    /// Chooses a row of the open table or lets it go; with `reach` everything up to it.
+    Pick { row: u32, reach: bool }
+    PickAll
+    PickStep { down: bool }
+    /// All chosen songs: after this one or at the end, starred, rated, out of the open playlist.
+    PicksNext { last: bool }
+    PicksStar
+    PicksRate(u8)
+    PicksOut
+    /// The sleep timer one step on.
+    Nap
 }
 
 /// What the window asks of the rest of the program. `on` never does work itself: it leaves these in `State.asks`,
@@ -208,6 +221,9 @@ pub enum Ask {
     ClearNext
     /// What the server knows about an artist; `State.learn_kin` takes the answer.
     Kin { artist: str, name: str }
+    Rate { song: u32, stars: u8 }
+    /// The sleep timer: minutes, 0 for none, or `NAP_SONG`.
+    Nap { minutes: u32 }
 }
 
 @derive(Copy)
@@ -339,6 +355,8 @@ pub struct State {
     pub kin: Vec<Kin> = []
     pub tops: Vec<u32> = []
     pub like: Vec<u32> = []
+    /// The rows of the open table that are chosen.
+    pub picks: Picks = Picks {}
 }
 
 pub fn State.grid(s: State) -> Grid { s.grid_of(s.w, s.h) }

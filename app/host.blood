@@ -168,6 +168,8 @@ pub fn Host.obey(mut h: Host, mut s: State, mut out: Vec<core.Command>) {
                 out.push(.ClearNext)
             }
             .Kin { artist, name } => out.push(.Kin { artist: move artist, name: move name })
+            .Rate { song, stars } => out.push(.Rate { song, stars })
+            .Nap { minutes } => out.push(.Doze(minutes))
         }
     }
     h.sent += out.len() - before
@@ -271,10 +273,10 @@ pub fn library_of(move from: core.Library) -> Library {
     let core.Library { songs, albums, artists, playlists, rings, recent, newest, order, joined, heard, genres } = move from
     let l = Library { songs: Vec.with_capacity(songs.len()), albums: Vec.with_capacity(albums.len()), artists: Vec.with_capacity(artists.len()) }
     for one in move songs {
-        let core.Song { id, title, artist, album, album_ix, artist_ix, cover, track, ms, plays, starred, gone, .. } = move one
+        let core.Song { id, title, artist, album, album_ix, artist_ix, cover, track, ms, plays, starred, gone, rating, .. } = move one
         l.songs.push(Song {
             id: move id, title: move title, artist: move artist, album: move album
-            album_ix, artist_ix, cover, track, seconds: ms / 1000, plays, starred, fault: if gone { .Unavailable } else { .Fine }
+            album_ix, artist_ix, cover, track, seconds: ms / 1000, plays, starred, fault: if gone { .Unavailable } else { .Fine }, rating
         })
     }
     for one in move albums {
@@ -631,6 +633,12 @@ priv fn Host.accept(mut h: Host, mut s: State, move e: core.Event) -> bool {
         }
         .Library(_) | .Cover { .. } | .Obeyed(_) => false
         .Kin { artist, songs, like } => s.learn_kin(Kin { id: move artist, songs: move songs, like: move like })
+        .Rate { song, stars } => {
+            let i = song.to_u64()
+            if i >= s.lib.songs.len() || s.lib.songs[i].rating == stars { return false }
+            s.lib.songs[i].rating = stars
+            true
+        }
     }
 }
 
@@ -662,7 +670,7 @@ priv fn show_music(mut s: State, now: core.Player) -> bool {
     let codec = now.format.codec.name()
     let same = p.song == song && p.playing == now.playing && p.at_ms == now.at_ms && p.since_ns == since
         && p.length_ms == now.length_ms && p.buffered == buffered && p.bits == now.format.bits && p.rate == now.format.rate
-        && p.volume == now.volume && p.muted == now.muted && p.no_output == now.no_output && p.repeat == now.repeat
+        && p.volume == now.volume && p.muted == now.muted && p.no_output == now.no_output && p.repeat == now.repeat && p.nap == now.doze && p.nap_ns == now.doze_until_ms * 1_000_000
     if same { return false }
     if p.song != song {
         s.player.peaks.clear()
@@ -684,6 +692,8 @@ priv fn show_music(mut s: State, now: core.Player) -> bool {
     s.player.muted = now.muted
     s.player.no_output = now.no_output
     s.player.repeat = now.repeat
+    s.player.nap = now.doze
+    s.player.nap_ns = now.doze_until_ms * 1_000_000
     true
 }
 

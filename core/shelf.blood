@@ -108,7 +108,10 @@ priv fn Core.show_rest(c: Core, mut sh: Shelves) needs { std.sys.Fs } {
     if !sh.rest || !(c.songs.with_mutex({ mut held => if held is .Some(all) { all.with({ s => s.len() > 0 }) } else { false } })) { return }
     sh.rest = false
     let owed = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { store.load_promises(v[0].account) } else { store.Promises {} } })
-    if !owed.is_empty() { c.hear(c.read_promises(owed)) }
+    if !owed.is_empty() {
+        c.hear(c.read_promises(owed))
+        c.hear(c.read_rates(owed))
+    }
     let kept = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].queue.load() } else { Option.None } })
     if kept is .Some(q) { c.show_queue(q.songs, q.index.to_u64(), q.position_ms, q.source, q.shuffled, q.repeat) }
 }
@@ -299,6 +302,11 @@ priv fn fetch_songs(from: nav.Session, base: Option<Shared<Catalog>>, old: nav.M
         // The plays come from the server's own API, whose pass can be too old: then they wait for the next sign in.
         let played = nav.songs_played(mut s, 100) catch { nav.Error.SignedOut => nav.Songs.new(), _ => ? }
         songs = b.with({ all => all.touch_up(starred.songs, played) })
+        let rated: Option<nav.Songs> = try { Option.Some(nav.songs_rated(mut s)?) } catch { e => if e is .SignedOut { Option<nav.Songs>.None } else { fail e } }
+        if rated is .Some(r) {
+            let both = if songs is .Some(c) { c.rate_up(r) } else { b.with({ all => all.rate_up(r) }) }
+            if both is .Some(_) { songs = move both }
+        }
     } else {
         let fresh = nav.load_songs(mut s)?
         songs = .Some(if base is .Some(b) { b.with({ all => all.renew(fresh) }) } else { Catalog {}.renew(fresh) })

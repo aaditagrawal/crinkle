@@ -23,7 +23,7 @@ priv fn by_place(key: u32, c: u32, latin: bool, command: bool, shift: bool) -> u
     let digit = place >= '0' && place <= '9'
     if latin {
         // French and Czech keyboards have their digits under Shift. The signs a shortcut is made of stay.
-        if !digit || shift || is_letter(c) || (c >= '0' && c <= '9') { return 0 }
+        if !digit || is_letter(c) || (c >= '0' && c <= '9') { return 0 }
         return if c == '/' || (command && (c == '-' || c == '+' || c == '=')) { 0 } else { place }
     }
     // The Hebrew layout has a slash where Q is, and quitting goes before searching.
@@ -43,6 +43,7 @@ priv const ELSEWHERE: [[u32; 8]; 10] = [
     ['s', 0x44b, 0x3c3, 0x5d3, 0x633, 0x947, 0xe2b, 0x3134],
     ['t', 0x435, 0x3c4, 0x5d0, 0x641, 0x942, 0xe30, 0x3145],
     ['v', 0x43c, 0x3c9, 0x5d4, 0x631, 0x928, 0xe2d, 0x314d],
+    ['z', 0x44f, 0x3b6, 0x5d6, 0x626, 0x90f, 0xe1c, 0x314b],
 ]
 
 /// Binds the shortcut `letter`, a small one, and on a Mac what its key types in other scripts.

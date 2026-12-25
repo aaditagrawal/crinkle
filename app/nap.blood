@@ -1,0 +1,74 @@
+/// The sleep timer as the window shows it. The player owns it; here are its steps, its button and the time left.
+namespace app
+
+/// `Player.nap` in place of minutes: until the song is over.
+pub const NAP_SONG: u32 = core.TO_SONG_END
+
+/// What the next press sets: off, 15, 30, 45, 60 minutes, the end of the song, and off again.
+fn next_nap(now: u32) -> u32 {
+    if now == NAP_SONG { 0 } else if now < 60 { (now / 15 + 1) * 15 } else { NAP_SONG }
+}
+
+fn step_nap(mut s: State) {
+    let nap = next_nap(s.player.nap)
+    s.player.nap = nap
+    s.player.nap_ns = if nap == 0 || nap == NAP_SONG { 0 } else { s.now_ns + nap.to_u64() * 60_000_000_000 }
+    s.asks.push(.Nap { minutes: nap })
+}
+
+const MINUTE_NS: u64 = 60_000_000_000
+
+/// The minutes left, rounded up: the last one says 1.
+pub fn Player.nap_left(p: Player, now_ns: u64) -> u64 {
+    if p.nap_ns <= now_ns { 0 } else { (p.nap_ns - now_ns + MINUTE_NS - 1) / MINUTE_NS }
+}
+
+/// When the number in the button changes next.
+fn State.nap_beat(s: State) -> Option<u64> {
+    let left = s.player.nap_left(s.now_ns)
+    if left == 0 { .None } else { .Some(s.player.nap_ns - (left - 1) * MINUTE_NS) }
+}
+
+/// Off, a moon. Set, it stands inverted as everything chosen does, with the minutes left; the moon again until the song ends.
+fn nap_button(mut v: ui.View<Msg>, s: State, w: f32, ink: ui.Color) {
+    let nap = s.player.nap
+    let left = s.player.nap_left(s.now_ns)
+    let timed = nap != 0 && nap != NAP_SONG && left > 0
+    let look = Sign { icon: .Moon, side: if timed { 0.0 } else { 20.0 }, ink: if nap == 0 { ink } else { INK }, rest: if nap == 0 { ui.Color.clear() } else { PAPER } }
+    v.stack("nap", deck_box(w, SMALL_DISC)) { mut v =>
+        bed_round(mut v, look.rest, SMALL_DISC * 0.5)
+        if timed { line_in(mut v, "left", "$left", 14.0, SEMIBOLD, INK, SMALL_DISC, SMALL_DISC, .Center) } else { sign(mut v, look.icon, look.side, look.ink, SMALL_DISC, SMALL_DISC) }
+        act_round(mut v, "Sleep timer", if nap == 0 { .Dark } else { .Paper }, SMALL_DISC * 0.5, .Nap)
+        v.describe(0, if nap == 0 { "off" } else if timed { "$left min" } else { "end of song" })
+    }
+}
+
+/// A crescent on the 20 by 20 field: the outer arc and the inner one, as strokes.
+fn draw_moon(mut c: ui.canvas.Ctx, side: f32, w: f32, ink: ui.Color) {
+    let k = side / 20.0
+    let look = ui.canvas.StrokeStyle { width: w, ink, caps: ui.CAP_ROUND }
+    let last: Option<ui.canvas.Pt> = .None
+    let first: Option<ui.canvas.Pt> = .None
+    // A disc of radius 7 around (9.6, 10.4), bitten by one of radius 5.8 around (13.0, 7.0): they cross at the two horns.
+    let (ox, oy, or_) = (9.6f32, 10.4f32, 7.0f32)
+    let (ix, iy, ir) = (13.0f32, 7.0f32, 5.8f32)
+    let d = std.f32.sqrt((ix - ox) * (ix - ox) + (iy - oy) * (iy - oy))
+    let a = (or_ * or_ - ir * ir + d * d) / (2.0 * d)
+    let open = std.f32.acos(a / or_)
+    let inner = std.f32.acos((d - a) / ir)
+    let to = -TURN / 8.0
+    let steps: u64 = 40
+    for i in 0..steps + 1 {
+        let q = to + open + (TURN - 2.0 * open) * i.to_f32() / steps.to_f32()
+        let p = ui.canvas.Pt.new((ox + or_ * std.f32.cos(q)) * k, (oy + or_ * std.f32.sin(q)) * k)
+        if last is .Some(l) { c.line(l, p, look) } else { first = .Some(p) }
+        last = .Some(p)
+    }
+    let back = to + TURN * 0.5
+    for i in 1..steps + 1 {
+        let q = back + inner - 2.0 * inner * i.to_f32() / steps.to_f32()
+        let p = ui.canvas.Pt.new((ix + ir * std.f32.cos(q)) * k, (iy + ir * std.f32.sin(q)) * k)
+        if last is .Some(l) { c.line(l, p, look) }
+        last = .Some(p)
+    }
+}

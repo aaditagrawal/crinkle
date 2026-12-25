@@ -33,6 +33,10 @@ What each system needs is in [docs/BUILD.md](docs/BUILD.md). To install on Linux
 | Ctrl+Z | take the last queue edit back, or bring a deleted playlist back |
 | F | star; over the visualiser, fill the window with it |
 | O | repeat this song |
+| Shift+1 to Shift+5, Shift+0 | rate the song, take the rating away |
+| Z | sleep timer: 15, 30, 45, 60 minutes, end of the song, off |
+| Ctrl+click, Shift+click, Shift+Up, Shift+Down | choose several songs |
+| Ctrl+A, Esc | choose all, none |
 | R | radio from this song |
 | S | shuffle |
 | L | lyrics |

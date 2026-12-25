@@ -56,7 +56,7 @@ Songs.new()   Songs.bytes(s) -> u64
 load_songs(mut s) -> Songs  net              load_albums(mut s) -> Vec<Album>  net       load_artists(mut s) -> Vec<Artist>  net
 load_playlists(mut s) -> Vec<Playlist>  net  load_genres(s) -> Vec<Genre>  net           load_starred(s) -> Found  net
 songs_changed(mut s, since: i64, most = 2000) -> Songs  net      songs_by_ids(mut s, ids: [str]) -> Songs  net      // at most 100
-songs_played(mut s, count) -> Songs  net     load_plays(mut s, since: i64, most = 1000) -> Vec<Play>  net
+songs_rated(mut s) -> Songs  net     songs_played(mut s, count) -> Songs  net     load_plays(mut s, since: i64, most = 1000) -> Vec<Play>  net
 album_songs(s, id) -> Songs  net             playlist_songs(s, id) -> Songs  net         // in order; a song twice is there twice
 album_shelf(s, shelf: Shelf, count, offset = 0) -> Vec<Album>  net     // Newest Recent Frequent Random Starred HighestRated ByName ByArtist
 search(s, query, songs = 50, albums = 20, artists = 20) -> Found  net  // Found { songs, albums, artists }

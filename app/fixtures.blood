@@ -66,7 +66,7 @@ pub fn fixture_library(n: u64) -> Library {
         lib.songs.push(Song {
             id: "", title: move title, artist: BANDS[who].clone(), album: lib.albums[a].title.clone(), album_ix: a.to_u32(), artist_ix: who.to_u32()
             cover: lib.albums[a].cover, track: (i % 10 + 1).to_u32(), seconds: (95 + pick(i + 1, 320)).to_u32(), plays: plays.to_u32(), starred
-            fault: if i % 53 == 16 { .Unavailable } else { .Fine }
+            fault: if i % 53 == 16 { .Unavailable } else { .Fine }, rating: if pick(i + 21, 5) < 2 { (1 + pick(i + 40, 5)).to_u8() } else { 0 }
         })
         lib.albums[a].songs.push(i.to_u32())
         lib.artists[who].songs.push(i.to_u32())

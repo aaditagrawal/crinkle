@@ -21,6 +21,7 @@ enum TalkJob {
     Star { song: u32, id: str, on: bool }
     List { ticket: u64, list: str, edit: ListEdit, before: Option<Vec<str>> }
     Push { songs: Vec<str>, at: u64, ms: u64 }
+    Rate { song: u32, id: str, stars: u8 }
 }
 
 /// Small questions.
@@ -143,6 +144,10 @@ fn Core.talk(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Random, std.
             .Push { songs, at, ms } => {
                 let ok = songs.is_empty() || (!c.is_troubled() && !(answer_of(c.ask({ s => try nav.save_queue(s, songs, at, ms) })) is .Later))
                 c.note(.Wrote(.QueuePushed(ok)))
+            }
+            .Rate { song, id, stars } => {
+                let got = c.ask({ s => try nav.set_rating(s, id, stars) })
+                c.hear(.Rated { song, stars, answer: answer_of(got) })
             }
         }
     }

@@ -124,11 +124,18 @@ No menus, no right click (the toolkit never hears one on Linux), no dialogs. Thi
 | Rename the open playlist | click its title; Enter keeps, Escape drops | F2 |
 | Delete the open playlist | the bin beside its buttons: the first click inverts it, the second within 3 s does it | |
 | Repeat this song | the repeat mark after `next` in the player; below 1100 pt, in now playing | O |
-| Sort Songs and any song table | click `Song`, `Album`, `Plays` or the clock; again turns it round | |
+| Sort Songs and any song table | click `Song`, `Album`, `Plays`, the star or the clock; again turns it round | |
+| Rate a song | the five small stars of its row, there while it is hovered or rated; the one that is set takes the rating away. Left out where the table has no room | Shift+1 to Shift+5, Shift+0 for none; with no row in question, the song that plays |
+| Choose several songs | Ctrl/Cmd+click takes one more or lets it go, Shift+click everything between | Shift+Up, Shift+Down; Ctrl/Cmd+A all, Esc none |
+| Do it to all that is chosen | drag any of them; the pile shows its number | N, Shift+N, F, Shift+0 to Shift+5, Delete |
+| Sleep timer | the moon in the player: 15, 30, 45, 60 minutes, end of the song, off; the minutes left stand in it. Below 1100 pt it takes the place of the radio mark while it runs | Z |
 | Open the artist or the album | click the name, in any row, in the player bar, in now playing | A opens the album |
 | Sign out | the door at the foot of the rail: the first click inverts it, the second within 3 s does it | |
 
 A dragged song is its cover, lifted by nothing but an ink edge, beside the pointer so that what is under the hand can be read; what would take it inverts.
+Chosen rows are raised blocks, and neighbours are one block. They are let go with their page, a new order, a plain click or a plain arrow.
+The sleep timer lives in the player, not in the window. For its last 8 s the music gets quieter, then it pauses, and comes back at its old
+volume. At the end of a song the next one waits at its start. Whoever skips or seeks while it fades is awake, and the timer is over.
 Only playlists the user owns take songs. An edit shows at once and is taken back if the server refuses.
 
 ## Decided

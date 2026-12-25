@@ -253,7 +253,11 @@ priv fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock
         }
         .Shelf { turn, library, facts } => {
             let was: Vec<bool> = []
-            for f in facts { was.push(f.starred) }
+            let rated: Vec<u8> = []
+            for f in facts {
+                was.push(f.starred)
+                rated.push(f.rating)
+            }
             let full = library
             r.mind.hear(.Library { turn, facts, lists: std.mem.take(mut full.playlists) }, now)
             // With the edits the server has not answered yet.
@@ -264,6 +268,7 @@ priv fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock
             r.counts.clear()
             for i in 0..std.num.min(was.len(), r.mind.stars.len()) {
                 if was[i] != r.mind.stars[i] { c.post.tell(.Star { song: i.to_u32(), on: r.mind.stars[i] }) }
+                if rated[i] != r.mind.rates[i] { c.post.tell(.Rate { song: i.to_u32(), stars: r.mind.rates[i] }) }
             }
             r.told_song = NO_SONG
             if turn != 0 && r.mind.queue.len() == 0 && !r.looked {
@@ -311,6 +316,7 @@ priv fn Core.hand_out(c: Core, mut r: Runner) needs { std.sys.Clock, std.sys.Net
         let i = song.to_u64()
         if i >= r.mind.stars.len() { continue }
         c.post.tell(.Star { song, on: r.mind.stars[i] })
+        c.post.tell(.Rate { song, stars: r.mind.rates[i] })
         c.post.tell(.Marked { song, fault: r.mind.faults[i] })
         let _ = c.taste_jobs.try_send(.Star { song, on: r.mind.stars[i] })
         let _ = c.taste_jobs.try_send(.Bar { song, barred: r.mind.faults[i] != .Fine })
@@ -398,9 +404,10 @@ priv fn Core.do_work(c: Core, mut r: Runner, move w: Work) needs { std.sys.Clock
             }
             let _ = c.talk_jobs.try_send(.List { ticket, list, edit: c.list_edit(edit, known), before: held })
         }
+        .Rate { song, stars } => { let _ = c.talk_jobs.try_send(.Rate { song, id: c.id_of(song), stars }) }
         .SavePromises => {
             let (stars, edits) = r.mind.promises()
-            let _ = c.disk_jobs.try_send(.Promises(c.written(stars, edits)))
+            let _ = c.disk_jobs.try_send(.Promises(c.written(stars, r.mind.promised_rates(), edits)))
         }
 
         .SaveQueue => {

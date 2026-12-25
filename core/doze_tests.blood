@@ -1,0 +1,103 @@
+/// The sleep timer and the ratings, in the world of `sim_tests.blood`.
+namespace core
+
+priv fn under_way(mut t: std.Tape) -> Sim {
+    let s = ready_sim(60, calm(), mut t)
+    let songs: Vec<u32> = []
+    for i in 0u32..50 { if i % 17 != 16 { songs.push(i) } }
+    say(mut s, mut t, .Play { songs, at: 0, source: "" })
+    pass(mut s, mut t, 1000)
+    assert s.m.moving
+    s
+}
+
+test "the sleep timer goes on through songs, fades out and pauses" {
+    let t = std.tape.zeros()
+    let s = under_way(mut t)
+    say(mut s, mut t, .Volume(0.8))
+    let song = s.m.song()
+    say(mut s, mut t, .Doze(15))
+    assert s.m.player().doze == 15 && s.m.player().doze_until_ms == s.now.ms + 900_000
+    pass(mut s, mut t, 900_000 - FADE_MS)
+    assert s.m.playing && s.level == 0.8 && s.m.song() != song
+    // Quieter and quieter, never at once.
+    let last = s.level
+    for _ in 0u64..15 {
+        pass(mut s, mut t, 500)
+        assert s.level < last && s.level > last - 0.08 && s.m.playing && s.m.volume == 0.8
+        last = s.level
+    }
+    pass(mut s, mut t, 500)
+    assert !s.m.playing && s.level == 0.0 && s.m.doze == 0 && s.m.player().doze_until_ms == 0
+    // Nothing of it is left: the music comes back as loud as it was.
+    pass(mut s, mut t, 60_000)
+    say(mut s, mut t, .Resume)
+    assert s.level == 0.8 && s.m.playing
+}
+
+test "until the end of the song, whichever plays by then, and the next one waits at its start" {
+    let t = std.tape.zeros()
+    let s = under_way(mut t)
+    say(mut s, mut t, .Doze(TO_SONG_END))
+    say(mut s, mut t, .Next)
+    pass(mut s, mut t, 1000)
+    let song = s.m.song()
+    let next = s.m.next_song()
+    pass(mut s, mut t, s.song_ms.to_u64() - 3000)
+    assert s.m.song() == song && s.m.playing && s.level < 0.4 && s.level > 0.0
+    pass(mut s, mut t, 5000)
+    assert !s.m.playing && s.m.song() == next && s.m.position() == 0 && s.m.doze == 0 && s.level == 0.0
+    say(mut s, mut t, .Toggle)
+    pass(mut s, mut t, 1000)
+    assert s.m.moving && s.level == s.m.volume && s.m.song() == next
+}
+
+test "a hand on the music while it fades ends the timer" {
+    let t = std.tape.zeros()
+    let s = under_way(mut t)
+    say(mut s, mut t, .Doze(1))
+    pass(mut s, mut t, 56_000)
+    assert s.level < s.m.volume
+    say(mut s, mut t, .Next)
+    assert s.level == s.m.volume && s.m.doze == 0
+    pass(mut s, mut t, 60_000)
+    assert s.m.playing
+    // Taken away before its time, nothing happens. Paused, it only runs out.
+    say(mut s, mut t, .Doze(1))
+    say(mut s, mut t, .Doze(0))
+    pass(mut s, mut t, 70_000)
+    assert s.m.playing && s.level == s.m.volume
+    say(mut s, mut t, .Doze(1))
+    say(mut s, mut t, .Pause)
+    pass(mut s, mut t, 61_000)
+    assert s.m.doze == 0
+    say(mut s, mut t, .Resume)
+    assert s.level == s.m.volume
+}
+
+test "a rating shows at once, reaches the server, and goes back when it says no" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    say(mut s, mut t, .Rate { song: 3, stars: 4 })
+    say(mut s, mut t, .Star { song: 3, on: true })
+    assert s.m.rates[3] == 4
+    pass(mut s, mut t, 1000)
+    assert s.rated[3] == 4 && s.starred[3] && s.m.promised_rates().is_empty()
+    say(mut s, mut t, .Rate { song: 3, stars: 0 })
+    s.post.clear()
+    s.m.hear(.Rated { song: 3, stars: 0, answer: .Never }, s.now)
+    assert s.m.rates[3] == 4 && s.m.stars[3]
+}
+
+test "a rating waits while the server is away, and over a restart" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    s.m.hear(.Lost(.Offline), s.now)
+    let _ = s.m.take()
+    s.m.obey(.Rate { song: 5, stars: 2 }, s.now)
+    assert s.m.rates[5] == 2 && s.m.promised_rates() == [(5u32, 2u8)] && s.m.promises().0.is_empty()
+    let next = ready_sim(60, calm(), mut t)
+    next.m.hear(.PromisedRates([(5u32, 2u8)]), next.now)
+    pass(mut next, mut t, 2000)
+    assert next.rated[5] == 2 && next.m.rates[5] == 2
+}

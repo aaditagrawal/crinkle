@@ -62,6 +62,8 @@ ClearNext RenamePlaylist DeletePlaylist RestorePlaylist MoveInPlaylist`
 - `Kin { artist, name }`: the best known songs of an artist (rows) and artists like that one (ids) come as `Event.Kin`. No event when the
   server can't be asked. It may take seconds and holds up nothing else. `Library.genres` and `Album.added` need no question.
 - `Remember(Look { width, height, maximized, page, scale })`: saved with the settings, also at quit.
+- `Rate { song, stars }`: 1 to 5, 0 for none. Kept over an outage and a restart like a star, and taken back when the server refuses.
+- `Doze(minutes)`: the sleep timer, 0 for none, `TO_SONG_END` for the end of the song. It fades for 8 s, pauses, and is in every `Player` as `doze` and `doze_until_ms`.
 - Media keys and sleep: `command_of(e: desk.Event) -> Option<Command>` (`core/desk.blood`); `.None` for `Raise` and `Quit`, which are the window's.
   `now_playing(l: Library, p: Player, now_ms, shuffled, art = "") -> desk.NowPlaying` fills what `Desk.publish` takes.
 
@@ -72,7 +74,7 @@ ClearNext RenamePlaylist DeletePlaylist RestorePlaylist MoveInPlaylist`
 | `Library(Library)` | From the disk at once, and after a sync that changed something. A first start asks for songs and playlists together; if the playlists are late the songs come first, without them. |
 | `Music { obeyed, now: Player }` | Something in the player bar would look different. Not for a clock that agrees with `Player.position(clock_ms())`. |
 | `Queue { obeyed, list, at, source, shuffled }` | The list, the place or the source changed. |
-| `Star { song, on }`, `Marked { song, fault }`, `Plays { song, plays }` | One song changed. `Star` also takes back a star the server refused. |
+| `Star { song, on }`, `Rate { song, stars }`, `Marked { song, fault }`, `Plays { song, plays }` | One song changed. `Star` also takes back a star the server refused. |
 | `Playlists(list)` | All playlists by name, after an edit of ours. Takes the place of `Library.playlists`; rows move. |
 | `Unsaved { queue, settings }` | `Can't save changes`: the disk refuses the queue (beside Up next) or the settings (beside the volume). All false when it is over. |
 | `Lyrics { song, lyrics }`, `Peaks { song, peaks }` | For the current song, once known. Peaks: 512 bytes; first what was heard, later the whole song. |

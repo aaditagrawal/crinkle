@@ -3,7 +3,7 @@
 namespace app
 
 @derive(Copy, Eq, Show)
-pub enum Column { Song, Album, Plays, Time }
+pub enum Column { Song, Album, Plays, Time, Rating }
 
 @derive(Copy, Eq, Show)
 pub struct Sort {
@@ -46,12 +46,13 @@ pub fn State.place_of(s: State, from: Source, i: u64) -> u64 { if s.places.is_em
 fn sort_by_column(mut s: State, by: Column) {
     let down = match s.sorted_by() {
         .Some(now) if now.by == by => !now.down
-        _ => by is .Plays
+        _ => by is .Plays | .Rating
     }
     s.sort = .Some(Sort { by, down })
     s.scroll = std.num.min<f32>(s.scroll, head_top(s))
     s.jump += 1
     s.cursor = .None
+    s.picks.clear()
     lay_out(mut s)
 }
 
@@ -85,6 +86,7 @@ fn lay_out(mut s: State) {
             .Album => places[at].to_u64()
             .Plays => song.plays.to_u64()
             .Time => song.seconds.to_u64()
+            .Rating => song.rating.to_u64()
         }
         let top: u64 = (1 << 24) - 1
         let cut = std.num.min<u64>(first, top)
