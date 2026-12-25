@@ -59,3 +59,7 @@ On a Mac, Cmd takes the place of Ctrl. Drag songs onto Up next or onto a playlis
 
 Blood is young, and the encryption behind `https` is its own, not independently audited. Drawing goes through Blood's `ui`
 package, which holds some C, and on Linux through wgpu-native, which is Rust. Everything in this repository that ends up in the program is Blood.
+
+## Licence
+
+[MIT](LICENSE). What Crinkle ships from others keeps its own: [packaging/licenses](packaging/licenses) and the `OFL.txt` files beside the fonts.
