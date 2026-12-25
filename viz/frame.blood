@@ -31,6 +31,8 @@ pub struct Frame {
     /// last picture, so that a held tone stands still. Loud parts of the song reach 1, whatever its master.
     pub wave_l: Vec<f32>
     pub wave_r: Vec<f32>
+    /// Points of the waveform in a second.
+    pub wave_rate: f32 = 12000.0
     pub low: Hit = Hit {}
     pub mid: Hit = Hit {}
     pub high: Hit = Hit {}

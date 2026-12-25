@@ -1,0 +1,100 @@
+/// The spectrum of the waveform in a frame, for the instruments: fine lines and true decibels, up to 6 kHz.
+namespace viz
+
+/// Lines of the spectrum, 11.7 Hz apart for a waveform of 12,000 points a second.
+pub const LINES: u64 = 512
+
+/// Power of the loudest 400 ms of the song, both sides together, as a frame shows it.
+const FULL: f32 = 0.09
+
+pub struct Lens {
+    plan: Plan
+    window: Vec<f32>
+    re: Vec<f32>
+    im: Vec<f32>
+    /// Power of every line. All of them together are the mean square of both sides.
+    pub power: Vec<f32>
+    /// Hertz from line to line.
+    pub step: f32
+}
+
+pub fn Lens.new() -> Lens {
+    Lens {
+        plan: Plan.new(), window: [0.5 - 0.5 * std.f32.cos(std.f32.TAU * (i.to_f32() + 0.5) / WAVE.to_f32()) for i in 0..WAVE]
+        re: plane(N, 0.0), im: plane(N, 0.0), power: plane(LINES, 0.0), step: 12000.0 / N.to_f32()
+    }
+}
+
+/// Takes in the waveform of this moment.
+@overflow(wrap)
+pub fn Lens.see(mut s: Lens, now: Frame) {
+    s.step = now.wave_rate / N.to_f32()
+    for i in 0..N {
+        let j = s.plan.turned[i]
+        let w = if i < WAVE { s.window[i] } else { 0.0 }
+        s.re[j] = if i < WAVE { now.wave_l[i] * w } else { 0.0 }
+        s.im[j] = if i < WAVE { now.wave_r[i] * w } else { 0.0 }
+    }
+    s.plan.run(mut s.re, mut s.im)
+    // The window takes away five eighths of the power.
+    let k = 1.0 / (N.to_f32() * 0.375 * WAVE.to_f32())
+    s.power[0] = 0.0
+    for i in 1..LINES {
+        let j = N - i
+        s.power[i] = k * (s.re[i] * s.re[i] + s.im[i] * s.im[i] + s.re[j] * s.re[j] + s.im[j] * s.im[j])
+    }
+}
+
+/// Decibels between two frequencies, against the loudest moment of the song. Silence is -60.
+pub fn Lens.decibels(s: Lens, from: f32, to: f32) -> f32 {
+    let a = std.num.clamp((from / s.step + 0.5).to_u64(), 1, LINES - 1)
+    let b = std.num.clamp((to / s.step + 0.5).to_u64(), a + 1, LINES)
+    let sum: f32 = 0.0
+    for i in a..b { sum += s.power[i] }
+    std.f32.max(-60.0, 10.0 * std.f32.log10(sum / FULL + 0.0000001))
+}
+
+/// The frequency that sounds strongest, 0 in silence.
+pub fn Lens.strongest(s: Lens) -> f32 {
+    let best: u64 = 2
+    for i in 2..LINES - 1 { if s.power[i] > s.power[best] { best = i } }
+    if s.power[best] < 0.0000005 { return 0.0 }
+    // Between the lines, by the parabola through the three highest.
+    let a = std.f32.ln(s.power[best - 1] + 0.000000001)
+    let b = std.f32.ln(s.power[best] + 0.000000001)
+    let c = std.f32.ln(s.power[best + 1] + 0.000000001)
+    let bend = a - 2.0 * b + c
+    let off = if bend < -0.0001 { 0.5 * (a - c) / bend } else { 0.0 }
+    (best.to_f32() + std.f32.min(0.5, std.f32.max(-0.5, off))) * s.step
+}
+
+/// Tells new strikes from old ones, also for a board that sees only every second frame.
+pub struct Strikes { low: f32 = 1000.0, mid: f32 = 1000.0, high: f32 = 1000.0 }
+
+/// The force of a new strike in the low, middle and high range, 0 when there is none.
+pub fn Strikes.fresh(mut s: Strikes, now: Frame, dt: f32) -> (f32, f32, f32) {
+    let l = if now.low.age < s.low + 0.5 * dt { now.low.force } else { 0.0 }
+    let m = if now.mid.age < s.mid + 0.5 * dt { now.mid.force } else { 0.0 }
+    let h = if now.high.age < s.high + 0.5 * dt { now.high.force } else { 0.0 }
+    s.low = now.low.age
+    s.mid = now.mid.age
+    s.high = now.high.age
+    (l, m, h)
+}
+
+test "the lens finds a tone and its level" {
+    let f = Frame.new()
+    for i in 0..WAVE {
+        let v = 0.3 * std.f32.sin(std.f32.TAU * 440.0 * i.to_f32() / 12000.0)
+        f.wave_l[i] = v
+        f.wave_r[i] = v
+    }
+    let s = Lens.new()
+    s.see(f)
+    assert std.f32.abs(s.strongest() - 440.0) < 2.0
+    // Both sides together: the power of 0.3 squared.
+    assert std.f32.abs(s.decibels(50.0, 6000.0)) < 0.3
+    assert s.decibels(2000.0, 6000.0) < -40.0
+    s.see(Frame.new())
+    assert s.strongest() == 0.0 && s.decibels(50.0, 6000.0) <= -59.0
+}

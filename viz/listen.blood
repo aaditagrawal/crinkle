@@ -662,6 +662,7 @@ pub fn Ear.look(mut e: Ear, moment: f64) {
     let t = std.f64.max(moment, 0.0)
     e.now.rest = 0.0
     e.now.at = t.to_f32()
+    e.now.wave_rate = e.inner.to_f32() / 4.0
     if e.steps == 0 { return }
     let p = std.f64.max(0.0, (t - e.start) * e.inner.to_f64() / e.hop.to_f64())
     let last = e.steps - 1

@@ -118,6 +118,21 @@ pub fn Field.clear(mut f: Field, x: u64, y: u64, wide: u64, high: u64) {
     for j in y..std.num.min(y + high, f.rows) { for i in x..std.num.min(x + wide, f.cols) { f.set(j * f.cols + i, 0.0, 0.0) } }
 }
 
+/// Makes what stands there twice as large, to the right and down.
+pub fn Field.double(mut f: Field, x: u64, y: u64, wide: u64, high: u64) {
+    if x + 2 * wide > f.cols || y + 2 * high > f.rows { return }
+    // From the end, so that nothing is overwritten before it was read.
+    for q in 0..4 * wide * high {
+        let k = 4 * wide * high - 1 - q
+        let i = k % (2 * wide)
+        let j = k / (2 * wide)
+        let from = (y + j / 2) * f.cols + x + i / 2
+        let to = (y + j) * f.cols + x + i
+        f.set(to, f.size[from], f.light[from])
+        f.hue[to] = f.hue[from]
+    }
+}
+
 priv fn lit(f: Field) -> u64 {
     let n: u64 = 0
     for v in f.light { if v > 0.0 { n += 1 } }
@@ -144,6 +159,11 @@ test "numbers are set to the right, with their sign" {
     assert lit(a) == 0
     let _ = a.number(0, 0, 0, 3, 0.5, 0.5, 0)
     assert lit(a) == 12
+    let big = Field.new(12, 10, .Disc)
+    let _ = big.write(0, 0, "7", 0.5, 0.5, 0)
+    let few = lit(big)
+    big.double(0, 0, 3, 5)
+    assert lit(big) == 4 * few && big.light[5] > 0.0 && big.light[6] == 0.0
 }
 
 test "nothing is written beside the board" {
