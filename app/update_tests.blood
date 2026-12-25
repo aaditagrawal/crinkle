@@ -151,12 +151,12 @@ test "scrolling stops at both ends, and the end shows the last song" {
     assert s.scroll == 0.0
     tell(mut s, .Scroll(1.0e8))
     let g = s.grid()
-    assert s.scroll == sheet_of(s, g).most(g.body) && s.scroll == HEAD_H + 400.0 * ROW_H - g.body
+    assert s.scroll == sheet_of(s, g).most(g.body) && s.scroll == INSET * 2.0 + HEAD_H + 400.0 * ROW_H - g.body
     tell(mut s, .ScrollTo(1.0))
-    assert sheet_of(s, g).seek(s.scroll + g.body - 1.0).ix == 399
+    assert sheet_of(s, g).seek(s.scroll + g.body - INSET - 1.0).ix == 399
     // A window that grows taller doesn't leave the page past its end.
     tell(mut s, .Window(ui.WindowInfo { w: 1280.0, h: 2400.0, scale: 1.0, focused: true }))
-    assert s.scroll == HEAD_H + 400.0 * ROW_H - s.grid().body
+    assert s.scroll == INSET * 2.0 + HEAD_H + 400.0 * ROW_H - s.grid().body
 }
 
 test "a search shows its own page, and clearing it goes back" {

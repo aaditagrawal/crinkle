@@ -268,7 +268,7 @@ test "a song on the plus asks for a name in place, and Enter makes the playlist"
         let n = r.s.lib.playlists.len()
         // In a wide rail the plus stands still at the foot, however long the list is.
         let .Some(plus) = r.w.rect_of(if w < COMPACT_BELOW { rail_row_id(n) } else { rail_plus_id() }) else { assert false; return }
-        assert w < COMPACT_BELOW || (plus.x + plus.w == BRINK + RAIL_W && plus.y == TOP_H + RAIL_TOP + rail_room(r.s.grid()) && r.w.rect_of(rail_row_id(n)) is .None)
+        assert w < COMPACT_BELOW || (plus.x + plus.w == BRINK + RAIL_W && plus.y == TOP_H + RAIL_TOP + rail_foot(r.s.grid()) && r.w.rect_of(rail_row_id(n)) is .None)
         let (x, y) = (plus.x + 20.0, plus.y + 20.0)
         r.pull(cell_id(5, 0), x, y)
         assert r.s.goal(r.s.grid()) is .NewList

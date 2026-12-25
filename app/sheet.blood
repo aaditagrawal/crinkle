@@ -53,6 +53,9 @@ pub const MAX_RUNS: u64 = 12
 pub struct Sheet {
     pub runs: [Run; 12] = [Run {}; 12]
     pub len: u64 = 0
+    /// The air over the first row and under the last.
+    pub head: f32 = 0.0
+    pub foot: f32 = 0.0
 }
 
 /// A row of a sheet: which run it is in, its place in that run, and where it starts.
@@ -78,7 +81,7 @@ pub fn Sheet.rows(s: Sheet) -> u64 {
 }
 
 pub fn Sheet.height(s: Sheet) -> f32 {
-    let h: f32 = 0.0
+    let h = s.head + s.foot
     for i in 0..s.len { h += s.runs[i].h * s.runs[i].n.to_f32() }
     h
 }
@@ -86,7 +89,7 @@ pub fn Sheet.height(s: Sheet) -> f32 {
 /// The row that covers `y`; the last row when `y` is past the end.
 pub fn Sheet.seek(s: Sheet, y: f32) -> Spot {
     let row: u64 = 0
-    let top: f32 = 0.0
+    let top = s.head
     for i in 0..s.len {
         let r = s.runs[i]
         let tall = r.h * r.n.to_f32()
@@ -104,7 +107,7 @@ pub fn Sheet.seek(s: Sheet, y: f32) -> Spot {
 /// Where row `row` lies. Rows past the end give the last.
 pub fn Sheet.spot(s: Sheet, row: u64) -> Spot {
     let first: u64 = 0
-    let top: f32 = 0.0
+    let top = s.head
     for i in 0..s.len {
         let r = s.runs[i]
         if row < first + r.n || i + 1 == s.len {
@@ -123,7 +126,7 @@ pub fn Sheet.most(s: Sheet, view: f32) -> f32 { std.num.max<f32>(s.height() - vi
 /// The table header that `y` has scrolled past, which is then pinned to the top.
 pub fn Sheet.pinned(s: Sheet, y: f32) -> Option<Spot> {
     let row: u64 = 0
-    let top: f32 = 0.0
+    let top = s.head
     let found: Option<Spot> = .None
     for i in 0..s.len {
         let r = s.runs[i]

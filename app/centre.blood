@@ -31,6 +31,18 @@ pub fn centre(mut v: ui.View<Msg>, s: State, g: Grid) {
             // the hand finds the bar only below them.
             let over = sh.runs[0].band is .Hero | .ShuffleAll
             let skip: f32 = if over && y < 72.0 { sh.runs[0].h - y } else { 0.0 }
+            // Covers and rows that go on under the edge end softly there.
+            let low = sh.seek(y + g.body)
+            let run = sh.runs[low.run]
+            let into = y + g.body - low.top
+            let art = CARD_TOP + s.cells(g).side() - CARD_PAD
+            let cut = match run.band {
+                .Songs { .. } => into > 6.0 && into < run.h - 6.0
+                // Between a cover and its name nothing is cut.
+                .Albums { .. } | .Artists { .. } => into > CARD_TOP + CARD_PAD && (into < art || into > art + 11.0) && into < art + CAPTION_H - 11.0
+                _ => false
+            }
+            if y < most - 0.5 && cut { soft_edge(mut v, "more", .Bottom, g.body) }
             if most > 0.5 { scroll_bar(mut v, g, y / (most + g.body), g.body / (most + g.body), skip) }
         }
     }
@@ -91,7 +103,7 @@ fn band_row(mut v: ui.View<Msg>, s: State, g: Grid, sh: Sheet, at: Spot, run: Ru
             // keeps one row over the first in view, so the tile is there as long as any of it is seen.
             if s.page is .Home { v.stack("tiled", ui.Box.fill()) { mut v =>
                 let st = v.style(panel_look(PANEL, g.panel_r()))
-                v.stack("tile", ui.Box { style: st, ..fixed(g.centre, run.h + sh.runs[at.run + 1].h - GUT) }) { mut v => v.decorative() }
+                v.stack("tile", ui.Box { style: st, ..fixed(g.centre, run.h + sh.runs[at.run + 1].h - (if at.run + 2 < sh.len { GUT } else { 0.0 })) }) { mut v => v.decorative() }
                 label(mut v, text.text(), g, run.h - below)
             } } else { label(mut v, text.text(), g, run.h - below) }
         }
