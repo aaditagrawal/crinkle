@@ -32,6 +32,8 @@ The C that is left in the shipped program is inside Blood's `ui` package, unchan
 - `https` is Blood's own TLS, which nobody has audited independently.
 - `ui` on Linux: no input method on X11, only left click and the vertical wheel, selected text in a fixed blue, black for 40 to 120 ms when
   the size of everything is changed on X11, and the whole window is drawn again for each picture of a visualiser.
+- On X11 the graphics driver reads the window's connection while a frame is on its way and may take a click with it without waking anybody.
+  `Host.turn` therefore looks every 10 ms for 400 ms after any input and 60 ms after a drawn frame; `longest_sleep` in `app/host.blood`.
 - A covered window on X11 goes on drawing its visualiser; a minimised one stops.
 - If the server holds a new playlist back for a long time and the app is quit and started meanwhile, the playlist can be made more than once.
 - The first song at a rate the Mac has not played yet starts after 80 to 420 ms.
