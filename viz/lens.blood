@@ -5,7 +5,7 @@ namespace viz
 pub const LINES: u64 = 512
 
 /// Power of the loudest 400 ms of the song, both sides together, as a frame shows it.
-const FULL: f32 = 0.09
+const LENS_FULL: f32 = 0.09
 
 pub struct Lens {
     plan: Plan
@@ -51,7 +51,7 @@ pub fn Lens.decibels(s: Lens, from: f32, to: f32) -> f32 {
     let b = std.num.clamp((to / s.step + 0.5).to_u64(), a + 1, LINES)
     let sum: f32 = 0.0
     for i in a..b { sum += s.power[i] }
-    std.f32.max(-60.0, 10.0 * std.f32.log10(sum / FULL + 0.0000001))
+    std.f32.max(-60.0, 10.0 * std.f32.log10(sum / LENS_FULL + 0.0000001))
 }
 
 /// The frequency that sounds strongest, 0 in silence.

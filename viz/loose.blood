@@ -14,14 +14,14 @@ pub fn Field.free(mut f: Field, n: u64) {
     for i in 0..f.size.len() { f.set(i, 0.0, 0.0) }
 }
 
-/// The inks for a design that goes over from grey to the cover's colour: `GLOWS` steps, the last one full.
-pub const GLOWS: u64 = 16
+/// The inks for a design that goes over from grey to the cover's colour: `LOOSE_GLOWS` steps, the last one full.
+pub const LOOSE_GLOWS: u64 = 16
 
 pub fn Field.glow(mut f: Field, c: Cover, most: f32) {
     let k = c.inks[0]
-    let inks: Vec<Ink> = Vec.with_capacity(GLOWS)
-    for i in 0..GLOWS {
-        let by = most * i.to_f32() / (GLOWS - 1).to_f32()
+    let inks: Vec<Ink> = Vec.with_capacity(LOOSE_GLOWS)
+    for i in 0..LOOSE_GLOWS {
+        let by = most * i.to_f32() / (LOOSE_GLOWS - 1).to_f32()
         inks.push(Ink { r: k.r * by, g: k.g * by, b: k.b * by, reach: k.reach / std.f32.max(by, 0.001) })
     }
     f.dip(inks)
@@ -29,7 +29,7 @@ pub fn Field.glow(mut f: Field, c: Cover, most: f32) {
 
 /// The ink for a glow of 0 to 1.
 @inline
-pub fn glow_at(x: f32) -> u32 { (unit(x) * (GLOWS - 1).to_f32() + 0.5).to_u32() }
+pub fn glow_at(x: f32) -> u32 { (unit(x) * (LOOSE_GLOWS - 1).to_f32() + 0.5).to_u32() }
 
 /// Sixteenths of a pixel, as far as the widths of dots are told apart, and eighths, as far as their places are.
 const PARTS: f32 = 16.0

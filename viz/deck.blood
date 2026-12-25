@@ -19,25 +19,33 @@ namespace viz
 pub enum Kind {
     Spectrum
     Scope
+    Waterfall
+    Recorder
     Phase
     Network
+    Tide
+    Globe
 }
 
-pub const KINDS: [Kind; 4] = [.Spectrum, .Scope, .Phase, .Network]
+pub const KINDS: [Kind; 8] = [.Spectrum, .Scope, .Waterfall, .Recorder, .Phase, .Network, .Tide, .Globe]
 
 /// For settings and tools. The app shows no names.
 pub fn Kind.name(k: Kind) -> str {
     match k {
         .Spectrum => "spectrum"
         .Scope => "scope"
+        .Waterfall => "waterfall"
+        .Recorder => "recorder"
         .Phase => "phase"
         .Network => "network"
+        .Tide => "tide"
+        .Globe => "globe"
     }
 }
 
 priv fn Kind.shape(k: Kind) -> Shape {
     match k {
-        .Spectrum | .Scope | .Phase | .Network => .Disc
+        .Spectrum | .Scope | .Waterfall | .Recorder | .Phase | .Network | .Tide | .Globe => .Disc
     }
 }
 
@@ -45,7 +53,9 @@ priv fn Kind.shape(k: Kind) -> Shape {
 priv fn Kind.pitch(k: Kind, small: bool) -> u64 {
     match k {
         .Spectrum | .Scope => if small { 5 } else { 7 }
+        .Waterfall | .Recorder => if small { 4 } else { 6 }
         .Phase | .Network => if small { 5 } else { 7 }
+        .Globe | .Tide => if small { 8 } else { 12 }
     }
 }
 
@@ -69,8 +79,12 @@ pub struct Deck {
     // Only the one of `kind` holds something.
     spectrum: Vec<Spectrum> = []
     scope: Vec<Scope> = []
+    waterfall: Vec<Waterfall> = []
+    recorder: Vec<Recorder> = []
     phase: Vec<Phase> = []
     network: Vec<Network> = []
+    tide: Vec<Tide> = []
+    globe: Vec<Globe> = []
 }
 
 /// A board for a place `width` by `height` points large on a screen with `scale` pixels to the point.
@@ -110,8 +124,12 @@ pub fn Deck.start(mut d: Deck, seed: u64, length: f32) {
     match d.kind {
         .Spectrum => d.spectrum = [Spectrum.open(cols, rows)]
         .Scope => d.scope = [Scope.open(cols, rows)]
+        .Waterfall => d.waterfall = [Waterfall.open(cols, rows)]
+        .Recorder => d.recorder = [Recorder.open(cols, rows)]
         .Phase => d.phase = [Phase.open(cols, rows)]
         .Network => d.network = [Network.open(cols, rows)]
+        .Tide => d.tide = [Tide.open(cols, rows)]
+        .Globe => d.globe = [Globe.open(cols, rows, seed)]
     }
     d.redress()
 }
@@ -127,8 +145,12 @@ priv fn Deck.redress(mut d: Deck) {
     match d.kind {
         .Spectrum => d.spectrum[0].dress(d.cover, mut d.field)
         .Scope => d.scope[0].dress(d.cover, mut d.field)
+        .Waterfall => d.waterfall[0].dress(d.cover, mut d.field)
+        .Recorder => d.recorder[0].dress(d.cover, mut d.field)
         .Phase => d.phase[0].dress(d.cover, mut d.field)
         .Network => d.network[0].dress(d.cover, mut d.field)
+        .Tide => d.tide[0].dress(d.cover, mut d.field)
+        .Globe => d.globe[0].dress(d.cover, mut d.field)
     }
 }
 
@@ -222,8 +244,12 @@ priv fn Deck.move_on(mut d: Deck, now: Frame, dt: f32) {
     match d.kind {
         .Spectrum => d.spectrum[0].step(now, dt, mut d.field)
         .Scope => d.scope[0].step(now, dt, mut d.field)
+        .Waterfall => d.waterfall[0].step(now, dt, mut d.field)
+        .Recorder => d.recorder[0].step(now, dt, mut d.field)
         .Phase => d.phase[0].step(now, dt, mut d.field)
         .Network => d.network[0].step(now, dt, mut d.field)
+        .Tide => d.tide[0].step(now, dt, mut d.field)
+        .Globe => d.globe[0].step(now, dt, mut d.field)
     }
 }
 

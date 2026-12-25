@@ -436,15 +436,14 @@ test "in silence nothing moves" {
     t.groove(0.0, 1.5, 120.0, 0.9, 0.1)
     for k in KINDS {
         let w = watch(k, Cover.none(), t, 4.0, 4.8)?
-        assert w.moved < 0.0001
-        // The head of the printer, the needle and the core go on with the song, the paper and the lamps rest. The paper of
-        // the instruments runs on, with what was heard before still on it.
-        assert w.moved < (match k {
-            .Waterfall | .Recorder => 0.0120
-            _ => 0.0015
-        })
-        // The last seconds of the notes still run out of the picture.
-        assert w.moved < (if k == .Network { 0.0015 } else { 0.0001 })
+        // The paper of the instruments runs on, with what was heard before still on it, and the last seconds of the notes
+        // still run out of the picture.
+        let most: f32 = match k {
+            .Waterfall | .Recorder | .Tide => 0.0120
+            .Network | .Globe => 0.0015
+            _ => 0.0001
+        }
+        assert w.moved < most
     }
 }
 
