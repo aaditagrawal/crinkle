@@ -18,9 +18,8 @@ priv const GLASS_LIGHT: f32 = 0.02
 /// What is left of the light under the words, for lit and for unlit lamps.
 priv const DIM_LIT: f32 = 0.07
 priv const DIM_GLASS: f32 = 0.5
-/// The light of the black base's tile, as a byte and linear: what the playing song's lamp fades into.
+/// The light of the black base's tile, as a byte, as the tests look for it.
 priv const FLOOR_BYTE: u8 = 22
-priv const FLOOR: f32 = 0.008023
 /// The wave a press on shuffle sends out of its block. It is still well before half a second.
 priv const WAVE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.24, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.24, bounce: 0.0 } }
 /// Strokes one canvas takes, with some to spare.
@@ -364,10 +363,19 @@ priv fn glow_name(l: Lattice, col: u64, row: u64) -> u32 {
     l.pitch | ((2 - std.num.min<u64>(col, 2)).to_u32() << 8) | ((2 - std.num.min<u64>(row, 2)).to_u32() << 10)
 }
 
+/// How far the base stands above its place in `SHADE_AT` in that name, whose lower bits are full.
+pub const LAMP_SHADE: u32 = 2
+
 /// The playing song's lamp in its cover's colour, on nothing, with some of its light on the lamps around it.
 pub fn playing_lamp(whole: image.Image, name: u32) -> image.Image fails { image.Error } {
     let (r, g, b) = lead_colour(image.resample(whole, 24, 24, .Box)?)
     let own = ui.Color.srgb(r, g, b, 1.0)
+    let floor = Palette { base: shade_of(name >> LAMP_SHADE).0 }.role(.Panel)
+    // White light does not show on a light tile.
+    if floor.g > 0.5 && brightness(own) > 0.5 {
+        let k = 0.4 / brightness(own)
+        own = ui.Color { r: own.r * k, g: own.g * k, b: own.b * k, a: 1.0 }
+    }
     let cell = (name & 255).to_u64()
     let left = ((name >> 8) & 3).to_u64() * cell
     let top = ((name >> 10) & 3).to_u64() * cell
@@ -394,7 +402,7 @@ pub fn playing_lamp(whole: image.Image, name: u32) -> image.Image fails { image.
                     if far < 2.5 && ex * ex + ey * ey < 0.34 * 0.34 { light += 0.42 * std.f32.exp(-far * 0.5) }
                 }
             }
-            for (c, full) in [(r, own.r), (g, own.g), (b, own.b)] { out.push(if solid > 0.0 { to_byte(encode(FLOOR + (full - FLOOR) * light / solid)) } else { c }) }
+            for (c, full, from) in [(r, own.r, floor.r), (g, own.g, floor.g), (b, own.b, floor.b)] { out.push(if solid > 0.0 { to_byte(encode(from + (full - from) * light / solid)) } else { c }) }
             out.push(to_byte(solid / 16.0))
         }
     }
