@@ -280,8 +280,8 @@ priv fn Phase.scale(s: Phase, mut f: Field) {
         }
     }
     if !s.figures || y + 10 >= f.rows { return }
-    let _ = f.write(x0, y + 5, "-1", 0.55, 0.45, 0)
-    let _ = f.write(end - 6, y + 5, "+1", 0.55, 0.45, 0)
+    let _ = f.write(x0, y + 5, "-1", 0.60, 0.52, 0)
+    let _ = f.write(end - 6, y + 5, "+1", 0.60, 0.52, 0)
     let c = (std.f32.abs(s.told) * 100.0 + 0.5).to_u64()
     let x = f.mark(mid - 8, y + 5, if s.told < -0.004 { '-' } else { '+' }, 0.75, 0.90, 0)
     x = f.mark(x, y + 5, '0' + (c / 100).to_u8(), 0.75, 0.90, 0)
@@ -321,7 +321,7 @@ priv fn Phase.column(s: Phase, side: u64, now: Frame, mut f: Field) {
         let q = if side == 0 { mid - first - thick - 1 } else { first + thick + 1 }
         f.set(y * f.cols + q, 0.45, 0.34)
         if y < 2 || y + 3 > f.rows { continue }
-        let _ = if side == 0 { f.number(mid - first - thick - 14, y - 2, -12 * k.to_i64(), 3, 0.50, 0.42, 0) } else { f.number(first + thick + 3, y - 2, -12 * k.to_i64(), 3, 0.50, 0.42, 0) }
+        let _ = if side == 0 { f.number(mid - first - thick - 14, y - 2, -12 * k.to_i64(), 3, 0.60, 0.52, 0) } else { f.number(first + thick + 3, y - 2, -12 * k.to_i64(), 3, 0.60, 0.52, 0) }
         for i in 0..s.wide {
             if i % 2 == 1 { continue }
             let c = if side == 0 { mid - s.far - i } else { s.far + i }
@@ -353,7 +353,7 @@ priv fn Phase.column(s: Phase, side: u64, now: Frame, mut f: Field) {
         for k in 1..seconds + 1 {
             let i = 10 * k - 1
             let c = if side == 0 { mid - s.far - i } else { s.far + i }
-            let _ = f.mark(std.num.max(c, 1) - 1, foot + 4, '0' + (k % 10).to_u8(), 0.50, 0.42, 0)
+            let _ = f.mark(std.num.max(c, 1) - 1, foot + 4, '0' + (k % 10).to_u8(), 0.60, 0.52, 0)
         }
         let a = if side == 0 { mid - first - 9 } else { first - 2 }
         let v = std.f32.max(-60.0, s.told_db[side])

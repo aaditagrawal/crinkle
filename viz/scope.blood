@@ -49,14 +49,14 @@ priv fn Scope.rule(mut s: Scope, ms: f32, mut f: Field) {
     while (t.to_f32() * one).to_u64() < f.cols {
         let x = (t.to_f32() * one).to_u64()
         for y in s.head..s.head + rows {
-            if t % 5 == 0 && y % 2 == mid % 2 { s.grid[y * f.cols + x] = LINE }
-            if (if y > mid { y - mid } else { mid - y }) <= 1 { s.grid[y * f.cols + x] = LINE * 1.4 }
+            if t % 5 == 0 && y % 2 == mid % 2 { s.grid[y * f.cols + x] = LINE_TONE }
+            if (if y > mid { y - mid } else { mid - y }) <= 1 { s.grid[y * f.cols + x] = LINE_TONE * 1.4 }
         }
         t += 1
     }
     for k in 0..9 {
         let y = mid - half + k * half / 4
-        for x in 0..f.cols { if x % 2 == 0 || k == 4 { s.grid[y * f.cols + x] = std.f32.max(s.grid[y * f.cols + x], if k == 4 { LINE * 1.4 } else if k % 2 == 0 { LINE } else { 0.0 }) } }
+        for x in 0..f.cols { if x % 2 == 0 || k == 4 { s.grid[y * f.cols + x] = std.f32.max(s.grid[y * f.cols + x], if k == 4 { LINE_TONE * 1.4 } else if k % 2 == 0 { LINE_TONE } else { 0.0 }) } }
     }
 }
 
@@ -190,8 +190,8 @@ priv fn Scope.tell(mut s: Scope, now: Frame, dt: f32, mut f: Field) {
         let x = (t.to_f32() * one).to_u64()
         if x + 14 > f.cols { break }
         let wide: u64 = if t < 10 { 3 } else { 7 }
-        let _ = f.figure(x - wide / 2 + wide, y, t.to_i64(), FIGURE)
-        if t == every { f.signs(x + wide / 2 + 3, y, "MS", FIGURE) }
+        let _ = f.figure(x - wide / 2 + wide, y, t.to_i64(), FIGURE_TONE)
+        if t == every { f.signs(x + wide / 2 + 3, y, "MS", FIGURE_TONE) }
         t += every
     }
 }

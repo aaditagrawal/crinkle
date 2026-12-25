@@ -2,8 +2,8 @@
 namespace viz
 
 /// How much light the lines of a graticule and its figures have.
-const LINE: f32 = 0.24
-const FIGURE: f32 = 0.48
+const LINE_TONE: f32 = 0.24
+const FIGURE_TONE: f32 = 0.48
 
 const SIGNS: str = "0123456789-.HZDBKMSLR"
 /// The upper left dot is the highest of 15 bits.
