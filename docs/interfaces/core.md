@@ -37,7 +37,7 @@ clock_ms() -> u64  needs { Clock }                                        // the
 
 Songs are rows of `Library.songs`, queue entries are `Entry.key`.
 `SignIn SignOut Play Shuffle SetShuffle Radio PlayNext Append Insert Jump Remove Move Undo Toggle Resume Pause Next Previous SeekTo SeekBy Volume Mute Repeat Star
-NewPlaylist AddToPlaylist RemoveFromPlaylist Covers Search Remember Refresh Sleep Wake Quit`
+NewPlaylist AddToPlaylist RemoveFromPlaylist Covers Search Remember Refresh Sleep Wake Quit Kin`
 
 - `Play { songs, at, source }`: `source` is any text of yours; it comes back in `Queue` events and after a restart.
 - `Insert { songs, to }`: before the entry at place `to`, never before the current song. One step to undo, like every edit.
@@ -53,6 +53,8 @@ NewPlaylist AddToPlaylist RemoveFromPlaylist Covers Search Remember Refresh Slee
 - `Covers([CoverAsk { cover, size }])`: the whole wish list, most urgent first, sent again whenever what is visible changes. What is not in the new
   list and has not begun is forgotten. Four at a time. Each asked-for cover ends as one `Event.Cover`.
 - `Search(text)`: of several waiting only the last is answered. An answer names its query.
+- `Kin { artist, name }`: the best known songs of an artist (rows) and artists like that one (ids) come as `Event.Kin`. No event when the
+  server can't be asked. It may take seconds and holds up nothing else. `Library.genres` and `Album.added` need no question.
 - `Remember(Look { width, height, maximized, page, scale })`: saved with the settings, also at quit.
 - Media keys and sleep: `command_of(e: desk.Event) -> Option<Command>` (`core/desk.blood`); `.None` for `Raise` and `Quit`, which are the window's.
   `now_playing(l: Library, p: Player, now_ms, shuffled, art = "") -> desk.NowPlaying` fills what `Desk.publish` takes.

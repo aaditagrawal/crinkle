@@ -63,7 +63,8 @@ Take `s.asks` (`std.mem.take`) and carry them out:
 `Start` (play `queue[at]` from 0), `Pause`, `Resume`, `Seek { ms }`, `Volume { level }`, `Star { song, on }`,
 `Shuffle { songs }`, `Radio { song }`, `Search` (`s.query`), `SignIn` (`s.server`, `s.user`, `s.password.value`), `Quit`,
 `Insert { songs, to }`, `Remove { place }`, `Move { from, to }`, `Undo` (the queue, by place), `Repeat { on }`,
-`NewList { name, songs }`, `AddTo { list, songs }`, `TakeOut { list, at, song }` (`at` in the list's own order), `SignOut`.
+`NewList { name, songs }`, `AddTo { list, songs }`, `TakeOut { list, at, song }` (`at` in the list's own order), `SignOut`,
+`Kin { artist, name }` (`State.learn_kin` takes the answer, whenever it comes).
 
 The window has already shown the result of all but `Shuffle`, `Radio`, `Search`, `Undo` and `NewList`. If the engine
 disagrees, write the truth back. After `Shuffle` and `Radio` the host sets `queue`, `at` and `player`. During a held

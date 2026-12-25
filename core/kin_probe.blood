@@ -1,0 +1,102 @@
+/// Genres and what the server knows about an artist, on the real threads against `mock`. Prints one line for each promise and
+/// WRONG for a broken one. `KIN_URL` is the mock, `KIN_DIR` a folder of its own. `blood run core.kin.main`
+namespace core.kin
+
+priv struct Seen {
+    genres: u64 = 0
+    /// The artist with the most songs, by id and by name, and all others.
+    id: str = ""
+    name: str = ""
+    known: Vec<str> = []
+    songs: u64 = 0
+    answers: u64 = 0
+    tops: Vec<u32> = []
+    like: Vec<str> = []
+    by: str = ""
+    over: bool = false
+    wrong: u64 = 0
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
+
+priv fn check(mut s: Seen, ok: bool, what: str) needs { std.sys.Stdio } {
+    if !ok { s.wrong += 1 }
+    say(if ok { "ok $what" } else { "WRONG $what" })
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(nav.network()), http.Client.DecompressWith(nav.unpacking()), sound.Native,
+    } {
+        let url = std.sys.Env.var("KIN_URL") ?? ""
+        let dir = std.sys.Env.var("KIN_DIR") ?? ""
+        if url.is_empty() || dir.is_empty() {
+            say("set KIN_URL and KIN_DIR")
+            return 2
+        }
+        let places = store.Places { config: "$dir/config", state: "$dir/state", cache: "$dir/cache" }
+        let c = core.open(core.Options { places, output: .Null }) catch { e => {
+            say("the player does not open: $e")
+            return 1
+        } }
+        let s = Seen {}
+        scope {
+            let job = fork { c.serve() }
+            c.send(.SignIn { server: url, user: "demo", password: "demo" })
+            check(mut s, wait(c, mut s, 20_000, { s => !s.id.is_empty() }), "the library is here")
+            check(mut s, s.genres > 0, "it has ${s.genres} genres")
+            c.send(.Kin { artist: s.id.clone(), name: s.name.clone() })
+            check(mut s, wait(c, mut s, 10_000, { s => s.answers == 1 }), "an artist is answered")
+            let inside = true
+            for i in s.tops { if i.to_u64() >= s.songs { inside = false } }
+            for id in s.like { if !s.known.contains(id) { inside = false } }
+            check(mut s, s.by == s.id && !s.tops.is_empty() && !s.like.is_empty() && inside, "with ${s.tops.len()} songs and ${s.like.len()} artists of the library")
+            c.send(.Kin { artist: "nobody", name: "nobody" })
+            check(mut s, wait(c, mut s, 10_000, { s => s.answers == 2 }) && s.by == "nobody" && s.tops.is_empty() && s.like.is_empty(), "of nobody nothing is known")
+            c.send(.Quit)
+            check(mut s, wait(c, mut s, 3_000, { s => s.over }), "it ends")
+            job.join_ok()
+        }
+        c.close()
+        say("RESULT ${s.wrong} wrong")
+        if s.wrong == 0 { 0 } else { 1 }
+    }
+}
+
+/// Takes in events until `ok` or `most` milliseconds.
+priv fn wait(c: core.Core, mut s: Seen, most: u64, ok: (Seen) -> bool) -> bool needs { std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
+    let until = std.sys.Clock.now() + most * 1_000_000
+    loop {
+        while c.next() is .Some(e) { take_in(mut s, e) }
+        if ok(s) { return true }
+        if std.sys.Clock.now() > until { return false }
+        let _ = try std.tasks.sleep(std.time.millis(1))
+    }
+}
+
+priv fn take_in(mut s: Seen, e: core.Event) {
+    match e {
+        .Library(l) => {
+            s.genres = l.genres.len()
+            s.songs = l.songs.len()
+            s.known.clear()
+            let most: u64 = 0
+            for a in l.artists {
+                s.known.push(a.id.clone())
+                if a.songs.len() > most {
+                    most = a.songs.len()
+                    s.id = a.id.clone()
+                    s.name = a.name.clone()
+                }
+            }
+        }
+        .Kin { artist, songs, like } => {
+            s.answers += 1
+            s.by = artist.clone()
+            s.tops = songs.clone()
+            s.like = like.clone()
+        }
+        .Over => s.over = true
+        _ => {}
+    }
+}
