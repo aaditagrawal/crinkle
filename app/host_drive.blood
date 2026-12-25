@@ -7,6 +7,7 @@
 /// `shot:NAME`, `storm:SEED` does 400 things at random, `sum` tells queue, stars and playlists as numbers, `quit`. After a storm
 /// and a start anew the sums are the same, or the window showed something the player did not have.
 /// Collection checks: `mix until:mix mixnext`, `smart rules`, `back`, `stop-after`, `for-you`, `library-shuffle`.
+/// Offline checks: `downloads save-album until:offline`, `release-album until:released`, `until:partial`.
 /// Lyrics checks: `server-only`, `picker`, `later`, `earlier`, `reset-words`, `offset:N` (non-negative milliseconds).
 namespace app.drive
 
@@ -118,6 +119,15 @@ fn turn_until(mut g: Stage, most_ms: u64, c: core.Core, d: desk.Desk, shop: app.
     true
 }
 
+fn saved(s: app.State, complete: bool) -> bool {
+    if complete && s.downloads.busy { return false }
+    let .Album { ix } = s.page else { return false }
+    for a in s.downloads.albums {
+        if a.id == s.lib.albums[ix.to_u64()].id && a.ready > 0 && (a.ready == a.total) == complete { return true }
+    }
+    false
+}
+
 fn step(mut g: Stage, word: str, rest: str, folder: str, c: core.Core, d: desk.Desk, shop: app.Shop, bell: app.Bell) -> bool
     needs { ui.WindowHost, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Stdio, desk.Panel, app.KeySys, pane.Sys, std.sys.Unix } {
     let msg: Option<app.Msg> = match word {
@@ -136,6 +146,13 @@ fn step(mut g: Stage, word: str, rest: str, folder: str, c: core.Core, d: desk.D
         "next" => .Some(.Next)
         "previous" => .Some(.Previous)
         "radio" => .Some(.Radio)
+        "downloads" => .Some(.Downloads)
+        "save-album" | "release-album" => {
+            let .Album { ix } = g.s.page else { return false }
+            .Some(.SaveAlbum { id: g.s.lib.albums[ix.to_u64()].id.clone(), keep: word == "save-album" })
+        }
+        "shortcuts" => .Some(.Shortcuts)
+        "jump" => .Some(.JumpToSong)
         "mix" => .Some(.CollectionRadio)
         "mixnext" => .Some(.UseRadio(.Next))
         "mixnow" => .Some(.UseRadio(.Now))
@@ -153,6 +170,9 @@ fn step(mut g: Stage, word: str, rest: str, folder: str, c: core.Core, d: desk.D
         "library-shuffle" => .Some(.Ending(.Shuffle))
         "server-only" => .Some(.LyricSite(g.s.lyric_sources))
         "picker" => .Some(.PickLyrics)
+        "only-lrclib" => .Some(.LyricSite(g.s.lyric_sources ^ 1))
+        "search-lyrics" => .Some(.SearchLyrics)
+        "select-lyrics" => .Some(.SelectLyrics(number(rest)))
         "earlier" => .Some(.ShiftWords(-100))
         "later" => .Some(.ShiftWords(100))
         "reset-words" => .Some(.ResetWords)
@@ -208,10 +228,16 @@ fn step(mut g: Stage, word: str, rest: str, folder: str, c: core.Core, d: desk.D
         }
         "offset" => return turn_until(mut g, 3000, c, d, shop, bell, { s => s.lyrics.correction.offset_ms.to_i64() == number(rest).to_i64() && !s.lyrics.unsaved })
         "until" => return match rest {
+            "offline" => turn_until(mut g, 90_000, c, d, shop, bell, { s => saved(s, true) })
+            "partial" => turn_until(mut g, 40_000, c, d, shop, bell, { s => saved(s, false) })
+            "released" => turn_until(mut g, 5000, c, d, shop, bell, { s => !s.downloads.failed && s.downloads.albums.is_empty() })
             "mix" => turn_until(mut g, 10_000, c, d, shop, bell, { s => !s.mix.pending && !s.mix.songs.is_empty() })
             "library" => turn_until(mut g, 60_000, c, d, shop, bell, { s => !s.lib.songs.is_empty() })
             "sound" => turn_until(mut g, 20_000, c, d, shop, bell, { s => s.player.playing && s.player.since_ns < app.STILL && s.player.position(std.perf.now_ns()) > 0 })
             "covers" => turn_until(mut g, 30_000, c, d, shop, bell, { s => !s.covers.busy() && s.covers.len() > 0 })
+            "matches" => turn_until(mut g, 15_000, c, d, shop, bell, { s => !s.picker.matches.is_empty() && s.picker.request == 0 })
+            "chosen" => turn_until(mut g, 15_000, c, d, shop, bell, { s => s.lyrics.source == 1 && s.lyrics.correction.source == 1 && !s.lyrics.unsaved && !s.lyrics.lines.is_empty() })
+            "server" => turn_until(mut g, 15_000, c, d, shop, bell, { s => s.lyrics.source == 0 && !s.lyrics.lines.is_empty() })
             "lyrics" => turn_until(mut g, 20_000, c, d, shop, bell, { s => !s.lyrics.lines.is_empty() })
             "peaks" => turn_until(mut g, 20_000, c, d, shop, bell, { s => !s.player.peaks.is_empty() })
             "found" => turn_until(mut g, 10_000, c, d, shop, bell, { s => s.searched })

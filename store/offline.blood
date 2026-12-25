@@ -1,0 +1,38 @@
+/// A private list of album IDs. Files stay in the ordinary song cache, protected separately from playback.
+namespace store
+
+priv const MAX_OFFLINE_BYTES: u64 = 16 * 1024 * 1024
+priv const MAX_OFFLINE_ALBUMS: u64 = 100_000
+
+pub fn Account.save_offline(a: Account, albums: [str]) -> bool needs { std.sys.Fs } {
+    if albums.len() > MAX_OFFLINE_ALBUMS { return false }
+    let b = start_frame(128)
+    b.push_u32_le(albums.len().to_u32())
+    let seen: Set<str> = []
+    for id in albums {
+        if id.is_empty() || id.len() > 4096 || !seen.insert(id.clone()) { return false }
+        put_text(mut b, id)
+        if b.len() > MAX_OFFLINE_BYTES { return false }
+    }
+    (try write_frame(std.path.join(a.state, "offline"), mut b, .Offline, 1)).is_ok()
+}
+
+pub fn Account.load_offline(a: Account) -> Vec<str> needs { std.sys.Fs } {
+    let .Some(b) = read_frame(std.path.join(a.state, "offline"), .Offline, 1, MAX_OFFLINE_BYTES) else { return [] }
+    read_offline(b) ?? []
+}
+
+priv fn read_offline(b: [u8]) -> Vec<str> fails { Damaged } {
+    let r = std.bytes.Reader.new(b[HEADER..])
+    let n = get_u32(mut r)?.to_u64()
+    if n > MAX_OFFLINE_ALBUMS { fail Damaged {} }
+    let ids: Vec<str> = []
+    let seen: Set<str> = []
+    for _ in 0..n {
+        let id = get_text(mut r)?
+        if id.is_empty() || id.len() > 4096 || !seen.insert(id.clone()) { fail Damaged {} }
+        ids.push(move id)
+    }
+    if !r.is_empty() { fail Damaged {} }
+    ids
+}

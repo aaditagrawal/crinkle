@@ -43,6 +43,10 @@ pub enum Msg {
     Settle
     Quit
     Shortcuts
+    Downloads
+    SaveAlbum { id: str, keep: bool }
+    ViewDownload(str)
+    DownloadPage(bool)
     JumpToSong
     Open(Page)
     Back
@@ -214,6 +218,7 @@ pub enum Ask {
     Shuffle { songs: Vec<u32> }
     Radio { song: u32 }
     RadioPreview { id: str, ticket: u64 }
+    SaveAlbum { id: str, keep: bool }
     RetryLyrics(u32)
     LyricEdit { song: u32, edit: core.LyricEdit }
     /// The query changed; fill `State.found`.
@@ -273,6 +278,7 @@ pub struct State {
     pub picker: LyricPicker = LyricPicker {}
     pub serial: u64 = 0
     pub mix: Mix = Mix {}
+    pub downloads: Downloads = Downloads {}
     pub lib: Library = Library {}
     pub player: Player = Player {}
     pub lyrics: Lyrics = Lyrics {}

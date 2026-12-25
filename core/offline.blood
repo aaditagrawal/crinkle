@@ -1,0 +1,164 @@
+/// Only requested album IDs are durable. The catalog supplies their current membership and the song cache
+/// supplies the completed versions. Download one file at a time, behind playback in the existing feeder queue.
+namespace core
+
+pub struct OfflineAlbum {
+    pub id: str
+    pub total: u32 = 0
+    pub ready: u32 = 0
+}
+
+struct OfflinePlan {
+    albums: Vec<OfflineAlbum> = []
+    ready: Vec<u32> = []
+    pending: Vec<u32> = []
+    missing: Map<u32, u64> = Map.new()
+    failed: bool = false
+}
+
+/// Built on the disk thread. Keep the catalog scan outside the song and vault locks.
+fn OfflinePlan.find(mut plan: OfflinePlan, lib: Catalog, ids: [str], here: Set<u32>, requested: str = "") -> Set<str> {
+    let albums: Map<str, u64> = Map.new()
+    let keys: Set<str> = []
+    for id in ids {
+        albums.insert(id.clone(), plan.albums.len())
+        plan.albums.push(OfflineAlbum { id: id.clone() })
+    }
+    if albums.is_empty() { return keys }
+    for i in 0..lib.len() {
+        let s = lib.list[i]
+        if s.missing || s.album_id.is_empty() { continue }
+        let .Some(at) = albums.lookup(lib.get(s.album_id)) else { continue }
+        let _ = keys.insert(lib.id(i).to_owned())
+        plan.albums[at].total += 1
+        let row = i.to_u32()
+        if here.contains(row) {
+            plan.albums[at].ready += 1
+            plan.ready.push(row)
+            // A track already in the cache can still lack server lyrics when saved for the first time.
+            if !requested.is_empty() && ids[at] == requested { plan.pending.push(row) }
+        } else {
+            plan.pending.push(row)
+            plan.missing.insert(row, at)
+        }
+    }
+    keys
+}
+
+fn Vault.change_reservation(mut v: Vault, id: str, keep: bool) -> bool needs { std.sys.Fs } {
+    if id.is_empty() || v.offline.contains(id) == keep { return true }
+    let ids = v.offline.clone()
+    if keep { ids.push(id.clone()) } else { ids.retain({ name => name != id }) }
+    if !v.account.save_offline(ids) { return false }
+    v.offline = move ids
+    true
+}
+
+fn Core.offline_plan(c: Core, id: str, keep: bool) -> OfflinePlan needs { std.sys.Fs } {
+    let plan = OfflinePlan {}
+    let ids: Vec<str> = c.vault.with_mutex { mut v =>
+        if v.len_linear() == 0 {
+            plan.failed = !id.is_empty()
+            []
+        } else {
+            plan.failed = !v[0].change_reservation(id, keep)
+            v[0].offline.clone()
+        }
+    }
+    let keys: Set<str> = []
+    if !ids.is_empty() {
+        let all: Option<Shared<Catalog>> = c.songs.with_mutex { mut s => if s is .Some(songs) { Option.Some(songs.share()) } else { .None } }
+        let .Some(lib) = move all else { return plan }
+        defer Shared.release(move lib)
+        let here: Set<u32> = []
+        for song in c.rows_here() { let _ = here.insert(song) }
+        keys = lib.with({ songs => plan.find(songs, ids, here, if keep { id } else { "" }) })
+    }
+    c.vault.with_mutex { mut v =>
+        if v.len_linear() > 0 && v[0].offline == ids { v[0].songs.reserve(move keys) }
+    }
+    plan
+}
+
+/// Cancellation and stale-reply checks live on the player thread. A saved selection outlives a transfer.
+struct Transfers {
+    ticket: u64 = 0
+    active: Option<nav.Stop> = .None
+    pending: Vec<u32> = []
+    at: u64 = 0
+    missing: Map<u32, u64> = Map.new()
+}
+
+fn Transfers.close(move t: Transfers) {
+    let Transfers { active, .. } = move t
+    if move active is .Some(stop) { stop.now(); stop.drop() }
+}
+
+fn Transfers.cancel(mut t: Transfers) {
+    t.ticket += 1
+    if move t.active.take() is .Some(stop) { stop.now(); stop.drop() }
+    t.pending.clear()
+    t.at = 0
+    t.missing = Map.new()
+}
+
+fn Core.refresh_downloads(c: Core, mut t: Transfers, id: str = "", keep: bool = false) {
+    t.cancel()
+    let _ = c.disk_jobs.try_send(.Offline { ticket: t.ticket, id: id.clone(), keep })
+}
+
+fn Core.begin_downloads(c: Core, mut t: Transfers, move plan: OfflinePlan) needs { std.sys.Net } {
+    let OfflinePlan { albums, ready, pending, missing, failed } = move plan
+    t.pending = move pending
+    t.missing = move missing
+    t.at = 0
+    c.post.tell(.Offline { albums: move albums, ready: move ready, failed })
+    c.download_next(mut t, true)
+}
+
+fn Core.completed(c: Core, mut t: Transfers, song: u32) needs { std.sys.Net } {
+    let .Some(album) = t.missing.lookup(song) else { return }
+    let _ = t.missing.remove(song)
+    c.post.tell(.OfflineSong { album, song })
+    if c.is_troubled() { let _ = c.disk_jobs.try_send(.Here) }
+}
+
+fn Core.download_next(c: Core, mut t: Transfers, room: bool) needs { std.sys.Net } {
+    if move t.active.take() is .Some(stop) { stop.drop() }
+    while room && !c.is_troubled() && t.at < t.pending.len() {
+        let song = t.pending[t.at]
+        t.at += 1
+        let .Some(p) = c.plan(song, 0) else { continue }
+        let stop = nav.Stop.new()
+        let job = FeedJob { plan: move p, feed: .None, stop: stop.share(), offline: t.ticket }
+        match move c.feed_jobs.try_send(move job) {
+            .Ok(_) => {
+                if move std.mem.replace(mut t.active, .Some(move stop)) is .Some(old) { old.drop() }
+                return
+            }
+            .Err(.Full { item }) | .Err(.Closed { item }) => item.drop()
+        }
+        stop.drop()
+        break
+    }
+    c.post.tell(.OfflineDone { full: !room })
+}
+
+/// The optional text comes only from this account's own server. Use the same versioned answer
+/// as playback, within this transfer's cancellation scope. A lyric failure never fails the audio.
+fn Core.offline_words(c: Core, s: nav.Session, p: Plan, stop: nav.Stop) needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Clock } {
+    let whole = c.vault.with_mutex({ mut v => v.len_linear() > 0 && v[0].songs.has(p.id, p.tag) })
+    if !whole { return }
+    let key = "words ${p.id} ${p.tag}"
+    if c.recall(key) is .Some((body, age)) && age < WORDS_GOOD && read_lyrics(body) is .Some(_) { return }
+    let (artist, title) = c.lyric_names(p.song)
+    let .Ok(found) = move try nav.load_lyrics(s, p.id, artist, title) else { return }
+    let lyrics = song_words(found, 0)
+    let now = wall_ms()
+    if !lyrics.failed && !lyrics.lines.is_empty() {
+        let bytes = write_lyrics(lyrics)
+        c.vault.with_mutex { mut v =>
+            if !stop.is_set() && v.len_linear() > 0 { let _ = try v[0].answers.keep(key, bytes, now) }
+        }
+    }
+}

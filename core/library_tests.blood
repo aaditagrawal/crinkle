@@ -134,3 +134,27 @@ test "a server that does not say when a file was written makes no song another o
     let other = dated.renew(sent(ASH.replace("\"suffix\"", "\"size\":12,\"suffix\""))?)
     assert other.list[0].size == 12 && other.list[0].updated == 0
 }
+
+test "offline plans follow stable album IDs, skip missing songs and count only complete current files" {
+    let lib = first_catalog()?
+    let plan = OfflinePlan {}
+    let here: Set<u32> = []
+    let _ = here.insert(0)
+    let _ = here.insert(2)
+    let keys = plan.find(lib, ["absent", "al-low"], here)
+    assert keys.len() == 2 && keys.contains("s-ash") && keys.contains("s-bay")
+    assert plan.ready == [0] && plan.pending == [1] && plan.missing.lookup(1) is .Some(1)
+    assert plan.albums.len() == 2 && plan.albums[0].total == 0 && plan.albums[1].total == 2 && plan.albums[1].ready == 1
+    lib.list[0].missing = true
+    let again = OfflinePlan {}
+    let keep = again.find(lib, ["al-high", "al-low"], here)
+    assert !keep.contains("s-ash") && keep.contains("s-bay") && keep.contains("s-cove")
+    assert again.ready == [2] && again.pending == [1]
+    let t = Transfers { ticket: 10, missing: again.missing.clone(), pending: again.pending.clone() }
+    defer t.close()
+    let stop = nav.Stop.new()
+    if move std.mem.replace(mut t.active, .Some(stop.share())) is .Some(old) { old.drop() }
+    t.cancel()
+    assert t.ticket == 11 && t.missing.is_empty() && t.pending.is_empty() && stop.is_set()
+    stop.drop()
+}

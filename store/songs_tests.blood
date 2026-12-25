@@ -403,3 +403,35 @@ test "a full disk ends the download and frees its bytes" {
         assert fetch(mut c, "s2", 2, 9_000, NOW)? && plays(mut c, "s2", 2, 9_000, NOW)
     }
 }
+
+test "offline reservations stay across changing playback pins and still respect the budget" {
+    provide { std.sys.MemFs } {
+        let a = mem_account()?
+        let c = SongCache.open(a, 20_000)?
+        assert fetch(mut c, "saved", 1, 10_000, NOW)?
+        let keep: Set<str> = []
+        let _ = keep.insert("saved")
+        c.reserve(move keep)
+        c.pin(["before"])
+        assert fetch(mut c, "now", 2, 10_000, NOW + 1)?
+        c.pin(["now"])
+        assert refusal(mut c, "other", 3, 10_000, NOW + 2)? is .Some(.Full)
+        assert c.has("saved", "v1") && c.has("now", "v1")
+        c.reserve([])
+        assert c.has("saved", "v1")
+        assert fetch(mut c, "other", 3, 10_000, NOW + 3)?
+        assert !c.has("saved", "v1") && c.has("now", "v1")
+    }
+}
+
+test "a late download cannot change another account's entry for the same song ID" {
+    provide { std.sys.MemFs } {
+        let h = mem_home()?
+        let a = SongCache.open(h.account("https://west.example", "one")?, 50_000)?
+        let b = SongCache.open(h.account("https://west.example", "two")?, 50_000)?
+        let d = a.start("same", "v1", 8000, NOW)?
+        let _ = try fill(mut d, blob(1, 8000))
+        let ok = (try fetch(mut b, "same", 2, 6000, NOW + 1)).ok() ?? false
+        assert !b.finish(move d, NOW + 2) && ok && plays(mut b, "same", 2, 6000, NOW + 3)
+    }
+}

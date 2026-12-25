@@ -53,6 +53,7 @@ priv linear struct Runner {
     /// Which song a token stands for, and the switch that ends its feeder.
     tokens: Vec<Loaded> = []
     warming: Option<nav.Stop> = .None
+    downloads: Transfers = Transfers {}
     /// The last song that went on with new bytes after those on the disk were no good.
     mended: u32 = NO_SONG
     /// Songs that could not be decoded: what is kept of them is not used again.
@@ -202,7 +203,8 @@ priv fn Core.run_mind(c: Core, move deck: sound.Deck) needs { std.sys.Clock, std
         c.hand_out(mut r)
         c.tell_window(mut r)
     }
-    let Runner { deck: ours, tokens, warming, words, .. } = move r
+    let Runner { deck: ours, tokens, warming, words, downloads, .. } = move r
+    downloads.close()
     words.close()
     for t in move tokens { t.drop() }
     if move warming is .Some(w) {
@@ -246,6 +248,7 @@ priv fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock
         .Do(cmd) => {
             match cmd {
                 .SignIn { server, user, password } => r.login = Login { server: server.clone(), user: user.clone(), password: password.clone() }
+                .SaveAlbum { id, keep } => if r.mind.door is .Open && !id.is_empty() { c.refresh_downloads(mut r.downloads, id, keep) }
                 .Search(q) => { let _ = c.taste_jobs.try_send(.Search(q.clone())) }
                 .Kin { artist, name } => { let _ = c.kin_jobs.try_send(.Artist { artist: artist.clone(), name: name.clone() }) }
                 .RadioPreview { id, ticket } => { let _ = c.kin_jobs.try_send(.Radio { id: id.clone(), ticket }) }
@@ -268,6 +271,7 @@ priv fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock
         .Hear(news) => {
             if news is .Stranger {
                 // Rows of songs mean others now.
+                r.downloads.cancel()
                 r.words.cancel()
                 r.near.clear()
                 r.plays.clear()
@@ -295,6 +299,7 @@ priv fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock
             r.told_lists = r.mind.lists.rev
             c.name_lists(r.mind.lists.shown)
             c.post.tell(.Library(move full))
+            c.refresh_downloads(mut r.downloads)
             r.counts.clear()
             for i in 0..std.num.min(was.len(), r.mind.stars.len()) {
                 if was[i] != r.mind.stars[i] { c.post.tell(.Star { song: i.to_u32(), on: r.mind.stars[i] }) }
@@ -353,7 +358,13 @@ priv fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock
                 }
             }
         }
+        .OfflinePlan { ticket, plan } => if ticket == r.downloads.ticket { c.begin_downloads(mut r.downloads, move plan) }
+        .OfflineFetched { ticket, song, room, whole } => if ticket == r.downloads.ticket {
+            if whole { c.completed(mut r.downloads, song) }
+            c.download_next(mut r.downloads, room)
+        }
         .Whole(song) => {
+            c.completed(mut r.downloads, song)
             for x in r.near { if x.song == song && !x.whole { let _ = c.wave_jobs.try_send(song) } }
             // The engine's clock tells only of the song that sounds.
             let ms = c.songs.with_mutex({ mut held => if held is .Some(all) { all.with({ s => if song.to_u64() < s.len() { s.list[song.to_u64()].duration_ms.to_u64() } else { 0 } }) } else { 0 } })
@@ -402,6 +413,7 @@ priv fn Core.do_work(c: Core, mut r: Runner, move w: Work) needs { std.sys.Clock
         }
         .Forget => {
             c.key.with_mutex({ mut k => k.stop.now() })
+            r.downloads.cancel()
             r.words.cancel()
             r.plays.clear()
             r.near.clear()
@@ -708,6 +720,7 @@ priv fn Core.tell_window(c: Core, mut r: Runner) needs { std.sys.Net } {
         c.post.tell(.Trouble(m.trouble))
         // What could not be had while the server was away.
         if m.trouble is .None {
+            c.refresh_downloads(mut r.downloads)
             for x in mut r.near {
                 if x.lyrics is .None || (x.lyrics is .Some(l) && l.failed) {
                     x.ticket = r.words.ticket()

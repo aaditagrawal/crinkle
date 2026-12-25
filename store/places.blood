@@ -184,7 +184,7 @@ pub fn Account.sign_out(move a: Account) needs { std.sys.Fs } {
     a.forget()
     let owes = !((try Outbox.open(a)).ok() is .Some(o) && o.waiting().is_empty()) || !load_promises(a).is_empty()
     if owes { std.sys.Fs.remove_tree(a.correction_dir()) ?? () }
-    if owes { for name in ["queue", "place"] { std.sys.Fs.remove(std.path.join(a.state, name)) ?? () } } else { std.sys.Fs.remove_tree(a.state) ?? () }
+    if owes { for name in ["queue", "place", "offline"] { std.sys.Fs.remove(std.path.join(a.state, name)) ?? () } } else { std.sys.Fs.remove_tree(a.state) ?? () }
 }
 
 priv fn Account.forget(a: Account) needs { std.sys.Fs } {

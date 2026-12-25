@@ -65,6 +65,10 @@ fn keys(mut v: ui.View<Msg>, s: State, g: Grid) {
             v.key(.Left, plain, .MatchingPage(false))
             v.key(.Right, plain, .MatchingPage(true))
         }
+        if s.dialog is .Downloads { .. } {
+            v.key(.Left, plain, .DownloadPage(false))
+            v.key(.Right, plain, .DownloadPage(true))
+        }
         if s.dialog is .Rules {
             v.key(.Left, plain, .RulePage(false))
             v.key(.Right, plain, .RulePage(true))

@@ -52,6 +52,8 @@ pub struct SongCache {
     priv limit: u64
     priv songs: Vec<Kept>
     priv pins: Vec<str>
+    /// Albums requested for offline listening outlive the changing playback pins.
+    priv kept: Set<str>
     /// Songs of the queue and which of them comes when.
     priv queued: Map<str, u64>
 }
@@ -134,7 +136,7 @@ priv fn parse_note(file: [u8], stamped: bool) -> Note fails { Damaged } {
 /// Opens this account's songs, keeping at most `limit` bytes. Files that make no sense are removed.
 /// Nothing is evicted before the first `start` or `trim`: pin the playing song first.
 pub fn SongCache.open(a: Account, limit: u64) -> SongCache needs { std.sys.Fs } fails { std.sys.IoError } {
-    let c = SongCache { dir: std.path.join(a.cache, "songs"), limit, songs: [], pins: [], queued: Map.new() }
+    let c = SongCache { dir: std.path.join(a.cache, "songs"), limit, songs: [], pins: [], kept: [], queued: Map.new() }
     make_private_dir(c.dir)?
     sweep_temps(c.dir)
     let names = std.sys.Fs.list(c.dir)?
@@ -199,6 +201,9 @@ pub fn SongCache.pin(mut c: SongCache, keys: [str]) {
     for k in keys { c.pins.push(k.clone()) }
 }
 
+/// Replaces the reservations for offline albums. Removing one only makes it eligible for normal eviction.
+pub fn SongCache.reserve(mut c: SongCache, move keys: Set<str>) { c.kept = move keys }
+
 /// Changes the limit. `trim` applies it at once; otherwise the next `start` does.
 pub fn SongCache.set_limit(mut c: SongCache, limit: u64) { c.limit = limit }
 
@@ -256,7 +261,7 @@ priv fn SongCache.make_room(mut c: SongCache, need: u64, spare: str, place: u64 
 }
 
 priv fn SongCache.may_evict(c: SongCache, k: Kept, spare: str) -> bool {
-    !k.busy && k.key != spare && !c.pins.contains(k.key)
+    !k.busy && k.key != spare && !c.pins.contains(k.key) && !c.kept.contains(k.key)
 }
 
 priv fn SongCache.is_sooner(c: SongCache, key: str, place: u64) -> bool { place > 0 && c.queued.lookup(key) is .Some(p) && p < place }
@@ -371,6 +376,8 @@ pub fn SongCache.start(mut c: SongCache, key: str, tag: str, total: u64, now_ms:
 /// `open_song` or a later `start`. If the disk won't have it, the song is dropped and nothing else
 /// happens.
 pub fn SongCache.finish(mut c: SongCache, move d: Download, now_ms: i64) -> bool needs { std.sys.Fs } {
+    // An old worker may be finishing after a sign-out, while a different account owns the vault.
+    if d.dir != c.dir { d.close(); return false }
     let saved = (try d.save()).is_ok()
     let whole = covers(d.have, d.total)
     let bytes = range_bytes(d.have)

@@ -96,6 +96,9 @@ pub enum Event {
     /// What the server knows about the artist with this id: songs, the best known first, and ids of artists like this one.
     Kin { artist: str, songs: Vec<u32>, like: Vec<str> }
     RadioPreview { ticket: u64, songs: Vec<u32>, failed: bool }
+    Offline { albums: Vec<OfflineAlbum>, ready: Vec<u32>, failed: bool }
+    OfflineSong { album: u64, song: u32 }
+    OfflineDone { full: bool }
     /// A song's rating, 0 for none. Also takes back one the server refused.
     Rate { song: u32, stars: u8 }
 }

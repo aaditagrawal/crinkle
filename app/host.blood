@@ -141,6 +141,7 @@ pub fn Host.obey(mut h: Host, mut s: State, mut out: Vec<core.Command>) {
             .Shuffle { songs } => out.push(.Shuffle { songs: move songs, source: s.lib.source_id(s.source) })
             .Radio { song } => out.push(.Radio(song))
             .RadioPreview { id, ticket } => out.push(.RadioPreview { id: move id, ticket })
+            .SaveAlbum { id, keep } => out.push(.SaveAlbum { id: move id, keep })
             .RetryLyrics(song) => out.push(.RetryLyrics(song))
             .LyricEdit { song, edit } => out.push(.LyricEdit { song, edit: move edit })
             .Search => {
@@ -718,6 +719,9 @@ priv fn Host.accept(mut h: Host, mut s: State, move e: core.Event) -> bool {
             h.detail_song = song
             false
         }
+        .Offline { albums, ready, failed } => { s.receive_downloads(move albums, ready, failed); true }
+        .OfflineSong { album, song } => s.downloads.add_song(album, song)
+        .OfflineDone { full } => { s.downloads.busy = false; s.downloads.full = full; true }
         .RadioPreview { ticket, songs, failed } => accept_radio(mut s, ticket, songs, failed)
         .Kin { artist, songs, like } => s.learn_kin(Kin { id: move artist, songs: move songs, like: move like })
         .Rate { song, stars } => {

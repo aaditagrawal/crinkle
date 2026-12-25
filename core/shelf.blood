@@ -105,7 +105,25 @@ priv fn Core.mend_vault(c: Core, mut sh: Shelves) needs { std.sys.Fs, store.Disk
 priv fn Core.favour(c: Core) {
     let all: Option<Shared<Catalog>> = c.songs.with_mutex { mut s => if s is .Some(songs) { Option.Some(songs.share()) } else { .None } }
     let .Some(songs) = move all else { return }
-    c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].favour(songs) } else { () } })
+    // Protect chosen records before a startup sync can trim the cache, even with the server offline.
+    let ids: Vec<str> = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].offline.clone() } else { [] } })
+    let keys: Set<str> = []
+    if !ids.is_empty() {
+        let albums: Set<str> = []
+        for id in ids { let _ = albums.insert(id.clone()) }
+        songs.with { lib =>
+            for i in 0..lib.len() {
+                let s = lib.list[i]
+                if !s.missing && albums.contains(lib.get(s.album_id)) { let _ = keys.insert(lib.id(i).to_owned()) }
+            }
+        }
+    }
+    c.vault.with_mutex { mut v =>
+        if v.len_linear() > 0 {
+            if v[0].offline == ids { v[0].songs.reserve(move keys) }
+            v[0].favour(songs)
+        }
+    }
     Shared.release(move songs)
 }
 

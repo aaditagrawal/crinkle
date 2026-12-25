@@ -1,0 +1,19 @@
+namespace store
+
+test "offline albums survive restart only for the right account and disappear on sign out" {
+    provide { std.sys.MemFs } {
+        let h = mem_home()?
+        let a = h.account("https://west.example", "one")?
+        assert a.load_offline().is_empty()
+        assert a.save_offline(["A", "../ä/b"])
+        assert !a.save_offline(["A", "A"]) && !a.save_offline([""])
+        assert h.account("https://west.example", "one")?.load_offline() == ["A", "../ä/b"]
+        assert h.account("https://west.example", "two")?.load_offline().is_empty()
+        assert h.account("https://east.example", "one")?.load_offline().is_empty()
+        std.sys.Fs.write(std.path.join(a.state, "offline"), [0, 1, 2])?
+        assert a.load_offline().is_empty()
+        assert a.save_offline(["A"])
+        a.sign_out()
+        assert h.account("https://west.example", "one")?.load_offline().is_empty()
+    }
+}

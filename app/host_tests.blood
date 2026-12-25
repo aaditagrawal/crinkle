@@ -743,3 +743,37 @@ test "without a server the songs that are not here are told apart, also in a new
     assert h.learns(mut s, .Here(.None))
     assert !s.lib.songs[0].away && !s.lib.songs[2].away
 }
+
+test "offline albums are selected by ID, report progress once and survive only the matching session" {
+    let h = Host {}
+    let s = fixture_state(100)
+    s.lib.albums[2].id = "keep-me"
+    let q = s.queue.clone()
+    let asks = told(mut h, mut s, [.Open(.Album { ix: 2 }), .Downloads, .SaveAlbum { id: "other", keep: true }, .SaveAlbum { id: "keep-me", keep: true }])
+    assert asks.len() == 1 && asks[0] is .SaveAlbum { id, keep: true } && id == "keep-me"
+    assert h.learns(mut s, .Offline { albums: [core.OfflineAlbum { id: "keep-me", total: 10, ready: 1 }], ready: [20], failed: false })
+    assert h.learns(mut s, .OfflineSong { album: 0, song: 21 })
+    assert !h.learns(mut s, .OfflineSong { album: 0, song: 21 })
+    assert h.learns(mut s, .OfflineDone { full: true })
+    assert s.downloads.full && !s.downloads.busy && s.downloads.albums[0].ready == 2
+    assert s.downloads.ready.contains(20) && s.downloads.ready.contains(21) && s.queue == q
+    let r = Rig.new(move s)
+    r.key(.Right)
+    assert r.s.downloads.page == 1
+    r.key(.Escape)
+    r.cmd(",")
+    r.click_on(settings_tile_id().child("account").child("offline").child("act"))
+    assert r.s.dialog is .Downloads { settings: true }
+    r.click_on(dialog_tile().index(0).child("album").child("act"))
+    assert r.s.dialog is .None && r.s.page is .Album { ix: 2 }
+    r.click_on(row_id(0).child("hero").child("sides").child("in").child("who").child("offline").child("act"))
+    assert r.s.dialog is .Downloads { settings: false }
+    r.click_on(dialog_tile().child("buttons").child("release").child("act"))
+    let out: Vec<core.Command> = []
+    h.obey(mut r.s, mut out)
+    assert out.len() == 1 && out[0] is .SaveAlbum { id, keep: false } && id == "keep-me"
+    r.cmd("q")
+    assert r.s.quitting
+    forget_listener(mut r.s)
+    assert r.s.downloads.albums.is_empty() && r.s.downloads.ready.is_empty() && r.s.dialog is .None
+}

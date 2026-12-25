@@ -170,8 +170,10 @@ fn hero_of(mut v: ui.View<Msg>, s: State, g: Grid, name: str, cover_id: u32, by:
             v.col("in", ui.Box { w: .Fixed { pt: w + LEAD }, h: .Fill }) { mut v =>
                 let set = set_title(mut v, name, w, if g.compact { 44.0 } else if sleeve { 60.0 } else { TITLE_MOST }, side - FOOT_H - above)
                 drop(mut v, "above", std.num.max<f32>(side - FOOT_H - above - set.h(), 0.0))
-                if sleeve { v.col("who", ui.Box { pad: LED, ..tall(BY_H) }) { mut v =>
-                    if by is .Some(artist) && !artist.is_empty() { artist_link(mut v, s, artist, by_ix, w) }
+                if sleeve { v.row("who", ui.Box { pad: LED, align: .Center, ..tall(BY_H) }) { mut v =>
+                    let can_save = s.page is .Album { ix } && ix.to_u64() < s.lib.albums.len() && !s.lib.albums[ix.to_u64()].id.is_empty()
+                    if by is .Some(artist) && !artist.is_empty() { artist_link(mut v, s, artist, by_ix, if can_save { w - 124.0 } else { w }) }
+                    if can_save { v.spacer("air", .Fill, .Fill); offline_button(mut v, s) }
                 } }
                 v.row("top", tall(set.h())) { mut v => title_or_field(mut v, s, name, w, set) }
                 v.row("foot", ui.Box { pad: LED, ..tall(FOOT_H) }) { mut v =>

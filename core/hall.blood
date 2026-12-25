@@ -31,6 +31,8 @@ enum Note {
     Peaks { song: u32, peaks: Vec<u8> }
     /// All of the song is on this disk.
     Whole(u32)
+    OfflinePlan { ticket: u64, plan: OfflinePlan }
+    OfflineFetched { ticket: u64, song: u32, room: bool, whole: bool }
     /// The server has another file for the song than the one it began with.
     Altered(u32)
     Wrote(News)

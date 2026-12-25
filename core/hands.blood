@@ -4,6 +4,7 @@ namespace core
 /// Small writes, in order.
 enum DiskJob {
     Queue(store.Queue)
+    Offline { ticket: u64, id: str, keep: bool }
     ReadCorrection { song: u32, ticket: u64, id: str }
     WriteCorrection { song: u32, ticket: u64, id: str, correction: store.Correction }
     Place { index: u32, ms: u64 }
@@ -47,6 +48,7 @@ fn Core.write_down(c: Core) needs { std.sys.Fs } {
             .Err(_) => return
         }
         match move job {
+            .Offline { ticket, id, keep } => c.note(.OfflinePlan { ticket, plan: c.offline_plan(id, keep) })
             .ReadCorrection { song, ticket, id } => {
                 let correction = c.vault.with_mutex { mut v => if v.len_linear() > 0 { v[0].account.load_correction(id) } else { store.Correction {} } }
                 c.note(.ReadCorrection { song, ticket, correction: move correction })
@@ -239,6 +241,14 @@ fn Core.look_up(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Random, s
     }
 }
 
+fn Core.lyric_names(c: Core, song: u32) -> (str, str) {
+    c.songs.with_mutex({ mut held =>
+        if held is .Some(all) { all.with({ s =>
+            if song.to_u64() < s.len() { (s.artist(song.to_u64()).to_owned(), s.title(song.to_u64()).to_owned()) } else { ("", "") }
+        }) } else { ("", "") }
+    })
+}
+
 /// The words of a song: what is kept at once, and what the server says when that is a day old and different.
 priv fn Core.find_words(c: Core, song: u32, ticket: u64, refresh: bool) needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Clock } {
     let .Some(p) = c.plan(song, 0) else {
@@ -257,11 +267,7 @@ priv fn Core.find_words(c: Core, song: u32, ticket: u64, refresh: bool) needs { 
         }
     }
     let lyrics = if c.is_troubled() { Lyrics { failed: true } } else {
-        let (artist, title) = c.songs.with_mutex({ mut held =>
-            if held is .Some(all) { all.with({ s =>
-                if song.to_u64() < s.len() { (s.artist(song.to_u64()).to_owned(), s.title(song.to_u64()).to_owned()) } else { ("", "") }
-            }) } else { ("", "") }
-        })
+        let (artist, title) = c.lyric_names(song)
         match move c.ask({ s => try nav.load_lyrics(s, p.id, artist, title) }) {
             .Ok(l) => song_words(l, 0)
             .Err(.NotFound) | .Err(.Refused(_)) => Lyrics {}

@@ -24,6 +24,7 @@ linear struct FeedJob {
     stop: nav.Stop
     /// Onto the disk after this one, one by one.
     more: Vec<Plan> = []
+    offline: u64 = 0
 }
 
 fn FeedJob.drop(move j: FeedJob) {
@@ -187,15 +188,23 @@ fn Core.feed_songs(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Random
 }
 
 priv fn Core.feed_one(c: Core, move j: FeedJob) needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Clock, store.Disk } {
-    let FeedJob { plan, feed, stop, more } = move j
+    let FeedJob { plan, feed, stop, more, offline } = move j
+    let room = true
     let session = c.key.with_mutex { mut k => k.session.clone() }
     if session is .Some(s) && !stop.is_set() {
         let _ = try stop.run({ =>
-            let room = if feed is .Some(f) { c.fill(s, plan, f, stop); true } else { c.fetch(s, plan) }
+            room = if feed is .Some(f) { c.fill(s, plan, f, stop); true } else { c.fetch(s, plan) }
+            if offline != 0 && room && !stop.is_set() && !c.is_troubled() {
+                c.offline_words(s, plan, stop)
+            }
             // Without room for one the later ones would only push each other out.
             for p in more { if stop.is_set() || c.is_troubled() || !room || !c.fetch(s, p) { break } }
             Result<(), nav.Error>.Ok(())
         })
+    }
+    if offline != 0 && !stop.is_set() {
+        let whole = c.vault.with_mutex({ mut v => v.len_linear() > 0 && v[0].songs.has(plan.id, plan.tag) })
+        c.note(.OfflineFetched { ticket: offline, song: plan.song, room, whole })
     }
     if move feed is .Some(f) { f.close() }
     stop.drop()

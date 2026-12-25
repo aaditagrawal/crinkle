@@ -91,6 +91,8 @@ pub enum Command {
     Kin { artist: str, name: str }
     /// Look up a mix without touching playback or the queue.
     RadioPreview { id: str, ticket: u64 }
+    /// Add, resume or release a local offline album. Only the server's stable album ID is saved.
+    SaveAlbum { id: str, keep: bool }
     /// Refresh only if this song is still current. Allowed while paused.
     RetryLyrics(u32)
     LyricEdit { song: u32, edit: LyricEdit }

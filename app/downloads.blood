@@ -1,0 +1,189 @@
+/// Album downloads stay local. A saved ID, a completed file and a song in playback are three separate things.
+namespace app
+
+const DOWNLOAD_ROWS: u64 = 6
+
+pub struct Downloads {
+    pub albums: Vec<core.OfflineAlbum> = []
+    pub ready: Map<u32, bool> = Map.new()
+    by_id: Map<str, u64> = Map.new()
+    library: Map<str, u64> = Map.new()
+    pub busy: bool = false
+    pub failed: bool = false
+    pub full: bool = false
+    waiting: bool = false
+    page: u64 = 0
+    target: str = ""
+}
+
+/// The core posts this after the new library. Resolve the small set of IDs once, never on a scrolling frame.
+pub fn State.receive_downloads(mut s: State, move albums: Vec<core.OfflineAlbum>, ready: [u32], failed: bool) {
+    let d = Downloads { albums: move albums, failed, busy: true, page: s.downloads.page, target: s.downloads.target.clone() }
+    for i in 0..d.albums.len() { d.by_id.insert(d.albums[i].id.clone(), i) }
+    if !d.albums.is_empty() {
+        for i in 0..s.lib.albums.len() {
+            let id = s.lib.albums[i].id
+            if d.by_id.contains(id) { d.library.insert(id.clone(), i) }
+        }
+    }
+    for row in ready { d.ready.insert(row, true) }
+    s.downloads = move d
+    s.downloads.page = std.num.min<u64>(s.downloads.page, s.download_rows().saturating_sub(1) / DOWNLOAD_ROWS)
+}
+
+fn Downloads.add_song(mut d: Downloads, album: u64, song: u32) -> bool {
+    if album >= d.albums.len() || d.ready.contains(song) || d.albums[album].ready >= d.albums[album].total { return false }
+    d.albums[album].ready += 1
+    d.ready.insert(song, true)
+    true
+}
+
+fn State.download_album(s: State) -> Option<u64> {
+    if s.page is .Album { ix } && ix.to_u64() < s.lib.albums.len() && s.lib.albums[ix.to_u64()].id == s.downloads.target { return .Some(ix.to_u64()) }
+    .None
+}
+
+fn State.download_rows(s: State) -> u64 {
+    if s.dialog is .Downloads { settings: true } { return s.downloads.albums.len() }
+    if s.downloads.by_id.contains(s.downloads.target) && s.download_album() is .Some(ix) { return s.lib.albums[ix].songs.len() }
+    0
+}
+
+fn State.download_height(s: State) -> f32 {
+    let base: f32 = if s.dialog is .Downloads { settings: true } { 158.0 } else { 276.0 }
+    base + std.num.min<u64>(s.download_rows(), DOWNLOAD_ROWS).to_f32() * 44.0
+}
+
+fn step_downloads(mut s: State, next: bool) {
+    if !(s.dialog is .Downloads { .. }) { return }
+    let last = s.download_rows().saturating_sub(1) / DOWNLOAD_ROWS
+    s.downloads.page = if next { std.num.min<u64>(s.downloads.page + 1, last) } else { s.downloads.page.saturating_sub(1) }
+}
+
+fn show_downloads(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if !(s.dialog is .None) || s.carried() is .Some(_) || s.page is .SignIn { return }
+    let settings = s.dressing
+    if !settings {
+        let .Album { ix } = s.page else { return }
+        if ix.to_u64() >= s.lib.albums.len() || s.lib.albums[ix.to_u64()].id.is_empty() { return }
+        s.downloads.target = s.lib.albums[ix.to_u64()].id.clone()
+    }
+    open_wardrobe(mut s, false, mut cmds)
+    s.downloads.page = 0
+    s.dialog = .Downloads { settings }
+}
+
+fn view_download(mut s: State, id: str, mut cmds: ui.Cmds<Msg>) {
+    let .Some(i) = s.downloads.library.lookup(id) else { return }
+    if i >= s.lib.albums.len() || s.lib.albums[i].id != id { return }
+    close_dialog(mut s, mut cmds)
+    open(mut s, .Album { ix: i.to_u32() })
+}
+
+fn save_album(mut s: State, id: str, keep: bool) {
+    if !(s.dialog is .Downloads { .. }) || s.downloads.waiting || id.is_empty() { return }
+    if keep && (s.downloads.target != id || s.download_album() is .None) { return }
+    if !keep && !s.downloads.by_id.contains(id) { return }
+    s.downloads.waiting = true
+    s.downloads.failed = false
+    s.asks.push(.SaveAlbum { id: id.clone(), keep })
+}
+
+fn offline_button(mut v: ui.View<Msg>, s: State) {
+    let .Album { ix } = s.page else { return }
+    let id = s.lib.albums[ix.to_u64()].id
+    let (label, icon) = if s.downloads.by_id.lookup(id) is .Some(i) {
+        let a = s.downloads.albums[i]
+        if a.ready == a.total && a.total > 0 { ("Offline", Icon.Check) } else { ("${a.ready} / ${a.total}", Icon.Download) }
+    } else { ("Save offline", Icon.Download) }
+    v.stack("offline", fixed(112.0, BY_H)) { mut v =>
+        bed_round(mut v, PAPER_SHEER, BY_H * 0.5)
+        v.row("in", ui.Box.fill()) { mut v =>
+            v.decorative()
+            sign(mut v, icon, 14.0, TEXT, 30.0, BY_H)
+            line(mut v, "text", label, 13.0, MEDIUM, TEXT, BY_H)
+        }
+        act_round(mut v, "Offline album", .Dark, BY_H * 0.5, .Downloads)
+    }
+}
+
+fn download_pages(mut v: ui.View<Msg>, s: State, status: str) {
+    let pages = (s.download_rows() + DOWNLOAD_ROWS - 1) / DOWNLOAD_ROWS
+    let page = s.downloads.page
+    v.row("pages", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 6.0 }) { mut v =>
+        line(mut v, "state", status, 14.0, REGULAR, SOFT, 38.0)
+        if pages > 1 {
+            if page > 0 { round_button(mut v, "prev", "Previous page", 40.0, Sign { icon: .Previous, side: 16.0, ink: TEXT, rest: RAISED }, .DownloadPage(false)) }
+            line_in(mut v, "number", "${page + 1} / $pages", 13.0, MONO, TEXT, 74.0, 40.0, .Center)
+            if page + 1 < pages { round_button(mut v, "next", "Next page", 40.0, Sign { icon: .Next, side: 16.0, ink: TEXT, rest: RAISED }, .DownloadPage(true)) }
+        }
+    }
+}
+
+fn downloads_dialog(mut v: ui.View<Msg>, s: State) {
+    let d = s.downloads
+    let start = d.page * DOWNLOAD_ROWS
+    let end = std.num.min<u64>(start + DOWNLOAD_ROWS, s.download_rows())
+    if s.dialog is .Downloads { settings: true } {
+        dialog_title(mut v, "Offline albums")
+        download_pages(mut v, s, if d.failed { "Couldn’t save changes" } else if d.albums.is_empty() { "Choose Save offline on an album." } else if d.full { "Cache full" } else { "On this device" })
+        for i in start..end {
+            let a = d.albums[i]
+            v.row_ix(i, ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 8.0 }) { mut v =>
+                if d.library.lookup(a.id) is .Some(j) && j < s.lib.albums.len() && s.lib.albums[j].id == a.id {
+                    let album = s.lib.albums[j]
+                    cover(mut v, s, "cover", album.cover, 36.0, false)
+                    v.stack("album", ui.Box.fill()) { mut v =>
+                        v.col("info", ui.Box.fill()) { mut v =>
+                            line(mut v, "title", album.title, 15.0, MEDIUM, TEXT, 23.0)
+                            line(mut v, "artist", album.artist, 13.0, REGULAR, SOFT, 18.0)
+                        }
+                        act_round(mut v, album.title, .Dark, 6.0, .ViewDownload(a.id.clone()))
+                    }
+                } else { line(mut v, "gone", "Album unavailable", 15.0, MEDIUM, SOFT, 44.0) }
+                line_in(mut v, "count", "${a.ready} / ${a.total}", 13.0, MONO, TEXT, 86.0, 40.0, .Center)
+                round_button(mut v, "remove", "Remove from offline", 40.0, Sign { icon: .Close, side: 15.0, ink: TEXT, rest: RAISED }, .SaveAlbum { id: a.id.clone(), keep: false })
+            }
+        }
+        return
+    }
+    dialog_title(mut v, "Offline album")
+    let .Some(ix) = s.download_album() else { line(mut v, "gone", "Album unavailable", 15.0, REGULAR, SOFT, 48.0); return }
+    let album = s.lib.albums[ix]
+    drop(mut v, "air", 8.0)
+    v.row("album", ui.Box { h: .Fixed { pt: 68.0 }, align: .Center, gap: 16.0 }) { mut v =>
+        cover(mut v, s, "cover", album.cover, 64.0, false)
+        v.col("info", ui.Box.fill()) { mut v =>
+            words_over(mut v, "name", album.title, 16.0, MEDIUM, PAPER, 416.0, 22.0, 2)
+            line(mut v, "artist", album.artist, 14.0, REGULAR, SOFT, 22.0)
+        }
+    }
+    let saved = d.by_id.lookup(album.id)
+    let done = saved is .Some(i) && d.albums[i].total > 0 && d.albums[i].ready == d.albums[i].total
+    let status = if d.failed { "Couldn’t save changes" } else if d.waiting { "Saving…" }
+        else if saved is .None { "${count_words(album.songs.len())}  ·  Keep a copy on this device" }
+        else if done { "Available offline" }
+        else if d.full { "Cache full" }
+        else if !(s.trouble is .None) { "Waiting for server" }
+        else if d.busy { "Downloading…" } else { "Download incomplete" }
+    download_pages(mut v, s, status)
+    for i in start..end {
+        let row = album.songs[i]
+        if row.to_u64() >= s.lib.songs.len() { continue }
+        let song = s.lib.songs[row.to_u64()]
+        v.row_ix(i, ui.Box { h: .Fixed { pt: 44.0 }, gap: 8.0, align: .Center }) { mut v =>
+            line_in(mut v, "index", "${i + 1}", 13.0, MONO, SOFT, 30.0, 44.0, .Left)
+            line(mut v, "title", song.title, 14.0, REGULAR, TEXT, 44.0)
+            if d.ready.contains(row) { sign(mut v, .Check, 16.0, TEXT, 32.0, 40.0) }
+            else { line_in(mut v, "pending", "–", 14.0, REGULAR, SOFT, 32.0, 44.0, .Center) }
+        }
+    }
+    v.spacer("fill", .Fill, .Fill)
+    v.row("buttons", ui.Box { h: .Fixed { pt: 44.0 }, gap: 10.0 }) { mut v =>
+        if saved is .None { action_button(mut v, "save", "Save offline", 132.0, true, .SaveAlbum { id: album.id.clone(), keep: true }) }
+        else {
+            if !done && !d.busy { action_button(mut v, "retry", "Retry", 96.0, true, .SaveAlbum { id: album.id.clone(), keep: true }) }
+            action_button(mut v, "release", "Remove from offline", 184.0, false, .SaveAlbum { id: album.id.clone(), keep: false })
+        }
+    }
+}

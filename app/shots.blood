@@ -3,8 +3,8 @@
 /// `paper+sea+tint+round`. It is how the look is checked, and it opens no window.
 namespace app.shots
 
-const PAGES: [str; 147] = [
-    "shortcuts", "discs", "folders", "smart", "rules", "radio", "lyrics-picker", "lyrics-results",
+const PAGES: [str; 150] = [
+    "offline-save", "offline-progress", "offline-list", "shortcuts", "discs", "folders", "smart", "rules", "radio", "lyrics-picker", "lyrics-results",
     "lyrics-online", "lyrics-off", "away",
     "lyrics-missing", "lyrics-waiting", "visualiser",
     "albums-genre", "albums-open", "albums-keys", "artist-end",
@@ -116,7 +116,7 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         "albums" | "world-albums" | "albums-genre" | "albums-open" | "albums-keys" => .Some(.Open(.Albums))
         "artists" | "world-artists" => .Some(.Open(.Artists))
         "songs" | "scrolled" | "world" | "away" => .Some(.Open(.Songs))
-        "album" | "discs" => .Some(.Open(.Album { ix: 3 }))
+        "album" | "discs" | "offline-save" | "offline-progress" | "offline-list" => .Some(.Open(.Album { ix: 3 }))
         "world-album" => .Some(.Open(.Album { ix: 16 }))
         "artist" | "artist-end" => .Some(.Open(.Artist { ix: 1 }))
         "playlist" | "empty-list" | "keys" | "paused" | "over-row" => .Some(.Open(.Playlist { ix: 1 }))
@@ -143,6 +143,14 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
     }
     if move say is .Some(msg) { app.on(mut s, move msg, mut cmds) }
     app.fixture_sheets(mut s, name)
+    if name == "album" || name == "discs" || name.starts_with("offline-") {
+        s.lib.albums[3].id = "ls"
+        if name == "offline-progress" || name == "offline-list" {
+            s.receive_downloads([core.OfflineAlbum { id: "ls", ready: 3, total: 10 }], [30, 32, 33], false)
+        }
+        if name == "offline-list" { app.on(mut s, .Wardrobe, mut cmds) }
+        if name.starts_with("offline-") { app.on(mut s, .Downloads, mut cmds) }
+    }
     match name {
         "shortcuts" => app.on(mut s, .Shortcuts, mut cmds)
         "discs" => {

@@ -4,7 +4,7 @@ namespace store
 
 /// Which file a frame is. A file renamed over another one never passes for it.
 @derive(Copy, Eq)
-priv enum Kind { Session, Settings, Queue, Library, PackIndex, SongMeta, Outbox, Promises, Correction }
+priv enum Kind { Session, Settings, Queue, Library, PackIndex, SongMeta, Outbox, Promises, Correction, Offline }
 
 priv const MAGIC: u64 = 0x0A53_5946_4C48_430B
 priv const HEADER: u64 = 32
@@ -26,6 +26,7 @@ priv fn kind_code(k: Kind) -> u64 {
         .Outbox => 7
         .Promises => 8
         .Correction => 9
+        .Offline => 10
     }
 }
 

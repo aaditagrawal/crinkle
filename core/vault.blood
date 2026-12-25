@@ -12,6 +12,7 @@ linear struct Vault {
     /// What the server said about songs and artists: words, who is like whom.
     answers: store.Pack
     songs: store.SongCache
+    offline: Vec<str> = []
     /// Where the library is kept.
     library: str
     /// The most the listener lets the songs take, 0 for what the disk has room for.
@@ -35,7 +36,8 @@ fn Vault.open(home: store.Home, places: store.Places, server: str, user: str) ->
     let set = home.load_settings().song_bytes
     let songs = store.SongCache.open(account, store.SONG_BYTES)?
     let library = account.library()
-    let v = Vault { account, queue: move queue, outbox, covers: move covers, peaks: move peaks, answers: move answers, songs, library, most: if set == OLD_MOST { 0 } else { set } }
+    let offline = account.load_offline()
+    let v = Vault { account, offline, queue: move queue, outbox, covers: move covers, peaks: move peaks, answers: move answers, songs, library, most: if set == OLD_MOST { 0 } else { set } }
     v.measure()
     v
 }
