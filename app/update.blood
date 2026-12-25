@@ -218,6 +218,16 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.lyric_shift = 0.0
             }
         }
+        .PickLyrics => open_picker(mut s, mut cmds)
+        .LyricQuery { artist, text } => edit_query(mut s, artist, move text)
+        .SearchLyrics => search_lyrics(mut s, mut cmds)
+        .SelectLyrics(i) => choose_lyrics(mut s, i)
+        .MatchingPage(next) => if s.dialog is .Lyrics {
+            let last = s.picker.matches.len().saturating_sub(1) / RESULT_ROWS
+            s.picker.page = if next { std.num.min<u64>(s.picker.page + 1, last) } else { s.picker.page.saturating_sub(1) }
+        }
+        .ShiftWords(by) => shift_lyrics(mut s, by)
+        .ResetWords => reset_lyrics(mut s)
         .RetryLyrics => if s.player.song != NONE && s.board.wordless {
             s.board.wordless = false
             s.lyrics = Lyrics {}
@@ -390,6 +400,7 @@ fn forget_listener(mut s: State) {
     s.dressing = false
     s.dialog = .None
     s.rules = RuleSheet {}
+    s.picker = LyricPicker {}
     s.mix = Mix {}
     s.lib = Library {}
     s.player = Player { volume: s.player.volume, muted: s.player.muted }
@@ -650,8 +661,8 @@ fn start(mut s: State, at: u64) {
     if !same {
         s.player.peaks.clear()
         s.player.codec.clear()
-        s.lyrics.lines.clear()
-        s.lyrics.synced = false
+        forget_picker(mut s)
+        s.lyrics = Lyrics {}
         s.board.wordless = false
     }
     s.asks.push(.Start)

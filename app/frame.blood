@@ -60,6 +60,11 @@ fn keys(mut v: ui.View<Msg>, s: State, g: Grid) {
     v.key(char_key(","), cmd, .Wardrobe)
     v.key(char_key("f"), cmd, .Find)
     if !(s.dialog is .None) {
+        if s.dialog is .Lyrics {
+            if s.typing { v.key(.Enter, plain, .SearchLyrics); return }
+            v.key(.Left, plain, .MatchingPage(false))
+            v.key(.Right, plain, .MatchingPage(true))
+        }
         if s.dialog is .Rules {
             v.key(.Left, plain, .RulePage(false))
             v.key(.Right, plain, .RulePage(true))
@@ -117,6 +122,7 @@ fn keys(mut v: ui.View<Msg>, s: State, g: Grid) {
     }
     v.key(char_key("/"), plain, .Find)
     same_place(mut v, 'l', plain) { if s.show_board() || s.lyrics_folded || s.page is .Playing { .ShowLyrics } else { .FoldLyrics } }
+    same_place(mut v, 'l', ui.Mods { shift: true }) { .PickLyrics }
     same_place(mut v, 's', plain) { .ShufflePage }
     same_place(mut v, 'r', plain) { .Radio }
     same_place(mut v, 'r', ui.Mods { shift: true }) { .CollectionRadio }

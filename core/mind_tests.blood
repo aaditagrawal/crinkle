@@ -899,6 +899,19 @@ test "Stop retires automatic entries but leaves hand-picked songs and playback a
     assert !s.m.playing && s.m.queue.len() == 3 && s.m.song() == 31
 }
 
+test "Undo after Stop restores the hand-picked queue without its old automatic tail" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    say(mut s, mut t, .Play { songs: [8, 11], at: 0, source: "" })
+    pass(mut s, mut t, 1000)
+    assert s.m.queue.automatic() > 0
+    say(mut s, mut t, .Append([17]))
+    say(mut s, mut t, .Remember(Look { ending: .Stop }))
+    say(mut s, mut t, .Undo)
+    assert s.m.queue.len() == 2 && s.m.queue.list[1].song == 11
+    assert s.m.queue.automatic() == 0 && s.m.more_turn == 0
+}
+
 test "a late continuation cannot defeat Stop, an edit, a timer or clearing an empty tail" {
     for mode in 0..4 {
         let t = std.tape.zeros()

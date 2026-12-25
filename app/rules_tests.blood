@@ -13,6 +13,8 @@ test "smart playlist summary preserves nested conditions and opaque clauses in s
     for line in source.lines { joined.push(line.text) }
     assert joined == SMART_SOURCE
     assert RuleSheet.of("", false).lines.len() == 1
+    assert RuleSheet.of(r#"{"is":{"missing":false}}"#, false).lines[0].text == "Available on server"
+    assert RuleSheet.of(r#"{"isNot":{"missing":false}}"#, false).lines[0].text == "Missing from server"
     assert RuleSheet.of("{", false).lines[0].text == "{"
 }
 

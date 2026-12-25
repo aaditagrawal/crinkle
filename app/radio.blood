@@ -82,13 +82,14 @@ fn radio_button(mut v: ui.View<Msg>, name: str, label: bool) {
             sign(mut v, .Radio, 19.0, TEXT, ROUND, ROUND)
             if label { line(mut v, "label", "Radio", 14.0, MEDIUM, TEXT, ROUND) }
         }
-        act_round(mut v, "Radio from $name", .Dark, ROUND * 0.5, .CollectionRadio)
+        act_round(mut v, "Radio", .Dark, ROUND * 0.5, .CollectionRadio)
+        v.describe(0, name)
     }
 }
 
 fn radio_dialog(mut v: ui.View<Msg>, s: State) {
     dialog_title(mut v, s.mix.title)
-    line(mut v, "seed", s.mix.name, 15.0, REGULAR, TEXT, 28.0)
+    words_over(mut v, "seed", s.mix.name, 15.0, REGULAR, TEXT, 432.0, 22.0, 2)
     drop(mut v, "above", 10.0)
     let n = s.mix.songs.len()
     if n == 0 {

@@ -23,6 +23,10 @@ enum Note {
     Shelf { turn: u64, library: Library, facts: Vec<Fact> }
     Words { song: u32, ticket: u64, lyrics: Lyrics }
     OnlineWords { song: u32, ticket: u64, lyrics: Lyrics }
+    Choices { ticket: u64, results: LyricResults }
+    Chosen { ticket: u64, song: u32, request: u64, source: u32, id: str, lyrics: Lyrics }
+    ReadCorrection { song: u32, ticket: u64, correction: store.Correction }
+    SavedCorrection { song: u32, ticket: u64, ok: bool }
     /// The whole song's peaks.
     Peaks { song: u32, peaks: Vec<u8> }
     /// All of the song is on this disk.

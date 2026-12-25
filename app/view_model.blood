@@ -200,6 +200,9 @@ pub fn Line.voice_beat(l: Line, ms: u64, step: u64) -> Option<u64> {
 /// The words of the playing song. `synced` lines carry a time and follow the music; others only scroll.
 pub struct Lyrics {
     pub synced: bool = false
+    pub correction: store.Correction = store.Correction {}
+    pub unsaved: bool = false
+    pub unavailable: bool = false
     pub lines: Vec<Line> = []
     pub source: u32 = 0
     pub checked: u32 = 0

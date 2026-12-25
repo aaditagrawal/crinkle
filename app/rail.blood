@@ -60,7 +60,6 @@ fn rail_row(mut v: ui.View<Msg>, s: State, g: Grid, row: u64, i: u64, taking: bo
     let grouped = !g.compact && i < s.folders.parent.len() && s.folders.parent[i] != 0
     let indent: f32 = if grouped { s.folders.indent(s.folders.parent[i]) } else { 0.0 }
     v.stack_ix(row, rail_box(g)) { mut v =>
-        let name = if g.compact { "Open playlist ${p.name}" } else { p.name.clone() }
         if taking { bed_round(mut v, PAPER, ROW_R) } else if open { bed_round(mut v, RAISED, ROW_R) }
         v.row("in", ui.Box { h: .Fill, align: .Center }) { mut v =>
             v.decorative()
@@ -83,7 +82,7 @@ fn rail_row(mut v: ui.View<Msg>, s: State, g: Grid, row: u64, i: u64, taking: bo
                 }
             }
         }
-        act_round(mut v, name, s.quiet(if taking { .Paper } else { .Dark }), ROW_R, .Open(.Playlist { ix }))
+        act_round(mut v, p.name, s.quiet(if taking { .Paper } else { .Dark }), ROW_R, .Open(.Playlist { ix }))
         if open { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
         if g.compact { rail_focus(mut v, row) }
     }

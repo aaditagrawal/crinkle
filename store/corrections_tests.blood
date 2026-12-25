@@ -1,0 +1,28 @@
+namespace store
+
+test "lyric corrections follow only this account and recording, survive restart and reset cleanly" {
+    provide { std.sys.MemFs } {
+        let home = mem_home()?
+        let a = home.account("https://west.example", "one")?
+        let song = "../../song/ç"
+        let saved = Correction { source: 2, id: "271", offset_ms: -3200 }
+        assert a.save_correction(song, saved)
+        assert home.account("https://west.example", "one")?.load_correction(song) == saved
+        assert home.account("https://east.example", "one")?.load_correction(song) == (Correction {})
+        assert home.account("https://west.example", "two")?.load_correction(song) == (Correction {})
+        assert a.load_correction("other") == (Correction {})
+        let path = a.correction_path(song)
+        let file = std.sys.Fs.read(path)?
+        std.sys.Fs.write(a.correction_path("other"), file)?
+        assert a.load_correction("other") == (Correction {})
+        assert !a.save_correction(song, Correction { source: 3, id: "888" })
+        assert !a.save_correction(song, Correction { offset_ms: 60001 })
+        assert a.load_correction(song) == saved
+        let timing = Correction { offset_ms: 60000 }
+        assert a.save_correction(song, timing) && a.load_correction(song) == timing
+        std.sys.Fs.write(path, [0, 1, 2])?
+        assert a.load_correction(song) == (Correction {})
+        assert a.save_correction(song, saved) && a.save_correction(song, Correction {})
+        assert a.save_correction(song, Correction {}) && (try std.sys.Fs.read(path)).is_err()
+    }
+}

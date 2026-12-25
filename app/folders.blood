@@ -8,6 +8,8 @@ enum RailItem { List(u32), Folder(u32) }
 struct Folder {
     path: str = ""
     name: str = ""
+    expand: str = ""
+    collapse: str = ""
     parent: u32 = 0
     total: u64 = 0
     children: Vec<RailItem> = []
@@ -53,7 +55,7 @@ fn Folders.build(lists: [Playlist], closed: Set<str>) -> Folders {
             let at = by_path.lookup(path) ?? tree.dirs.len().to_u32()
             if at == tree.dirs.len() {
                 by_path.insert(path.clone(), at)
-                tree.dirs.push(Folder { name: parts[k].clone(), path: path.clone(), parent })
+                tree.dirs.push(Folder { name: parts[k].clone(), path: path.clone(), expand: "Expand $path", collapse: "Collapse $path", parent })
                 tree.dirs[parent.to_u64()].children.push(.Folder(at))
                 if closed.contains(path) { tree.closed.insert(path.clone()) }
             }
@@ -139,7 +141,7 @@ fn toggle_folder(mut s: State, ix: u32) {
 fn folder_row(mut v: ui.View<Msg>, s: State, g: Grid, row: u64, at: u32) {
     let dir = s.folders.dirs[at.to_u64()]
     let closed = s.folders.closed.contains(dir.path)
-    let name = if closed { "Expand ${dir.path}" } else { "Collapse ${dir.path}" }
+    let name: view str = if closed { dir.expand } else { dir.collapse }
     let inner = rail_inset(g)
     let indent: f32 = if g.compact { 0.0 } else { s.folders.indent(dir.parent) }
     v.stack_ix(row, rail_box(g)) { mut v =>

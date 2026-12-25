@@ -638,6 +638,7 @@ pub fn Mind.obey(mut m: Mind, move c: Command, now: Now) {
         .Remove(key) => if m.queue.remove(key, ms) { follow_edit(mut m, 0) }
         .Move { key, to } => m.queue.shift(key, to, ms)
         .Undo => if m.queue.undo() is .Some(at) {
+            if m.ending is .Stop { m.queue.drop_auto() }
             m.shuffle_turn = 0
             m.more_turn = 0
             follow_edit(mut m, at)
@@ -735,7 +736,7 @@ pub fn Mind.obey(mut m: Mind, move c: Command, now: Now) {
             let ticket = turn(mut m)
             if m.door is .Open && m.lists.reorder(ticket, list, from, to, song, m.facts) { edited(mut m) }
         }
-        .Kin { .. } | .RadioPreview { .. } | .RetryLyrics(_) => {}
+        .Kin { .. } | .RadioPreview { .. } | .RetryLyrics(_) | .LyricEdit { .. } => {}
         .Rate { song, stars } => wish_for(mut m, .Rating, song, std.num.min<u8>(stars, 5))
         .Doze(minutes) => doze(mut m, minutes)
     }

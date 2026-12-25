@@ -62,3 +62,20 @@ test "folder rows protect fixed playlists, follow clicked lists and carry songs 
         assert r.s.asks.is_empty()
     }
 }
+
+test "long playlist names and nested folders on a warm frame allocate nothing" {
+    for w in [MIN_W, 1280.0f32] {
+        let s = with_folders(w)
+        s.lib.playlists[0].name = "A long grouping that never fits/An equally long name in a subfolder/Collection number three"
+        s.group_lists()
+        let r = Rig.new(move s)
+        for _ in 0u64..6 { r.w.invalidate(); r.frame() }
+        let before = std.perf.heap_allocs()
+        for _ in 0u64..12 {
+            r.w.invalidate()
+            let _ = r.w.step_with(r.s, mut r.sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+        }
+        let spent = std.perf.heap_allocs() - before
+        assert spent == 0
+    }
+}

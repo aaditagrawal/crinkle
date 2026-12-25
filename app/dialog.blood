@@ -2,11 +2,12 @@
 namespace app
 
 @derive(Copy, Eq)
-pub enum Dialog { None, Radio, Rules }
+pub enum Dialog { None, Radio, Rules, Lyrics }
 
 fn dialog_tile() -> ui.Id { root_id().child("dialog").child("at").child("edge").child("content") }
 
 fn close_dialog(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.dialog is .Lyrics { cancel_picker(mut s); forget_picker(mut s) }
     s.dialog = .None
     s.mix = Mix {}
     s.rules = RuleSheet {}
@@ -17,8 +18,9 @@ fn close_dialog(mut s: State, mut cmds: ui.Cmds<Msg>) {
 
 fn dialog(mut v: ui.View<Msg>, s: State, g: Grid) {
     let (w, h) = match s.dialog {
-        .Radio => (480.0f32, 372.0f32)
-        .Rules => (576.0f32, 544.0f32)
+        .Radio => (480.0f32, 388.0f32)
+        .Rules => (576.0f32, s.rules_height())
+        .Lyrics => (592.0f32, if s.picker.matches.is_empty() { 310.0f32 } else { 544.0f32 })
         .None => return
     }
     let shade = v.style(ui.Style { bg: .Some(BOARD.with_alpha(0.55)), overlay: true, blocks_input: true })
@@ -37,6 +39,7 @@ fn dialog(mut v: ui.View<Msg>, s: State, g: Grid) {
                     match s.dialog {
                         .Radio => radio_dialog(mut v, s)
                         .Rules => rules_dialog(mut v, s)
+                        .Lyrics => picker_dialog(mut v, s)
                         .None => {}
                     }
                 }

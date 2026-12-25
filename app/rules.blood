@@ -125,6 +125,10 @@ fn RuleSheet.read(mut sheet: RuleSheet, mut p: std.json.Pull, depth: u64) fails 
             while p.next_field_key()? is .Some(name) {
                 let field = rule_field(std.bytes.to_str(name) ?? "")
                 let value = rule_value(mut p)?
+                if field == "Missing" && (verb == "is" || verb == "is not") && (value == "yes" || value == "no") {
+                    sheet.add(depth, if (value == "yes") == (verb == "is") { "Missing from server" } else { "Available on server" })
+                    continue
+                }
                 let line = "$field $verb $value"
                 if verb == "in the last" || verb == "not in the last" { line.push(if value == "1" { " day" } else { " days" }) }
                 sheet.add(depth, line)
@@ -183,6 +187,11 @@ fn rules_button(mut v: ui.View<Msg>) {
     }
 }
 
+fn State.rules_height(s: State) -> f32 {
+    let songs = if s.smart_list() is .Some(i) { s.lib.playlists[i].songs.len() } else { 0u64 }
+    182.0 + 25.0 * std.num.min<u64>(s.rules.lines.len(), RULE_ROWS).to_f32() + 54.0 * std.num.min<u64>(songs, 3).to_f32()
+}
+
 fn rules_dialog(mut v: ui.View<Msg>, s: State) {
     dialog_title(mut v, "Smart playlist")
     let .Some(ix) = s.smart_list() else { line(mut v, "gone", "Playlist unavailable", 15.0, REGULAR, SOFT, 44.0); return }
@@ -201,7 +210,7 @@ fn rules_dialog(mut v: ui.View<Msg>, s: State) {
         if !p.rules.is_empty() { action_button(mut v, "raw", if sheet.raw { "Summary" } else { "JSON" }, 96.0, false, .Rules(!sheet.raw)) }
     }
     drop(mut v, "gap", 10.0)
-    v.col("conditions", tall(200.0)) { mut v =>
+    v.col("conditions", tall(25.0 * std.num.min<u64>(sheet.lines.len(), RULE_ROWS).to_f32())) { mut v =>
         for i in start..end {
             let r = sheet.lines[i]
             v.row_ix(i, tall(25.0)) { mut v =>

@@ -307,3 +307,45 @@ fn ink_at(d: u64, x: f32, y: f32) -> u64 {
         }
     }
 }
+
+/// Views of nested playlists and the three sheets, with the same IDs and data the window uses.
+pub fn fixture_sheets(mut s: State, name: str) {
+    let cmds = ui.Cmds.new<Msg>()
+    match name {
+        "folders" | "smart" | "rules" => {
+            s.lib.playlists[0].name = "Night train"
+            s.lib.playlists[1].name = "Road trips/Night drives"
+            s.lib.playlists[2].name = "Road trips/West Coast"
+            s.lib.playlists[3].name = "Road trips/Detours"
+            s.lib.playlists[4].name = "Studio/Working"
+            s.lib.playlists[5].name = "Studio/After hours"
+            s.lib.playlists[0].fixed = true
+            s.lib.playlists[0].smart = true
+            s.lib.playlists[0].rules = r#"{"all":[{"any":[{"is":{"genre":"Jazz"}},{"is":{"genre":"Soul"}}]},{"gt":{"rating":3}},{"inTheLast":{"dateAdded":30}}],"sort":"-year,title","limit":40}"#
+            s.lib.playlists[0].songs = s.lib.playlists[1].songs.clone()
+            s.lib.playlists[0].songs.truncate(40)
+            s.group_lists()
+            on(mut s, .Open(if name == "folders" { .Songs } else { .Playlist { ix: 0 } }), mut cmds)
+            if name == "rules" { on(mut s, .Rules(false), mut cmds) }
+        }
+        "radio" => {
+            s.lib.albums[3].id = "album3"
+            on(mut s, .Open(.Album { ix: 3 }), mut cmds)
+            on(mut s, .CollectionRadio, mut cmds)
+            let _ = accept_radio(mut s, s.mix.ticket, [24, 51, 67, 72, 8, 19, 20, 114], false)
+        }
+        "lyrics-picker" | "lyrics-results" => {
+            on(mut s, .Open(.Playing), mut cmds)
+            on(mut s, .PickLyrics, mut cmds)
+            if name == "lyrics-results" {
+                s.picker.searched = true
+                s.lyrics.correction.offset_ms = -200
+                let song = s.lib.songs[s.player.song.to_u64()]
+                for i in 0u64..6 {
+                    s.picker.matches.push(core.LyricMatch { source: if i % 2 == 0 { 1 } else { 2 }, id: "$i", title: song.title.clone(), artist: song.artist.clone(), album: if i < 2 { song.album.clone() } else { "Lost Sessions" }, duration_ms: song.seconds.to_u64() * 1000 + i * i * 1000, timed: i == 0 })
+                }
+            }
+        }
+        _ => {}
+    }
+}

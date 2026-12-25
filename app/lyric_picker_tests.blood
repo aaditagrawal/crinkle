@@ -1,0 +1,76 @@
+namespace app
+
+test "the lyric picker opens from the source and Shift L, with quiet fields until Enter" {
+    for w in [960.0f32, 1280.0] {
+        let s = fixture_state(120)
+        s.w = w
+        s.h = MIN_H
+        s.player.playing = false
+        let r = Rig.new(move s)
+        let head = body_id().child("mid").child("side").child("in").child("lyrics").child("lyrics head")
+        r.click_on(head.child("source").child("act"))
+        assert r.s.dialog is .Lyrics && r.s.asks.is_empty()
+        let id = dialog_tile()
+        r.click_on(id.child("timing").child("plus").child("act"))
+        r.click_on(id.child("timing").child("early").child("act"))
+        let song = r.s.player.song
+        assert asked(mut r.s) == [Ask.LyricEdit { song, edit: .Shift(100) }, .LyricEdit { song, edit: .Shift(-1000) }]
+        r.click_on(id.child("query").child("title").child("edit"))
+        assert r.s.typing
+        r.cmd("a")
+        r.type_in("wrong take")
+        assert r.s.picker.title == "wrong take" && r.s.asks.is_empty() && !r.s.player.playing
+        r.key(.Enter)
+        let request = r.s.picker.request
+        assert request > 0 && asked(mut r.s) == [Ask.LyricEdit { song, edit: .Search { request, title: "wrong take", artist: r.s.picker.artist.clone() } }]
+        r.key(.Escape)
+        assert r.s.dialog is .None && asked(mut r.s) == [Ask.LyricEdit { song, edit: .Cancel(request) }]
+        r.shift("l")
+        assert r.s.dialog is .Lyrics && !accept_matches(mut r.s, core.LyricResults { song, request })
+        r.click_on(id.child("query").child("artist").child("edit"))
+        assert r.s.typing
+        r.cmd("q")
+        assert r.s.quitting && asked(mut r.s) == [Ask.Quit]
+    }
+}
+
+test "the lyric picker filters disabled sites, selects an exact result and forgets old replies" {
+    let r = in_use(.Songs)
+    let song = r.s.player.song
+    r.s.lyric_sources = 1
+    r.shift("l")
+    let id = dialog_tile()
+    r.click_on(id.child("query").child("go").child("search").child("act"))
+    let request = r.s.picker.request
+    let _ = asked(mut r.s)
+    let answer = core.LyricResults { song, request }
+    for i in 0u64..6 {
+        answer.matches.push(core.LyricMatch { source: if i == 0 { 2 } else { 1 }, id: "$i", title: "Two Suns", artist: "High Tide" })
+    }
+    assert accept_matches(mut r.s, move answer)
+    assert r.s.picker.matches.len() == 5 && !accept_matches(mut r.s, core.LyricResults { song, request })
+    r.w.invalidate()
+    r.frame()
+    r.click_on(id.child("results").child("next").child("act"))
+    assert r.s.picker.page == 1
+    r.click_on(id.index(4).child("act"))
+    let which = r.s.picker.request
+    assert which > request && asked(mut r.s) == [Ask.LyricEdit { song, edit: .Select { request: which, id: "5", source: 1 } }]
+    assert accept_matches(mut r.s, core.LyricResults { song, request: which, selected: true, failed: true })
+    assert !r.s.lyrics.lines.is_empty() && r.s.picker.failed
+    r.click_on(id.child("timing").child("reset").child("act"))
+    assert asked(mut r.s) == [Ask.LyricEdit { song, edit: .Reset }]
+    r.say(.Next)
+    assert r.s.player.song != song && r.s.dialog is .None && r.s.picker.title.is_empty()
+}
+
+test "server-only mode still exposes timing and reset without a network path" {
+    let r = in_use(.Playing)
+    r.s.lyric_sources = 0
+    r.shift("l")
+    r.say(.SearchLyrics)
+    assert r.s.dialog is .Lyrics && r.s.asks.is_empty()
+    r.click_on(dialog_tile().child("query").child("go").child("settings").child("act"))
+    assert r.s.dialog is .None && r.s.dressing
+    assert offset_label(-2300) == "−2.3 s" && offset_label(0) == "0.0 s" && offset_label(100) == "+0.1 s"
+}

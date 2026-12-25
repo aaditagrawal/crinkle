@@ -92,6 +92,13 @@ pub enum Msg {
     ShowVisualiser
     LyricSite(u32)
     Ending(store.Ending)
+    PickLyrics
+    LyricQuery { artist: bool, text: str }
+    SearchLyrics
+    SelectLyrics(u64)
+    MatchingPage(bool)
+    ShiftWords(i32)
+    ResetWords
     RetryLyrics
     /// The next visualiser, and in now playing the cover after the last.
     NextBoard
@@ -206,6 +213,7 @@ pub enum Ask {
     Radio { song: u32 }
     RadioPreview { id: str, ticket: u64 }
     RetryLyrics(u32)
+    LyricEdit { song: u32, edit: core.LyricEdit }
     /// The query changed; fill `State.found`.
     Search
     SignIn
@@ -260,6 +268,7 @@ pub struct Naming {
 pub struct State {
     pub dialog: Dialog = .None
     pub rules: RuleSheet = RuleSheet {}
+    pub picker: LyricPicker = LyricPicker {}
     pub serial: u64 = 0
     pub mix: Mix = Mix {}
     pub lib: Library = Library {}

@@ -210,7 +210,7 @@ pub const BOARD_TOP: f32 = 64.0
 /// The air around the visualiser in the place of the cover.
 pub const SLEEVE_IN: f32 = 18.0
 /// The air around the visualiser that has the page to itself.
-pub const VAST_IN: f32 = 36.0
+pub const VAST_IN: f32 = BRINK + ROUND
 
 fn board_tile(mut v: ui.View<Msg>, s: State, air: f32, top: f32, w: f32, h: f32) {
     v.col("instead", ui.Box { pad: ui.Insets { left: air, top, right: air, bottom: air } }) { mut v => board(mut v, s, w, h) }

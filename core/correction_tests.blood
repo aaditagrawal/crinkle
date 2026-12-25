@@ -1,0 +1,53 @@
+namespace core
+
+test "a saved lyric choice wins on play, waits on restore, falls back safely when disabled or unavailable" {
+    let x = Near { song: 3, ticket: 8, reading: true, lyrics: .Some(Lyrics { lines: [Line { text: "server" }] }) }
+    assert lyric_choice(x, 3, true) is .Pending
+    x.reading = false
+    x.correction = store.Correction { source: 2, id: "72", offset_ms: 100 }
+    assert lyric_choice(x, 3, false) is .Wait
+    assert lyric_choice(x, 3, true) is .LoadPin
+    assert lyric_choice(x, 1, true) is .Server
+    x.chosen = .Some(Lyrics { source: 2, lines: [Line { text: "selected" }] })
+    assert lyric_choice(x, 3, false) is .Pinned && lyric_choice(x, 1, true) is .Server
+    x.chosen = .Some(Lyrics { failed: true })
+    assert lyric_choice(x, 3, true) is .Server
+    x.correction = store.Correction {}
+    assert lyric_choice(x, 3, true) is .Server
+}
+
+test "lyric correction shifts cue and line times once without a wrap or modifying original words" {
+    let x = Near { song: 0, ticket: 0, correction: store.Correction { offset_ms: 300 } }
+    let sheet = Lyrics { synced: true, lines: [Line { at_ms: 120, end_ms: 570, cues: [Cue { at_ms: 150, end_ms: 520, to: 4 }], text: "Line" }, Line { at_ms: 4294967200 }] }
+    let later = adjusted(x, sheet)
+    assert later.lines[0].at_ms == 420 && later.lines[0].end_ms == 870 && later.lines[0].cues[0].at_ms == 450
+    assert later.lines[1].at_ms == 4294967295 && later.lines[1].end_ms == 0
+    x.correction.offset_ms = -200
+    let early = adjusted(x, sheet)
+    assert early.lines[0].at_ms == 0 && early.lines[0].cues[0].at_ms == 0 && early.lines[0].cues[0].end_ms == 320
+    assert sheet.lines[0].at_ms == 120 && sheet.lines[0].cues[0].end_ms == 520
+    x.correction.source = 2
+    assert adjusted(x, sheet).lines[0].at_ms == 120
+}
+
+test "manual lyric search can choose an edition that automatic matching rejects and cannot contact a switched off site" {
+    let data = r#"[{"id":17,"trackName":"Other edition","artistName":"Elsewhere","duration":130},{"id":18,"trackName":"Painted Window","artistName":"Lake Test","syncedLyrics":"[00:12]Sample"},{"id":17,"trackName":"Duplicate","artistName":"Elsewhere"}]"#
+    let stub = http.ClientStubConfig { default_reply: .Some(.Ok { status: 200, body: std.bytes.of_str(data) }) }
+    provide { std.tasks.PoolTasks, http.Client.Stub(move stub) } {
+        let r = search_matches(query_song(), 1, 4, 90)
+        assert !r.failed && r.matches.len() == 2 && r.request == 90 && r.song == 4
+        assert r.matches[0].id == "18" && r.matches[0].timed && r.matches[1].duration_ms == 130000
+        assert chosen_words(2, "17", 1).failed
+        assert chosen_words(1, "../17", 3).failed
+        assert chosen_words(8, "https://example.invalid/x-lyrics", 15).failed
+        assert http.ClientStubCtrl.requests().len() == 1
+    }
+    let body = r#"{"id":17,"syncedLyrics":"[00:03]Selected line"}"#
+    let by_id = http.ClientStubConfig { default_reply: .Some(.Ok { status: 200, body: std.bytes.of_str(body) }) }
+    provide { http.Client.Stub(move by_id) } {
+        let got = chosen_words(1, "17", 1)
+        assert !got.failed && got.synced && got.lines[0].at_ms == 3000 && got.source == 1
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1 && sent[0].url == "https://lrclib.net/api/get/17"
+    }
+}

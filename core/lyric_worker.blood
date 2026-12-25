@@ -2,7 +2,14 @@
 /// server worker. Online timeouts never block the queue, library, sound or desktop controls.
 namespace core
 
+enum Lookup {
+    Automatic
+    Search { request: u64, title: str, artist: str }
+    ById { request: u64, source: u32, id: str }
+}
+
 linear struct LyricJob {
+    work: Lookup = .Automatic
     song: u32
     ticket: u64
     sources: u32
@@ -28,6 +35,7 @@ struct LyricState {
     /// A saved song restored paused must not cause an online search at startup.
     wait_play: bool = false
     explicit: bool = false
+    manual: u64 = 0
 }
 
 fn LyricState.ticket(mut w: LyricState) -> u64 {
@@ -50,6 +58,7 @@ fn LyricState.close(move w: LyricState) {
 
 fn LyricState.cancel(mut w: LyricState) {
     end_lookup(w.active.take())
+    w.manual = 0
     w.wait_play = false
 }
 
@@ -72,6 +81,7 @@ fn Core.retry_lyrics(c: Core, mut r: Runner, song: u32) {
         if x.song != song { continue }
         x.ticket = r.words.ticket()
         x.online = .None
+        x.chosen = .None
         x.lyrics = .None
         let _ = c.look_jobs.try_send(.Lyrics { song, ticket: x.ticket, refresh: true })
         break
@@ -79,9 +89,16 @@ fn Core.retry_lyrics(c: Core, mut r: Runner, song: u32) {
 }
 
 @derive(Copy, Eq)
-priv enum LyricChoice { Pending, Server, Cached, Wait, Find }
+priv enum LyricChoice { Pending, Server, Cached, Wait, Find, Pinned, LoadPin }
 
 priv fn lyric_choice(x: Near, sources: u32, can_search: bool) -> LyricChoice {
+    if x.reading { return .Pending }
+    if x.correction.source & sources != 0 {
+        if x.chosen is .Some(l) {
+            if !l.lines.is_empty() { return .Pinned }
+            // A saved result that cannot be loaded still leaves the server available.
+        } else if can_search { return .LoadPin } else { return .Wait }
+    }
     let .Some(server) = x.lyrics else { return .Pending }
     if !server.lines.is_empty() || sources == 0 { return .Server }
     if x.online is .Some(l) && l.checked == sources { return .Cached }
@@ -93,32 +110,41 @@ priv fn lyric_choice(x: Near, sources: u32, can_search: bool) -> LyricChoice {
 fn Core.offer_lyrics(c: Core, mut w: LyricState, near: [Near], p: Player) needs { std.sys.Net } {
     w.dirty = false
     w.wait_play = false
-    if p.song == NO_SONG { return }
+    if p.song == NO_SONG || w.manual != 0 { return }
     let song = p.song
     for x in near {
         if x.song != song { continue }
         match lyric_choice(x, w.sources, p.playing || w.explicit) {
             .Pending => return
-            .Server => if x.lyrics is .Some(l) { c.post.tell(.Lyrics { song, lyrics: copy_lyrics(l) }) }
-            .Cached => if x.online is .Some(l) { c.post.tell(.Lyrics { song, lyrics: copy_lyrics(l) }) }
+            .Server => if x.lyrics is .Some(l) { c.post.tell(.Lyrics { song, lyrics: adjusted(x, l) }) }
+            .Cached => if x.online is .Some(l) { c.post.tell(.Lyrics { song, lyrics: adjusted(x, l) }) }
+            .Pinned => if x.chosen is .Some(l) { c.post.tell(.Lyrics { song, lyrics: adjusted(x, l) }) }
             .Wait => {
                 w.wait_play = true
-                c.post.tell(.Lyrics { song, lyrics: Lyrics {} })
+                if x.lyrics is .Some(l) { c.post.tell(.Lyrics { song, lyrics: adjusted(x, l) }) }
+                else { c.post.tell(.Lyrics { song, lyrics: adjusted(x, Lyrics { pending: true }) }) }
             }
-            .Find => {
+            .LoadPin | .Find => {
                 if w.active is .Some(one) && one.song == song { return }
-                let stop = nav.Stop.new()
-                let ticket = w.begin(song, stop)
-                let job = LyricJob { song, ticket, sources: w.sources, stop: move stop }
-                match move c.lyric_jobs.try_send(move job) {
-                    .Ok(_) => c.post.tell(.Lyrics { song, lyrics: Lyrics { checked: w.sources, pending: true } })
-                    .Err(.Full { item }) => { item.drop(); w.cancel() }
-                    .Err(.Closed { item }) => { item.drop(); w.cancel() }
-                }
+                let pin = x.correction.source & w.sources != 0 && x.chosen is .None
+                let work: Lookup = if pin { .ById { request: 0, source: x.correction.source, id: x.correction.id.clone() } } else { .Automatic }
+                c.lookup(mut w, song, move work)
+                c.post.tell(.Lyrics { song, lyrics: adjusted(x, Lyrics { checked: w.sources, pending: true }) })
             }
         }
         w.explicit = false
         return
+    }
+}
+
+fn Core.lookup(c: Core, mut w: LyricState, song: u32, move work: Lookup) {
+    let stop = nav.Stop.new()
+    let ticket = w.begin(song, stop)
+    let job = LyricJob { song, ticket, sources: w.sources, stop: move stop, work: move work }
+    match move c.lyric_jobs.try_send(move job) {
+        .Ok(_) => {}
+        .Err(.Full { item }) => { item.drop(); w.cancel() }
+        .Err(.Closed { item }) => { item.drop(); w.cancel() }
     }
 }
 
@@ -128,19 +154,37 @@ fn Core.find_lyrics(c: Core) needs { std.tasks.Tasks, http.Client } {
             .Ok(j) => move j
             .Err(_) => return
         }
-        let LyricJob { song, ticket, sources, stop } = move job
+        let LyricJob { song, ticket, sources, stop, work } = move job
         defer stop.drop()
         if stop.is_set() || c.is_closing() { continue }
         let q = c.songs.with_mutex { mut held =>
             if held is .Some(all) { all.with({ lib => recording(lib, song.to_u64()) }) } else { Recording {} }
         }
-        let result: Result<Lyrics, nav.Error> = try stop.run({ => .Ok(online_lyrics(q, sources)) })
+        let reply: Result<Note, nav.Error> = try stop.run({ =>
+            match work {
+                .Automatic => {
+                    let lyrics = online_lyrics(q, sources)
+                    lyrics.checked = sources
+                    .Ok(Note.OnlineWords { song, ticket, lyrics: move lyrics })
+                }
+                .Search { request, title, artist } => {
+                    let query = Recording { title: title.trim(), artist: artist.trim(), duration_ms: q.duration_ms, album: q.album.clone() }
+                    .Ok(Note.Choices { ticket, results: search_matches(query, sources, song, request) })
+                }
+                .ById { source, id, request } => {
+                    let lyrics = chosen_words(source, id, sources)
+                    .Ok(Note.Chosen { song, ticket, source, id: id.clone(), request, lyrics: move lyrics })
+                }
+            }
+        })
         if stop.is_set() || c.is_closing() { continue }
-        let lyrics = match move result {
-            .Ok(l) => move l
-            .Err(_) => Lyrics { failed: true }
+        match move reply {
+            .Ok(note) => c.note(move note)
+            .Err(_) => match move work {
+                .Automatic => c.note(.OnlineWords { song, ticket, lyrics: Lyrics { failed: true, checked: sources } })
+                .Search { request, .. } => c.note(.Choices { ticket, results: LyricResults { song, request, failed: true } })
+                .ById { request, source, id } => c.note(.Chosen { song, ticket, source, id: move id, request, lyrics: Lyrics { failed: true } })
+            }
         }
-        lyrics.checked = sources
-        c.note(.OnlineWords { song, ticket, lyrics: move lyrics })
     }
 }

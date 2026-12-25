@@ -1,0 +1,57 @@
+/// One listener's choice for one recording. There are no lyrics, searches or credentials here.
+namespace store
+
+pub const MAX_OFFSET_MS: i32 = 60000
+
+@derive(Eq, Show)
+pub struct Correction {
+    /// A single provider bit and its opaque record ID, or zero and empty for automatic selection.
+    pub source: u32 = 0
+    pub id: str = ""
+    /// Positive moves the words later. Stored independently of playback position.
+    pub offset_ms: i32 = 0
+}
+
+fn Account.correction_dir(a: Account) -> str { std.path.join(a.state, "lyrics") }
+fn Account.correction_path(a: Account, song: str) -> str { std.path.join(a.correction_dir(), hashed_name(song)) }
+
+fn Correction.valid(v: Correction) -> bool {
+    if v.offset_ms < -MAX_OFFSET_MS || v.offset_ms > MAX_OFFSET_MS { return false }
+    if v.source == 0 { return v.id.is_empty() }
+    (v.source == 1 || v.source == 2 || v.source == 4 || v.source == 8) && !v.id.is_empty() && v.id.len() <= 512
+}
+
+pub fn Account.save_correction(a: Account, song: str, v: Correction) -> bool needs { std.sys.Fs } {
+    if song.is_empty() || song.len() > 4096 || !v.valid() { return false }
+    let path = a.correction_path(song)
+    if v == (Correction {}) {
+        match try std.sys.Fs.remove(path) {
+            .Ok(_) => return (try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(a.correction_dir()))).is_ok()
+            .Err(e) => return e.kind is .NotFound
+        }
+    }
+    if (try make_private_dir(a.correction_dir())).is_err() { return false }
+    let b = start_frame(128)
+    put_text(mut b, song)
+    b.push_u32_le(v.source)
+    put_text(mut b, v.id)
+    b.push_u32_le((v.offset_ms + MAX_OFFSET_MS).to_u32())
+    (try write_frame(path, mut b, .Correction, 1)).is_ok()
+}
+
+pub fn Account.load_correction(a: Account, song: str) -> Correction needs { std.sys.Fs } {
+    let .Some(file) = read_frame(a.correction_path(song), .Correction, 1, 8192) else { return Correction {} }
+    parse_correction(file, song) ?? Correction {}
+}
+
+fn parse_correction(file: [u8], song: str) -> Correction fails { Damaged } {
+    let r = std.bytes.Reader.new(file[HEADER..])
+    if get_text(mut r)? != song { fail Damaged {} }
+    let source = get_u32(mut r)?
+    let id = get_text(mut r)?
+    let ms = get_u32(mut r)?
+    if ms > (MAX_OFFSET_MS * 2).to_u32() || !r.is_empty() { fail Damaged {} }
+    let v = Correction { source, id: move id, offset_ms: ms.to_i32() - MAX_OFFSET_MS }
+    if !v.valid() { fail Damaged {} }
+    v
+}

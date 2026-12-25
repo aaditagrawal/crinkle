@@ -1,0 +1,246 @@
+/// Source, manual search and timing for the playing song. Nothing is sent just by opening this sheet.
+namespace app
+
+const RESULT_ROWS: u64 = 4
+
+pub struct LyricPicker {
+    song: u32 = NONE
+    title: str = ""
+    artist: str = ""
+    request: u64 = 0
+    page: u64 = 0
+    matches: Vec<core.LyricMatch> = []
+    selecting: bool = false
+    searched: bool = false
+    failed: bool = false
+    applied: bool = false
+}
+
+fn open_picker(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let song = s.player.song
+    if song >= s.lib.songs.len() || s.dressing || s.carried() is .Some(_) { return }
+    let track = s.lib.songs[song.to_u64()]
+    s.picker = LyricPicker { song, title: track.title.clone(), artist: track.artist.clone() }
+    s.dialog = .Lyrics
+    s.typing = false
+    s.lyrics_folded = false
+    s.board.companion = .Lyrics
+    focus_on(mut s, dialog_tile().child("top").child("close").child("act"), true, mut cmds)
+}
+
+/// The player invalidates the same request when the song changes.
+fn forget_picker(mut s: State) {
+    if !(s.dialog is .Lyrics) { return }
+    s.picker = LyricPicker {}
+    s.wish = ui.Id.none()
+    s.typing = false
+    s.dialog = .None
+}
+
+fn cancel_picker(mut s: State) {
+    if s.picker.request != 0 {
+        s.asks.push(.LyricEdit { song: s.picker.song, edit: .Cancel(s.picker.request) })
+        s.picker.request = 0
+    }
+}
+
+fn edit_query(mut s: State, artist: bool, move value: str) {
+    if !(s.dialog is .Lyrics) { return }
+    cancel_picker(mut s)
+    if artist { s.picker.artist = move value } else { s.picker.title = move value }
+    s.picker.matches.clear()
+    s.picker.page = 0
+    s.picker.searched = false
+    s.picker.failed = false
+    s.picker.applied = false
+    s.picker.selecting = false
+}
+
+fn LyricPicker.ready(p: LyricPicker) -> bool {
+    !p.title.trim().is_empty() && !p.artist.trim().is_empty() && p.title.len() <= 512 && p.artist.len() <= 512
+}
+
+fn search_lyrics(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if !(s.dialog is .Lyrics) || s.picker.song != s.player.song || s.lyric_sources == 0 || !s.picker.ready() || s.picker.request != 0 { return }
+    s.serial += 1
+    s.picker.request = s.serial
+    s.picker.searched = true
+    s.picker.selecting = false
+    s.picker.failed = false
+    s.picker.applied = false
+    s.picker.page = 0
+    s.picker.matches.clear()
+    s.asks.push(.LyricEdit { song: s.player.song, edit: .Search { request: s.serial, title: s.picker.title.trim(), artist: s.picker.artist.trim() } })
+    s.typing = false
+    cmds.focus(ui.Id.none())
+}
+
+fn choose_lyrics(mut s: State, i: u64) {
+    if !(s.dialog is .Lyrics) || s.picker.song != s.player.song || i >= s.picker.matches.len() || s.picker.request != 0 { return }
+    let hit = s.picker.matches[i]
+    if s.lyric_sources & hit.source == 0 { return }
+    s.serial += 1
+    s.picker.request = s.serial
+    s.picker.selecting = true
+    s.picker.applied = false
+    s.picker.failed = false
+    s.asks.push(.LyricEdit { song: s.player.song, edit: .Select { request: s.serial, source: hit.source, id: hit.id.clone() } })
+}
+
+fn accept_matches(mut s: State, move answer: core.LyricResults) -> bool {
+    if !(s.dialog is .Lyrics) || answer.song != s.player.song || s.picker.song != answer.song || answer.request == 0 || s.picker.request != answer.request { return false }
+    s.picker.request = 0
+    s.picker.failed = answer.failed
+    if answer.selected {
+        s.picker.applied = !answer.failed
+    } else {
+        s.picker.matches = move answer.matches
+        s.picker.matches.retain { m => s.lyric_sources & m.source != 0 }
+        s.picker.page = 0
+    }
+    true
+}
+
+fn can_shift(s: State) -> bool {
+    let pin = s.lyrics.correction.source
+    s.lyrics.synced && !s.lyrics.unavailable && (pin == 0 || pin == s.lyrics.source)
+}
+
+fn shift_lyrics(mut s: State, ms: i32) {
+    if !(s.dialog is .Lyrics) || s.player.song != s.picker.song || !can_shift(s) { return }
+    s.asks.push(.LyricEdit { song: s.player.song, edit: .Shift(ms) })
+}
+
+fn reset_lyrics(mut s: State) {
+    if !(s.dialog is .Lyrics) || s.player.song != s.picker.song { return }
+    cancel_picker(mut s)
+    s.picker.applied = false
+    s.picker.failed = false
+    s.picker.selecting = false
+    s.asks.push(.LyricEdit { song: s.player.song, edit: .Reset })
+}
+
+fn offset_label(ms: i32) -> str {
+    let sign = if ms > 0 { "+" } else if ms < 0 { "−" } else { "" }
+    let amount = if ms < 0 { -ms.to_i64() } else { ms.to_i64() }
+    "$sign${amount / 1000}.${amount % 1000 / 100} s"
+}
+
+fn source_button(mut v: ui.View<Msg>, s: State, tight: bool) {
+    let label = if s.lyrics.lines.is_empty() { "Sources" } else { core.lyric_source_name(s.lyrics.source) }
+    let w: f32 = if tight { 74.0 } else { 104.0 }
+    v.stack("source", fixed(w, ROUND)) { mut v =>
+        v.col("in", ui.Box { pad: ui.Insets.xy(0.0, 6.0), ..ui.Box.fill() }) { mut v =>
+            v.decorative()
+            v.stack("chip", fixed(w, 32.0)) { mut v =>
+                bed_round(mut v, LINE, 16.0)
+                line_in(mut v, "label", label, if tight { 11.0 } else { 13.0 }, MEDIUM, PAPER, w, 32.0, .Center)
+            }
+        }
+        act_round(mut v, "Lyrics source and timing", .Dark, ROUND * 0.5, .PickLyrics)
+        v.describe(0, label)
+    }
+}
+
+fn lyric_field(mut v: ui.View<Msg>, key: str, name: str, value: str, w: f32, artist: bool) {
+    v.col(key, fixed(w, 68.0)) { mut v =>
+        line(mut v, "which", name, 13.0, REGULAR, SOFT, 24.0)
+        let st = v.style(ui.Style {
+            font: font(v, 15.0, field_face(value, REGULAR, typeface(v))), color: .Some(if value.is_empty() { ui.Color.clear() } else { PAPER }), caret_ink: .Some(PAPER)
+            bg: .Some(RAISED), hover_bg: .Some(LINE), pressed_bg: .Some(RAISED), pad: ui.Insets.xy(12.0, 10.0), radius: ROW_R
+        })
+        v.field("edit", name, value, ui.FieldSpec { w: .Fixed { pt: w }, h: .Fixed { pt: 44.0 }, style: st }) { move text => .LyricQuery { artist, text: move text } }
+        v.on_input() { move e =>
+            match e.kind {
+                .Focus => .Send(.Typing(true))
+                .Blur => .Send(.Typing(false))
+                _ => .Pass
+            }
+        }
+    }
+}
+
+fn timing_row(mut v: ui.View<Msg>, s: State) {
+    let pin = s.lyrics.correction
+    let site = core.lyric_source_name(if pin.source == 0 { s.lyrics.source } else { pin.source })
+    let name = if s.lyrics.unsaved { "Not saved" } else if pin.source != 0 && s.lyric_sources & pin.source == 0 { "$site off" }
+        else if s.lyrics.unavailable { "$site unavailable" } else if s.lyrics.lines.is_empty() { "Automatic" } else { site.clone() }
+    v.row("timing", ui.Box { h: .Fixed { pt: 58.0 }, align: .Center, gap: 6.0 }) { mut v =>
+        line(mut v, "name", name, 14.0, MEDIUM, if s.lyrics.unsaved { PAPER } else { TEXT }, 44.0)
+        if can_shift(s) {
+            action_button(mut v, "early", "−1 s", 56.0, false, .ShiftWords(-1000))
+            round_button(mut v, "minus", "Lyrics 0.1 seconds earlier", ROUND, Sign { icon: .Minus, side: 17.0, ink: PAPER, rest: RAISED }, .ShiftWords(-100))
+            line_in(mut v, "offset", offset_label(pin.offset_ms), 14.0, MONO, PAPER, 84.0, 44.0, .Center)
+            round_button(mut v, "plus", "Lyrics 0.1 seconds later", ROUND, Sign { icon: .Plus, side: 17.0, ink: PAPER, rest: RAISED }, .ShiftWords(100))
+            action_button(mut v, "late", "+1 s", 56.0, false, .ShiftWords(1000))
+        }
+        action_button(mut v, "reset", "Reset", 76.0, false, .ResetWords)
+    }
+}
+
+fn status_of(s: State) -> str {
+    let p = s.picker
+    if s.lyric_sources == 0 { return "Server only" }
+    if p.request != 0 { return if p.selecting { "Loading lyrics…" } else { "Searching…" } }
+    if p.failed && p.selecting { return "Couldn’t load these lyrics" }
+    if p.applied { return "Selected for this song" }
+    if !p.ready() { return "Enter a title and artist (up to 512 bytes each)" }
+    if !p.searched { return "Search shares title and artist with enabled sources." }
+    if p.matches.is_empty() { return if p.failed { "Couldn’t reach all sources" } else { "No matching lyrics" } }
+    let count = if p.matches.len() == 1 { "1 result" } else { "${p.matches.len()} results" }
+    if p.failed { "$count   ·   Some sources unavailable" } else { count }
+}
+
+fn lyric_result(mut v: ui.View<Msg>, s: State, i: u64) {
+    let hit = s.picker.matches[i]
+    let site = core.lyric_source_name(hit.source)
+    let pin = s.lyrics.correction
+    let checked = hit.source == pin.source && hit.id == pin.id
+    let time = if hit.duration_ms > 0 { clock(hit.duration_ms / 1000) } else { "" }
+    let detail = if hit.album.is_empty() { hit.artist.clone() } else { "${hit.artist}   ·   ${hit.album}" }
+    v.stack_ix(i, tall(56.0)) { mut v =>
+        if checked { bed_round(mut v, RAISED, ROW_R) }
+        v.row("info", ui.Box { h: .Fill, pad: ui.Insets.xy(12.0, 6.0), gap: 12.0 }) { mut v =>
+            v.decorative()
+            v.col("track", ui.Box { h: .Fill, style: clipped(mut v) }) { mut v =>
+                line(mut v, "title", hit.title, 15.0, MEDIUM, PAPER, 24.0)
+                line(mut v, "artist", detail, 13.0, REGULAR, SOFT, 20.0)
+            }
+            line_in(mut v, "duration", time, 13.0, MONO, TEXT, 60.0, 44.0, .Right)
+            v.col("source", fixed(92.0, ROUND)) { mut v =>
+                line_in(mut v, "site", site, 13.0, MEDIUM, TEXT, 92.0, 24.0, .Right)
+                line_in(mut v, "sync", if checked { "Selected" } else if hit.timed { "Synced" } else { "" }, 12.0, REGULAR, SOFT, 92.0, 20.0, .Right)
+            }
+        }
+        act_round(mut v, "${hit.title} by ${hit.artist} · $site $time", .Dark, ROW_R, .SelectLyrics(i))
+        v.describe(if checked { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    }
+}
+
+fn picker_dialog(mut v: ui.View<Msg>, s: State) {
+    dialog_title(mut v, "Lyrics")
+    timing_row(mut v, s)
+    let p = s.picker
+    let live: view str = if s.lyrics.at(s.shown_ms()) is .Some(i) { s.lyrics.lines[i].text }
+        else if !s.lyrics.lines.is_empty() { s.lyrics.lines[0].text } else { "" }
+    v.row("sample", ui.Box { h: .Fixed { pt: 38.0 }, style: clipped(mut v) }) { mut v =>
+        line(mut v, "line", live, 16.0, MEDIUM, TEXT, 38.0)
+    }
+    v.row("query", ui.Box { h: .Fixed { pt: 68.0 }, gap: 8.0 }) { mut v =>
+        lyric_field(mut v, "title", "Title", p.title, 212.0, false)
+        lyric_field(mut v, "artist", "Artist", p.artist, 196.0, true)
+        v.col("go", fixed(120.0, 68.0)) { mut v =>
+            drop(mut v, "above", 24.0)
+            if s.lyric_sources == 0 { action_button(mut v, "settings", "Settings", 120.0, false, .Wardrobe) }
+            else { action_button(mut v, "search", "Search", 120.0, p.ready() && p.request == 0, .SearchLyrics) }
+        }
+    }
+    let first = p.page * RESULT_ROWS
+    let end = std.num.min<u64>(first + RESULT_ROWS, p.matches.len())
+    v.row("results", ui.Box { h: .Fixed { pt: 54.0 }, gap: 8.0, align: .Center }) { mut v =>
+        line(mut v, "status", status_of(s), 13.0, REGULAR, SOFT, 44.0)
+        if first > 0 { round_button(mut v, "prev", "Previous results", 40.0, Sign { icon: .Previous, ink: TEXT, rest: RAISED }, .MatchingPage(false)) }
+        if end < p.matches.len() { round_button(mut v, "next", "More results", 40.0, Sign { icon: .Next, ink: TEXT, rest: RAISED }, .MatchingPage(true)) }
+    }
+    for i in first..end { lyric_result(mut v, s, i) }
+}

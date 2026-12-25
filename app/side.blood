@@ -176,14 +176,12 @@ fn lyrics_head(mut v: ui.View<Msg>, s: State, whole: bool) {
     let board_on = s.show_board()
     let edge: f32 = if whole { 0.0 } else { INSET }
     v.row("lyrics head", ui.Box { h: .Fixed { pt: SIDE_HEAD_H }, align: .Center, pad: ui.Insets.xy(edge, 0.0) }) { mut v =>
-        let credit = !board_on && s.lyrics.source != 0 && (whole || !s.lyrics_folded)
+        let credit = !board_on && s.player.song != NONE && (whole || !s.lyrics_folded)
         let tight = credit && !whole && s.grid().compact
         companion_tab(mut v, "lyrics", "Lyrics", if tight { 66.0 } else { 74.0 }, !board_on, .ShowLyrics)
         companion_tab(mut v, "visualiser", "Visualiser", if tight { 96.0 } else { 104.0 }, board_on, .ShowVisualiser)
         v.spacer("air", .Fill, .Fill)
-        if credit {
-            line_in(mut v, "source", core.lyric_source_name(s.lyrics.source), if tight { 11.0 } else { 13.0 }, MEDIUM, SOFT, if tight { 72.0 } else { 88.0 }, ROUND, .Right)
-        }
+        if credit { source_button(mut v, s, tight) }
         if s.has_board() {
             round_button(mut v, "full", "Fullscreen visualiser", ROUND, Sign { icon: .Expand, side: 18.0, ink: PAPER }, .VastBoard)
         }

@@ -134,12 +134,13 @@ priv struct Choices {
     failed: bool = false
 }
 
-fn consider_hits(mut opts: Choices, q: Identity, move answer: Result<Vec<nav.LyricHit>, nav.Error>) {
+fn consider_hits(mut opts: Choices, q: Identity, move answer: Result<Vec<nav.LyricHit>, nav.Error>, browse: bool = false) {
     match move answer {
         .Err(e) => if !(e is .NotFound) { opts.failed = true }
         .Ok(hits) => for hit in move hits {
             if hit.instrumental { continue }
             if match_cost(q, hit) is .Some(cost) { opts.ranked.push(Ranked { cost, hit: move hit }) }
+            else if browse { opts.ranked.push(Ranked { cost: 10000000, hit: move hit }) }
         }
     }
 }
@@ -177,19 +178,24 @@ priv fn candidates(q: Recording, sources: u32, site: nav.LyricSite) -> Result<Ve
 }
 
 /// Run the enabled searches concurrently. Keep provider order deterministic regardless of reply order.
-fn online_lyrics(q: Recording, sources: u32) -> Lyrics needs { std.tasks.Tasks, http.Client } {
+fn find_choices(q: Recording, sources: u32, browse: bool) -> Choices needs { std.tasks.Tasks, http.Client } {
     let names = identity(q)
-    if names.title.is_empty() || names.artist.is_empty() || sources == 0 { return Lyrics {} }
+    if names.title.is_empty() || names.artist.is_empty() || sources == 0 { return Choices {} }
     let opts = Choices {}
     scope {
         let netease = fork { candidates(q, sources, .NetEase) }
         let simp = fork { candidates(q, sources, .SimpMusic) }
         let genius = fork { candidates(q, sources, .Genius) }
-        consider_hits(mut opts, names, candidates(q, sources, .LrcLib))
+        consider_hits(mut opts, names, candidates(q, sources, .LrcLib), browse)
         // A skip can cancel this scope while any of the child tasks is waiting for a reply.
-        consider_hits(mut opts, names, std.tasks.Task.join(move netease).ok() ?? .Err(nav.Error.Stopped))
-        consider_hits(mut opts, names, std.tasks.Task.join(move simp).ok() ?? .Err(nav.Error.Stopped))
-        consider_hits(mut opts, names, std.tasks.Task.join(move genius).ok() ?? .Err(nav.Error.Stopped))
+        consider_hits(mut opts, names, std.tasks.Task.join(move netease).ok() ?? .Err(nav.Error.Stopped), browse)
+        consider_hits(mut opts, names, std.tasks.Task.join(move simp).ok() ?? .Err(nav.Error.Stopped), browse)
+        consider_hits(mut opts, names, std.tasks.Task.join(move genius).ok() ?? .Err(nav.Error.Stopped), browse)
     }
+    opts
+}
+
+fn online_lyrics(q: Recording, sources: u32) -> Lyrics needs { std.tasks.Tasks, http.Client } {
+    let opts = find_choices(q, sources, false)
     choose_lyrics(mut opts, q)
 }

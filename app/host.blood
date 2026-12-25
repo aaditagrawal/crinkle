@@ -142,6 +142,7 @@ pub fn Host.obey(mut h: Host, mut s: State, mut out: Vec<core.Command>) {
             .Radio { song } => out.push(.Radio(song))
             .RadioPreview { id, ticket } => out.push(.RadioPreview { id: move id, ticket })
             .RetryLyrics(song) => out.push(.RetryLyrics(song))
+            .LyricEdit { song, edit } => out.push(.LyricEdit { song, edit: move edit })
             .Search => {
                 if out.len() > before && out[out.len() - 1] is .Search(_) { out.truncate(out.len() - 1) }
                 out.push(.Search(s.query.clone()))
@@ -571,6 +572,7 @@ priv fn Host.is_early(h: Host, s: State, e: core.Event) -> bool {
     let of = match e {
         .Detail { song, .. } => song
         .Lyrics { song, .. } => song
+        .LyricResults(r) => r.song
         .Peaks { song, .. } => song
         _ => return false
     }
@@ -638,13 +640,14 @@ priv fn Host.accept(mut h: Host, mut s: State, move e: core.Event) -> bool {
             s.lib.songs[i].fault = f
             true
         }
+        .LyricResults(answer) => accept_matches(mut s, move answer)
         .Lyrics { song, lyrics } => {
             if song != s.player.song { return false }
             // A setting can change after the worker posts its answer and before this frame.
             if lyrics.checked != 0 && lyrics.checked != s.lyric_sources { return false }
             if lyrics.source != 0 && (s.lyric_sources & lyrics.source) == 0 { return false }
-            let core.Lyrics { synced, lines, source, checked, failed, pending } = move lyrics
-            s.lyrics = Lyrics { synced, source, checked, failed, lines: Vec.with_capacity(lines.len()) }
+            let core.Lyrics { synced, lines, source, checked, failed, pending, correction, unsaved, unavailable } = move lyrics
+            s.lyrics = Lyrics { synced, source, checked, failed, correction: move correction, unsaved, unavailable, lines: Vec.with_capacity(lines.len()) }
             for one in move lines {
                 let core.Line { at_ms, end_ms, text, cues: sung } = move one
                 let cues: Vec<Sung> = []
@@ -765,6 +768,7 @@ priv fn show_music(mut s: State, now: core.Player) -> bool {
     if same { return false }
     if p.song != song {
         s.player.peaks.clear()
+        forget_picker(mut s)
         s.lyrics = Lyrics {}
         s.board.wordless = false
         s.lyric_shift = 0.0

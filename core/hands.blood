@@ -4,6 +4,8 @@ namespace core
 /// Small writes, in order.
 enum DiskJob {
     Queue(store.Queue)
+    ReadCorrection { song: u32, ticket: u64, id: str }
+    WriteCorrection { song: u32, ticket: u64, id: str, correction: store.Correction }
     Place { index: u32, ms: u64 }
     Settings { volume: f32, muted: bool, look: Option<Look> }
     Keep { ticket: u64, song: str, at: i64 }
@@ -45,6 +47,14 @@ fn Core.write_down(c: Core) needs { std.sys.Fs } {
             .Err(_) => return
         }
         match move job {
+            .ReadCorrection { song, ticket, id } => {
+                let correction = c.vault.with_mutex { mut v => if v.len_linear() > 0 { v[0].account.load_correction(id) } else { store.Correction {} } }
+                c.note(.ReadCorrection { song, ticket, correction: move correction })
+            }
+            .WriteCorrection { song, ticket, id, correction } => {
+                let ok = c.vault.with_mutex { mut v => v.len_linear() > 0 && v[0].account.save_correction(id, correction) }
+                c.note(.SavedCorrection { song, ticket, ok })
+            }
             .Queue(q) => {
                 c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].songs.line_up(q.songs) } else { () } })
                 let ok = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { (try v[0].queue.save(q)).is_ok() } else { false } })

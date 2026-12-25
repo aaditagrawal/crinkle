@@ -3,7 +3,8 @@
 /// `paper+sea+tint+round`. It is how the look is checked, and it opens no window.
 namespace app.shots
 
-const PAGES: [str; 139] = [
+const PAGES: [str; 145] = [
+    "folders", "smart", "rules", "radio", "lyrics-picker", "lyrics-results",
     "lyrics-online", "lyrics-off", "away",
     "lyrics-missing", "lyrics-waiting", "visualiser",
     "albums-genre", "albums-open", "albums-keys", "artist-end",
@@ -141,6 +142,7 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         _ => .None
     }
     if move say is .Some(msg) { app.on(mut s, move msg, mut cmds) }
+    app.fixture_sheets(mut s, name)
     match name {
         "paused" => app.on(mut s, .Toggle, mut cmds)
         "folded" | "folded-playing" => app.on(mut s, .FoldLyrics, mut cmds)
@@ -242,7 +244,7 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
     if name == "lyrics-online" {
         s.lyrics.source = 4
         s.lyrics.checked = 4
-    } else if name.starts_with("lyrics-") {
+    } else if name == "lyrics-off" || name == "lyrics-waiting" || name == "lyrics-missing" {
         s.lyrics = app.Lyrics {}
         s.board.wordless = name != "lyrics-waiting"
         if name == "lyrics-off" { s.lyric_sources = 0 }

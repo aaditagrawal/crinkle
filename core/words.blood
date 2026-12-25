@@ -93,6 +93,7 @@ pub enum Command {
     RadioPreview { id: str, ticket: u64 }
     /// Refresh only if this song is still current. Allowed while paused.
     RetryLyrics(u32)
+    LyricEdit { song: u32, edit: LyricEdit }
     /// 1 to 5 stars, or 0 to take the rating away.
     Rate { song: u32, stars: u8 }
     /// The sleep timer: minutes, 0 for none, or `TO_SONG_END`. The music fades out before it pauses.

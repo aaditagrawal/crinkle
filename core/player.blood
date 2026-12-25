@@ -31,6 +31,11 @@ priv struct Near {
     ticket: u64
     lyrics: Option<Lyrics> = .None
     online: Option<Lyrics> = .None
+    chosen: Option<Lyrics> = .None
+    correction: store.Correction = store.Correction {}
+    reading: bool = false
+    revision: u64 = 0
+    unsaved: bool = false
     /// Asked for since this song came near.
     asked: bool = false
     peaks: Vec<u8> = []
@@ -250,11 +255,12 @@ priv fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock
                         r.words.cancel()
                         r.words.sources = sources
                         r.words.dirty = true
-                        for x in mut r.near { x.online = .None }
+                        for x in mut r.near { x.online = .None; x.chosen = .None }
                     }
                     r.look = .Some(Look { width: look.width, height: look.height, maximized: look.maximized, page: look.page.clone(), scale: look.scale, theme: look.theme.clone(), lyric_sources: sources, ending: look.ending })
                 }
                 .RetryLyrics(song) => if song == r.mind.song() { c.retry_lyrics(mut r, song) }
+                .LyricEdit { song, edit } => c.edit_lyrics(mut r, song, edit)
                 _ => {}
             }
             r.mind.obey(move cmd, now)
@@ -308,6 +314,27 @@ priv fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock
                 break
             }
         }
+        .ReadCorrection { song, ticket, correction } => for x in mut r.near {
+            if x.song == song && x.reading && x.revision == ticket {
+                x.reading = false
+                x.correction = move correction
+                if song == r.mind.song() { r.words.dirty = true }
+                break
+            }
+        }
+        .SavedCorrection { song, ticket, ok } => for x in mut r.near {
+            if x.song == song && x.revision == ticket {
+                if x.unsaved == ok && song == r.mind.song() { r.words.dirty = true }
+                x.unsaved = !ok
+                break
+            }
+        }
+        .Choices { ticket, results } => if results.song == r.mind.song() && r.words.accepts(ticket, results.song) {
+            r.words.cancel()
+            r.words.dirty = true
+            c.post.tell(.LyricResults(move results))
+        }
+        .Chosen { song, ticket, request, source, id, lyrics } => c.got_choice(mut r, song, ticket, request, source, id, move lyrics)
         .OnlineWords { song, ticket, lyrics } => {
             if song == r.mind.song() && r.words.accepts(ticket, song) {
                 r.words.cancel()
@@ -659,7 +686,9 @@ priv fn Core.come_near(c: Core, mut r: Runner, song: u32) {
     // Editing Up next repeatedly can replace the preloaded song while the same one plays.
     if r.near.len() >= NEAR_SONGS { let _ = r.near.try_remove(if r.near[0].song == r.mind.song() { 1 } else { 0 }) }
     let ticket = r.words.ticket()
-    r.near.push(Near { song, ticket })
+    let read = c.plan(song, 0)
+    r.near.push(Near { song, ticket, revision: ticket, reading: read is .Some(_) })
+    if read is .Some(p) { let _ = c.disk_jobs.try_send(.ReadCorrection { song, ticket, id: p.id.clone() }) }
     let _ = c.look_jobs.try_send(.Lyrics { song, ticket, refresh: false })
     let _ = c.disk_jobs.try_send(.Peaks { song })
 }

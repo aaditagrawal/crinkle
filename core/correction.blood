@@ -1,0 +1,159 @@
+/// Manual searches and saved corrections. Search results are metadata only and never become automatic matches.
+namespace core
+
+@derive(Eq, Show)
+pub enum LyricEdit {
+    Search { request: u64, title: str, artist: str }
+    Select { request: u64, source: u32, id: str }
+    Cancel(u64)
+    Shift(i32)
+    Reset
+}
+
+@derive(Eq, Show)
+pub struct LyricMatch {
+    pub source: u32
+    pub id: str
+    pub title: str
+    pub artist: str
+    pub album: str = ""
+    pub duration_ms: u64 = 0
+    pub timed: bool = false
+}
+
+pub struct LyricResults {
+    pub song: u32
+    pub request: u64
+    pub matches: Vec<LyricMatch> = []
+    pub selected: bool = false
+    pub failed: bool = false
+}
+
+/// The automatic matcher is deliberately strict. A listener can also choose another edition.
+fn search_matches(q: Recording, sources: u32, song: u32, request: u64) -> LyricResults needs { std.tasks.Tasks, http.Client } {
+    let opts = find_choices(q, sources, true)
+    opts.ranked.sort_by { a, b => a.cost.cmp(b.cost) }
+    let results = LyricResults { song, request, failed: opts.failed }
+    let seen: Set<str> = []
+    for row in move opts.ranked {
+        let nav.LyricHit { site, id, title, artist, album, duration_ms, synced, .. } = move row.hit
+        let source = site_bit(site)
+        let key = "$source/$id"
+        if seen.contains(key) { continue }
+        seen.insert(move key)
+        results.matches.push(LyricMatch { source, id: move id, title: move title, artist: move artist, album: move album, duration_ms, timed: !synced.trim().is_empty() })
+    }
+    results
+}
+
+/// Provider IDs from disk go through exactly the same URL validation as fresh results.
+fn chosen_words(source: u32, id: str, sources: u32) -> Lyrics needs { http.Client } {
+    if (source & sources) == 0 { return Lyrics { failed: true } }
+    let site: nav.LyricSite = match source {
+        1 => .LrcLib
+        2 => .NetEase
+        4 => .SimpMusic
+        8 => .Genius
+        _ => return Lyrics { failed: true }
+    }
+    let hit = nav.LyricHit { site, id: id.clone() }
+    let .Ok(l) = move try nav.words_of(hit) else { return Lyrics { failed: true } }
+    let words = song_words(l, source)
+    words.checked = sources
+    words.failed = words.lines.is_empty()
+    words
+}
+
+fn nudge_time(ms: u32, offset: i32) -> u32 {
+    std.num.clamp<i64>(ms.to_i64() + offset.to_i64(), 0, 4294967295).to_u32()
+}
+
+/// Only shift the copy going to the window. Line seeks, word highlighting and wakeups see the same clock.
+fn adjusted(x: Near, original: Lyrics) -> Lyrics {
+    let out = copy_lyrics(original)
+    out.correction = x.correction.clone()
+    out.unsaved = x.unsaved
+    out.unavailable = x.chosen is .Some(l) && l.lines.is_empty()
+    if out.unavailable || (x.correction.source != 0 && x.correction.source != out.source) { return out }
+    let offset = x.correction.offset_ms
+    if offset == 0 || !out.synced { return out }
+    for line in mut out.lines {
+        line.at_ms = nudge_time(line.at_ms, offset)
+        if line.end_ms > 0 { line.end_ms = nudge_time(line.end_ms, offset) }
+        for cue in mut line.cues {
+            cue.at_ms = nudge_time(cue.at_ms, offset)
+            cue.end_ms = nudge_time(cue.end_ms, offset)
+        }
+    }
+    out
+}
+
+fn Core.save_correction(c: Core, mut w: LyricState, mut x: Near) {
+    x.revision = w.ticket()
+    x.unsaved = false
+    w.dirty = true
+    let .Some(p) = c.plan(x.song, 0) else { x.unsaved = true; return }
+    let _ = c.disk_jobs.try_send(.WriteCorrection { song: x.song, ticket: x.revision, id: p.id.clone(), correction: x.correction.clone() })
+}
+
+fn Core.edit_lyrics(c: Core, mut r: Runner, song: u32, edit: LyricEdit) needs { std.sys.Net } {
+    if song == NO_SONG || song != r.mind.song() { return }
+    for x in mut r.near {
+        if x.song != song { continue }
+        match edit {
+            .Shift(by) => {
+                if x.reading { return }
+                let offset = x.correction.offset_ms.saturating_add(by)
+                x.correction.offset_ms = std.num.clamp<i32>(offset, -store.MAX_OFFSET_MS, store.MAX_OFFSET_MS)
+                c.save_correction(mut r.words, mut x)
+            }
+            .Reset => {
+                r.words.cancel()
+                x.reading = false
+                x.correction = store.Correction {}
+                x.chosen = .None
+                c.save_correction(mut r.words, mut x)
+            }
+            .Cancel(request) => if request != 0 && request == r.words.manual {
+                r.words.cancel()
+                r.words.dirty = true
+            }
+            .Search { request, title, artist } => {
+                if request == 0 { return }
+                r.words.cancel()
+                r.words.manual = request
+                c.lookup(mut r.words, song, .Search { request, title: title.clone(), artist: artist.clone() })
+            }
+            .Select { request, source, id } => {
+                if request == 0 { return }
+                if (source != 1 && source != 2 && source != 4 && source != 8) || source & r.words.sources == 0 || x.reading {
+                    c.post.tell(.LyricResults(LyricResults { song, request, selected: true, failed: true }))
+                    return
+                }
+                r.words.cancel()
+                r.words.manual = request
+                c.lookup(mut r.words, song, .ById { request, source, id: id.clone() })
+            }
+        }
+        break
+    }
+}
+
+fn Core.got_choice(c: Core, mut r: Runner, song: u32, ticket: u64, request: u64, source: u32, id: str, move lyrics: Lyrics) needs { std.sys.Net } {
+    if song != r.mind.song() || !r.words.accepts(ticket, song) || source & r.words.sources == 0 { return }
+    r.words.cancel()
+    r.words.dirty = true
+    let failed = lyrics.lines.is_empty()
+    for x in mut r.near {
+        if x.song != song { continue }
+        if request != 0 {
+            c.post.tell(.LyricResults(LyricResults { song, request, selected: true, failed }))
+            if failed { return }
+            x.correction.source = source
+            x.correction.id = id.clone()
+            c.save_correction(mut r.words, mut x)
+        }
+        x.chosen = .Some(move lyrics)
+        break
+    }
+}
