@@ -76,7 +76,8 @@ volume drag there is one `Volume` ask per move: keep only the last. `Quit` is as
 pub fn draw(s: State, mut v: ui.View<Msg>)
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
 pub fn stage(s: State, mut sh: ui.app.Shell<Win, Msg>, bell: i32) // the window, quit, the bell and the next beat
-pub fn install_fonts(mut r: ui.app.Runner<Win, Msg>, dir: Option<str>) needs { ui.WindowHost }
+pub fn Faces.of(move dir: Option<str>) -> Faces                // the folder of `fonts_dir`
+pub fn Faces.follow(mut f: Faces, mut r: ui.app.Runner<Win, Msg>, s: State) needs { ui.WindowHost }   // before each frame
 pub fn fonts_dir(places: [str]) -> Option<str> needs { std.sys.Fs }
 pub fn State.next_beat(s: State) -> Option<u64>                 // when the picture next changes by itself
 ```
@@ -192,9 +193,10 @@ Ctrl/Cmd letters with it.
 
 ## Text in any script
 
-Draw every name with `words`, `words_button` or `words_over` (`letters.blood`), and measure it with `words_width`. A line Geist can write
+Draw every name with `words`, `words_button` or `words_over` (`letters.blood`), and measure it with `words_width`. A line the window's family can write
 is one plain run. Any other is cut into pieces by script, each in its own face, on one baseline, with one ellipsis; words in Arabic and
-Hebrew stand from right to left. A text field is one run in one face, so give it `field_face(text, weight)`: the face that says most of the text.
+Hebrew stand from right to left. Over several lines a word is parted only when it is wider than one; before that happens a
+title is set smaller (`holds_words`, `lines_over`). Ask for all sizes at once with `ask_words`. A text field is one run in one face, so give it `field_face(text, weight)`: the face that says most of the text.
 A field with emoji among Latin letters therefore writes the letters in the emoji's face too.
 
 ## Traps

@@ -122,7 +122,7 @@ test "every genre has one pill at every width, and folded there is one line of t
                 assert line.from == seen && line.end > seen && line.more == 0 && line.fold == (row + 1 == rows && rows > 1)
                 seen = line.end
                 let x: f32 = if line.fold { MORE_W } else { 0.0 }
-                for i in line.from..line.end { x += genre_width(s.lib.genres[i].name) + PICK_GAP }
+                for i in line.from..line.end { x += genre_width(s.lib.genres[i].name, .Geist) + PICK_GAP }
                 assert x - PICK_GAP <= s.lanes(g).full || line.end == line.from + 1
             }
             assert seen == n

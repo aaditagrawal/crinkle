@@ -8,16 +8,38 @@ pub enum Win { Main }
 pub const MIN_W: f32 = 960.0
 pub const MIN_H: f32 = 600.0
 
-/// Registers Geist from the folder `dir`. Without the files the system sans stands in, so nothing is unreadable.
-pub fn install_fonts(mut r: ui.app.Runner<Win, Msg>, dir: Option<str>) needs { ui.WindowHost } {
-    let files: [str; 5] = ["Geist-Light.ttf", "Geist-Regular.ttf", "Geist-Medium.ttf", "Geist-SemiBold.ttf", "GeistMono-Regular.ttf"]
-    r.font(EMOJI, if dir is .Some(folder) { "${folder}/NotoEmoji-Regular.ttf" } else { "Noto Emoji" })
-    for i in 0u64..5 {
-        let face = LIGHT + i.to_u8()
-        match dir {
-            .Some(folder) => r.font(face, "${folder}/${files[i]}")
-            .None => if face == MONO { r.font(face, "monospace") } else { r.font(face, "sans-serif", [1u8, 0, 1, 2][i]) }
-        }
+/// The faces as the window has them: the folder they lie in, the family in its slots, and whether the samples are there.
+/// A file is opened when something is first drawn in it, so a family nobody chose costs nothing.
+pub struct Faces {
+    priv dir: Option<str> = .None
+    priv worn: Option<Type> = .None
+    priv shown: bool = false
+}
+
+pub fn Faces.of(move dir: Option<str>) -> Faces { Faces { dir: move dir } }
+
+/// Gives the slots the family the window wears, and those of the samples theirs once the tile that shows them is open.
+/// Call it before a frame is drawn; most times there is nothing to do. Without the files the system's faces stand in, so
+/// nothing is unreadable.
+pub fn Faces.follow(mut f: Faces, mut r: ui.app.Runner<Win, Msg>, s: State) needs { ui.WindowHost } {
+    let t = s.worn().face
+    if f.worn.is_none() { r.font(EMOJI, if f.dir is .Some(folder) { "${folder}/NotoEmoji-Regular.ttf" } else { "Noto Emoji" }) }
+    if f.worn != .Some(t) {
+        f.worn = .Some(t)
+        for i in 0u8..5 { f.fill(mut r, LIGHT + i, t, i) }
+    }
+    if s.dressing && !f.shown {
+        f.shown = true
+        for one in TYPES { f.fill(mut r, sample_face(one), one, MEDIUM - LIGHT) }
+    }
+}
+
+/// Puts file `i` of a family into a slot.
+priv fn Faces.fill(f: Faces, mut r: ui.app.Runner<Win, Msg>, slot: u8, t: Type, i: u8) needs { ui.WindowHost } {
+    let weight = [1u8, 0, 1, 2, 0][i.to_u64()]
+    match f.dir {
+        .Some(folder) => r.font(slot, "${folder}/${t.files()[i.to_u64()]}")
+        .None => r.font(slot, if t is .Mono || (t is .Geist && i == MONO - LIGHT) { "monospace" } else { "sans-serif" }, weight)
     }
 }
 

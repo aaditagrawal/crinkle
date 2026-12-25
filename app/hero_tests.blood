@@ -76,6 +76,56 @@ test "a long title comes down in steps, and never takes more room than its lines
     assert seen.contains(118.0) && seen.contains(96.0) && seen.contains(74.0) && last == 96.0
 }
 
+test "a hard title is whole on the page, and stands on the numbers, in every family" {
+    for (w, h) in [(960.0f32, 600.0f32), (1280.0, 800.0), (1920.0, 1080.0)] {
+        for t in TYPES {
+            for name in HARD_TITLES {
+                let s = fixture_state(200)
+                // Every letter is as wide here as in the monospaced face. The other two get the window they would need for that.
+                s.w = if t is .Mono { w } else { w + 40.0 }
+                s.h = h
+                s.player.playing = false
+                s.lib.albums[1].title = name.clone()
+                s.wear(Palette { face: t })
+                let cmds = ui.Cmds.new<Msg>()
+                on(mut s, .Open(.Album { ix: 1 }), mut cmds)
+                let r = Rig.new(move s)
+                let at = row_id(0).child("hero").child("sides").child("in")
+                let box_ = at.child("top").child("title")
+                let (.Some(top), .Some(foot)) = (r.w.rect_of(box_), r.w.rect_of(at.child("foot"))) else { assert false; return }
+                assert top.y + top.h == foot.y
+                let d = r.w.slab.v.decl
+                let shown = ""
+                let rows: u64 = 0
+                let pt: f32 = 0.0
+                for i in 0..d.id.len() {
+                    if d.id[i] != box_ { continue }
+                    for k in i..d.end[i].to_u64() {
+                        let (from, n) = (d.text_at[k].to_u64(), d.text_len[k].to_u64())
+                        if n == 0 { continue }
+                        let part = std.text.from_utf8_lossy(d.bytes[from..from + n])
+                        pt = d.font[k].size_pt
+                        assert width_of(part, pt) <= r.w.slab.shown.laid[k].w + 0.5
+                        shown.push(part)
+                        rows += 1
+                    }
+                }
+                assert shown.replace(" ", "") == name.replace(" ", "")
+                // No row is left empty, over the numbers or between.
+                assert rows >= 1 && rows <= 3 && top.h <= pt / t.size(1.0) * 1.5 * rows.to_f32()
+            }
+        }
+    }
+}
+
+/// How wide a line is in the text engine of the tests, where every letter takes the same.
+priv fn width_of(text: str, pt: f32) -> f32 {
+    let r = Rig { w: ui.Scene.open<Msg>(64, 100.0, 100.0), sh: ui.Window.headless(ui.tokens.Theme.Dark), s: State {}, now: 0 }
+    let out: f32 = 0.0
+    let _ = r.w.step_with(r.s, mut r.sh, ui.OutlineText {}, { _, mut v => out = v.measure_text(text, ui.Font.sized(pt, LIGHT)) })
+    out
+}
+
 test "a title that fits on one line has the room of one, and stands on the numbers" {
     let s = fixture_state(200)
     s.player.playing = false

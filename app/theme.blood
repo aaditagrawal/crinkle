@@ -19,12 +19,14 @@ pub const PALE: ui.Color = ui.Color.srgb(237, 237, 240, 1.0)
 /// The light along the edge of a tile. Blending is linear, so this little is a tenth to the eye.
 pub const RIM_LIGHT: ui.Color = ui.Color.srgb(255, 255, 255, 0.014)
 
-/// Geist by weight, then Geist Mono: the slots `install_fonts` fills.
+/// The window's family by weight, and its figures: the slots `Faces.follow` fills with the files of a [[Type]].
 pub const LIGHT: u8 = 16
 pub const REGULAR: u8 = 17
 pub const MEDIUM: u8 = 18
 pub const SEMIBOLD: u8 = 19
 pub const MONO: u8 = 20
+/// Three more, in which each family shows itself in the tile that chooses it.
+pub const SAMPLE: u8 = 22
 
 /// The air between the tiles, and between them and the edge of the window.
 pub const GUT: f32 = 4.0

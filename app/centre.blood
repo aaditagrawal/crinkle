@@ -235,9 +235,6 @@ fn head_cell(mut v: ui.View<Msg>, name: str, w: f32, col: Column, by: Option<Sor
 
 fn way(mut v: ui.View<Msg>, down: bool) { app.icon(mut v, "way", if down { .Falling } else { .Rising }, 5.0, TEXT, ui.StyleId.none()) }
 
-/// The widest advance of a digit, in parts of its size.
-const DIGIT: f32 = 0.66
-
 /// The size of the row numbers in a table of `n` songs: from 100,000 on smaller, so that the longest keeps its air.
 fn number_pt(n: u64) -> f32 { if n < 10_000 { 13.0 } else if n < 100_000 { 10.5 } else if n < 1_000_000 { 9.0 } else { 7.5 } }
 
@@ -300,7 +297,7 @@ fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
         }
         if c.album > 0.0 && !wide_title && !song.album.is_empty() {
             // A long name goes on up to the number of plays, or to the signs that take its place.
-            let taken = if cross { ACTION_W * 2.0 } else if over { ACTION_W } else { std.f32.ceil(plays.len().to_f32() * 13.0 * DIGIT) }
+            let taken = if cross { ACTION_W * 2.0 } else if over { ACTION_W } else { std.f32.ceil(s.worn().face.figures(plays.len(), 13.0)) }
             let most = c.album + PLAYS_W - 16.0 - std.num.min<f32>(taken, PLAYS_W + c.album * 0.5)
             let look = Link { x: c.left + c.title + 16.0, most, h: ROW_H, ink: t.soft, bright, focus: s.focus }
             if song.album_ix == NONE {

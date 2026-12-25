@@ -99,7 +99,8 @@ fn whole_frame(n: u64, world: bool) needs { ui.WindowHost, desk.FontSys, std.sys
     let r = ui.app.Runner.open_headless<app.Win, app.Msg>()
     defer r.close()
     r.set_idle_wait_ms(0)
-    app.install_fonts(mut r, app.fonts_dir(["app/assets/fonts"]))
+    let faces = app.Faces.of(app.fonts_dir(["app/assets/fonts"]))
+    faces.follow(mut r, s)
     if world { for f in app.families(s.lib.scripts()) { app.install_family(mut r, f) } }
     let draws = Tally {}
     let count: u64 = 0

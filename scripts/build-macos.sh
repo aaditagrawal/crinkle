@@ -42,6 +42,7 @@ else
 fi
 if [ -d app/assets/fonts ]; then cp -R app/assets/fonts "$app/Contents/Resources/fonts"; fi
 mkdir -p "$app/Contents/Resources/licenses" && cp packaging/licenses/{blood,blood-third-party,unicode}.txt "$app/Contents/Resources/licenses/"
+cp LICENSE "$app/Contents/Resources/licenses/crinkle.txt"
 
 # Ad hoc: runs on this Mac. Another Mac asks once, unless the bundle is signed again with a Developer ID and notarised.
 xattr -cr "$app"

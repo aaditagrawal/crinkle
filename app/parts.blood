@@ -4,21 +4,21 @@ namespace app
 /// One line of text in a box `h` tall, centred on its capitals. For names, which may be long and in any script, `words`
 /// is the better one: it knows its width.
 pub fn line(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, ink: ui.Color, h: f32) {
-    if !is_plain(text) {
+    if !is_plain(text, typeface(v)) {
         words(mut v, key, text, pt, face, ink, words_width(mut v, text, pt, face), h)
         return
     }
-    let st = v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(ink), text_trim: .Cap })
+    let st = v.style(ui.Style { font: font(v, pt, face), color: .Some(ink), text_trim: .Cap })
     v.text_box(key, text, .Fill, .Fixed { pt: h }, st)
 }
 
 /// `line` in a box `w` wide, set to one side of it.
 pub fn line_in(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, ink: ui.Color, w: f32, h: f32, align: ui.TextAlign) {
-    if align is .Left && !is_plain(text) {
+    if align is .Left && !is_plain(text, typeface(v)) {
         words(mut v, key, text, pt, face, ink, w, h)
         return
     }
-    let st = v.style(ui.Style { font: ui.Font.aligned(pt, face, align), color: .Some(ink), text_trim: .Cap })
+    let st = v.style(ui.Style { font: font_to(v, pt, face, align), color: .Some(ink), text_trim: .Cap })
     v.text_box(key, text, .Fixed { pt: w }, .Fixed { pt: h }, st)
 }
 
@@ -357,9 +357,9 @@ pub fn link(mut v: ui.View<Msg>, key: str, text: str, look: Link, load: Load, pa
     let w = std.num.min<f32>(text_width(mut v, text, look.pt, look.face), look.most)
     let clear = ui.Color.clear()
     // In other scripts the button only lies over the words, and is named but not written.
-    let plain = is_plain(text)
+    let plain = is_plain(text, typeface(v))
     let st = v.style(ui.Style {
-        font: ui.Font.sized(if plain { look.pt } else { 0.0 }, look.face), color: .Some(look.ink), hover_color: .Some(look.bright), pressed_color: .Some(look.bright), text_trim: .Cap
+        font: font(v, if plain { look.pt } else { 0.0 }, look.face), color: .Some(look.ink), hover_color: .Some(look.bright), pressed_color: .Some(look.bright), text_trim: .Cap
         bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets.zero(), clip_children: true
     })
     v.stack(key, look.box()) { mut v =>

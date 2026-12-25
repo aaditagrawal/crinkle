@@ -75,7 +75,7 @@ fn steps(args: Vec<str>, c: core.Core, d: desk.Desk, shop: app.Shop, bell: app.B
     let began = std.perf.now_ns()
     let g = Stage { r: ui.app.Runner.open_headless<app.Win, app.Msg>(), s: app.State.blank(), h: app.Host.new() }
     defer g.r.close()
-    app.install_fonts(mut g.r, app.fonts_dir(["app/assets/fonts"]))
+    g.h.faces = app.Faces.of(app.fonts_dir(["app/assets/fonts"]))
     g.h.settle_in(mut g.s, c, shop, 300)
     say("settled in ${ms_since(began)} ms: ${g.s.lib.songs.len()} songs, sign in page ${g.s.page is .SignIn}")
     g.h.rest_ms = 10

@@ -53,16 +53,11 @@ fn light(mut v: ui.View<Msg>, s: State, cover: u32, w: f32, h: f32) {
 /// that fits on one line would get the room of two and hang over the numbers it stands on.
 const TITLE_ONE_LINE: f32 = 44.0
 
-/// The air a face keeps at the left of a first letter: stems and bowls have some, crossbars and diagonals almost none.
-pub fn air(text: str) -> f32 {
-    if text.is_empty() { return 0.0 }
-    let open = "AJTVWXYZ"
-    for i in 0..open.len() { if open.byte(i) == text.byte(0) { return 0.02 } }
-    0.055
-}
-
-/// A long title takes the largest of these at which two lines hold it and fit the room, or three lines of the last.
+/// A long title takes the largest of these at which two lines hold all of its words and fit the room, or up to three lines
+/// of the last.
 const TITLE_SIZES: [f32; 4] = [44.0, 36.0, 28.0, 24.0]
+/// Only for a word that would else be parted.
+const TITLE_WORD: f32 = 20.0
 
 /// How a title is set: its size, the lines it takes and what one of them takes.
 @derive(Copy)
@@ -74,13 +69,20 @@ fn TitleSet.h(s: TitleSet) -> f32 { s.pitch * s.lines.to_f32() }
 fn set_title(mut v: ui.View<Msg>, text: str, w: f32, most: f32, room: f32) -> TitleSet {
     let one = fit_title(mut v, text, w, most, LIGHT)
     if one >= std.num.min<f32>(TITLE_ONE_LINE, most) { return TitleSet { pt: one, lines: 1, pitch: std.f32.ceil(one * 1.25) } }
-    let full = words_width(mut v, text, TITLE_SIZES[0], LIGHT)
+    let whole = words_width(mut v, text, most, LIGHT) * one / most <= w
+    ask_words(mut v, text, TITLE_SIZES, LIGHT)
+    ask_words(mut v, text, [TITLE_WORD], LIGHT)
     for pt in TITLE_SIZES {
+        // What two lines would not show larger stays in one.
+        if whole && one >= pt { return TitleSet { pt: one, lines: 1, pitch: std.f32.ceil(one * 1.25) } }
         let pitch = std.f32.round(pt * 4.0 / 3.0)
-        if full * pt / TITLE_SIZES[0] <= w * 1.8 && pitch * 2.0 <= room { return TitleSet { pt, lines: 2, pitch } }
+        if pitch * 2.0 > room || !holds_words(mut v, text, pt, LIGHT, w) { continue }
+        let lines = lines_over(mut v, text, pt, LIGHT, w, 2)
+        if lines <= 2 { return TitleSet { pt, lines, pitch } }
     }
     let least = TITLE_SIZES[TITLE_SIZES.len() - 1]
-    TitleSet { pt: least, lines: 3, pitch: std.f32.round(least * 4.0 / 3.0) }
+    if !holds_words(mut v, text, least, LIGHT, w) && holds_words(mut v, text, TITLE_WORD, LIGHT, w) { least = TITLE_WORD }
+    TitleSet { pt: least, lines: std.num.min<u64>(lines_over(mut v, text, least, LIGHT, w, 3), 3), pitch: std.f32.round(least * 4.0 / 3.0) }
 }
 
 /// The column of words begins this much before the margin, for the air a large first letter brings along.
@@ -89,12 +91,9 @@ const LED: ui.Insets = ui.Insets { left: LEAD, top: 0.0, right: 0.0, bottom: 0.0
 
 /// The page's name, large and light. Its first letter, not the air beside it, stands on the margin.
 fn title(mut v: ui.View<Msg>, text: str, w: f32, set: TitleSet) {
-    let bearing = std.f32.round(set.pt * air(text))
+    let bearing = std.f32.round(typeface(v).air(text, set.pt, LIGHT))
     v.col("title", ui.Box { pad: ui.Insets { left: std.num.max<f32>(LEAD - bearing, 0.0), top: 0.0, right: 0.0, bottom: 0.0 }, ..fixed(w + LEAD, set.h()) }) { mut v =>
-        if set.lines == 1 { words(mut v, "text", text, set.pt, LIGHT, PAPER, w, set.pitch) } else if whole_face(text, LIGHT) == Option<u8>.Some(LIGHT) {
-            let st = v.style(ui.Style { font: ui.Font.sized(set.pt, LIGHT), color: .Some(PAPER) })
-            v.text_box("text", text, .Fill, .Fixed { pt: set.h() }, st)
-        } else { words_over(mut v, "text", text, set.pt, LIGHT, PAPER, w, set.pitch, set.lines) }
+        if set.lines == 1 { words(mut v, "text", text, set.pt, LIGHT, PAPER, w, set.pitch) } else { words_over(mut v, "text", text, set.pt, LIGHT, PAPER, w, set.pitch, set.lines) }
     }
 }
 
@@ -262,6 +261,9 @@ pub fn rings(mut v: ui.View<Msg>, s: State, g: Grid, h: f32) {
     let all = std.num.max<u64>(s.lib.order.len(), 1)
     let c = Cells { w: g.centre + GUT, n: 4 }
     let m = g.margin()
+    // One size for the four of them, at which the longest keeps its air on the right.
+    let pt: f32 = if g.compact { 34.0 } else { 44.0 }
+    for ring in RINGS { pt = std.num.min<f32>(pt, fit_title(mut v, grouped(s.lib.ring_count(ring)), c.width(ring.at()) - GUT - m - 10.0, pt, LIGHT)) }
     for ring in RINGS {
         let k = ring.at()
         let n = s.lib.ring_count(ring)
@@ -301,7 +303,6 @@ pub fn rings(mut v: ui.View<Msg>, s: State, g: Grid, h: f32) {
                     gap(mut v, "left", m)
                     line(mut v, "name", ring.name(), 13.0, REGULAR, soft, 20.0)
                 }
-                let pt: f32 = if g.compact { 34.0 } else { 44.0 }
                 drop(mut v, "gap", h - pt - (if g.compact { 33.0 + 14.0 } else { 43.0 + 22.0 }))
                 if s.lib.known { v.row("many", tall(pt)) { mut v =>
                     gap(mut v, "left", m - 2.0)

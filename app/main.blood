@@ -135,7 +135,8 @@ priv fn attend(c: core.Core, d: desk.Desk, shop: Shop, bell: Bell, leaving: std.
     // Whatever is news rings a descriptor, so nothing has to be looked for. `ui` itself still wakes every two seconds.
     r.set_idle_wait_ms(60_000)
     line.mark("runner")
-    install_fonts(mut r, fonts_dir(font_places()))
+    h.faces = Faces.of(fonts_dir(font_places()))
+    h.faces.follow(mut r, s)
     // The window opens while the player reads the disk; then the first frame shows both.
     // Its first size is the last one; after it is open `stage` only repeats what it is.
     s.w = std.num.max(kept.width.to_f32(), MIN_W)

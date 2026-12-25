@@ -11,7 +11,7 @@
 	<key>CFBundleIconFile</key>
 	<string>Crinkle</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.crinkle.player</string>
+	<string>io.github.aaditagrawal.Crinkle</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>

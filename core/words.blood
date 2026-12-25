@@ -126,7 +126,7 @@ pub struct Player {
     pub muted: bool = false
     /// This song plays again when it is over.
     pub repeat: bool = false
-    /// `Audio output unavailable`, in place of the format.
+    /// `No audio output`, in place of the format.
     pub no_output: bool = false
     /// The song asked for that could not play, until the next one starts.
     pub refused: u32 = NO_SONG

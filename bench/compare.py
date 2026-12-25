@@ -519,6 +519,8 @@ def main():
     a.add_argument("--once", action="store_true", help="`all` without repeating scenarios, for a rehearsal")
     a.add_argument("--anyway", action="store_true", help="run `all` although the machine is busy")
     o = a.parse_args()
+    if o.what != "report" and not (library.SERVER and library.USER and library.PASSWORD):
+        raise SystemExit("set BENCH_SERVER, BENCH_USER and BENCH_PASSWORD to a Navidrome server and an account on it")
     if o.what == "report":
         return report(o.file or max((HERE / "results").glob("*.jsonl"), key=lambda p: p.stat().st_mtime))
     if "crinklebench" not in open("/proc/self/cgroup").read():

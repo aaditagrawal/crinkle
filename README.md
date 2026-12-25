@@ -51,6 +51,7 @@ On a Mac, Cmd takes the place of Ctrl. Drag songs onto Up next or onto a playlis
 
 - [docs/DESIGN.md](docs/DESIGN.md): what it should be, and what was decided
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the packages, and what each may know
+- [docs/FEDORA.md](docs/FEDORA.md): the Fedora package, and how a version is released
 - [docs/PERFORMANCE.md](docs/PERFORMANCE.md): measured beside Feishin, misses included
 - [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md): the checks, and where they stand
 - [bench/README.md](bench/README.md): how to measure again
@@ -59,3 +60,7 @@ On a Mac, Cmd takes the place of Ctrl. Drag songs onto Up next or onto a playlis
 
 Blood is young, and the encryption behind `https` is its own, not independently audited. Drawing goes through Blood's `ui`
 package, which holds some C, and on Linux through wgpu-native, which is Rust. Everything in this repository that ends up in the program is Blood.
+
+## Licence
+
+[MIT](LICENSE). What Crinkle ships from others keeps its own: [packaging/licenses](packaging/licenses) and the `OFL.txt` files beside the fonts.

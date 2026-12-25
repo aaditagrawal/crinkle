@@ -19,6 +19,13 @@ const LISTS: [str; 12] = [
     "First coffee", "Loud", "Gym", "For Nell", "Slow evenings", "Everything with brass",
 ]
 
+/// Titles that are hard to set: long words, words that just miss a line, and one no line holds.
+pub const HARD_TITLES: [str; 10] = [
+    "Extraordinary Metamorphoses Unaccompanied", "Concertos for Harpsichord Reconstructions", "Unbelievable Transformations of Instruments",
+    "Dreams about Nightingales over Yesterday's Gardens", "International Conversations", "Misunderstandings, Incorporated",
+    "Symphonies for Industrial Neighbourhoods and Choir", "Everything We Remember", "Hintergrundgeräuschkulissen", "Jazz at the Wigmore, Vol. 12",
+]
+
 const GENRES: [str; 17] = [
     "Ambient", "Jazz", "Folk", "Electronic", "Indie Rock", "Classical", "Soul", "Hip-Hop", "Post-Punk", "Dream Pop", "Bossa Nova", "Techno",
     "Singer-Songwriter", "Dub", "Film Score", "Krautrock", "Modern Classical",

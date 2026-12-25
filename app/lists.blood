@@ -80,9 +80,9 @@ fn title_or_field(mut v: ui.View<Msg>, s: State, text: str, w: f32, set: TitleSe
         // The letters keep the size of the title, and get smaller only when the name grows out of its line.
         let pt = fit_title(mut v, if now.is_empty() { "A" } else { now }, w - 8.0, if set.lines == 1 { set.pt } else { TITLE_ONE_LINE }, LIGHT)
         let above = std.num.max<f32>(std.f32.floor((set.h() - pt * 1.25) * 0.5), 0.0)
-        let left = std.num.max<f32>(LEAD - std.f32.round(pt * air(now)), 0.0)
+        let left = std.num.max<f32>(LEAD - std.f32.round(typeface(v).air(now, pt, LIGHT)), 0.0)
         let st = v.style(ui.Style {
-            font: ui.Font.sized(pt, field_face(now, LIGHT)), color: .Some(if now.is_empty() { clear } else { PAPER }), caret_ink: .Some(PAPER)
+            font: font(v, pt, field_face(now, LIGHT, typeface(v))), color: .Some(if now.is_empty() { clear } else { PAPER }), caret_ink: .Some(PAPER)
             bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets { left, top: above, right: 0.0, bottom: 0.0 }
         })
         v.field("name", "Playlist name", now, ui.FieldSpec { w: .Fixed { pt: w + LEAD }, h: .Fixed { pt: set.h() }, style: st }) { move text => .NameTo(move text) }
