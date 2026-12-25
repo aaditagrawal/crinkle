@@ -173,12 +173,16 @@ fn Limb.at(l: Limb, u: f32, y: f32) -> ui.canvas.Pt {
     ui.canvas.Pt.new(l.f.x + x * l.f.k, l.f.y - up * l.f.k)
 }
 
+/// Every edge exact. The Mac makes the edges of a triangle soft unless told, and where two of them meet the ground then
+/// shines through as a hairline. The lines along the outside are what makes that smooth.
+priv const WATERTIGHT: u32 = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
+
 /// The flat fill between two edges, with a thin round line along them, since bare triangles have no smooth edge.
 priv fn flat(mut c: ui.canvas.Ctx, left: [ui.canvas.Pt], right: [ui.canvas.Pt], n: u64, ink: ui.Color) {
     let edge = ui.canvas.StrokeStyle { width: 1.5, ink, caps: ui.CAP_ROUND }
     for i in 1..n {
-        c.tri_solid(left[i - 1], right[i - 1], left[i], ink, 0)
-        c.tri_solid(left[i], right[i - 1], right[i], ink, 0)
+        c.tri_solid(left[i - 1], right[i - 1], left[i], ink, WATERTIGHT)
+        c.tri_solid(left[i], right[i - 1], right[i], ink, WATERTIGHT)
         c.line(left[i - 1], left[i], edge)
         c.line(right[i - 1], right[i], edge)
     }

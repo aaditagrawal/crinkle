@@ -21,7 +21,8 @@ fn small_star(mut c: ui.canvas.Ctx, x: f32, y: f32, side: f32, full: bool, ink: 
         let (bx, by) = STAR[(i + 1) % n]
         let a = ui.canvas.Pt.new(x + ax * k, y + ay * k)
         let b = ui.canvas.Pt.new(x + bx * k, y + by * k)
-        if full { c.tri_solid(a, b, mid, ink, 0) }
+        // The two edges it shares with its neighbours are exact, or the Mac lets the ground through between them.
+        if full { c.tri_solid(a, b, mid, ink, ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA) }
         c.line(a, b, look)
     }
 }
