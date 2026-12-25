@@ -65,6 +65,8 @@ const TONES: u64 = 16
 priv fn dip_ramp(c: Cover, mut f: Field) {
     let a = vivid(c.inks[0])
     let b = vivid(c.inks[1])
+    // Beside a colour a grey would look like a lamp gone out.
+    if b.reach > 900.0 { b = a }
     let inks: Vec<Ink> = [Ink {}]
     for i in 0..TONES { inks.push(tween(a, b, ramp(0.25, 1.0, i.to_f32() / (TONES - 1).to_f32()), 1.0)) }
     f.dip(inks)

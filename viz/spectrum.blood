@@ -3,7 +3,7 @@
 namespace viz
 
 /// dB from the line to the top.
-const REACH: f32 = 54.0
+const REACH: f32 = 63.0
 const HANG: f32 = 0.45
 
 pub struct Spectrum {
@@ -123,7 +123,7 @@ pub fn Spectrum.step(mut s: Spectrum, now: Frame, dt: f32, mut f: Field) {
         let deep = d.to_f32() * 2.0
         for k in 0..s.bars {
             let on = unit(s.height[k] * tall * 0.5 - deep * 0.5)
-            if on > 0.0 { 
+            if on * fade > 0.2 {
                 for i in 0..wide {
                     let j = y * cols + s.left + k * s.step + i
                     f.set(j, 0.62, 0.34 * fade * fade * on)
