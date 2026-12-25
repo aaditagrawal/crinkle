@@ -2,6 +2,9 @@
 namespace app
 
 const NEXT_ROWS: u64 = 5
+/// The one left edge of the column: heads, covers and words. The words stand as far from the edge of their tile as a cover
+/// from the edge of the block behind its row.
+pub const SIDE_IN: f32 = INSET + MARGIN_SIDE
 /// The air around the visualiser in its tile.
 pub const SLOT_PAD: f32 = 12.0
 
@@ -44,7 +47,7 @@ fn words_tile(mut v: ui.View<Msg>, s: State, g: Grid, h: f32) {
             v.row("low", tall(room)) { mut v =>
                 gap(mut v, "left", INSET)
                 let st = v.style(ui.Style { bg: .Some(s.accent()), radius: g.panel_r() - INSET, clip_children: true })
-                v.stack("stage", ui.Box { w: .Fixed { pt: w }, h: .Fill, style: st }) { mut v => lyrics(mut v, s, w, room, 22.0, 29.0, INSET + 2.0) }
+                v.stack("stage", ui.Box { w: .Fixed { pt: w }, h: .Fill, style: st }) { mut v => lyrics(mut v, s, w, room, if g.compact { 20.0 } else { 22.0 }, if g.compact { 27.0 } else { 29.0 }, SIDE_IN - INSET) }
             }
         }
     }
@@ -53,8 +56,8 @@ fn words_tile(mut v: ui.View<Msg>, s: State, g: Grid, h: f32) {
 /// `fault` stands at the other end of the row.
 fn heading(mut v: ui.View<Msg>, key: str, text: str, fault: str, w: f32) {
     v.row(key, tall(SIDE_HEAD_H)) { mut v =>
-        gap(mut v, "in", MARGIN_SIDE)
-        let room = w - MARGIN_SIDE * 2.0
+        gap(mut v, "in", SIDE_IN)
+        let room = w - SIDE_IN * 2.0
         let most = std.f32.floor(room * 0.4)
         line_in(mut v, "text", text, 16.0, MEDIUM, PAPER, if fault.is_empty() { room } else { most }, SIDE_HEAD_H, .Left)
         if !fault.is_empty() { line_in(mut v, "fault", fault, 13.0, REGULAR, TEXT, room - most, SIDE_HEAD_H, .Right) }
@@ -106,7 +109,7 @@ fn landing(mut v: ui.View<Msg>, y: f32, room: f32) {
     v.col("landing", ui.Box.fill()) { mut v =>
         v.decorative()
         drop(mut v, "above", std.f32.round(std.num.clamp<f32>(y - 1.0, 0.0, room - 2.0)))
-        v.row("at", ui.Box { h: .Fixed { pt: 2.0 }, pad: ui.Insets.xy(MARGIN_SIDE, 0.0) }) { mut v =>
+        v.row("at", ui.Box { h: .Fixed { pt: 2.0 }, pad: ui.Insets.xy(SIDE_IN, 0.0) }) { mut v =>
             v.rect("line", ui.Box { style: round_tone(mut v, PAPER, 1.0), h: .Fill })
         }
     }
@@ -125,7 +128,7 @@ fn next_row(mut v: ui.View<Msg>, s: State, g: Grid, place: u64) {
         let over = s.press is .None && v.hover_within(v.scope_id())
         let away = s.carried() is .Some(p) && p.load == Load.Next(place)
         // From the edge of the block behind the row: the cover, then the names.
-        let left = MARGIN_SIDE - INSET
+        let left = SIDE_IN - INSET
         let x = left + NEXT_COVER + 12.0
         let w = g.side - INSET * 2.0 - x - (if over { CROSS_W } else { left })
         v.row("in", ui.Box { h: .Fill, align: .Center, style: if away { v.style(ui.Style { opacity: 0.3 }) } else { ui.StyleId.none() } }) { mut v =>
@@ -174,7 +177,7 @@ fn lyrics_head(mut v: ui.View<Msg>, s: State) {
     v.stack("lyrics head", tall(SIDE_HEAD_H)) { mut v =>
         v.row("in", ui.Box.fill()) { mut v =>
             v.decorative()
-            gap(mut v, "in", MARGIN_SIDE)
+            gap(mut v, "in", SIDE_IN)
             line(mut v, "text", "Lyrics", 16.0, MEDIUM, PAPER, SIDE_HEAD_H)
             sign(mut v, if s.lyrics_folded { .Unfold } else { .Fold }, 16.0, SOFT, SIDE_HEAD_H, SIDE_HEAD_H)
         }

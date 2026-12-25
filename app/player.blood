@@ -188,7 +188,7 @@ fn clock_width(mut v: ui.View<Msg>, text: str) -> f32 {
 fn readout(mut v: ui.View<Msg>, s: State, g: Grid, d: Deck) {
     let p = s.player
     v.row("read", wide(d.side)) { mut v =>
-        gap(mut v, "in", MARGIN_SIDE)
+        gap(mut v, "in", SIDE_IN)
         // As wide as the numbers get in this song, so nothing moves while it plays. The volume has the rest.
         let numbers = std.num.max<f32>(clock_width(mut v, clock(p.length_ms / 1000)) * 2.0 + 10.0, 124.0)
         v.col("numbers", ui.Box { w: .Fixed { pt: numbers }, h: .Fill, pad: ui.Insets { left: 0.0, top: 20.0, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -210,7 +210,7 @@ fn readout(mut v: ui.View<Msg>, s: State, g: Grid, d: Deck) {
         }
         let quiet = p.muted || p.volume == 0.0
         deck_button(mut v, "mute", if p.muted { "Unmute" } else { "Mute" }, 48.0, SMALL_DISC, Sign { icon: if quiet { .Muted } else { .Speaker }, ink: if quiet { MUTE } else { TEXT } }, .Mute)
-        volume(mut v, s, g.side - MARGIN_SIDE - numbers - 48.0 - MARGIN_SIDE - 4.0)
+        volume(mut v, s, g.side - SIDE_IN - numbers - 48.0 - MARGIN_SIDE - 4.0)
     }
 }
 

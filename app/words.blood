@@ -45,13 +45,14 @@ fn set_lyrics(mut v: ui.View<Msg>, s: State, w: f32, h: f32, t: VerseLook) {
 fn plain_lines(mut v: ui.View<Msg>, s: State, w: f32, h: f32, t: VerseLook) {
     v.stack("words", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: clipped(mut v) }) { mut v =>
         // Room under the last line, so that it can be scrolled out of the fade.
-        let pads = ui.Insets { left: t.pad, top: std.num.min<f32>(t.pad, t.pitch), right: t.right, bottom: std.num.max<f32>(t.pitch * 2.0, 72.0) }
+        let pads = ui.Insets { left: t.pad, top: t.pad, right: t.right, bottom: std.num.max<f32>(t.pitch * 2.0, 72.0) }
         v.scroll("plain", ui.Box { w: .Fill, h: .Fill, pad: pads, gap: std.f32.round(t.air * 0.5) }) { mut v =>
             for i in 0..s.lyrics.lines.len() {
                 v.stack_ix(i, ui.Box {}) { mut v => verse(mut v, "over", s.lyrics.lines[i].text, t, REGULAR, t.ink, t.room(w), .None) }
             }
         }
-        sink_into(mut v, "in", .Top, 24.0, 0.0, t.fill)
+        // No taller than the air over the first line, which stands clear of it.
+        sink_into(mut v, "in", .Top, std.num.min<f32>(t.pad, 24.0), 0.0, t.fill)
         sink_into(mut v, "out", .Bottom, t.pitch * 2.0, 0.0, t.fill)
     }
 }
@@ -69,7 +70,7 @@ pub fn share_on(fill: ui.Color, ink: ui.Color, t: f32) -> f32 {
 
 /// What comes is brighter than what was, and both fall off with their distance from the line being sung.
 fn fall_off(i: u64, anchor: u64) -> f32 {
-    if i >= anchor { std.num.max<f32>(0.56 - 0.06 * (i - anchor).to_f32(), 0.30) } else { std.num.max<f32>(0.40 - 0.05 * (anchor - i).to_f32(), 0.25) }
+    if i >= anchor { std.num.max<f32>(0.56 - 0.06 * (i - anchor).to_f32(), 0.36) } else { std.num.max<f32>(0.44 - 0.05 * (anchor - i).to_f32(), 0.32) }
 }
 
 /// A line changes its tone as it glides. By its opacity, for which no new frame has to be built.
@@ -84,8 +85,9 @@ fn verse(mut v: ui.View<Msg>, key: str, text: str, t: VerseLook, face: u8, ink: 
     v.col(key, ui.Box { w: .Fixed { pt: w } }) { mut v =>
         let from: u64 = 0
         let k: u64 = 0
+        let even = even_width(mut v, text, t.pt, SEMIBOLD, w)
         while from < text.len() && k < ROWS_MOST {
-            let (shown, to) = row_in(mut v, text, from, t.pt, SEMIBOLD, w)
+            let (shown, to) = row_in(mut v, text, from, t.pt, SEMIBOLD, even)
             let part: view str = text[from..shown]
             v.stack_at("line", k, fixed(w, t.pitch)) { mut v =>
                 match sung {

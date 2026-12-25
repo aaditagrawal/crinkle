@@ -68,10 +68,10 @@ fn art_side_of(mut v: ui.View<Msg>, s: State, g: Grid, w: f32, h: f32, alone: bo
         // Beside the words the cover fills its tile from side to side, and its names stand at the foot. Alone they are one
         // group in the middle.
         let most = if alone { std.num.max<f32>(side, 320.0) } else { w - 2.0 * m }
-        let n = Names.of(mut v, song.title, most, h - 2.0 * m - side - COVER_AIR, if alone { 0.075 } else { 0.082 })
+        let n = Names.of(mut v, song.title, most, h - 2.0 * m - side - COVER_AIR + BY_AIR, if alone { 0.08 } else { 0.092 })
         let x = std.f32.floor((w - side) * 0.5)
         let y = if alone { std.num.max<f32>(std.f32.floor((h - side - COVER_AIR - n.h) * 0.5), m) } else { m }
-        let foot = if alone { y + side + COVER_AIR } else { h - m - n.h }
+        let foot = if alone { y + side + COVER_AIR } else { h - m - n.h + BY_AIR }
         v.col("place", ui.Box { pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
             if s.board.up && !s.lacks_words() {
                 panel(mut v, "board", fixed(side, side), INK, SLEEVE_BIG_R) { mut v => board(mut v, s, side, side) }
@@ -87,7 +87,8 @@ const SLEEVE_BIG_R: f32 = 16.0
 const COVER_AIR: f32 = 20.0
 /// What the names take at most beside a cover on a low window.
 const NAMES_ROOM: f32 = 116.0
-const ARTIST_H: f32 = 28.0
+/// The air in the box of the artist under its letters: they stand on the margin, not the box.
+const BY_AIR: f32 = 5.0
 
 /// Title and artist, both of them links.
 fn names(mut v: ui.View<Msg>, s: State, song: Song, n: Names, x: f32, most: f32, w: f32) {
@@ -99,7 +100,7 @@ fn names(mut v: ui.View<Msg>, s: State, song: Song, n: Names, x: f32, most: f32,
         if n.rows == 1 {
             name_or_link(mut v, "title", song.title, Link { x: at, most: most + x - at, h: n.pitch, pt: n.pt, face: SEMIBOLD, ink: PAPER, bright: PAPER, focus: s.focus }, load, album)
         } else { long_title(mut v, song.title, n, at, most + x - at, load, album) }
-        name_or_link(mut v, "artist", song.artist, Link { x, y: n.h - ARTIST_H, most, h: ARTIST_H, pt: std.f32.round(std.num.clamp<f32>(n.pt * 0.4, 18.0, 24.0)), face: REGULAR, ink: TEXT.with_alpha(0.62), bright: PAPER, focus: s.focus }, load, if song.artist_ix == NONE { .None } else { .Some(.Artist { ix: song.artist_ix }) })
+        name_or_link(mut v, "artist", song.artist, Link { x, y: n.h - n.by_h, most, h: n.by_h, pt: n.by, face: REGULAR, ink: TEXT.with_alpha(0.62), bright: PAPER, focus: s.focus }, load, if song.artist_ix == NONE { .None } else { .Some(.Artist { ix: song.artist_ix }) })
     }
 }
 
@@ -117,25 +118,31 @@ struct Names {
     pitch: f32
     rows: u64
     h: f32
+    /// The artist, whose size follows the tile and not the length of the title.
+    by: f32
+    by_h: f32
 }
 
 /// As large as the tile is wide, in as few rows as that takes; what does not fit in `room` is set smaller.
 fn Names.of(mut v: ui.View<Msg>, title: str, w: f32, room: f32, share: f32) -> Names {
-    let most = std.f32.round(std.num.clamp<f32>(w * share, 28.0, 64.0))
-    let out = Names { pt: most, pitch: 0.0, rows: 1, h: 0.0 }
+    let most = std.f32.round(std.num.clamp<f32>(w * share, 30.0, 84.0))
+    let by = std.f32.round(std.num.clamp<f32>(most * 0.42, 17.0, 32.0))
+    let by_h = by + BY_AIR * 2.0
+    let air_ = std.f32.round(std.num.max<f32>(most * 0.12, 5.0))
+    let out = Names { pt: most, pitch: 0.0, rows: 1, h: 0.0, by, by_h }
     // A little smaller and in one row beats a last word that stands by itself.
     let full = words_width(mut v, title, most, SEMIBOLD)
     if full * 0.72 <= w {
         let pt = std.num.min<f32>(most, std.num.max<f32>(std.f32.floor(most * w / std.num.max<f32>(full, 1.0) * 0.99), 20.0))
         let pitch = std.f32.round(pt * 1.14)
-        if words_width(mut v, title, pt, SEMIBOLD) <= w { return Names { pt, pitch, rows: 1, h: pitch + 6.0 + ARTIST_H } }
+        if words_width(mut v, title, pt, SEMIBOLD) <= w { return Names { pt, pitch, rows: 1, h: pitch + air_ + by_h, by, by_h } }
     }
     for k in [1.0f32, 0.84, 0.7, 0.6] {
         let pt = std.num.max<f32>(std.f32.round(most * k), 20.0)
         let pitch = std.f32.round(pt * 1.14)
-        let fit = std.num.max<u64>(std.num.min<u64>(((room - ARTIST_H - 6.0) / pitch).to_u64(), 3), 1)
+        let fit = std.num.max<u64>(std.num.min<u64>(((room - by_h - air_) / pitch).to_u64(), 3), 1)
         let n = lines_over(mut v, title, pt, SEMIBOLD, w, 3)
-        out = Names { pt, pitch, rows: std.num.min<u64>(n, fit), h: std.num.min<u64>(n, fit).to_f32() * pitch + 6.0 + ARTIST_H }
+        out = Names { pt, pitch, rows: std.num.min<u64>(n, fit), h: std.num.min<u64>(n, fit).to_f32() * pitch + air_ + by_h, by, by_h }
         if n <= fit { return out }
     }
     out
@@ -145,12 +152,13 @@ fn Names.of(mut v: ui.View<Msg>, title: str, w: f32, room: f32, share: f32) -> N
 fn long_title(mut v: ui.View<Msg>, text: str, n: Names, x: f32, w: f32, load: Load, page: Option<Page>) {
     // The frame of the keyboard stands clear of the letters.
     let out: f32 = 8.0
+    let even = if lines_over(mut v, text, n.pt, SEMIBOLD, w, n.rows) <= n.rows { even_width(mut v, text, n.pt, SEMIBOLD, w) } else { w }
     v.col("title", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x - out, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.stack("rows", fixed(w + out * 2.0, n.pitch * n.rows.to_f32())) { mut v =>
             v.row("in", ui.Box.fill()) { mut v =>
                 if page is .Some(_) { v.decorative() }
                 gap(mut v, "out", out)
-                words_over(mut v, "text", text, n.pt, SEMIBOLD, PAPER, w, n.pitch, n.rows)
+                words_over(mut v, "text", text, n.pt, SEMIBOLD, PAPER, even, n.pitch, n.rows)
             }
             if page is .Some(p) {
                 act_round(mut v, text, .Still, ROW_R, .Open(p))
