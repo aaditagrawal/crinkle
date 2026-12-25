@@ -127,7 +127,7 @@ pub fn State.next_y(s: State, g: Grid) -> f32 {
 }
 
 /// The rail's list ends where its foot begins.
-pub fn rail_room(g: Grid) -> f32 { g.body - RAIL_ROW_H }
+pub fn rail_room(g: Grid) -> f32 { g.body - RAIL_TOP - RAIL_ROW_H }
 
 /// The rows of the rail's list. A wide rail has the plus at its foot, so the last row is only there while a new playlist
 /// is being named in it.
@@ -140,8 +140,8 @@ pub fn State.goal(s: State, g: Grid) -> Goal {
     if !over_body(g, p) || s.page is .Playing || s.page is .SignIn { return .None }
     if p.x < g.centre_x() {
         if p.x < BRINK { return .None }
-        if p.y >= TOP_H + rail_room(g) { return if !g.compact && p.x >= g.rail_x() + g.rail - FOOT_PLUS_W { .NewList } else { .None } }
-        let row = ((p.y - TOP_H + s.rail_scroll) / RAIL_ROW_H).to_u64()
+        if p.y >= TOP_H + RAIL_TOP + rail_room(g) { return if !g.compact && p.x >= g.rail_x() + g.rail - FOOT_PLUS_W { .NewList } else { .None } }
+        let row = ((std.num.max<f32>(p.y - TOP_H - RAIL_TOP, 0.0) + s.rail_scroll) / RAIL_ROW_H).to_u64()
         let n = s.lib.playlists.len()
         if row < n && !s.lib.playlists[row].fixed { return .List { ix: row.to_u32() } }
         return if row == n && g.compact { .NewList } else { .None }
@@ -288,7 +288,7 @@ fn edge_pull(s: State) -> f32 {
     let g = s.grid()
     let .Some(p) = s.carried() else { return 0.0 }
     if !over_body(g, p) { return 0.0 }
-    let (top, room, y, tall) = if p.x < g.centre_x() { (TOP_H, rail_room(g), s.rail_scroll, s.rail_rows(g).to_f32() * RAIL_ROW_H) } else if p.x >= g.side_x() {
+    let (top, room, y, tall) = if p.x < g.centre_x() { (TOP_H + RAIL_TOP, rail_room(g), s.rail_scroll, s.rail_rows(g).to_f32() * RAIL_ROW_H) } else if p.x >= g.side_x() {
         (TOP_H + SIDE_HEAD_H, s.next_room(g), s.next_y(g), s.ahead().to_f32() * NEXT_ROW_H)
     } else { return 0.0 }
     let most = std.num.max<f32>(tall - room, 0.0)
