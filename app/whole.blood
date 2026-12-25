@@ -17,11 +17,11 @@ pub fn now_playing(mut v: ui.View<Msg>, s: State, g: Grid) {
             if !alone {
                 let w = words_w(g)
                 let dark = s.lacks_words()
-                let fill = if dark { INK } else { s.accent() }
+                let fill = if dark { BOARD } else { s.accent() }
                 panel(mut v, "words", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }, fill, g.panel_r()) { mut v =>
                     let m = stage_margin(g)
                     if dark { board_tile(mut v, s, w - BOARD_IN * 2.0, h - BOARD_IN * 2.0) } else { lyric_stage(mut v, s, w, h, m, m + 20.0) }
-                    close_button(mut v, w, if dark { PAPER } else { s.on_accent() }, if dark { RAISED } else { fill }, dark)
+                    close_button(mut v, w, if dark { CHALK } else { s.on_accent() }, if dark { CHALK_BED } else { fill }, dark)
                 }
             }
         }
@@ -74,7 +74,7 @@ fn art_side_of(mut v: ui.View<Msg>, s: State, g: Grid, w: f32, h: f32, alone: bo
         let foot = if alone { y + side + COVER_AIR } else { h - m - n.h }
         v.col("place", ui.Box { pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
             if s.board.up && !s.lacks_words() {
-                panel(mut v, "board", fixed(side, side), INK, SLEEVE_BIG_R) { mut v => board(mut v, s, side, side) }
+                panel(mut v, "board", fixed(side, side), BOARD, SLEEVE_BIG_R) { mut v => board(mut v, s, side, side) }
             } else { board_cover(mut v, s, id, side) }
         }
         v.col("low", ui.Box { pad: ui.Insets { left: 0.0, top: foot, right: 0.0, bottom: 0.0 } }) { mut v => names(mut v, s, song, n, if alone { x } else { m }, most, w) }
