@@ -59,6 +59,7 @@ fn Core.write_down(c: Core) needs { std.sys.Fs } {
                     set.maximized = l.maximized
                     set.page = l.page.clone()
                     set.scale = l.scale
+                    set.theme = l.theme.clone()
                 }
                 let ok = (try c.home.save_settings(set)).is_ok()
                 c.note(.Wrote(.SettingsSaved(ok)))

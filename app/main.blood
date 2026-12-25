@@ -125,6 +125,8 @@ priv fn attend(c: core.Core, d: desk.Desk, shop: Shop, bell: Bell, leaving: std.
     s.player.muted = kept.muted
     s.board.recall(kept.page)
     s.chosen_scale = if kept.scale == 0 { 0 } else { std.num.clamp<u32>(kept.scale, SCALE_LEAST, SCALE_MOST) }
+    s.palette = Palette.parse(kept.theme)
+    wear(s.palette)
     s.desk_scale = x11_scale() ?? 1000
     let (server, user) = c.account()
     s.server = server

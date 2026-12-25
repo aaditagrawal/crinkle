@@ -2,7 +2,7 @@
 /// `shots FOLDER [PAGE,PAGE] [WIDTH]`. It is how the look is checked, and it opens no window.
 namespace app.shots
 
-const PAGES: [str; 105] = [
+const PAGES: [str; 110] = [
     "alone", "deep", "deep-home",
     "rail-bottom", "no-lib", "err-address", "err-rejected", "err-offline", "err-secure", "sign-empty", "signing", "folded", "folded-playing", "huge", "huge-playing", "huge-songs", "long-playing", "offline", "unsynced", "ended", "typing-search", "hov-cover", "hov-bars", "hov-tab", "hov-album", "hov-ring", "hov-rail", "hov-hero", "hov-lyric", "hov-star", "hov-time", "hov-next-link", "hov-volume", "foc-1", "foc-3", "foc-8", "foc-14", "foc-25", "foc-40", "foc-album", "foc-artists", "bottom", "short-list", "world-search",
     "two-lines", "three-lines", "three-beside", "hour", "hour-playing", "plain", "plain-side", "rest", "opening", "line-focus",
@@ -11,6 +11,7 @@ const PAGES: [str; 105] = [
     "paused", "keys", "trouble", "unsaved", "bare", "scrolled",
     "board-0", "board-1", "board-2", "board-3", "board-4", "board-5", "board-6", "board-7", "vast", "vast-quiet", "slot", "beside", "beside-up",
     "over-row", "over-next", "sorted", "to-next", "to-list", "to-new", "sorting-next", "naming", "leaving", "repeat",
+    "wardrobe", "wardrobe-graphite", "wardrobe-paper", "wardrobe-keys", "wardrobe-fresh",
     "world", "world-albums", "world-album", "world-artists", "world-playing",
 ]
 
@@ -29,7 +30,7 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
     s.lib.order = move order
     if name.starts_with("world") { app.fixture_world(mut s) }
     if name == "empty-list" { s.lib.playlists[1].songs = [] }
-    if name == "fresh" || name == "to-fresh" {
+    if name == "fresh" || name == "to-fresh" || name == "wardrobe-fresh" {
         // Nothing has played yet.
         s.player = app.Player { volume: 0.72 }
         s.queue = []
@@ -179,6 +180,15 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         }
         _ => {}
     }
+    if name.starts_with("wardrobe") {
+        s.palette = app.Palette.parse(match name {
+            "wardrobe-graphite" => "graphite+sea+tint"
+            "wardrobe-paper" => "paper+ember+tint"
+            _ => ""
+        })
+        s.dressing = true
+    }
+    app.wear(s.palette)
     let _ = app.pretend(mut s)
     if name.starts_with("board-") || name.starts_with("vast") {
         s.board.up = true
@@ -198,6 +208,7 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
 /// Moves the pointer to where page `name` wants it.
 fn point(name: str, s: app.State, scene: ui.Scene<app.Msg>) -> Vec<ui.Input> {
     if name == "focus" { return [.Key { key: .Tab }] }
+    if name == "wardrobe-keys" { return [.Key { key: .Down }, .Key { key: .Right }, .Key { key: .Right }] }
     let plus = if app.Grid.of(s.w, s.h).compact { app.rail_row_id(s.lib.playlists.len()) } else { app.rail_plus_id() }
     let g = app.Grid.of(s.w, s.h)
     let at: Option<(f32, f32)> = match name {

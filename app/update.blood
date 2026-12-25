@@ -80,7 +80,7 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.asks.push(.Quit)
         }
         .Open(page) => open(mut s, page)
-        .Back => if s.press is .Some(_) { s.press = .None } else if s.naming is .Some(_) {
+        .Back => if s.press is .Some(_) { s.press = .None } else if s.dressing { open_wardrobe(mut s, false, mut cmds) } else if s.naming is .Some(_) {
             // Nothing is made, and the caret leaves.
             s.naming = .None
             scroll_rail(mut s, 0.0)
@@ -178,6 +178,7 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .VastBoard => if s.page is .Playing && s.board.up { s.board.vast = !s.board.vast }
         .Stir => {}
         .Find => if !(s.page is .SignIn) {
+            s.dressing = false
             let hidden = s.page is .Playing
             if hidden { go_back(mut s) }
             s.mark_query = !s.query.is_empty()
@@ -240,6 +241,12 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.after(std.time.millis(LEAVE_MS), .StayIn)
         }
         .StayIn => s.leaving = false
+        .Wardrobe => open_wardrobe(mut s, !s.dressing, mut cmds)
+        .Reach { rows, cells } => reach(mut s, rows, cells, mut cmds)
+        .Wear(p) => {
+            s.palette = p
+            wear(p)
+        }
     }
 }
 
@@ -294,6 +301,7 @@ fn sign_out(mut s: State) {
 /// Takes everything of one listener out of the window.
 fn forget_listener(mut s: State) {
     s.leaving = false
+    s.dressing = false
     s.lib = Library {}
     s.player = Player { volume: s.player.volume, muted: s.player.muted }
     s.lyrics = Lyrics {}

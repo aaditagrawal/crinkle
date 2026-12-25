@@ -32,7 +32,7 @@ priv fn by_place(key: u32, c: u32, latin: bool, command: bool, shift: bool) -> u
 }
 
 /// What the keys of the shortcuts type on a Mac in Russian, Greek, Hebrew, Arabic, Hindi, Thai and Korean.
-priv const ELSEWHERE: [[u32; 8]; 9] = [
+priv const ELSEWHERE: [[u32; 8]; 10] = [
     ['a', 0x444, 0x3b1, 0x5e9, 0x634, 0x94b, 0xe1f, 0x3141],
     ['f', 0x430, 0x3c6, 0x5db, 0x628, 0x93f, 0xe14, 0x3139],
     ['l', 0x434, 0x3bb, 0x5da, 0x645, 0x924, 0xe2a, 0x3163],
@@ -41,6 +41,7 @@ priv const ELSEWHERE: [[u32; 8]; 9] = [
     ['o', 0x449, 0x3bf, 0x5dd, 0x62e, 0x926, 0xe19, 0x3150],
     ['r', 0x43a, 0x3c1, 0x5e8, 0x642, 0x940, 0xe1e, 0x3131],
     ['s', 0x44b, 0x3c3, 0x5d3, 0x633, 0x947, 0xe2b, 0x3134],
+    ['t', 0x435, 0x3c4, 0x5d0, 0x641, 0x942, 0xe30, 0x3145],
     ['v', 0x43c, 0x3c9, 0x5d4, 0x631, 0x928, 0xe2d, 0x314d],
 ]
 
@@ -48,7 +49,7 @@ priv const ELSEWHERE: [[u32; 8]; 9] = [
 pub fn same_place(mut v: ui.View<Msg>, letter: u32, mods: ui.Mods, make: || -> Msg) {
     v.key(.Char { ch: letter }, mods, make())
     if !(std.os.target() is .MacOs) { return }
-    for i in 0u64..9 {
+    for i in 0u64..10 {
         if ELSEWHERE[i][0] != letter { continue }
         for k in 1u64..8 { v.key(.Char { ch: ELSEWHERE[i][k] }, mods, make()) }
     }

@@ -135,6 +135,12 @@ pub enum Msg {
     SignOut
     /// The question is over.
     StayIn
+    /// Opens the tile with the colours, or closes it.
+    Wardrobe
+    /// Moves the keyboard over the swatches.
+    Reach { rows: i64, cells: i64 }
+    /// The window in these colours, now and from now on.
+    Wear(Palette)
 }
 
 /// What the window asks of the rest of the program. `on` never does work itself: it leaves these in `State.asks`,
@@ -284,6 +290,9 @@ pub struct State {
     pub desk_scale: u32 = 1000
     /// The host's clock when it last looked. Only for the position; never for layout.
     pub now_ns: u64 = 0
+    /// The colours the window wears, and whether the tile that chooses them is open.
+    pub palette: Palette = Palette {}
+    pub dressing: bool = false
     pub quitting: bool = false
     back: Vec<Visit> = []
 }

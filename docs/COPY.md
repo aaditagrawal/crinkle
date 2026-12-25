@@ -59,6 +59,10 @@ Expose selection, disabled state, keyboard shortcuts and slider values through a
 | Plus at the foot of the rail, or at its end below 1100 pt | `New playlist`. Its field is named `Playlist name`; nothing is visible but what is typed. |
 | Door at the foot of the rail | `Sign out`. The visible sign is the door alone, inverted while it waits for the second click. |
 | Sorted header | The visible label with `ascending` or `descending`. A 5 pt triangle shows the way. |
+| Half a disc beside the search | `Colours`. The tile it opens has no visible words; around it lies `Close colours`. |
+| Swatches of the body | `Black`, `Graphite`, `Paper`, with selection |
+| Swatches of the accent | `Colour of the cover`, `No colour`, `Ember`, `Sun`, `Leaf`, `Sea`, `Iris`, with selection |
+| Swatches of the light | `Light of the cover`, `Light of the colour`, `No light`, with selection |
 | Visualiser | `Next visualiser`. The field itself is decorative. No visualiser has a visible name. |
 | Speaker or muted speaker | `Mute` or `Unmute` |
 | Volume slider | `Volume` with percentage |
