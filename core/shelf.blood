@@ -214,7 +214,7 @@ priv fn Core.show_rest(c: Core, mut sh: Shelves) needs { std.sys.Fs } {
 }
 
 /// A saved queue as rows. Songs that are gone from the library fall out, and the place moves with the rest.
-fn Core.show_queue(c: Core, ids: [str], at: u64, ms: u64, source: str, shuffled: bool, repeat: bool, automatic: u32 = 0) {
+fn Core.show_queue(c: Core, ids: [str], at: u64, ms: u64, source: str, shuffled: bool, repeat: bool, automatic: u32 = 0, imported: bool = false) {
     let rows: Vec<u32> = []
     let place: u64 = 0
     let same = false
@@ -230,7 +230,8 @@ fn Core.show_queue(c: Core, ids: [str], at: u64, ms: u64, source: str, shuffled:
         }
     }) } else { () } })
     if rows.is_empty() { return }
-    c.hear(.Queue { at: std.num.min(place, rows.len() - 1), ms: if same { ms } else { 0 }, songs: rows, source: source.clone(), shuffled, repeat: repeat && same, automatic: tail })
+    let persist = imported || rows.len() != ids.len()
+    c.hear(.Queue { at: std.num.min(place, rows.len() - 1), ms: if same { ms } else { 0 }, songs: rows, source: source.clone(), shuffled, repeat: repeat && same, automatic: tail, persist })
 }
 
 /// A new sign in: everything of the one before is put away first.

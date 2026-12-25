@@ -1112,13 +1112,15 @@ pub fn Mind.hear(mut m: Mind, move n: News, now: Now) {
             library(mut m, turn, facts)
             m.lists.renew(lists, turn, m.facts)
         }
-        .Queue { songs, at, ms, source, shuffled, repeat, automatic } => if m.queue.len() == 0 && !songs.is_empty() && !m.playing {
+        .Queue { songs, at, ms, source, shuffled, repeat, automatic, persist } => if m.queue.len() == 0 && !songs.is_empty() && !m.playing {
             m.queue.replace(songs, at, source, shuffled, 0)
             for i in m.queue.len().saturating_sub(automatic.to_u64())..m.queue.len() { m.queue.list[i].auto = i > m.queue.at }
             m.seen_rev = m.queue.rev
             if m.ending is .Stop { m.queue.drop_auto() }
             m.repeat = if repeat && m.queue.now() is .Some(e) { e.key } else { 0 }
             m.seen_repeat = m.repeat != 0
+            // A queue from the server or with missing rows has no matching local file yet.
+            if persist { m.save_at = m.now.ms }
             m.at_ms = ms
             m.since = m.now.ms
             // Ready before it is asked for, so that play is instant.

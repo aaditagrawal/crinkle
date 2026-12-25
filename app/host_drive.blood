@@ -49,6 +49,7 @@ fn run() -> u8
     defer bell.close()
     let shop = app.Shop.new(cache)?
     defer shop.close()
+    let ok = true
     scope {
         let player = fork { c.serve() }
         let desktop = fork { d.serve() }
@@ -56,7 +57,7 @@ fn run() -> u8
         let second = fork { shop.help(shop.jobs, c, bell) }
         let third = fork { shop.help(shop.waits, c, bell) }
         let painter = fork { shop.easel.paint(c.tap()) }
-        steps(args, c, d, shop, bell)
+        ok = steps(args, c, d, shop, bell)
         shop.shut()
         shop.easel.stop()
         d.stop()
@@ -68,16 +69,18 @@ fn run() -> u8
         painter.join_ok()
     }
     say("ended")
-    0
+    if ok { 0 } else { 1 }
 }
 
 fn ms_since(t: u64) -> u64 { (std.perf.now_ns() - t) / 1_000_000 }
 
-fn steps(args: Vec<str>, c: core.Core, d: desk.Desk, shop: app.Shop, bell: app.Bell)
+fn steps(args: Vec<str>, c: core.Core, d: desk.Desk, shop: app.Shop, bell: app.Bell) -> bool
     needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, desk.Panel, app.KeySys, pane.Sys, std.sys.Unix } {
     let began = std.perf.now_ns()
     let g = Stage { r: ui.app.Runner.open_headless<app.Win, app.Msg>(), s: app.State.blank(), h: app.Host.new() }
     defer g.r.close()
+    let ok = true
+    g.h.restore_preferences(mut g.s, c.settings())
     g.h.faces = app.Faces.of(app.fonts_dir(["app/assets/fonts"]))
     g.h.settle_in(mut g.s, c, shop, 300)
     say("settled in ${ms_since(began)} ms: ${g.s.lib.songs.len()} songs, sign in page ${g.s.page is .SignIn}")
@@ -87,13 +90,14 @@ fn steps(args: Vec<str>, c: core.Core, d: desk.Desk, shop: app.Shop, bell: app.B
     for i in 1..args.len() {
         let t = std.perf.now_ns()
         let (word, rest) = halves(args[i])
-        if !step(mut g, word, rest, args[0], c, d, shop, bell) { say("$word: did not happen in ${ms_since(t)} ms") }
+        if !step(mut g, word, rest, args[0], c, d, shop, bell) { ok = false; say("$word: did not happen in ${ms_since(t)} ms") }
         let p = g.s.player
-        say("$word ${ms_since(t)} ms: songs ${g.s.lib.songs.len()}, rings ${ring(g.s, 0)} ${ring(g.s, 1)} ${ring(g.s, 2)} ${ring(g.s, 3)}, queue ${g.s.queue.len()} at ${g.s.at}, up next ${ahead(g.s)}, by itself ${g.s.auto}, repeat ${p.repeat}, playlists ${g.s.lib.playlists.len()}, rows ${g.s.rows.len()}, refused ${p.refused < app.NONE}, playing ${p.playing}, at ${p.position(std.perf.now_ns())} of ${p.length_ms}, buffered ${p.buffered}, ${p.codec} ${p.bits}/${p.rate}, peaks ${p.peaks.len()}, lines ${g.s.lyrics.lines.len()}, covers ${g.s.covers.len()}, trouble \"${g.s.trouble.line()}\", fault \"${g.s.sign_in_fault.line()}\"")
-        if g.over { return }
+        say("$word ${ms_since(t)} ms: songs ${g.s.lib.songs.len()}, rings ${ring(g.s, 0)} ${ring(g.s, 1)} ${ring(g.s, 2)} ${ring(g.s, 3)}, queue ${g.s.queue.len()} at ${g.s.at}, up next ${ahead(g.s)}, by itself ${g.s.auto}, repeat ${p.repeat}, playlists ${g.s.lib.playlists.len()}, rows ${g.s.rows.len()}, refused ${p.refused < app.NONE}, playing ${p.playing}, at ${p.position(std.perf.now_ns())} of ${p.length_ms}, buffered ${p.buffered}, ${p.codec} ${p.bits}/${p.rate}, peaks ${p.peaks.len()}, lines ${g.s.lyrics.lines.len()}, provider ${g.s.lyrics.source}, pin ${g.s.lyrics.correction.source}, offset ${g.s.lyrics.correction.offset_ms}, covers ${g.s.covers.len()}, trouble \"${g.s.trouble.line()}\", fault \"${g.s.sign_in_fault.line()}\"")
+        if g.over { return ok }
     }
     // Never leave the player behind a window that is gone.
-    if !g.over { let _ = step(mut g, "quit", "", "", c, d, shop, bell) }
+    if !g.over { ok = step(mut g, "quit", "", "", c, d, shop, bell) && ok }
+    ok
 }
 
 fn halves(s: str) -> (str, str) {

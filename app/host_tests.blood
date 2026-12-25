@@ -777,3 +777,14 @@ test "offline albums are selected by ID, report progress once and survive only t
     forget_listener(mut r.s)
     assert r.s.downloads.albums.is_empty() && r.s.downloads.ready.is_empty() && r.s.dialog is .None
 }
+
+test "a restored picker and player agree on the provider mask before accepting any lyrics" {
+    let s = fixture_state(400)
+    let h = Host {}
+    let kept = store.Settings { lyric_sources: 1, ending: .Stop, volume: 0.48, muted: true }
+    h.restore_preferences(mut s, kept)
+    assert s.lyric_sources == 1 && s.ending is .Stop && s.player.volume == 0.48 && s.player.muted
+    assert h.learns(mut s, .Lyrics { song: s.player.song, lyrics: core.Lyrics { source: 1, checked: 1, lines: [core.Line { text: "Manual" }] } })
+    assert !h.learns(mut s, .Lyrics { song: s.player.song, lyrics: core.Lyrics { source: 2, checked: 3, lines: [core.Line { text: "Stale" }] } })
+    assert s.lyrics.lines[0].text == "Manual"
+}

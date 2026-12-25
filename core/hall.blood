@@ -217,6 +217,8 @@ pub fn Core.close(move c: Core) needs { std.sys.Fs, std.sys.Net } {
     post.close()
 }
 
+pub fn Core.writes_finished(c: Core) -> bool { c.closing.with({ a => a.load(.Acquire) }) == 2 }
+
 fn Core.is_closing(c: Core) -> bool { c.closing.with({ a => a.load(.Acquire) }) != 0 }
 fn Core.hear(c: Core, move n: News) { let _ = c.inbox.try_send(.Hear(move n)) }
 fn Core.note(c: Core, move n: Note) { let _ = c.inbox.try_send(move n) }

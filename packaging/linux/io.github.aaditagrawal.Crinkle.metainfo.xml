@@ -10,9 +10,10 @@
     <p>Crinkle plays the music on a Navidrome server. FLAC and WAV files arrive as they are, without gaps between songs.</p>
     <ul>
       <li>Search, playlists, stars and ratings, shared with everything else on your server</li>
-      <li>Lyrics that follow the song, a radio from any song, and visualisers</li>
+      <li>Timed lyrics with a source picker and timing controls, plus fullscreen visualisers</li>
+      <li>Radio from a song, album, artist or playlist</li>
       <li>Media keys, the media panel, and a short menu on the icon</li>
-      <li>Songs you played are kept, so they play again without a network</li>
+      <li>Save albums for offline listening and resume interrupted downloads</li>
     </ul>
     <p>It needs a Navidrome server and an account on it, and a graphics card with a Vulkan driver.</p>
   </description>
@@ -30,6 +31,11 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.2.0" date="2026-12-26">
+      <description>
+        <p>Save albums offline, preview radio, choose lyrics and adjust their timing. Group playlists in folders, inspect smart rules and choose what plays at the end of the queue.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-25"/>
   </releases>
   <launchable type="desktop-id">crinkle.desktop</launchable>
@@ -54,7 +60,7 @@
   </branding>
   <requires>
     <display_length compare="ge">960</display_length>
-    <internet>always</internet>
+    <internet>first-run</internet>
   </requires>
   <supports>
     <control>pointing</control>

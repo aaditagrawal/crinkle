@@ -27,7 +27,7 @@ priv const LYRIC_LIMIT: u64 = 2_097_152
 priv fn lyric_request(url: str) -> http.ClientRequest fails { Error } {
     let deadline = http.ClientTimeout { connect_ms: 2000, headers_ms: 3500, idle_ms: 2500, total_ms: 5000 }
     try {
-        http.ClientRequest.get(url).with_header("user-agent", "Crinkle/0.1.0")?
+        http.ClientRequest.get(url).with_header("user-agent", "Crinkle/0.2.0")?
             .with_timeout(deadline).with_max_response_bytes(LYRIC_LIMIT)
     } catch { _ => fail Error.BadAddress }
 }

@@ -235,7 +235,7 @@ fn Core.look_up(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Random, s
             } else if move c.ask({ s => try nav.load_queue(s) }) is .Ok(q) {
                 let ids: Vec<str> = []
                 for i in 0..q.songs.len() { ids.push(q.songs.id(i).to_owned()) }
-                c.show_queue(ids, q.current, q.position_ms, "", false, false)
+                c.show_queue(ids, q.current, q.position_ms, "", false, false, 0, true)
             }
         }
     }

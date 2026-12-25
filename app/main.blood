@@ -117,7 +117,7 @@ priv fn play(driver: Option<str>, nudge: Nudge, token: str) -> u8
         let second = fork { shop.help(shop.jobs, c, bell) }
         let third = fork { shop.help(shop.waits, c, bell) }
         let painter = fork { shop.easel.paint(c.tap()) }
-        let guard = fork { leave_in_time(leaving) }
+        let guard = fork { leave_in_time(leaving, c) }
         let tidier = fork { give_back(holes) }
         if !attend(c, d, shop, bell, leaving, holes, driver is .Some(_), nudge, token, line) { done = failed("no window can be opened here") }
         shop.shut()
@@ -139,10 +139,12 @@ priv fn play(driver: Option<str>, nudge: Nudge, token: str) -> u8
     done
 }
 
-/// Ends the program when quitting takes too long, whatever hangs. The queue and the plays were written when they changed.
-priv fn leave_in_time(leaving: std.sync.Channel<u8>) needs { std.sys.Process } {
+/// Bound a stalled device shutdown, but never interrupt pending user writes.
+priv fn leave_in_time(leaving: std.sync.Channel<u8>, c: core.Core) needs { std.sys.Process } {
     if (try leaving.recv()) is .Err(_) { return }
-    if leaving.recv_timeout(QUIT_MOST_NS) is .Err(.Timeout) { std.sys.Process.exit(0) }
+    while leaving.recv_timeout(QUIT_MOST_NS) is .Err(.Timeout) {
+        if c.writes_finished() { std.sys.Process.exit(0) }
+    }
 }
 
 /// The window, from the first frame to the last write. False when there is no screen to open it on.
@@ -152,14 +154,7 @@ priv fn attend(c: core.Core, d: desk.Desk, shop: Shop, bell: Bell, leaving: std.
     let h = Host { nudge }
     s.now_ns = std.perf.now_ns()
     let kept = c.settings()
-    s.player.volume = kept.volume
-    s.player.muted = kept.muted
-    s.board.recall(kept.page)
-    s.chosen_scale = if kept.scale == 0 { 0 } else { std.num.clamp<u32>(kept.scale, SCALE_LEAST, SCALE_MOST) }
-    s.wear(Palette.parse(kept.theme))
-    s.lyric_sources = kept.lyric_sources & core.ALL_LYRIC_SITES
-    s.ending = kept.ending
-    h.kept_palette = s.worn()
+    h.restore_preferences(mut s, kept)
     s.board.env = x11_env()
     s.desk_scale = x11_scale(s.board.env) ?? 1000
     let (server, user) = c.account()

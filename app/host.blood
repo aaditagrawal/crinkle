@@ -104,6 +104,21 @@ pub struct Host {
 
 pub fn Host.new() -> Host { Host {} }
 
+/// The desktop and the headless driver must begin with the same provider mask as the player.
+pub fn Host.restore_preferences(mut h: Host, mut s: State, kept: store.Settings) {
+    s.player.volume = kept.volume
+    s.player.muted = kept.muted
+    s.board.recall(kept.page)
+    s.chosen_scale = if kept.scale == 0 { 0 } else { std.num.clamp<u32>(kept.scale, SCALE_LEAST, SCALE_MOST) }
+    s.wear(Palette.parse(kept.theme))
+    s.lyric_sources = kept.lyric_sources & core.ALL_LYRIC_SITES
+    s.ending = kept.ending
+    h.kept_palette = s.worn()
+    h.kept_scale = s.chosen_scale
+    h.kept_lyric_sources = s.lyric_sources
+    h.kept_ending = s.ending
+}
+
 /// The window's state before anything is known.
 pub fn State.blank() -> State { State {} }
 

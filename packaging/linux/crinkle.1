@@ -10,7 +10,11 @@
 .Sh DESCRIPTION
 .Nm
 plays the music on a Navidrome server.
-It opens a window; the server, the name and the password are asked for there.
+The first launch asks for the server, user name and password.
+Press ? for shortcuts or Ctrl+, for Settings.
+Choose Save offline on an album to keep it on this device.
+Manage saved albums in Settings.
+Press Shift+R on an album, artist or playlist to preview radio, or Shift+L to choose lyrics for the playing song.
 .Pp
 Only one
 .Nm
@@ -52,10 +56,10 @@ to play into nothing.
 .It Pa ~/.config/crinkle
 Settings.
 .It Pa ~/.local/state/crinkle
-Who is signed in, the queue, and plays the server has not heard of yet.
+The session, queue, pending plays, saved album IDs and per-song lyric choices.
 .It Pa ~/.cache/crinkle
-The library, covers and songs.
-All of it comes back from the server.
+The library, covers, Navidrome lyrics and audio, including offline albums.
+Removing this cache requires downloading the music again.
 .El
 .Pp
 .Ev XDG_CONFIG_HOME ,

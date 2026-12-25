@@ -270,10 +270,23 @@ test "an outage keeps plays and stars, and recovery sends them" {
     assert s.sent.len() == sent + 1
 }
 
+test "an imported queue is saved locally without echoing it to the server" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    s.m.hear(.Queue { songs: row(0, 10), at: 4, ms: 61_000, source: "", shuffled: false, automatic: 0, repeat: false, persist: true }, s.now)
+    let wrote = false
+    for w in s.m.work {
+        if w is .SaveQueue { wrote = true }
+        assert !(w is .PushQueue)
+    }
+    assert wrote
+    assert !s.m.playing && s.m.position() == 61_000
+}
+
 test "a queue from the disk is ready and silent" {
     let t = std.tape.zeros()
     let s = ready_sim(60, calm(), mut t)
-    s.m.hear(.Queue { songs: row(0, 10), at: 4, ms: 61_000, source: "x", shuffled: false, automatic: 0, repeat: false }, s.now)
+    s.m.hear(.Queue { songs: row(0, 10), at: 4, ms: 61_000, source: "x", shuffled: false, automatic: 0, persist: false, repeat: false }, s.now)
     pass(mut s, mut t, 1000)
     assert s.m.player().song == 4 && !s.m.playing && s.m.position() == 61_000
     assert s.loads == 1
@@ -323,7 +336,7 @@ test "repeating comes back from the disk with the queue" {
     let t = std.tape.zeros()
     let s = ready_sim(60, calm(), mut t)
     let saved = s.saved
-    s.m.hear(.Queue { songs: row(0, 10), at: 4, ms: 0, source: "x", shuffled: false, automatic: 0, repeat: true }, s.now)
+    s.m.hear(.Queue { songs: row(0, 10), at: 4, ms: 0, source: "x", shuffled: false, automatic: 0, persist: false, repeat: true }, s.now)
     pass(mut s, mut t, 1000)
     assert s.m.player().repeat && s.saved == saved
     say(mut s, mut t, .Repeat(false))
@@ -935,7 +948,7 @@ test "a late continuation cannot defeat Stop, an edit, a timer or clearing an em
 test "a restored queue knows its recommendations and shuffling the library is a distinct request" {
     let t = std.tape.zeros()
     let s = ready_sim(60, calm(), mut t)
-    s.m.hear(.Queue { songs: [3, 4, 50, 51], at: 0, ms: 500, source: "", shuffled: false, repeat: false, automatic: 2 }, s.now)
+    s.m.hear(.Queue { songs: [3, 4, 50, 51], at: 0, ms: 500, source: "", shuffled: false, repeat: false, automatic: 2, persist: false }, s.now)
     assert !s.m.playing && s.m.queue.automatic() == 2
     s.m.obey(.Remember(Look { ending: .Shuffle }), s.now)
     assert s.m.queue.len() == 2 && s.m.position() == 500
