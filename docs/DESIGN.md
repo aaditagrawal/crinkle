@@ -4,57 +4,54 @@ A desktop player for one Navidrome server. Linux and macOS. Blood, native GPU wi
 It is its own product: own name, own mark, own layout decisions. References set the mood only.
 
 ## The one idea
-**The interface is grayscale. Colour means "playing".**
-Every cover is drawn in luminance. The song that is playing, and only it, keeps its colours: in its row, in the
-player bar, in the rail when its playlist is the source. Nothing else in the window has hue. No accent colour.
-Colour never works alone: the playing row also shows a speaker icon (pause icon while paused) where its number was.
+**A black body, charcoal tiles on it, and the music brings the colour.**
+The chrome is gray scale. Covers keep their colours everywhere. The open page is lit from the top by its cover, and the
+tile with the words is one flat fill in the colour of the cover that plays (`State.accent`), with text on it that reads at
+4.5:1 or better. A gray cover gives a pale tile. Nothing else has a hue.
+Colour never works alone: the playing row also shows a moving sign where its number was (a still one while paused).
 
 ## Rules
-- Boxy. Corner radius is 0 everywhere. Hairlines and tone steps separate things, never shadows or cards.
+- Tiles with generous corners, a hair of body between them, a rim of light at 1 pt. No shadows, no lines between areas:
+  tiles and fills do the separating. At most one line in a tile, under a table's head.
+- One tile of a page may stand out: pale with ink text, or in the colour of the music.
+- Actions are circles, choices are pills, the chosen pill is paper. One paper circle on a page: play.
+- Big things are light: page titles and numbers in Geist Light, set tight. Semibold only where a word matters.
+  A small quiet label over a large statement. Nothing under 12 pt. No all-caps.
 - Almost no copy. An icon or a number beats a word. One word beats two. No subtitles, no onboarding, no empty-state
   sentences, no tooltips that repeat a label, no toasts for things you can see. Errors are one short line where the thing failed.
-- One face: Geist (OFL), with Geist Mono for times and formats. Tabular figures. Big light numerals and big tight titles,
-  small quiet labels. No all-caps eyebrows.
-- 4 pt grid. Row 48. Bar 88. Top 56. Hairline 1.
-- Motion is short and only explains: selection slides, the lyric line glides, colour floods into a cover when it starts.
+- One face: Geist (OFL), tabular figures, set right where they stand in a column. Geist Mono only for the format.
+- Spaces are 4, 8, 12, 16, 20, 28 or 40. Text keeps the tile's margin; covers too.
+- Motion is short and only explains: selection slides, the lyric glides, a word fills while it is sung.
   Nothing loops while paused. Idle costs zero frames.
 - Dark only.
 - `docs/COPY.md` is the closed list of visible strings, accessible names, errors and number formats. A string that isn't there doesn't ship.
 - What can be clicked says so by itself: the bars show a playhead and time on hover, a timed lyric line brightens on hover,
   a collapsed playlist shows its name on hover and focus, the player's cover shows an expand icon.
 
-## Tones (sRGB)
-ink #000000 · ground #0A0A0A · panel #121212 · raised #1C1C1C · line #262626 · mute #7E7E7E (#6E6E6E on paper) · soft #A3A3A3 · text #F2F2F2 · paper #FFFFFF
-Selected = paper box with ink text (inverted block). Hover = raised. Playing row = colour cover + text at full white.
-Keyboard = a 2 pt frame in paper, or on a paper block one in ink that lies 4 pt inside it. A name that is a link is underlined instead.
+## Tones and measures
+`app/theme.blood` holds all of them and is the only place that does; no other file names a colour or a font.
+Keyboard = a 2 pt frame in paper, or on a pale block one in ink inside it. A name that is a link is underlined instead.
 
 ## Layout (1280 x 800 reference, min 960 x 600)
-- **Top, 56**: mark · Home Albums Artists Songs (selected is an inverted block) · search box right.
-- **Rail, 232**: playlists. 40 pt cover, name, count in mono. Collapses to covers below 1100 wide.
-  Its foot, 56: the door, and at the right end the `+` for a new playlist. Collapsed, the `+` is the last cell of the list.
-- **Centre**: a hero, then a table.
-  Hero 232: the cover blurred to a soft grayscale light field behind a very large title, one line of numbers
-  (songs, length), a square Play block and a Shuffle block.
-  An album stands there with its sleeve, 232 square, sharp and flush to the corner: its artist over the title, which takes
-  36, 30 or 24 pt by its length and up to three lines, then year, songs and length.
-  Table: index, cover, title over artist, album, plays, time. Header is icons/short words, sticky. Virtualised.
-  The title is never wider than 640, so in a wide window the album stands close to its song.
-  An album's own table has no covers, and an artist only under a song that isn't by the album's.
-- **Right, 344**: *Up next*, five rows, then **Lyrics** filling everything below it, about two thirds of the column.
-  Lyrics are large (22/29), current line paper, others mute, glides to keep the current line at one third.
-  A line changes its tone while it glides; past four lines (a seek) the words are at the new place at once. The page ends
-  the words in a fade of about two lines, and a line its edge would cut in two goes out as it glides there.
-  Five seconds or more with nothing sung, in the song or before its first line: a row of 4 pt squares, one for each second,
-  that turn paper as they pass. The keyboard on a line is a 2 pt paper bar at the column's left edge.
-  Click a line to seek. Unsynced: plain scroll. None: the column gives its room to Up next.
+- **Top**, on the body: mark, the four pages as pills in one tile, search as a pill over the right column.
+- **Rail**, a tile: playlists with cover, name and count. Collapses to covers below 1100 wide. At its foot the door, and at the
+  right end the `+` for a new playlist. Collapsed, the `+` is the last cell of the list.
+- **Centre**: a hero in the light of its cover, then a table or shelves.
+  An album stands there with its sleeve, sharp and in its margin; its artist over the title, then year, songs and length.
+  Table: index, cover, title over artist, album, plays, time. The head is sticky. Virtualised. The title is never wider than
+  640, so in a wide window the album stands close to its song. An album's own table has no covers, and an artist only under a
+  song that isn't by the album's.
+- **Right**, two tiles: *Up next*, five rows, and *Lyrics*, a tile in the colour of the music set into a dark one, filling
+  everything below. The current line at full strength, the others fainter; it glides to keep its place.
+  Past four lines (a seek) the words are at the new place at once.
+  Five seconds or more with nothing sung, in the song or before its first line: dots that fill in turn.
+  Click a line to seek. Unsynced: plain scroll. A song without words leaves the tile to the visualiser.
   With nothing playing and nothing queued there is no column, and the page has its room. The first song brings it in one
   frame, and so does anything carried: then it lies over the page, which does not move.
-- **Player, 88 full width**: colour cover 88 flush to the corner · title, artist · star · previous, play, next ·
-  the **bars** · elapsed and length in mono · format as it is received (`FLAC 24/96`) · volume.
-  Marks are 40 wide and the title has 200, so the bars have the most: 360 at 1280. Below 1100 the repeat mark shows only in
-  now playing and the bars take its room (176 at 960); O works everywhere. The numbers' box fits the song's length and stays
-  so until the song ends; the volume has the rest.
-  *Bars*: the real waveform of this song as thin vertical ticks: played paper, buffered mute, rest line. Click or drag to seek.
+- **Player**, a tile along the foot: cover, title, artist, star, previous, play, next, the **bars**, elapsed and length,
+  format as it is received, volume. Below 1100 the repeat mark shows only in now playing; O works everywhere. The numbers' box
+  fits the song's length and stays so until the song ends.
+  *Bars*: the real waveform of this song as thin vertical ticks: played paper, buffered mute, the rest faint. Click or drag to seek.
   Its loudest part fills the height and half of the bars stand above the middle, whatever the master; louder is never lower.
   While the song still comes in the scale holds, and settles once it is all there.
 
@@ -62,9 +59,9 @@ Keyboard = a 2 pt frame in paper, or on a paper block one in ink that lies 4 pt 
 Home (Shuffle all, four rings, Recently played, Recently added), Albums grid, Artists list, Songs table, album, artist,
 playlist, search results, now playing (full window: cover in colour, lyrics, bars), sign in (server, name, password, one button).
 
-**Now playing** stands on one left edge, 24 from the cover: the letters of the title begin where the artist and the words do.
-The title is 48 on one line. One that would have to shrink by more than a quarter takes two lines of 36, or three of 28. Artist
-20, words 28/37. Where the words have 900 or more: title 72 (54, 40), artist 24, words 40/52.
+**Now playing** is two large tiles. Left the cover, with title and artist under it, in the light of the cover. Right the
+words, as large as the window allows, on the colour of the music; where the server knows the time of every word, each fills
+as it is sung, and otherwise the line lights as a whole. A song without words has a visualiser there.
 
 **The field** behind Shuffle all is the whole library on an old display: one lamp for a song, in the order they joined, the
 oldest at the left, column by column. Unplayed is an unlit lamp, new a pilot light, played a glow, starred a large one, and the
@@ -86,7 +83,8 @@ block, and the light sinks under the words. Collections keep the light of their 
 Grids of dots that feel like old hardware remembered well: fluorescent hi-fi displays, flip dots, punched paper, halftone print,
 phosphor that lingers. Original designs, drawn by our own maths. No copies of known visualisers, skins or characters.
 They live in now playing (key V, or a click on the cover, steps through them) and as a small one in place of the lyrics when a song has none.
-Grayscale like everything else; the dots may take the colours of the playing cover, because colour means playing.
+They must be understood within a second: the kick, the voice and the loudness are seen, not guessed. Black ground, dots in the
+colours of the playing cover.
 They follow what is heard, not what is decoded. On pause the dots settle and then nothing is drawn. One that is opened while paused is a single clear picture. Reduced motion shows a still field.
 Few and excellent: ship only those that still look good after ten minutes.
 
