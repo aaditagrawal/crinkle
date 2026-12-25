@@ -59,8 +59,8 @@ pub struct Waterfall {
 pub fn Waterfall.open(cols: u64, rows: u64) -> Waterfall {
     let named = cols >= 120 && rows >= 60
     let stand = if named { std.num.clamp(cols / 7, 12, 40) } else { std.num.clamp(cols / 6, 2, 16) }
-    let foot: u64 = if named { 13 } else if rows >= 40 { 5 } else { 1 }
-    let wide = cols - stand - (if named { 14 } else { 1 })
+    let foot: u64 = if named { 14 } else if rows >= 40 { 5 } else { 1 }
+    let wide = cols - stand - (if named { 15 } else { 1 })
     let high = rows - foot
     let span = std.f32.ln(HIGHEST / LOWEST)
     let hertz = [LOWEST * std.f32.exp(span * (high - 1 - y).to_f32() / (high - 1).to_f32()) for y in 0..high]
@@ -177,7 +177,14 @@ priv fn Waterfall.draw_past(mut s: Waterfall, mut f: Field) {
         for x in 0..s.wide {
             let v = unit((s.past[src + x] - FLOOR) / (1.0 - FLOOR))
             if v <= 0.02 {
-                if ruled && (x & 3) == 0 { f.set(row + x, 0.34, 0.20) } else { f.set(row + x, 0.0, 0.0) }
+                // Paper with a dot in every second place, and the scale's lines across.
+                if ruled && (x & 1) == 0 {
+                    f.set(row + x, 0.36, 0.26)
+                } else if ((x | y) & 1) == 0 {
+                    f.set(row + x, 0.30, 0.13)
+                } else {
+                    f.set(row + x, 0.0, 0.0)
+                }
                 continue
             }
             f.set(row + x, 0.26 + 0.70 * v, unit((0.10 + 0.95 * v * std.f32.sqrt(v)) * s.fade[x]))
@@ -209,11 +216,11 @@ priv fn Waterfall.draw_past(mut s: Waterfall, mut f: Field) {
 priv fn clock(mut f: Field, x: u64, y: u64, t: u64, end: u64) {
     let min = t / 60 % 100
     let at = x
-    if min >= 10 { at = f.mark(at, y, '0' + (min / 10).to_u8(), 0.55, 0.40, 1) }
-    at = f.mark(at, y, '0' + (min % 10).to_u8(), 0.55, 0.40, 1)
-    at = f.mark(at, y, ':', 0.55, 0.40, 1)
-    at = f.mark(at, y, '0' + (t % 60 / 10).to_u8(), 0.55, 0.40, 1)
-    let _ = f.mark(at, y, '0' + (t % 10).to_u8(), 0.55, 0.40, 1)
+    if min >= 10 { at = f.mark(at, y, '0' + (min / 10).to_u8(), 0.58, 0.48, 1) }
+    at = f.mark(at, y, '0' + (min % 10).to_u8(), 0.58, 0.48, 1)
+    at = f.mark(at, y, ':', 0.58, 0.48, 1)
+    at = f.mark(at, y, '0' + (t % 60 / 10).to_u8(), 0.58, 0.48, 1)
+    let _ = f.mark(at, y, '0' + (t % 10).to_u8(), 0.58, 0.48, 1)
 }
 
 /// The standing spectrum, its scale and the strongest tone.
@@ -249,10 +256,10 @@ priv fn Waterfall.draw_live(mut s: Waterfall, now: Frame, dt: f32, mut f: Field)
     if !s.named { return }
     for i in 0..8 {
         let y = s.ticks[i]
-        let end = f.cols - 1
+        let end = f.cols - 2
         let at = end - wide_of(TICKS[i].1)
         f.set(y * f.cols + s.wide, 0.7, 0.6)
-        let _ = f.write(at, if y > 2 { y - 2 } else { 0 }, TICKS[i].1, 0.55, 0.42, 1)
+        let _ = f.write(at, if y > 2 { y - 2 } else { 0 }, TICKS[i].1, 0.58, 0.48, 1)
     }
     // Five times a second, so that it can be read.
     s.said -= dt
@@ -261,6 +268,6 @@ priv fn Waterfall.draw_live(mut s: Waterfall, now: Frame, dt: f32, mut f: Field)
     s.tone = s.lens.strongest()
     let y = s.high + 8
     f.clear(x0, y, f.cols - x0, FIGURE)
-    if s.tone > 0.0 { let _ = f.number(f.cols - 25, y, (s.tone + 0.5).to_i64(), 4, 0.62, 0.85, 1) }
-    let _ = f.write(f.cols - 8, y, "Hz", 0.55, 0.42, 1)
+    if s.tone > 0.0 { let _ = f.number(f.cols - 27, y, (s.tone + 0.5).to_i64(), 4, 0.62, 0.85, 1) }
+    let _ = f.write(f.cols - 9, y, "Hz", 0.58, 0.48, 1)
 }

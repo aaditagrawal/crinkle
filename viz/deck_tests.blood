@@ -392,6 +392,8 @@ test "a soft passage still has something to look at" {
             .Rooms => (82.0, 1500.0)
             .Recall => (62.0, 1000.0)
             .Strata => (43.0, 600.0)
+            .Waterfall => (30.0, 1500.0)
+            .Recorder => (30.0, 1500.0)
         }
         assert w.light * 1000.0 > least.0 && w.moved * 1000000.0 > least.1
     }
@@ -434,7 +436,12 @@ test "in silence nothing moves but the hand of the clock" {
     t.groove(0.0, 1.5, 120.0, 0.9, 0.1)
     for k in KINDS {
         let w = watch(k, Cover.none(), t, 4.0, 4.8)?
-        // The head of the printer, the needle and the core go on with the song, the paper and the lamps rest.
-        assert w.moved < (if k == .Relief || k == .Sheets { 0.0001 } else { 0.0015 })
+        // The head of the printer, the needle and the core go on with the song, the paper and the lamps rest. The paper of
+        // the instruments runs on, with what was heard before still on it.
+        assert w.moved < (match k {
+            .Relief | .Sheets => 0.0001
+            .Waterfall | .Recorder => 0.0120
+            _ => 0.0015
+        })
     }
 }

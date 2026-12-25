@@ -37,6 +37,8 @@ pub struct Recorder {
     pen: [f32; 4]
     most: [f32; 4]
     level: [f32; 4]
+    /// The highest since the figures were written last: they tell of the strike that was just seen.
+    loudest: [f32; 4]
     /// The range of every pen.
     low: [f32; 4]
     peak: [f32; 4]
@@ -48,8 +50,8 @@ pub struct Recorder {
 
 pub fn Recorder.open(cols: u64, rows: u64) -> Recorder {
     let named = cols >= 120 && rows >= 60
-    let wide = cols - (if named { 30 } else if cols >= 30 { 3 } else { 1 })
-    let foot: u64 = if named { 21 } else if rows >= 40 { 11 } else { 0 }
+    let wide = cols - (if named { 31 } else if cols >= 30 { 3 } else { 1 })
+    let foot: u64 = if named { 22 } else if rows >= 40 { 11 } else { 0 }
     let gap: u64 = if rows >= 100 { 4 } else { 2 }
     let room = rows - foot
     let top: [u64; 4] = [0; 4]
@@ -67,9 +69,9 @@ pub fn Recorder.open(cols: u64, rows: u64) -> Recorder {
     }
     Recorder {
         wide, named, top, high, ticks: if foot > 0 { room + 2 } else { 0 }, lens: Lens.new(), strikes: Strikes {}, past: plane(LANES * wide * 2, 0.0)
-        paper: Vec.filled(wide * 2, Paper {}), count: 0, due: 0.0, pen: [0.0; 4], most: [0.0; 4], level: [-60.0; 4], low: [-30.0; 4], peak: [-10.0; 4]
+        paper: Vec.filled(wide * 2, Paper {}), count: 0, due: 0.0, pen: [0.0; 4], most: [0.0; 4], level: [-60.0; 4], loudest: [-60.0; 4], low: [-30.0; 4], peak: [-10.0; 4]
         next: Paper {}, fifth: 0, said: 0.0
-        fade: [0.45 + 0.55 * (x + 1).to_f32() / wide.to_f32() for x in 0..wide]
+        fade: [0.52 + 0.48 * (x + 1).to_f32() / wide.to_f32() for x in 0..wide]
     }
 }
 
@@ -92,6 +94,7 @@ pub fn Recorder.step(mut s: Recorder, now: Frame, dt: f32, mut f: Field) {
     s.lens.see(now)
     for i in 0..LANES {
         s.level[i] = s.lens.decibels(HEARS[i].0, HEARS[i].1)
+        s.loudest[i] = std.f32.max(s.loudest[i], s.level[i])
         let v = std.f32.max(-52.0, s.level[i])
         s.peak[i] = s.peak[i] + (v - s.peak[i]) * toward(dt, if v > s.peak[i] { 0.08 } else { 9.0 })
         s.low[i] = std.f32.min(s.peak[i] - RANGE, s.low[i] + (v - s.low[i]) * toward(dt, if v < s.low[i] { 0.3 } else { 5.0 }))
@@ -140,17 +143,17 @@ priv fn Recorder.draw(mut s: Recorder, mut f: Field) {
             for j in 0..h {
                 let at = (s.top[i] + j) * f.cols + x
                 if j >= a && j <= b || main && j == b + 1 {
-                    f.set(at, if j == y { 0.92 } else { 0.70 }, (if j == y { 0.95 } else { 0.70 }) * fade)
+                    f.set(at, if j == y { 0.96 } else { 0.76 }, (if j == y { 1.0 } else { 0.78 }) * fade)
                     f.hue[at] = hue
                 } else if main && j > b && (s.count + x + j) % 4 == 0 {
-                    f.set(at, 0.60, (0.68 - 0.44 * (j - b).to_f32() / reach) * fade)
+                    f.set(at, 0.64, (0.80 - 0.50 * (j - b).to_f32() / reach) * fade)
                     f.hue[at] = 0
                 } else if p.hits[2] > 0.45 && j % 2 == 0 {
                     // A strong low strike rules the paper from the top to the foot.
                     f.set(at, 0.40, 0.42 * fade)
                     f.hue[at] = 0
                 } else if (h - 1 - j) % 6 == 0 && (s.count + x) % 2 == 0 || p.ruled && (h - 1 - j) % 2 == 0 {
-                    f.set(at, 0.30, if p.second > 0 { 0.30 } else { 0.15 })
+                    f.set(at, 0.34, if p.second > 0 { 0.34 } else { 0.19 })
                     f.hue[at] = 1
                 } else {
                     f.set(at, 0.0, 0.0)
@@ -202,22 +205,24 @@ priv fn Recorder.tell(mut s: Recorder, dt: f32, mut f: Field) {
             if s.wide + 1 < f.cols { f.set(at + 1, if on { 1.0 } else { 0.0 }, if on { 0.9 } else { 0.0 }) }
         }
         if !s.named { continue }
-        f.clear(1, s.top[i], wide_of(HEARS[i].2) + 3, LINE)
-        let _ = f.write(2, s.top[i] + 1, HEARS[i].2, 0.55, 0.42, 1)
+        f.clear(0, s.top[i], wide_of(HEARS[i].2) + 4, LINE)
+        let _ = f.write(2, s.top[i] + 1, HEARS[i].2, 0.58, 0.48, 1)
         if speak {
+            let said = s.loudest[i]
+            s.loudest[i] = s.level[i]
             let row = s.top[i] + (h - FIGURE) / 2
             // All of it in large figures.
             if i == 3 && h > 30 {
                 let y = s.top[i] + 2
                 f.clear(s.wide + 4, y, 26, 18)
-                let _ = f.number(s.wide + 4, y, std.f32.round(s.level[i]).to_i64(), 3, 0.80, 0.95, 1)
+                let _ = f.number(s.wide + 4, y, std.f32.round(said).to_i64(), 3, 0.80, 0.95, 1)
                 f.double(s.wide + 4, y, 12, FIGURE)
-                let _ = f.write(s.wide + 20, y + 13, "dB", 0.55, 0.42, 1)
+                let _ = f.write(s.wide + 20, y + 13, "dB", 0.58, 0.48, 1)
                 continue
             }
             f.clear(s.wide + 4, row, 20, FIGURE)
-            let end = f.number(s.wide + 4, row, std.f32.round(s.level[i]).to_i64(), 3, 0.62, 0.85, 1)
-            let _ = f.write(end + 1, row, "dB", 0.55, 0.42, 1)
+            let end = f.number(s.wide + 4, row, std.f32.round(said).to_i64(), 3, 0.62, 0.85, 1)
+            let _ = f.write(end + 1, row, "dB", 0.58, 0.48, 1)
         }
     }
 }
