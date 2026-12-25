@@ -2,7 +2,8 @@
 /// `shots FOLDER [PAGE,PAGE] [WIDTH]`. It is how the look is checked, and it opens no window.
 namespace app.shots
 
-const PAGES: [str; 100] = [
+const PAGES: [str; 103] = [
+    "alone", "deep", "deep-home",
     "rail-bottom", "no-lib", "err-address", "err-rejected", "err-offline", "err-secure", "sign-empty", "signing", "folded", "folded-playing", "huge", "huge-playing", "huge-songs", "long-playing", "offline", "unsynced", "ended", "typing-search", "hov-cover", "hov-bars", "hov-tab", "hov-album", "hov-ring", "hov-rail", "hov-hero", "hov-lyric", "hov-star", "hov-time", "hov-next-link", "hov-volume", "foc-1", "foc-3", "foc-8", "foc-14", "foc-25", "foc-40", "foc-album", "foc-artists", "bottom", "short-list", "world-search",
     "two-lines", "three-lines", "three-beside", "hour", "hour-playing", "plain", "plain-side", "rest", "opening", "line-focus",
     "fresh", "empty-list", "to-fresh", "focus",
@@ -44,6 +45,16 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
     if name.starts_with("hour") {
         s.player.length_ms = 97_449_000
         s.player.at_ms = 38_000_000
+    }
+    if name.starts_with("deep") {
+        // A cover whose colour is a dark one.
+        s.player.song = 1_213
+    }
+    if name == "alone" {
+        // No words, and paused since the program began.
+        s.lyrics = app.Lyrics {}
+        s.board.wordless = true
+        s.player.playing = false
     }
     if name.starts_with("plain") { s.lyrics.synced = false }
     if name == "rest" {
@@ -95,7 +106,7 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         "ring" => .Some(.Open(.Ring { ring: .Starred }))
         "search" => .Some(.Query("sl"))
         "nothing" => .Some(.Query("zzzz"))
-        "two-lines" | "three-lines" | "three-beside" | "hour-playing" | "plain" | "rest" | "opening" | "line-focus" => .Some(.Open(.Playing))
+        "alone" | "deep" | "two-lines" | "three-lines" | "three-beside" | "hour-playing" | "plain" | "rest" | "opening" | "line-focus" => .Some(.Open(.Playing))
         "playing" | "world-playing" | "beside" | "beside-up" | "board-0" | "board-1" | "board-2" | "board-3" | "board-4" | "board-5" | "vast" | "vast-quiet" => .Some(.Open(.Playing))
         "sign-in" | "err-address" | "err-rejected" | "err-offline" | "err-secure" | "sign-empty" | "signing" => .Some(.Open(.SignIn))
         "folded-playing" | "huge-playing" | "long-playing" | "unsynced" | "hov-lyric" => .Some(.Open(.Playing))
