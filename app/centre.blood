@@ -50,10 +50,12 @@ fn rows(mut v: ui.View<Msg>, s: State, g: Grid, sh: Sheet, y: f32) {
     let first = if top.row > 0 { top.row - 1 } else { 0 }
     let end = std.num.min<u64>(last.row + 2, total)
     let pin = sh.pinned(y)
-    let sticky: Option<ui.Sticky> = match pin {
+    // A song carried far from its row: the row stays declared out of sight, and the header lies over the list meanwhile.
+    let away = row_away(s, sh, first, end)
+    let sticky: Option<ui.Sticky> = if away is .Some(held) { .Some(ui.Sticky { row: held.row, y: -4.0 * ROW_H }) } else { match pin {
         .Some(at) => .Some(ui.Sticky { row: at.row, y: 0.0 })
         .None => .None
-    }
+    } }
     let at = ui.ListAt { first, end, anchor: top.row, top: top.top - y, sticky, count: total }
     v.list("rows", ui.Box { w: .Fixed { pt: g.centre }, h: .Fill }, at) { mut v =>
         let spot = sh.spot(first)
@@ -67,10 +69,12 @@ fn rows(mut v: ui.View<Msg>, s: State, g: Grid, sh: Sheet, y: f32) {
             spot = Spot { row: row + 1, run: spot.run, ix: spot.ix + 1, top: spot.top + run.h }
             if spot.ix >= run.n { spot = Spot { row: row + 1, run: spot.run + 1, ix: 0, top: spot.top } }
         }
-        if pin is .Some(p) {
+        if away is .Some(p) { v.row_ix(p.row, tall(ROW_H)) { mut v => band_row(mut v, s, g, sh, p, sh.runs[p.run]) } } else if pin is .Some(p) {
             v.row_ix(p.row, tall(sh.runs[p.run].h)) { mut v => band_row(mut v, s, g, sh, p, sh.runs[p.run]) }
         }
     }
+    if away is .Some(_) && pin is .Some(p) { v.row("pinned", tall(sh.runs[p.run].h)) { mut v => band_row(mut v, s, g, sh, p, sh.runs[p.run]) } }
+    if s.goal(g) is .Row { place } { landing(mut v, first_song_y(sh) + place.to_f32() * ROW_H - y, g.body) }
 }
 
 /// A row's box. Cards keep off the row over them.
@@ -242,8 +246,9 @@ fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
         let over = s.press is .None && v.hover_within(v.scope_id())
         let cross = over && s.can_edit()
         let plays = grouped(song.plays.to_u64())
+        let away = from is .Page && s.carried() is .Some(p) && p.row == at.ix
         bed_round(mut v, t.rest, ROW_R)
-        v.row("in", ui.Box { h: .Fill, align: .Center }) { mut v =>
+        v.row("in", ui.Box { h: .Fill, align: .Center, style: if away { v.style(ui.Style { opacity: 0.3 }) } else { ui.StyleId.none() } }) { mut v =>
             v.decorative()
             gap(mut v, "edge", g.margin() - INSET)
             // Numbers and signs stand on the margin, under the title of the page.

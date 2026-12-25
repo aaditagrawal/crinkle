@@ -1,0 +1,274 @@
+/// What is done to a playlist as a whole, and to the queue: another name, typed where it stands; deleting, which asks once;
+/// another order; clearing what comes next and keeping it as a playlist.
+namespace app
+
+/// A deleted playlist, as long as it can be had back.
+pub struct Gone {
+    id: str
+    name: str
+    songs: Vec<u32>
+    /// Edits of the queue since, which are taken back before it.
+    after: u64 = 0
+}
+
+const GONE_MOST: u64 = 16
+/// How long the button that deletes waits for its second click.
+const DELETE_MS: i64 = 3_000
+
+/// The field that stands in place of the title.
+pub fn title_id() -> ui.Id { hero_words_id().child("top").child("name") }
+
+fn hero_words_id() -> ui.Id { row_id(0).child("hero").child("sides").child("in") }
+
+pub fn delete_id() -> ui.Id { hero_words_id().child("foot").child("bin").child("round").child("act") }
+
+fn next_head_id() -> ui.Id { body_id().child("mid").child("side").child("in").child("up next").child("head").child("end") }
+pub fn save_next_id() -> ui.Id { next_head_id().child("save").child("act") }
+pub fn clear_next_id() -> ui.Id { next_head_id().child("clear").child("act") }
+
+/// The open playlist, if its owner is the listener.
+fn State.own_list(s: State) -> Option<u64> {
+    match s.page {
+        .Playlist { ix } if s.can_edit() => .Some(ix.to_u64())
+        _ => .None
+    }
+}
+
+/// Whether the rows of the open page can be put in another order: the listener's own playlist, as it is by itself.
+pub fn State.can_order(s: State) -> bool { s.can_edit() && s.sort is .None && s.rows.len() > 1 }
+
+// ---- another name ----
+
+fn begin_name(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let .Some(i) = s.own_list() else { return }
+    s.renaming = .Some(s.lib.playlists[i].name.clone())
+    s.dooming = false
+    s.mark_name = true
+    if s.scroll != 0.0 {
+        s.scroll = 0.0
+        s.jump += 1
+    }
+    focus_on(mut s, title_id(), true, mut cmds)
+}
+
+/// The caret leaves, and the name is as it was unless it is `kept`.
+fn end_name(mut s: State, kept: bool, mut cmds: ui.Cmds<Msg>) {
+    let .Some(text) = std.mem.take(mut s.renaming) else { return }
+    s.typing = false
+    s.mark_name = false
+    s.wish = ui.Id.none()
+    cmds.focus(ui.Id.none())
+    let name = text.trim()
+    let .Some(i) = s.own_list() else { return }
+    if !kept || name.is_empty() || name == s.lib.playlists[i].name { return }
+    // Its row in the rail moves with the player's answer.
+    s.lib.playlists[i].name = name.clone()
+    s.asks.push(.Rename { id: s.lib.playlists[i].id.clone(), name })
+}
+
+/// The title of a playlist: a click on it puts the caret there.
+fn title_or_field(mut v: ui.View<Msg>, s: State, text: str, w: f32, set: TitleSet) {
+    if s.own_list() is .None {
+        title(mut v, text, w, set)
+        return
+    }
+    let clear = ui.Color.clear()
+    if s.renaming is .Some(now) {
+        // The letters keep the size of the title, and get smaller only when the name grows out of its line.
+        let pt = fit_title(mut v, if now.is_empty() { "A" } else { now }, w - 8.0, if set.lines == 1 { set.pt } else { TITLE_ONE_LINE }, LIGHT)
+        let above = std.num.max<f32>(std.f32.floor((set.h() - pt * 1.25) * 0.5), 0.0)
+        let left = std.num.max<f32>(LEAD - std.f32.round(pt * air(now)), 0.0)
+        let st = v.style(ui.Style {
+            font: ui.Font.sized(pt, field_face(now, LIGHT)), color: .Some(if now.is_empty() { clear } else { PAPER }), caret_ink: .Some(PAPER)
+            bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets { left, top: above, right: 0.0, bottom: 0.0 }
+        })
+        v.field("name", "Playlist name", now, ui.FieldSpec { w: .Fixed { pt: w + LEAD }, h: .Fixed { pt: set.h() }, style: st }) { move text => .NameTo(move text) }
+        v.on_input() { move e =>
+            match e.kind {
+                .Focus => .Send(.Typing(true))
+                .Blur => .Send(.KeepName)
+                _ => .Pass
+            }
+        }
+        return
+    }
+    let wide = if set.lines == 1 { std.num.min<f32>(words_width(mut v, text, set.pt, LIGHT) + LEAD * 3.0, w + LEAD) } else { w + LEAD }
+    v.stack("own", fixed(wide, set.h())) { mut v =>
+        v.row("in", ui.Box.fill()) { mut v =>
+            v.decorative()
+            title(mut v, text, w, set)
+        }
+        let said = "Rename "
+        said.push(text)
+        act_round(mut v, said, s.quiet(.Dark), ROW_R, .BeginName)
+        takes(mut v, .Page, .Name)
+    }
+}
+
+// ---- deleting ----
+
+/// It inverts and waits for a second click.
+fn bin(mut v: ui.View<Msg>, s: State, name: str) {
+    v.row("bin", ui.Box { w: .Fixed { pt: ROUND + 12.0 }, h: .Fill, align: .Center }) { mut v =>
+        let said = "Delete "
+        said.push(name)
+        round_button(mut v, "round", said, ROUND, Sign { icon: .Bin, side: 20.0, ink: if s.dooming { INK } else { TEXT }, rest: if s.dooming { PAPER } else { PAPER_SHEER } }, .DeleteList)
+    }
+}
+
+fn delete_list(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let .Some(i) = s.own_list() else { return }
+    if !s.dooming {
+        s.dooming = true
+        cmds.after(std.time.millis(DELETE_MS), .SpareList)
+        return
+    }
+    s.dooming = false
+    let p = s.lib.playlists[i]
+    s.asks.push(.DeleteList { id: p.id.clone() })
+    if s.gone.len() >= GONE_MOST { s.gone.drop_front(1) }
+    s.gone.push(Gone { id: p.id.clone(), name: p.name.clone(), songs: p.songs.clone() })
+    forget_row(mut s, i.to_u32())
+    go_back(mut s)
+    // The button is gone, and the keyboard with it.
+    cmds.focus(ui.Id.none())
+    scroll_rail(mut s, 0.0)
+}
+
+/// Where row `i` is once the row `ix` is gone.
+fn row_without(i: u32, ix: u32) -> u32 { if i == NONE || i < ix { i } else if i == ix { NONE } else { i - 1 } }
+
+/// Takes a playlist out of the rail, and everything that pointed at the rows below it moves up with them.
+fn forget_row(mut s: State, ix: u32) {
+    let _ = s.lib.playlists.try_remove(ix.to_u64())
+    s.source = row_without(s.source, ix)
+    s.peek = NONE
+    s.press = .None
+    let kept: Vec<Visit> = []
+    for v in move std.mem.take(mut s.back) {
+        if v.page is .Playlist { ix: was } {
+            if row_without(was, ix) == NONE { continue }
+            v.page = .Playlist { ix: row_without(was, ix) }
+        }
+        kept.push(move v)
+    }
+    s.back = move kept
+    let found: Vec<u32> = []
+    for was in s.found.playlists { if row_without(was, ix) != NONE { found.push(row_without(was, ix)) } }
+    s.found.playlists = move found
+}
+
+/// Takes the last thing back: a playlist deleted after every edit of the queue, or that edit.
+fn take_back(mut s: State) {
+    let n = s.gone.len()
+    if n == 0 || s.gone[n - 1].after > 0 {
+        for g in mut s.gone { g.after = g.after.saturating_sub(1) }
+        s.asks.push(.Undo)
+        return
+    }
+    let g = s.gone[n - 1]
+    s.made = g.name.clone()
+    s.asks.push(.RestoreList { id: g.id.clone(), name: g.name.clone(), songs: g.songs.clone() })
+    s.gone.truncate(n - 1)
+}
+
+/// Counts the edits of the queue among what was asked since there were `had`, so that they are taken back in turn.
+fn note_edits(mut s: State, had: u64) {
+    if !(s.page is .Playlist { .. }) { s.renaming = .None }
+    if s.gone.is_empty() { return }
+    for i in had..s.asks.len() {
+        if s.asks[i] is .Insert { .. } | .Remove { .. } | .Move { .. } | .ClearNext { for g in mut s.gone { g.after += 1 } }
+    }
+}
+
+// ---- another order ----
+
+/// Moves the song in row `from` of the open playlist so that it stands at `to`.
+fn move_row(mut s: State, from: u64, to: u64) -> bool {
+    let .Some(i) = s.own_list() else { return false }
+    if !s.can_order() || from == to || from >= s.rows.len() || to >= s.rows.len() || s.lib.playlists[i].songs.len() != s.rows.len() { return false }
+    let song = s.rows[from]
+    shift(mut s.lib.playlists[i].songs, from, to)
+    s.lib.playlists[i].cover = s.lib.songs[s.lib.playlists[i].songs[0].to_u64()].cover
+    s.asks.push(.Reorder { id: s.lib.playlists[i].id.clone(), from, to, song })
+    s.refresh()
+    true
+}
+
+/// One row up or down by key, and the keyboard goes with it.
+fn nudge_row(mut s: State, at: u64, down: bool, mut cmds: ui.Cmds<Msg>) {
+    if !down && at == 0 { return }
+    let to = if down { at + 1 } else { at - 1 }
+    if move_row(mut s, at, to) { move_cursor(mut s, first_song_row(sheet_of(s, s.grid())) + to, down, mut cmds) }
+}
+
+/// The row of the sheet that the first song stands in.
+fn first_song_row(sh: Sheet) -> u64 {
+    let row: u64 = 0
+    for i in 0..sh.len {
+        if sh.runs[i].band is .Songs { .. } { return row }
+        row += sh.runs[i].n
+    }
+    0
+}
+
+/// How far down the page the first song stands.
+fn first_song_y(sh: Sheet) -> f32 { sh.spot(first_song_row(sh)).top }
+
+/// The row of the open playlist that a press at `y` took hold of, when it can be moved.
+fn row_taken(s: State, load: Load, tap: Tap, x: f32, y: f32) -> u64 {
+    let g = s.grid()
+    if !(load is .Song(_)) || !s.can_order() || x < g.centre_x() { return NO_ROW }
+    if tap is .Play { from: .Page, at } { return at.to_u64() }
+    let sh = sheet_of(s, g)
+    let at = (s.scroll + y - TOP_H - first_song_y(sh)) / ROW_H
+    if at < 0.0 || at.to_u64() >= s.rows.len() { NO_ROW } else { at.to_u64() }
+}
+
+pub const NO_ROW: u64 = 1 << 40
+
+/// Before which row what is held would come to stand, if it came from this table.
+fn row_goal(s: State, p: Press) -> Goal {
+    if p.row == NO_ROW || !s.can_order() { return .None }
+    let y = s.scroll + p.y - TOP_H - first_song_y(sheet_of(s, s.grid()))
+    let place = std.num.min<u64>(std.f32.round(std.num.max<f32>(y, 0.0) / ROW_H).to_u64(), s.rows.len())
+    if place == p.row || place == p.row + 1 { .None } else { .Row { place } }
+}
+
+/// The row in the hand when it is not among `first..end`. It stays declared, or the toolkit lets go of it.
+fn row_away(s: State, sh: Sheet, first: u64, end: u64) -> Option<Spot> {
+    let .Some(p) = s.carried() else { return .None }
+    if p.row == NO_ROW || p.row >= s.rows.len() { return .None }
+    let row = first_song_row(sh) + p.row
+    if row >= first && row < end { .None } else { .Some(sh.spot(row)) }
+}
+
+// ---- the queue ----
+
+/// `Up next`, and while the pointer is on its tile or the keyboard on them, the buttons that keep and clear it.
+fn next_head(mut v: ui.View<Msg>, s: State, g: Grid) {
+    let over = s.press is .None && v.hover_within(v.scope_id())
+    let shows = (over || s.focus == save_next_id() || s.focus == clear_next_id()) && s.ahead() > 0
+    v.stack("head", tall(SIDE_HEAD_H)) { mut v =>
+        heading(mut v, "words", "Up next", if s.unsaved_queue && !shows { UNSAVED } else { "" }, g.side)
+        if s.ahead() > 0 && s.carried() is .None {
+            let ink = if shows { TEXT } else { ui.Color.clear() }
+            let rest = if shows { RAISED } else { ui.Color.clear() }
+            v.row("end", ui.Box { w: .Fixed { pt: g.side }, h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets { left: g.side - NEXT_ACTION * 2.0 - 8.0 - INSET * 1.5, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                round_button(mut v, "save", "New playlist from Up next", NEXT_ACTION, Sign { icon: .Plus, side: 16.0, ink, rest }, .SaveNext)
+                round_button(mut v, "clear", "Clear Up next", NEXT_ACTION, Sign { icon: .Bin, side: 16.0, ink, rest }, .ClearNext)
+            }
+        }
+    }
+}
+
+const NEXT_ACTION: f32 = 36.0
+
+fn clear_next(mut s: State) {
+    if s.ahead() == 0 { return }
+    s.queue.truncate(s.at + 1)
+    s.auto = 0
+    s.next_scroll = 0.0
+    s.next_focus = .None
+    s.asks.push(.ClearNext)
+}
