@@ -704,3 +704,8 @@ test "a search from before the library finds nothing false, and is asked again w
     s.answer("zzz", Found {})
     assert sheet_of(s, s.grid()).len == 1
 }
+
+test "the window looks for lost events while its frames are on their way, and then sleeps" {
+    let until = 5_000_000_000u64
+    assert longest_sleep(until - 1, until) == 10 && longest_sleep(until, until) == 60_000 && longest_sleep(0, 0) == 60_000
+}

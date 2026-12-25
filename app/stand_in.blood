@@ -2,7 +2,7 @@
 /// the X server's events from libxcb, through the three functions named here. This program has its own functions of those
 /// names, so the question comes here first and goes on to the library's own one, which the loader finds behind ours.
 ///
-/// They have no argument to carry what we know, and Blood has no variable outside a function. So the two flags stand in the
+/// They have no argument to carry what we know, and Blood has no variable outside a function. So the three flags stand in the
 /// process's environment, as `putenv` allows: the text is our own memory, and changing it changes the environment. Both
 /// sides find it by name, a missing one reads as "no", and only the window's thread looks or writes.
 namespace app
@@ -54,12 +54,13 @@ priv const EFFECTIVE: i32 = 8
 
 priv const TYPING: std.ffi.CStr = c"CHILLIFRIES_TYPING"
 priv const HIDDEN: std.ffi.CStr = c"CHILLIFRIES_HIDDEN"
+priv const STIRRED: std.ffi.CStr = c"CHILLIFRIES_STIRRED"
 
 /// Puts the functions below in front of the libraries' and lays out the flags. Call it before any thread starts.
 pub fn stand_in() needs { KeySys } {
     if std.os.target() is .Linux {
         let _ = (KeySys.one_sym(), KeySys.utf32(), KeySys.poll())
-        for text in [c"CHILLIFRIES_TYPING=0", c"CHILLIFRIES_HIDDEN=0"] {
+        for text in [c"CHILLIFRIES_TYPING=0", c"CHILLIFRIES_HIDDEN=0", c"CHILLIFRIES_STIRRED=0"] {
             if KeySys.strdup(text) is .Some(mine) { let _ = KeySys.putenv(mine) }
         }
     }
@@ -79,6 +80,13 @@ pub fn tell_typing(on: bool) needs { KeySys } { if std.os.target() is .Linux { s
 
 /// Whether the window is minimised on X11. Wayland stops asking a hidden window for pictures; X11 goes on taking them.
 pub fn is_hidden() -> bool needs { KeySys } { if std.os.target() is .Linux { is_set(HIDDEN) } else { false } }
+
+/// Whether the X server sent anything since the last time this was asked.
+pub fn has_stirred() -> bool needs { KeySys } {
+    if !(std.os.target() is .Linux) || !is_set(STIRRED) { return false }
+    set(STIRRED, false)
+    true
+}
 
 /// Whether the layout this key is in writes Latin: most of the 26 places that are letters on a US keyboard are some here.
 priv fn is_latin(map: std.ffi.Ptr<()>, layout: u32) -> bool needs { XkbSys, std.Unsafe } {
@@ -151,6 +159,7 @@ pub fn on_poll(connection: std.ffi.Ptr<()>) -> Option<std.ffi.Ptr<u8>> {
             if own == 0 { return .None }
             let event = Behind.event(own, connection)
             if event is .Some(e) {
+                set(STIRRED, true)
                 // The highest bit says another program sent it.
                 let kind = e.read() & 127
                 if kind == UNMAPPED { set(HIDDEN, true) } else if kind == MAPPED { set(HIDDEN, false) }

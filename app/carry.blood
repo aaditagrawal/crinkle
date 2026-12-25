@@ -341,6 +341,19 @@ pub fn rest_focus(mut w: ui.Scene<Msg>, mut s: State) -> bool {
     anew
 }
 
+/// Puts the caret in the first empty line of the sign in page when it opens, so that it can be typed in at once.
+/// True when the window must be drawn again.
+pub fn give_caret(mut w: ui.Scene<Msg>, mut s: State) -> bool {
+    if !(s.page is .SignIn) { s.had_caret = false }
+    if s.had_caret || !(s.page is .SignIn) { return false }
+    let id = form_id(if s.server.is_empty() { .Server } else if s.user.is_empty() { .User } else { .Password })
+    // Not drawn yet: the next turn asks again.
+    if w.rect_of(id) is .None { return false }
+    s.had_caret = true
+    put_in(mut w, mut s, .Focus { id })
+    true
+}
+
 priv fn put_in(mut w: ui.Scene<Msg>, mut s: State, e: ui.Input) {
     w.input_with(mut s, e, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
         on(mut s, move msg, mut cmds)

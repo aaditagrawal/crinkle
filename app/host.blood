@@ -65,6 +65,9 @@ pub struct Host {
     /// Those of words that waited for a library. The next turn asks for them.
     priv unfit: Scripts = Scripts {}
     priv families: Vec<Family> = []
+    /// Until when a frame may be on its way to the screen, and the frames drawn by then.
+    priv busy_ns: u64 = 0
+    priv drawn: u64 = 0
     /// Everything is written: the window may go.
     pub over: bool = false
 }
@@ -1035,6 +1038,7 @@ priv fn Host.keep_board(h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, p
     let anew = false
     if move leased is .Some(slot) {
         anew = rest_focus(mut slot.session.scene, mut s)
+        if give_caret(mut slot.session.scene, mut s) { anew = true }
         let framing = !slot.session.scene.pressed().is_none() || (!s.focus.is_none() && !s.typing)
         if framing != s.framing { anew = true }
         s.framing = framing
@@ -1046,12 +1050,24 @@ priv fn Host.keep_board(h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, p
     anew
 }
 
+/// How long the window may sleep. While a frame is on its way to an X server the graphics driver reads the same
+/// connection, and what it finds there for the window wakes nobody: a click would wait for the next move of the mouse.
+/// So the window looks for itself until its frames have arrived, and only then sleeps for good.
+fn longest_sleep(now_ns: u64, busy_ns: u64) -> u64 { if now_ns < busy_ns { 10 } else { 60_000 } }
+
 /// One turn: draws what changed, sleeps until something happens, and passes it on both ways. False when it is over.
 pub fn Host.turn(mut h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, c: core.Core, d: desk.Desk, p: Shop, bell: Bell) -> bool
     needs { ui.WindowHost, std.sys.Net, std.sys.Clock, desk.Panel, KeySys } {
     for f in move std.mem.take(mut h.families) { install_family(mut r, f) }
     h.heard = false
     let asked = !s.board.quiet
+    let now = std.perf.now_ns()
+    let drawn = s.covers.frames()
+    if drawn != h.drawn { h.busy_ns = std.num.max<u64>(h.busy_ns, now + 60_000_000) }
+    h.drawn = drawn
+    // What the pointer passes over fades, in frames nobody here is told of.
+    if has_stirred() { h.busy_ns = now + 400_000_000 }
+    r.set_idle_wait_ms(longest_sleep(now, h.busy_ns))
     let more = r.next(mut s,
         { s, mut sh =>
             stage(s, mut sh, bell.fd())

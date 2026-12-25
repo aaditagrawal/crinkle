@@ -573,3 +573,13 @@ test "Ctrl+Q while a playlist is being named quits at once, makes nothing of hal
         assert asked(mut r.s) == [Ask.NewList { name: "low", songs: [] }, Ask.Quit]
     }
 }
+
+test "the sign in page opens with the caret in its first empty line, once" {
+    for (server, user, line) in [("", "", FormLine.Server), ("music.example", "", FormLine.User), ("music.example", "vera", FormLine.Password)] {
+        let r = Rig.new(State { page: .SignIn, server: server.clone(), user: user.clone() })
+        assert give_caret(mut r.w, mut r.s) && r.w.focused() == form_id(line)
+        r.type_in("a")
+        assert r.s.server.len() + r.s.user.len() + r.s.password.value.len() == server.len() + user.len() + 1
+        assert !give_caret(mut r.w, mut r.s)
+    }
+}

@@ -209,6 +209,8 @@ pub struct State {
     pub unsaved_settings: bool = false
     pub sign_in_fault: SignInFault = .None
     pub signing_in: bool = false
+    /// The sign in page has had its caret.
+    pub had_caret: bool = false
     pub asks: Vec<Ask> = []
 
     pub page: Page = .Home

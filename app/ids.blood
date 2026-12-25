@@ -8,6 +8,19 @@ pub fn body_id() -> ui.Id { root_id().child("body") }
 
 pub fn search_id() -> ui.Id { body_id().child("top").child("in").child("find").child("in").child("query") }
 
+/// The lines of the sign in page.
+@derive(Copy)
+pub enum FormLine { Server, User, Password }
+
+pub fn form_id(line: FormLine) -> ui.Id {
+    let form = body_id().child("form")
+    match line {
+        .Server => form.child("server")
+        .User => form.child("user")
+        .Password => form.child("password box").child("password")
+    }
+}
+
 /// The button of the entry at `place` in Up next.
 pub fn next_id(place: u64) -> ui.Id { next_row_id(place).child("act") }
 
