@@ -140,6 +140,8 @@ fn save_library(path: str, songs: Catalog, shelf: Shelf) needs { std.sys.Fs } fa
         for s in p.songs { put_str(mut b, s) }
     }
     songs.write(mut b)
+    // A trailing section leaves older readers and cached libraries usable in both directions.
+    for p in shelf.lists { if p.smart { put_str(mut b, p.rules) } }
     b.put_u64_le(8, std.hash.xxh64(b.view_range(16, b.len()), b.len()))
     let f = std.sys.AtomicFile.create(path, 0o600)?
     let wrote = try std.sys.AtomicFile.write_all(f, b)
@@ -170,6 +172,10 @@ fn load_library(path: str) -> Option<(Catalog, Shelf)> needs { std.sys.Fs } {
         shelf.lists.push(move p)
     }
     let songs = Catalog.read(mut r, old)?
+    if r.remaining() > 0 {
+        for p in mut shelf.lists { if p.smart { p.rules = read_str(mut r)? } }
+        if r.remaining() > 0 { return .None }
+    }
     .Some((move songs, move shelf))
 }
 

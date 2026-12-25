@@ -335,20 +335,25 @@ pub fn library_of(move from: core.Library) -> Library {
 }
 
 priv fn playlist_of(move from: core.Playlist) -> Playlist {
-    let core.Playlist { id, name, cover, songs, fixed, .. } = move from
-    Playlist { id: move id, name: move name, cover, songs: move songs, fixed }
+    let core.Playlist { id, name, cover, songs, fixed, smart, rules, .. } = move from
+    Playlist { id: move id, name: move name, cover, songs: move songs, fixed: fixed || smart, smart, rules: move rules }
 }
 
 /// Puts new playlists on show. Their rows move, and one that was just made gets its real id: everything that pointed at
 /// a row points at the same playlist afterwards.
 priv fn Host.take_lists(mut h: Host, mut s: State, move lists: Vec<core.Playlist>) {
     let rows: Vec<u32> = []
-    for old in s.lib.playlists {
-        let to = NONE
-        for i in 0..lists.len() { if lists[i].id == old.id || lists[i].was == old.id { to = i.to_u32() } }
-        rows.push(to)
+    let to: Map<str, u32> = Map.new()
+    for i in 0..lists.len() {
+        let one = lists[i]
+        to.insert(one.id.clone(), i.to_u32())
+        if !one.was.is_empty() {
+            to.insert(one.was.clone(), i.to_u32())
+            if one.was == h.source { h.source = one.id.clone() }
+        }
     }
-    for one in lists { if !one.was.is_empty() && one.was == h.source { h.source = one.id.clone() } }
+    for old in s.lib.playlists { rows.push(to.lookup(old.id) ?? NONE) }
+    let before = s.goal(s.grid())
     let gone = false
     if s.page is .Playlist { ix } && ix < rows.len() {
         gone = rows[ix.to_u64()] == NONE
@@ -369,6 +374,13 @@ priv fn Host.take_lists(mut h: Host, mut s: State, move lists: Vec<core.Playlist
     s.found.playlists = move found
     s.lib.playlists.clear()
     for one in move lists { s.lib.playlists.push(playlist_of(move one)) }
+    s.group_lists()
+    s.refresh_rules()
+    // A refresh can reorder the rows under a held song. Never silently change its destination.
+    let after = s.goal(s.grid())
+    if before is .List { ix } {
+        if ix >= rows.len() || after != (Goal.List { ix: rows[ix.to_u64()] }) { s.press = .None }
+    } else if after is .List { .. } { s.press = .None }
     s.source = s.lib.source_row(h.source)
     s.refresh()
     if !s.made.is_empty() {
@@ -497,10 +509,12 @@ pub fn Host.shelve(mut h: Host, mut s: State, move lib: Library) -> Errand {
         h.stale = false
     } else {
         let was = std.mem.replace(mut s.lib, move lib)
+        s.group_lists()
         s.field.turn += 1
         h.faults.for_each { song, fault => if song.to_u64() < s.lib.songs.len() { s.lib.songs[song.to_u64()].fault = fault } }
         if h.here is .Some(rows) { mark_away(mut s, .Some(rows)) }
         follow_pages(mut s, was)
+        s.refresh_rules()
         follow_found(mut s, was)
         h.worn = .Some(move was)
         s.source = s.lib.source_row(h.source)

@@ -19,6 +19,8 @@ pub enum Icon {
     Clock
     Open
     Down
+    Folder
+    FolderOpen
     Fold
     Unfold
     Queue
@@ -181,6 +183,12 @@ pub fn draw_icon(mut c: ui.canvas.Ctx, icon: Icon, side: f32, w: f32, ink: ui.Co
             p.line(mut c, 3.5, 16.5, 8.8, 11.2)
         }
         .Down => p.path(mut c, [(3.5, 7.0), (10.0, 13.5), (16.5, 7.0)], false)
+        .Folder | .FolderOpen => {
+            p.path(mut c, [(2.0, 16.0), (2.0, 4.0), (8.0, 4.0), (10.0, 6.0), (17.0, 6.0), (17.0, 9.0)], false)
+            if icon is .FolderOpen {
+                p.path(mut c, [(2.0, 16.0), (5.0, 9.0), (19.0, 9.0), (16.0, 16.0)], true)
+            } else { p.path(mut c, [(17.0, 9.0), (17.0, 16.0), (2.0, 16.0)], false) }
+        }
         .Fold => p.path(mut c, [(5.0, 8.0), (10.0, 13.0), (15.0, 8.0)], false)
         .Unfold => p.path(mut c, [(8.0, 5.0), (13.0, 10.0), (8.0, 15.0)], false)
         .Queue => {

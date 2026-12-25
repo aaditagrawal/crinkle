@@ -66,7 +66,7 @@ test "the library file gives back what it was given, and a damaged one gives not
         let songs = first_catalog()?
         let shelf = Shelf {
             known: Seen { mark: nav.Mark { scanned: 77, songs: 4, folders: 2 }, whole_ms: 99 }
-            lists: [PlaylistFile { id: "p1", name: "Mix é", stamp: 5, count: 2, smart: true, songs: ["s-bay", "gone"] }]
+            lists: [PlaylistFile { id: "p1", name: "Mix é", stamp: 5, count: 2, smart: true, rules: r#"{"any":[{"future":{"key":"×"}}],"limit":15}"#, songs: ["s-bay", "gone"] }]
         }
         assert load_library("/a/l") is .None
         save_library("/a/l", songs, shelf)?

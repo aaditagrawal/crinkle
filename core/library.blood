@@ -58,6 +58,8 @@ pub struct Playlist {
     pub was: str = ""
     /// Smart, or somebody else's: its songs can't be edited.
     pub fixed: bool = false
+    pub smart: bool = false
+    pub rules: str = ""
     pub name: str = ""
     pub cover: u32 = 0
     pub songs: Vec<u32> = []
@@ -97,6 +99,7 @@ pub struct PlaylistFile {
     pub stamp: i64 = 0
     pub count: u32 = 0
     pub smart: bool = false
+    pub rules: str = ""
     /// Smart, or somebody else's.
     pub fixed: bool = false
     pub songs: Vec<str> = []
@@ -366,7 +369,7 @@ priv fn turned_rows(order: [u32], n: u64) -> Vec<u32> {
 priv fn lists_of(songs: Catalog, l: Library, lists: [PlaylistFile]) -> Vec<Playlist> {
     let out: Vec<Playlist> = []
     for p in lists {
-        let one = Playlist { id: p.id.clone(), name: p.name.clone(), fixed: p.fixed }
+        let one = Playlist { id: p.id.clone(), name: p.name.clone(), fixed: p.fixed || p.smart, smart: p.smart, rules: p.rules.clone() }
         for id in p.songs { if songs.find(id) is .Some(i) { one.songs.push(i.to_u32()) } }
         for s in one.songs { if one.cover == 0 { one.cover = l.songs[s.to_u64()].cover } }
         out.push(move one)

@@ -365,6 +365,8 @@ pub struct Playlist {
     pub fixed: bool = false
     /// The server fills it from rules.
     pub smart: bool = false
+    /// Exact JSON, including any rules added by a future server. Read-only.
+    pub rules: str = ""
     pub created: i64 = 0
     pub changed: i64 = 0
 }

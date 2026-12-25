@@ -152,7 +152,7 @@ pub fn rail_foot(g: Grid) -> f32 {
 /// The rows of the rail's list. A wide rail has the plus at its foot, so the last row is only there while a new playlist
 /// is being named in it.
 pub fn State.rail_rows(s: State, g: Grid) -> u64 {
-    s.lib.playlists.len() + (if g.compact || s.naming is .Some(_) { 1 } else { 0 })
+    s.rail_count() + (if g.compact || s.naming is .Some(_) { 1 } else { 0 })
 }
 
 pub fn State.goal(s: State, g: Grid) -> Goal {
@@ -162,8 +162,8 @@ pub fn State.goal(s: State, g: Grid) -> Goal {
         if p.x < BRINK { return .None }
         if p.y >= TOP_H + RAIL_TOP + rail_room(g) { return if !g.compact && p.x >= g.rail_x() + g.rail - FOOT_PLUS_W { .NewList } else { .None } }
         let row = ((std.num.max<f32>(p.y - TOP_H - RAIL_TOP, 0.0) + s.rail_scroll) / RAIL_ROW_H).to_u64()
-        let n = s.lib.playlists.len()
-        if row < n && !s.lib.playlists[row].fixed { return .List { ix: row.to_u32() } }
+        let n = s.rail_count()
+        if row < n && s.rail_item(row) is .List(ix) && !s.lib.playlists[ix.to_u64()].fixed { return .List { ix } }
         return if row == n && g.compact { .NewList } else { .None }
     }
     if p.x < g.side_x() { return row_goal(s, p) }
@@ -355,7 +355,9 @@ fn scroll_rail(mut s: State, dy: f32) {
 
 /// Scrolls the rail just so far that the playlist in row `ix` is seen whole.
 fn show_list(mut s: State, ix: u32) {
-    let top = ix.to_f32() * RAIL_ROW_H
+    if ix >= s.lib.playlists.len() { return }
+    s.folders.expose(ix)
+    let top = s.folders.place(ix).to_f32() * RAIL_ROW_H
     let room = rail_room(s.grid())
     if top < s.rail_scroll { s.rail_scroll = top } else if top + RAIL_ROW_H > s.rail_scroll + room { scroll_rail(mut s, top + RAIL_ROW_H - room - s.rail_scroll) }
 }
@@ -483,7 +485,7 @@ fn begin_list(mut s: State, move songs: Vec<u32>, mut cmds: ui.Cmds<Msg>) {
     s.naming = .Some(Naming { songs: move songs })
     // The cell is the last of the rail, so its end comes into view, and at once: a cell that still glides in is not
     // there to take the caret, and the first letters of the name would go to the player.
-    scroll_rail(mut s, s.lib.playlists.len().to_f32() * RAIL_ROW_H)
+    scroll_rail(mut s, s.rail_count().to_f32() * RAIL_ROW_H)
     s.rail_jump += 1
     focus_on(mut s, name_id(s, s.grid()), true, mut cmds)
 }

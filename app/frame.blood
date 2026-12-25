@@ -60,6 +60,10 @@ fn keys(mut v: ui.View<Msg>, s: State, g: Grid) {
     v.key(char_key(","), cmd, .Wardrobe)
     v.key(char_key("f"), cmd, .Find)
     if !(s.dialog is .None) {
+        if s.dialog is .Rules {
+            v.key(.Left, plain, .RulePage(false))
+            v.key(.Right, plain, .RulePage(true))
+        }
         v.key(.Space, plain, .Toggle)
         return
     }

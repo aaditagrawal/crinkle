@@ -82,6 +82,8 @@ pub enum Msg {
     Mute
     Star
     Radio
+    Rules(bool)
+    RulePage(bool)
     CollectionRadio
     UseRadio(QueueAction)
     FoldLyrics
@@ -102,6 +104,7 @@ pub enum Msg {
     Query(str)
     /// The keyboard rests on a rail entry, whose name the narrow rail then shows.
     Peek(u32)
+    Folder(u32)
     Server(str)
     User(str)
     Password(ui.FieldChange)
@@ -256,6 +259,7 @@ pub struct Naming {
 
 pub struct State {
     pub dialog: Dialog = .None
+    pub rules: RuleSheet = RuleSheet {}
     pub serial: u64 = 0
     pub mix: Mix = Mix {}
     pub lib: Library = Library {}
@@ -316,6 +320,7 @@ pub struct State {
     pub wish: ui.Id = ui.Id.none()
     /// Something is pressed or shows that it has the keyboard, so the pressable areas carry their frames.
     pub framing: bool = false
+    pub folders: Folders = Folders {}
     pub rail_scroll: f32 = 0.0
     /// Changes when the rail must jump instead of glide: the field of a new name is needed at once.
     pub rail_jump: u64 = 0

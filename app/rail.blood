@@ -3,7 +3,7 @@
 namespace app
 
 pub fn rail(mut v: ui.View<Msg>, s: State, g: Grid) {
-    let n = s.lib.playlists.len()
+    let n = s.rail_count()
     let rows = s.rail_rows(g)
     // The spring has a new name after a jump, so it starts where it ends.
     let name = "rail"
@@ -18,7 +18,13 @@ pub fn rail(mut v: ui.View<Msg>, s: State, g: Grid) {
             let end = std.num.min<u64>(((y + room) / RAIL_ROW_H).to_u64() + 1, rows)
             let box = ui.Box { h: .Fixed { pt: room } }
             v.list("lists", box, ui.ListAt { first, end, anchor: first, top: first.to_f32() * RAIL_ROW_H - y, sticky: .None, count: rows }) { mut v =>
-                for i in first..end { if i < n { rail_row(mut v, s, g, i, goal == Goal.List { ix: i.to_u32() }) } else { new_list(mut v, s, g, n, goal is .NewList) } }
+                for i in first..end {
+                    if i == n { new_list(mut v, s, g, n, goal is .NewList); continue }
+                    match s.rail_item(i) {
+                        .List(ix) => rail_row(mut v, s, g, i, ix.to_u64(), goal == Goal.List { ix })
+                        .Folder(at) => folder_row(mut v, s, g, i, at)
+                    }
+                }
             }
             if cuts_row(y, RAIL_ROW_H, 8.0) { soft_edge(mut v, "cut", .Top, 0.0) }
             if y + room < rows.to_f32() * RAIL_ROW_H && cuts_row(y + room, RAIL_ROW_H, 8.0) { soft_edge(mut v, "more", .Bottom, room) }
@@ -46,17 +52,19 @@ fn rail_names(g: Grid) -> f32 { g.rail - RAIL_NAME_INSET - MARGIN_SIDE }
 
 fn rail_box(g: Grid) -> ui.Box { ui.Box { h: .Fixed { pt: RAIL_ROW_H }, pad: ui.Insets.xy(rail_block(g), 0.0) } }
 
-fn rail_row(mut v: ui.View<Msg>, s: State, g: Grid, i: u64, taking: bool) {
+fn rail_row(mut v: ui.View<Msg>, s: State, g: Grid, row: u64, i: u64, taking: bool) {
     let p = s.lib.playlists[i]
     let ix = i.to_u32()
     let open = s.page == Page.Playlist { ix }
     let lit = s.source == ix && s.player.song != NONE
-    v.stack_ix(i, rail_box(g)) { mut v =>
+    let grouped = !g.compact && i < s.folders.parent.len() && s.folders.parent[i] != 0
+    let indent: f32 = if grouped { s.folders.indent(s.folders.parent[i]) } else { 0.0 }
+    v.stack_ix(row, rail_box(g)) { mut v =>
         let name = if g.compact { "Open playlist ${p.name}" } else { p.name.clone() }
         if taking { bed_round(mut v, PAPER, ROW_R) } else if open { bed_round(mut v, RAISED, ROW_R) }
         v.row("in", ui.Box { h: .Fill, align: .Center }) { mut v =>
             v.decorative()
-            gap(mut v, "in", rail_inset(g))
+            gap(mut v, "in", rail_inset(g) + indent)
             if p.songs.is_empty() {
                 // Nothing in it yet, which is not the same as a cover that didn't come.
                 v.stack("cover", fixed(RAIL_COVER, RAIL_COVER)) { mut v =>
@@ -68,23 +76,27 @@ fn rail_row(mut v: ui.View<Msg>, s: State, g: Grid, i: u64, taking: bool) {
             }
             if !g.compact {
                 gap(mut v, "gap", RAIL_NAME_GAP)
-                let w = rail_names(g)
+                let w = rail_names(g) - indent
                 v.col("names", ui.Box { w: .Fixed { pt: w }, h: .Hug, style: clipped(mut v) }) { mut v =>
-                    line_in(mut v, "name", p.name, 14.0, MEDIUM, if taking { INK } else if open || lit { PAPER } else { TEXT }, w, 20.0, .Left)
+                    line_in(mut v, "name", if grouped { s.folders.labels[i] } else { p.name }, 14.0, MEDIUM, if taking { INK } else if open || lit { PAPER } else { TEXT }, w, 20.0, .Left)
                     line_in(mut v, "count", songs_said(p.songs.len()), 13.0, REGULAR, if taking { MUTE_ON_PAPER } else { SOFT }, w, 18.0, .Left)
                 }
             }
         }
         act_round(mut v, name, s.quiet(if taking { .Paper } else { .Dark }), ROW_R, .Open(.Playlist { ix }))
         if open { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
-        if g.compact { v.on_input() { move e =>
-            match e.kind {
-                .Focus => .Send(.Peek(ix))
-                .Blur => .Send(.Peek(NONE))
-                .Wheel { dy, .. } => .Send(.ScrollRail(dy))
-                _ => .Pass
-            }
-        } }
+        if g.compact { rail_focus(mut v, row) }
+    }
+}
+
+fn rail_focus(mut v: ui.View<Msg>, row: u64) {
+    v.on_input() { move e =>
+        match e.kind {
+            .Focus => .Send(.Peek(row.to_u32()))
+            .Blur => .Send(.Peek(NONE))
+            .Wheel { dy, .. } => .Send(.ScrollRail(dy))
+            _ => .Pass
+        }
     }
 }
 
@@ -185,19 +197,26 @@ fn plus(mut v: ui.View<Msg>, s: State, taking: bool) {
 /// new one.
 pub fn peek(mut v: ui.View<Msg>, s: State, g: Grid) {
     if s.naming is .Some(_) {
-        beside(mut v, "naming", TOP_H + RAIL_TOP + s.lib.playlists.len().to_f32() * RAIL_ROW_H - s.rail_scroll, g, 232.0, RAISED) { mut v => name_field(mut v, s, 200.0) }
+        beside(mut v, "naming", TOP_H + RAIL_TOP + s.rail_count().to_f32() * RAIL_ROW_H - s.rail_scroll, g, 232.0, RAISED) { mut v => name_field(mut v, s, 200.0) }
         return
     }
     let ix = s.peek
     let carrying = s.carried() is .Some(_)
     if carrying {
         ix = match s.goal(g) {
-            .List { ix: under } => under
+            .List { ix: under } => s.folders.place(under)
             _ => NONE
         }
-    } else { for i in 0..s.lib.playlists.len() { if v.hover_within(rail_row_id(i)) { ix = i.to_u32() } } }
-    if ix.to_u64() >= s.lib.playlists.len() { return }
-    let name = s.lib.playlists[ix.to_u64()].name
+    } else {
+        let first = (s.rail_scroll / RAIL_ROW_H).to_u64()
+        let end = std.num.min<u64>(s.rail_count(), ((s.rail_scroll + rail_room(g)) / RAIL_ROW_H).to_u64() + 1)
+        for i in first..end { if v.hover_within(rail_row_id(i)) { ix = i.to_u32(); break } }
+    }
+    if ix.to_u64() >= s.rail_count() { return }
+    let name: view str = match s.rail_item(ix.to_u64()) {
+        .List(i) => s.lib.playlists[i.to_u64()].name
+        .Folder(at) => s.folders.dirs[at.to_u64()].path
+    }
     let w = std.num.min<f32>(text_width(mut v, name, 14.0, MEDIUM), g.w * 0.5)
     // What takes the load inverts, its name too, which stands behind the carried cover.
     let room: f32 = if carrying { HELD + HELD_EDGE * 2.0 } else { 0.0 }

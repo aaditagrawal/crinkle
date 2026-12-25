@@ -2,13 +2,14 @@
 namespace app
 
 @derive(Copy, Eq)
-pub enum Dialog { None, Radio }
+pub enum Dialog { None, Radio, Rules }
 
 fn dialog_tile() -> ui.Id { root_id().child("dialog").child("at").child("edge").child("content") }
 
 fn close_dialog(mut s: State, mut cmds: ui.Cmds<Msg>) {
     s.dialog = .None
     s.mix = Mix {}
+    s.rules = RuleSheet {}
     s.wish = ui.Id.none()
     s.typing = false
     cmds.focus(ui.Id.none())
@@ -17,6 +18,7 @@ fn close_dialog(mut s: State, mut cmds: ui.Cmds<Msg>) {
 fn dialog(mut v: ui.View<Msg>, s: State, g: Grid) {
     let (w, h) = match s.dialog {
         .Radio => (480.0f32, 372.0f32)
+        .Rules => (576.0f32, 544.0f32)
         .None => return
     }
     let shade = v.style(ui.Style { bg: .Some(BOARD.with_alpha(0.55)), overlay: true, blocks_input: true })
@@ -34,6 +36,7 @@ fn dialog(mut v: ui.View<Msg>, s: State, g: Grid) {
                 v.col("content", ui.Box { h: .Fill, pad: ui.Insets.xy(24.0, 24.0) }) { mut v =>
                     match s.dialog {
                         .Radio => radio_dialog(mut v, s)
+                        .Rules => rules_dialog(mut v, s)
                         .None => {}
                     }
                 }

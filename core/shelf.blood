@@ -381,11 +381,14 @@ priv fn Core.renewed(c: Core, session: nav.Session) needs { std.sys.Fs } {
 priv fn fetch_lists(mut s: nav.Session, old: [PlaylistFile], width: u64) -> Vec<PlaylistFile> needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { nav.Error } {
     let out: Vec<PlaylistFile> = []
     let ask: Vec<u64> = []
+    let by_id: Map<str, u64> = Map.new()
+    for i in 0..old.len() { by_id.insert(old[i].id.clone(), i) }
     for p in nav.load_playlists(mut s)? {
-        let one = PlaylistFile { id: p.id.clone(), name: p.name.clone(), stamp: p.changed, count: p.songs, smart: p.smart, fixed: p.fixed }
+        let one = PlaylistFile { id: p.id.clone(), name: p.name.clone(), stamp: p.changed, count: p.songs, smart: p.smart, fixed: p.fixed, rules: p.rules.clone() }
         let known = false
-        for o in old {
-            if o.id == p.id && o.stamp == p.changed && o.count == p.songs && !p.smart {
+        if !p.smart && by_id.lookup(p.id) is .Some(i) {
+            let o = old[i]
+            if !o.smart && o.stamp == p.changed && o.count == p.songs {
                 one.songs = o.songs.clone()
                 known = true
             }

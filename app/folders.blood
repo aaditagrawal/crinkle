@@ -1,0 +1,167 @@
+/// The rail is a local view of playlist names. A row is never a playlist ID.
+/// Group by the path before the final slash, keeping first appearance order at each level.
+namespace app
+
+@derive(Copy, Eq)
+enum RailItem { List(u32), Folder(u32) }
+
+struct Folder {
+    path: str = ""
+    name: str = ""
+    parent: u32 = 0
+    total: u64 = 0
+    children: Vec<RailItem> = []
+}
+
+pub struct Folders {
+    dirs: Vec<Folder> = []
+    parent: Vec<u32> = []
+    labels: Vec<str> = []
+    closed: Set<str> = Set.new<str>()
+    rows: Vec<RailItem> = []
+    /// Visible place of each playlist. NONE when an ancestor is closed.
+    places: Vec<u32> = []
+}
+
+/// Long, malformed or ungrouped names stay exactly as they are.
+fn folder_parts(name: str) -> Vec<str> {
+    if name.len() > 2048 || !name.contains("/") { return [] }
+    let parts = name.split("/")
+    if parts.len() > 17 { return [] }
+    for p in mut parts {
+        let clean = p.trim()
+        if clean.is_empty() { return [] }
+        p = move clean
+    }
+    parts
+}
+
+fn Folders.build(lists: [Playlist], closed: Set<str>) -> Folders {
+    let tree = Folders {}
+    let grouped = false
+    for p in lists { if p.name.contains("/") { grouped = true; break } }
+    if !grouped { return tree }
+    tree.dirs.push(Folder {})
+    let by_path: Map<str, u32> = Map.new()
+    for i in 0..lists.len() {
+        let parts = folder_parts(lists[i].name)
+        let parent: u32 = 0
+        let path: str = ""
+        for k in 0..parts.len().saturating_sub(1) {
+            if k != 0 { path.push("/") }
+            path.push(parts[k])
+            let at = by_path.lookup(path) ?? tree.dirs.len().to_u32()
+            if at == tree.dirs.len() {
+                by_path.insert(path.clone(), at)
+                tree.dirs.push(Folder { name: parts[k].clone(), path: path.clone(), parent })
+                tree.dirs[parent.to_u64()].children.push(.Folder(at))
+                if closed.contains(path) { tree.closed.insert(path.clone()) }
+            }
+            parent = at
+            tree.dirs[at.to_u64()].total += 1
+        }
+        tree.parent.push(parent)
+        tree.labels.push(parts.try_pop() ?? "")
+        tree.dirs[parent.to_u64()].children.push(.List(i.to_u32()))
+    }
+    tree.reveal()
+    tree
+}
+
+/// Flatten once on a change, never during scrolling, drawing or dragging.
+fn Folders.reveal(mut t: Folders) {
+    t.rows.clear()
+    t.places = Vec.filled(t.parent.len(), NONE)
+    if t.dirs.is_empty() { return }
+    let stack: Vec<(u32, u64)> = [(0, 0)]
+    while stack.try_pop() is .Some((dir, i)) {
+        if i >= t.dirs[dir.to_u64()].children.len() { continue }
+        let row = t.dirs[dir.to_u64()].children[i]
+        stack.push((dir, i + 1))
+        match row {
+            .List(ix) => t.places[ix.to_u64()] = t.rows.len().to_u32()
+            .Folder(at) => if !t.closed.contains(t.dirs[at.to_u64()].path) { stack.push((at, 0)) }
+        }
+        t.rows.push(row)
+    }
+}
+
+fn State.group_lists(mut s: State) {
+    s.folders = Folders.build(s.lib.playlists, s.folders.closed)
+    s.peek = NONE
+    scroll_rail(mut s, 0.0)
+}
+
+fn State.rail_count(s: State) -> u64 {
+    if s.folders.dirs.is_empty() { s.lib.playlists.len() } else { s.folders.rows.len() }
+}
+
+fn State.rail_item(s: State, row: u64) -> RailItem {
+    if s.folders.dirs.is_empty() { .List(row.to_u32()) } else { s.folders.rows[row] }
+}
+
+fn Folders.place(t: Folders, ix: u32) -> u32 {
+    if ix < t.places.len() { t.places[ix.to_u64()] } else { ix }
+}
+
+fn Folders.expose(mut t: Folders, ix: u32) {
+    if t.place(ix) != NONE { return }
+    let dir = t.parent[ix.to_u64()]
+    while dir > 0 {
+        let _ = t.closed.remove(t.dirs[dir.to_u64()].path)
+        dir = t.dirs[dir.to_u64()].parent
+    }
+    t.reveal()
+}
+
+/// Indent only the label and cap it so the deepest playlist still has a readable name.
+fn Folders.indent(t: Folders, parent: u32) -> f32 {
+    let i = parent
+    let indent: f32 = 0.0
+    while i > 0 && indent < 30.0 {
+        indent += 10.0
+        i = t.dirs[i.to_u64()].parent
+    }
+    indent
+}
+
+fn toggle_folder(mut s: State, ix: u32) {
+    if ix == 0 || ix >= s.folders.dirs.len() || s.press is .Some(_) { return }
+    let path = s.folders.dirs[ix.to_u64()].path.clone()
+    if s.folders.closed.contains(path) { let _ = s.folders.closed.remove(path) }
+    else { s.folders.closed.insert(move path) }
+    s.folders.reveal()
+    s.peek = NONE
+    s.rail_jump += 1
+    scroll_rail(mut s, 0.0)
+}
+
+fn folder_row(mut v: ui.View<Msg>, s: State, g: Grid, row: u64, at: u32) {
+    let dir = s.folders.dirs[at.to_u64()]
+    let closed = s.folders.closed.contains(dir.path)
+    let name = if closed { "Expand ${dir.path}" } else { "Collapse ${dir.path}" }
+    let inner = rail_inset(g)
+    let indent: f32 = if g.compact { 0.0 } else { s.folders.indent(dir.parent) }
+    v.stack_ix(row, rail_box(g)) { mut v =>
+        v.row("in", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            gap(mut v, "pad", inner + indent)
+            v.stack("icon", fixed(RAIL_COVER, RAIL_COVER)) { mut v =>
+                bed_round(mut v, RAISED, ART_SMALL_R)
+                sign(mut v, if closed { .Folder } else { .FolderOpen }, 22.0, TEXT, RAIL_COVER, RAIL_COVER)
+            }
+            if !g.compact {
+                gap(mut v, "gap", RAIL_NAME_GAP)
+                let w = rail_names(g) - indent
+                v.col("names", ui.Box { w: .Fixed { pt: w - 20.0 }, h: .Hug, style: clipped(mut v) }) { mut v =>
+                    line(mut v, "name", dir.name, 14.0, MEDIUM, PAPER, 20.0)
+                    let count = if dir.total == 1 { "1 playlist" } else { "${dir.total} playlists" }
+                    line(mut v, "count", count, 13.0, REGULAR, SOFT, 18.0)
+                }
+                sign(mut v, if closed { .Unfold } else { .Fold }, 16.0, SOFT, 20.0, RAIL_COVER)
+            }
+        }
+        act_round(mut v, name, s.quiet(.Dark), ROW_R, .Folder(at))
+        if g.compact { rail_focus(mut v, row) }
+    }
+}

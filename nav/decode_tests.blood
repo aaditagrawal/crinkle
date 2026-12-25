@@ -181,6 +181,7 @@ test "albums, artists, playlists and genres in both dialects" {
     let b = albums_in(r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"a2","name":"X","artist":"Y","artistId":"p2","year":1999,"isCompilation":true}]}}}"#, "albumList2", "album")?
     assert b[0].artist_id == "p2" && b[0].year == 1999 && b[0].compilation
     let p = playlists_in(r#"[{"id":"l1","name":"Mine","ownerName":"me","rules":null,"songCount":3},{"id":"l2","name":"Smart","ownerName":"me","rules":{"all":[]}},{"id":"l3","name":"Theirs","ownerName":"them","public":true}]"#, "", "", "me")?
+    assert p[1].rules == r#"{"all":[]}"# && p[0].rules.is_empty()
     assert !p[0].fixed && !p[0].smart && p[1].fixed && p[1].smart && p[2].fixed && p[2].public && !p[2].smart
     let g = genres_in(r#"{"subsonic-response":{"status":"ok","genres":{"genre":[{"value":"Folk","songCount":4,"albumCount":2}]}}}"#, "genres", "genre")?
     assert g[0].name == "Folk" && g[0].songs == 4 && g[0].albums == 2

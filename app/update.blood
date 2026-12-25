@@ -189,6 +189,11 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.asks.push(.Star { song: s.player.song, on })
             }
         }
+        .Rules(raw) => open_rules(mut s, raw, mut cmds)
+        .RulePage(next) => if s.dialog is .Rules {
+            let last = s.rules.lines.len().saturating_sub(1) / RULE_ROWS
+            s.rules.page = if next { std.num.min<u64>(s.rules.page + 1, last) } else { s.rules.page.saturating_sub(1) }
+        }
         .CollectionRadio => open_radio(mut s, mut cmds)
         .UseRadio(action) => use_radio(mut s, action, mut cmds)
         .Radio => if s.player.song != NONE { s.asks.push(.Radio { song: s.player.song }) }
@@ -237,6 +242,7 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Typing(on) => s.typing = on
         .Query(text) => set_query(mut s, move text)
         .Peek(ix) => s.peek = ix
+        .Folder(ix) => toggle_folder(mut s, ix)
         .Server(text) => {
             s.server = move text
             if s.sign_in_fault is .BadAddress { s.sign_in_fault = .None }
@@ -383,6 +389,7 @@ fn forget_listener(mut s: State) {
     s.leaving = false
     s.dressing = false
     s.dialog = .None
+    s.rules = RuleSheet {}
     s.mix = Mix {}
     s.lib = Library {}
     s.player = Player { volume: s.player.volume, muted: s.player.muted }
@@ -401,6 +408,7 @@ fn forget_listener(mut s: State) {
     s.naming = .None
     s.press = .None
     s.typing = false
+    s.folders = Folders {}
     s.rail_scroll = 0.0
     s.made = ""
     s.gone.clear()

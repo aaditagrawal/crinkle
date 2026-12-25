@@ -750,8 +750,11 @@ priv fn read_playlist(mut p: std.json.Pull) -> Playlist fails { std.json.Bad } {
         else if is_key(k, "public") { l.public = flag(mut p)? }
         else if is_key(k, "readonly") { if flag(mut p)? { l.fixed = true } }
         else if is_key(k, "rules") {
-            if p.peek_kind()? is .Object { l.smart = true; l.fixed = true }
-            p.skip_value()?
+            if p.peek_kind()? is .Object {
+                l.smart = true
+                l.fixed = true
+                l.rules = std.bytes.to_str(p.read_raw()?) ?? ""
+            } else { p.skip_value()? }
         }
         else if is_key(k, "createdAt") || is_key(k, "created") { l.created = date(mut p)? }
         else if is_key(k, "updatedAt") || is_key(k, "changed") { l.changed = date(mut p)? }

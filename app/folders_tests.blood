@@ -1,0 +1,64 @@
+namespace app
+
+fn with_folders(width: f32) -> State {
+    let s = fixture_state(400)
+    s.page = .Songs
+    s.player.playing = false
+    s.w = width
+    s.lib.playlists = [
+        Playlist { id: "a", name: "Road trips / Night drives" },
+        Playlist { id: "b", name: "Sunday" },
+        Playlist { id: "c", name: "Road trips/West/One", fixed: true },
+        Playlist { id: "d", name: "Road trips/West/Two", songs: [12] },
+        Playlist { id: "e", name: "Found//songs" }
+    ]
+    s.group_lists()
+    s
+}
+
+test "playlist folders group only well-formed paths and keep first appearance order" {
+    let s = with_folders(1280.0)
+    assert s.folders.rows == [RailItem.Folder(1), .List(0), .Folder(2), .List(2), .List(3), .List(1), .List(4)]
+    assert s.folders.dirs[1].total == 3 && s.folders.dirs[2].total == 2
+    assert s.folders.labels[0] == "Night drives" && s.lib.playlists[0].name == "Road trips / Night drives"
+    for name in ["", "Radio", "/Pop", "Jazz / ", "Rare/  /Dance", "a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r"] {
+        assert folder_parts(name).is_empty()
+    }
+    toggle_folder(mut s, 2)
+    toggle_folder(mut s, 1)
+    assert s.rail_count() == 3 && s.folders.place(3) == NONE && s.folders.place(4) == 2
+    s.group_lists()
+    toggle_folder(mut s, 1)
+    assert s.rail_count() == 5 && s.folders.place(0) == 1 && s.folders.place(3) == NONE
+    show_list(mut s, 3)
+    assert s.folders.place(3) == 4 && s.asks.is_empty()
+}
+
+test "folder rows protect fixed playlists, follow clicked lists and carry songs to their original IDs" {
+    for width in [1280.0f32, 960.0] {
+        let r = Rig.new(with_folders(width))
+        r.click_on(rail_row_id(0))
+        assert r.s.rail_count() == 3 && r.s.asks.is_empty()
+        r.click_on(rail_row_id(1))
+        assert r.s.page == Page.Playlist { ix: 1 }
+        r.say(.Open(.Playlist { ix: 2 }))
+        assert r.s.rail_count() == 7
+        r.say(.Open(.Songs))
+        let _ = asked(mut r.s)
+        let top = TOP_H + RAIL_TOP
+        r.pull(cell_id(5, 0), 46.0, top + RAIL_ROW_H * 0.5)
+        assert r.s.goal(r.s.grid()) is .None
+        r.carry(46.0, top + RAIL_ROW_H * 3.5)
+        assert r.s.goal(r.s.grid()) is .None
+        r.carry(46.0, top + RAIL_ROW_H * 4.5)
+        assert r.s.goal(r.s.grid()) == Goal.List { ix: 3 }
+        r.put_down(46.0, top + RAIL_ROW_H * 4.5)
+        assert r.s.lib.playlists[3].songs == [12, 4]
+        assert asked(mut r.s) == [Ask.AddTo { list: 3, songs: [4] }]
+        r.say(.Folder(1))
+        r.say(.NewList)
+        assert r.w.rect_of(name_id(r.s, r.s.grid())) is .Some(_)
+        r.key(.Escape)
+        assert r.s.asks.is_empty()
+    }
+}

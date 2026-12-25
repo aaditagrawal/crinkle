@@ -66,6 +66,8 @@ fn end_name(mut s: State, kept: bool, mut cmds: ui.Cmds<Msg>) {
     if !kept || name.is_empty() || name == s.lib.playlists[i].name { return }
     // Its row in the rail moves with the player's answer.
     s.lib.playlists[i].name = name.clone()
+    s.group_lists()
+    show_list(mut s, i.to_u32())
     s.asks.push(.Rename { id: s.lib.playlists[i].id.clone(), name })
 }
 
@@ -144,6 +146,7 @@ fn row_without(i: u32, ix: u32) -> u32 { if i == NONE || i < ix { i } else if i 
 /// Takes a playlist out of the rail, and everything that pointed at the rows below it moves up with them.
 fn forget_row(mut s: State, ix: u32) {
     let _ = s.lib.playlists.try_remove(ix.to_u64())
+    s.group_lists()
     s.source = row_without(s.source, ix)
     s.peek = NONE
     s.press = .None

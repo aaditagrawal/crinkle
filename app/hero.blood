@@ -194,6 +194,7 @@ fn blocks(mut v: ui.View<Msg>, s: State, name: str, w: f32) {
     let play = "Play "
     play.push(name)
     v.row("buttons", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 12.0 }) { mut v =>
+        if s.smart_list() is .Some(_) { rules_button(mut v) }
         if !any {
             for (key, sign_, said, d, side) in [("shuffle", Icon.Shuffle, mix, ROUND, 20.0f32), ("play", Icon.Play, play, ROUND_PLAY, 24.0)] {
                 v.stack(key, fixed(d, d)) { mut v =>
@@ -206,7 +207,7 @@ fn blocks(mut v: ui.View<Msg>, s: State, name: str, w: f32) {
             return
         }
         if s.page is .Album { .. } | .Artist { .. } | .Playlist { .. } {
-            radio_button(mut v, name, w >= 450.0)
+            radio_button(mut v, name, w >= (if s.smart_list() is .Some(_) { 542.0 } else { 450.0 }))
         }
         round_button(mut v, "shuffle", mix, ROUND, Sign { icon: .Shuffle, side: 20.0, ink: TEXT, rest: PAPER_SHEER }, .ShufflePage)
         round_button(mut v, "play", play, ROUND_PLAY, Sign { icon: .Play, side: 24.0, ink: INK, rest: PAPER }, .PlayPage)

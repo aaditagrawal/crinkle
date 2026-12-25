@@ -1,0 +1,228 @@
+/// The server has already selected the songs. Explain its rules without reordering or evaluating them.
+namespace app
+
+const RULE_ROWS: u64 = 8
+
+struct RuleLine {
+    text: str
+    depth: u64 = 0
+    heading: bool = false
+}
+
+pub struct RuleSheet {
+    lines: Vec<RuleLine> = []
+    page: u64 = 0
+    raw: bool = false
+}
+
+/// Split long values at character boundaries. Do not let a huge rule allocate a window per line.
+fn RuleSheet.add(mut sheet: RuleSheet, depth: u64, text: str, heading: bool = false) {
+    let start: u64 = 0
+    let units: u64 = 0
+    let limit = if sheet.raw { 54u64 } else { 48u64 - std.num.min<u64>(depth, 6) * 2 }
+    let i: u64 = 0
+    while i < text.len() {
+        let ch = std.text.decode_char(text, i)
+        let wide: u64 = if ch.c > 255 { 2 } else { 1 }
+        if units + wide > limit || ch.c == 10 {
+            sheet.lines.push(RuleLine { depth, text: text[start..i].clone(), heading })
+            start = if ch.c == 10 { i + 1 } else { i }
+            units = 0
+        }
+        if ch.c != 10 { units += wide }
+        i += ch.len
+    }
+    if start < text.len() { sheet.lines.push(RuleLine { depth, text: text[start..text.len()].clone(), heading }) }
+}
+
+fn condition_name(op: str) -> str {
+    match std.text.ascii_lower_str(op) {
+        "is" => "is"
+        "isnot" => "is not"
+        "gt" => ">"
+        "lt" => "<"
+        "contains" => "contains"
+        "notcontains" => "excludes"
+        "startswith" => "starts with"
+        "endswith" => "ends with"
+        "intherange" => "between"
+        "before" => "before"
+        "after" => "after"
+        "inthelast" => "in the last"
+        "notinthelast" => "not in the last"
+        "inplaylist" => "in playlist"
+        "notinplaylist" => "outside playlist"
+        "ismissing" => "missing"
+        "ispresent" => "present"
+        _ => ""
+    }
+}
+
+fn rule_field(field: str) -> str {
+    match std.text.ascii_lower_str(field) {
+        "playcount" => "Plays"
+        "lastplayed" => "Last played"
+        "loved" => "Starred"
+        "dateloved" => "Date starred"
+        "dateadded" => "Date added"
+        "albumdateadded" => "Album added"
+        "artist" => "Artist"
+        "genre" => "Genre"
+        "year" => "Year"
+        "album" => "Album"
+        "rating" => "Rating"
+        "missing" => "Missing"
+        "duration" => "Duration (s)"
+        "discnumber" => "Disc"
+        "tracknumber" => "Track"
+        "albumartist" => "Album artist"
+        "title" => "Title"
+        _ => field.clone()
+    }
+}
+
+fn rule_value(mut p: std.json.Pull) -> str fails { std.json.Bad } {
+    if p.peek_kind()? is .Str { return p.read_str()? }
+    let raw = std.bytes.to_str(p.read_raw()?) ?? ""
+    if raw == "true" { return "yes" }
+    if raw == "false" { return "no" }
+    raw
+}
+
+fn rule_sort(value: str) -> str {
+    let out = "Sort by   "
+    let first = true
+    for field in value.split(",") {
+        let name = field.trim()
+        if !first { out.push("  ·  ") }
+        first = false
+        if name.starts_with("-") && name.len() > 1 {
+            out.push(rule_field(name[1..name.len()].clone()))
+            out.push(" ↓")
+        } else { out.push(rule_field(name)) }
+    }
+    out
+}
+
+/// A pull parser visits duplicate keys in document order. Unknown operations retain their whole argument.
+fn RuleSheet.read(mut sheet: RuleSheet, mut p: std.json.Pull, depth: u64) fails { std.json.Bad } {
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        let op = std.bytes.to_str(k) ?? ""
+        let kind = p.peek_kind()?
+        if (op == "all" || op == "any" || op == "none") && kind is .Array && depth < 16 {
+            sheet.add(depth, if op == "all" { "Match all" } else if op == "any" { "Match any" } else { "Match none" }, true)
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(child) {
+                if child is .Object { sheet.read(mut p, depth + 1)? }
+                else { sheet.add(depth + 1, std.bytes.to_str(p.read_raw()?) ?? "") }
+            }
+            continue
+        }
+        let verb = condition_name(op)
+        if !verb.is_empty() && kind is .Object {
+            p.enter_object()?
+            while p.next_field_key()? is .Some(name) {
+                let field = rule_field(std.bytes.to_str(name) ?? "")
+                let value = rule_value(mut p)?
+                let line = "$field $verb $value"
+                if verb == "in the last" || verb == "not in the last" { line.push(if value == "1" { " day" } else { " days" }) }
+                sheet.add(depth, line)
+            }
+            continue
+        }
+        if op == "sort" || op == "order" || op == "limit" || op == "limitPercent" || op == "name" {
+            let value = rule_value(mut p)?
+            let line = match op {
+                "sort" => rule_sort(value)
+                "order" => if value == "desc" { "Descending" } else if value == "asc" { "Ascending" } else { "Order   $value" }
+                "limit" => "Limit   $value"
+                "limitPercent" => "Limit   $value%"
+                _ => value.clone()
+            }
+            sheet.add(depth, line, true)
+        } else {
+            let raw = std.bytes.to_str(p.read_raw()?) ?? ""
+            sheet.add(depth, "$op   $raw")
+        }
+    }
+}
+
+fn RuleSheet.of(source: str, raw: bool) -> RuleSheet {
+    let sheet = RuleSheet { raw }
+    if source.len() > 262144 { sheet.add(0, "Rules too large to preview") }
+    else if !source.is_empty() {
+        let p = std.json.Pull.new(source)
+        if raw || (try sheet.read(mut p, 0)).is_err() {
+            sheet.lines.clear()
+            sheet.add(0, source)
+        }
+    }
+    if sheet.lines.is_empty() { sheet.add(0, "No rules from Navidrome") }
+    sheet
+}
+
+fn State.smart_list(s: State) -> Option<u64> {
+    if s.page is .Playlist { ix } && ix < s.lib.playlists.len() && s.lib.playlists[ix.to_u64()].smart { return .Some(ix.to_u64()) }
+    .None
+}
+
+fn open_rules(mut s: State, raw: bool, mut cmds: ui.Cmds<Msg>) {
+    let .Some(ix) = s.smart_list() else { return }
+    s.rules = RuleSheet.of(s.lib.playlists[ix].rules, raw)
+    s.dialog = .Rules
+    s.typing = false
+    focus_on(mut s, dialog_tile().child("top").child("close").child("act"), true, mut cmds)
+}
+
+fn rules_button(mut v: ui.View<Msg>) {
+    v.stack("rules", fixed(80.0, ROUND)) { mut v =>
+        bed_round(mut v, PAPER_SHEER, ROUND * 0.5)
+        line_in(mut v, "label", "Rules", 14.0, MEDIUM, TEXT, 80.0, ROUND, .Center)
+        act_round(mut v, "Smart playlist rules", .Dark, ROUND * 0.5, .Rules(false))
+    }
+}
+
+fn rules_dialog(mut v: ui.View<Msg>, s: State) {
+    dialog_title(mut v, "Smart playlist")
+    let .Some(ix) = s.smart_list() else { line(mut v, "gone", "Playlist unavailable", 15.0, REGULAR, SOFT, 44.0); return }
+    let p = s.lib.playlists[ix]
+    let sheet = s.rules
+    let start = sheet.page * RULE_ROWS
+    let end = std.num.min<u64>(sheet.lines.len(), start + RULE_ROWS)
+    let pages = (sheet.lines.len() + RULE_ROWS - 1) / RULE_ROWS
+    v.row("bar", ui.Box { h: .Fixed { pt: 44.0 }, gap: 8.0, align: .Center }) { mut v =>
+        line(mut v, "name", p.name, 15.0, MEDIUM, TEXT, 40.0)
+        if pages > 1 {
+            if start > 0 { round_button(mut v, "prev", "Previous rules", 40.0, Sign { icon: .Previous, side: 16.0, ink: TEXT, rest: RAISED }, .RulePage(false)) }
+            line_in(mut v, "number", "${sheet.page + 1} / $pages", 13.0, MONO, TEXT, 78.0, 44.0, .Center)
+            if end < sheet.lines.len() { round_button(mut v, "next", "Next rules", 40.0, Sign { icon: .Next, side: 16.0, ink: TEXT, rest: RAISED }, .RulePage(true)) }
+        }
+        if !p.rules.is_empty() { action_button(mut v, "raw", if sheet.raw { "Summary" } else { "JSON" }, 96.0, false, .Rules(!sheet.raw)) }
+    }
+    drop(mut v, "gap", 10.0)
+    v.col("conditions", tall(200.0)) { mut v =>
+        for i in start..end {
+            let r = sheet.lines[i]
+            v.row_ix(i, tall(25.0)) { mut v =>
+                if r.depth != 0 { gap(mut v, "depth", 16.0 * std.num.min<u64>(r.depth, 6).to_f32()) }
+                line(mut v, "line", r.text, if sheet.raw { 13.0 } else { 15.0 }, if sheet.raw { MONO } else if r.heading { MEDIUM } else { REGULAR }, if r.heading { PAPER } else { TEXT }, 25.0)
+            }
+        }
+    }
+    line(mut v, "preview", "Preview   ·   ${songs_said(p.songs.len())}", 14.0, MEDIUM, SOFT, 36.0)
+    for i in 0..std.num.min<u64>(p.songs.len(), 3) { preview_track(mut v, s, i, p.songs[i]) }
+}
+
+fn State.refresh_rules(mut s: State) {
+    if !(s.dialog is .Rules) { return }
+    if s.smart_list() is .Some(i) {
+        let sheet = RuleSheet.of(s.lib.playlists[i].rules, s.rules.raw)
+        sheet.page = std.num.min<u64>(s.rules.page, sheet.lines.len().saturating_sub(1) / RULE_ROWS)
+        s.rules = move sheet
+    } else {
+        s.rules = RuleSheet {}
+        s.dialog = .None
+        s.wish = ui.Id.none()
+    }
+}

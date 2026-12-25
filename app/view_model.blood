@@ -71,6 +71,8 @@ pub struct Playlist {
     pub songs: Vec<u32> = []
     /// Made by a rule or by somebody else, so it takes no songs and gives none away.
     pub fixed: bool = false
+    pub smart: bool = false
+    pub rules: str = ""
 }
 
 /// The four parts the whole library falls into. Every song is in exactly one.

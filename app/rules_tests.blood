@@ -1,0 +1,50 @@
+namespace app
+
+const SMART_SOURCE: str = r#"{"all":[{"any":[{"is":{"genre":"Rock"}},{"is":{"genre":"Jazz"}}]},{"inTheLast":{"dateAdded":21}},{"extra":{"field":7,"new":3}}],"sort":"-year,title","order":"asc","limitPercent":20}"#
+
+test "smart playlist summary preserves nested conditions and opaque clauses in server order" {
+    let rules = RuleSheet.of(SMART_SOURCE, false)
+    let expected = ["Match all", "Match any", "Genre is Rock", "Genre is Jazz", "Date added in the last 21 days", r#"extra   {"field":7,"new":3}"#, "Sort by   Year ↓  ·  Title", "Ascending", "Limit   20%"]
+    assert expected.len() == rules.lines.len()
+    for i in 0..expected.len() { assert expected[i] == rules.lines[i].text }
+    assert rules.lines[2].depth == 2 && rules.lines[5].depth == 1 && rules.lines[6].depth == 0
+    let source = RuleSheet.of(SMART_SOURCE, true)
+    let joined: str = ""
+    for line in source.lines { joined.push(line.text) }
+    assert joined == SMART_SOURCE
+    assert RuleSheet.of("", false).lines.len() == 1
+    assert RuleSheet.of("{", false).lines[0].text == "{"
+}
+
+test "smart playlist detail is read-only and previews server order on compact and wide windows" {
+    for w in [MIN_W, 1280.0f32] {
+        let s = with_folders(w)
+        s.h = MIN_H
+        let p = playlist_of(core.Playlist { id: "c", name: "Road trips/West/One", smart: true, rules: SMART_SOURCE.clone(), songs: [12, 4, 9, 22] })
+        assert p.fixed && p.smart
+        s.lib.playlists[2] = move p
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Open(.Playlist { ix: 2 }), mut cmds)
+        let _ = asked(mut s)
+        let r = Rig.new(move s)
+        let before = r.s.queue.clone()
+        assert r.s.own_list() is .None
+        r.click_on(block("rules").child("act"))
+        assert r.s.dialog is .Rules && r.s.rules.page == 0 && r.s.rules.lines.len() == 9
+        r.key(.Right)
+        assert r.s.rules.page == 1
+        r.click_on(dialog_tile().child("bar").child("raw").child("act"))
+        assert r.s.rules.raw && r.s.rules.page == 0
+        assert r.s.lib.playlists[2].songs == [12, 4, 9, 22]
+        r.key(.Escape)
+        assert r.s.dialog is .None && r.s.queue == before && r.s.asks.is_empty()
+        r.s.rows.clear()
+        r.s.lib.playlists[2].songs.clear()
+        r.w.invalidate()
+        r.frame()
+        r.click_on(block("rules").child("act"))
+        assert r.s.dialog is .Rules
+        r.cmd("q")
+        assert r.s.quitting && asked(mut r.s) == [Ask.Quit]
+    }
+}
