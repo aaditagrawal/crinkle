@@ -71,8 +71,8 @@ test "Shift and the arrows, and Ctrl+A" {
 test "keys act on all that is chosen" {
     let r = in_songs(.Playlist { ix: 1 }, 1280.0)
     let own = r.s.lib.playlists[1].songs.clone()
-    r.press_with(3, HOLD)
-    r.press_with(5, HOLD)
+    r.press_with(2, HOLD)
+    r.press_with(4, HOLD)
     let two: Vec<u32> = [own[1], own[3]]
     let to = r.s.next_place()
     let end = r.s.queue.len()
