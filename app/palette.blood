@@ -179,7 +179,10 @@ pub fn Palette.dyed(p: Palette, c: ui.Color) -> ui.Color {
     }
     if is_same(c, black.role(.PaperTinted)) { return p.role(.PaperTinted) }
     for r in [Role.Ground, .Panel, .Raised, .Line, .Mute, .MuteOnPaper, .Soft, .Text, .Paper, .Pale] {
-        if is_same(c, black.role(r)) { return p.role(r).with_alpha(c.a) }
+        if !is_same(c, black.role(r)) { continue }
+        // Blending is linear, where dark over light needs far more of itself to look as strong as light over dark.
+        let quiet = p.base is .Paper && c.a > 0.0 && c.a < 1.0 && (r is .Text | .Paper)
+        return p.role(r).with_alpha(if quiet { 1.0 - std.f32.pow(1.0 - c.a, 2.6) } else { c.a })
     }
     if is_same(c, black.role(.Ink)) {
         // A veil over a cover stays dark.
@@ -238,8 +241,9 @@ priv const WIDTH_BITS: u32 = 1023
 
 /// The picture of light this palette wants in place of `a`, which names a plain one. None where there is no light.
 pub fn Palette.lit(p: Palette, a: Art) -> Option<Art> {
-    if !(a.look is .Field | .Room) { return .Some(a) }
     let base: u32 = match p.base { .Black => 0, .Graphite => 1, .Paper => 2 }
+    if a.look is .Lamp { return .Some(Art { px: a.px | (base << (SHADE_AT + LAMP_SHADE)), ..a }) }
+    if !(a.look is .Field | .Room) { return .Some(a) }
     let of: u32 = match p.glow {
         .Cover => 0
         .Tint => p.tint.place().to_u32() + 1
