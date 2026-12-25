@@ -1,0 +1,85 @@
+/// Graph paper for the instruments: figures and units three by five dots small, and the colours of a trace.
+namespace viz
+
+/// How much light the lines of a graticule and its figures have.
+const LINE: f32 = 0.24
+const FIGURE: f32 = 0.48
+
+const SIGNS: str = "0123456789-.HZDBKMSLR"
+/// The upper left dot is the highest of 15 bits.
+const SHAPES: [u64; 21] = [
+    0o75557, 0o26227, 0o71747, 0o71717, 0o55711, 0o74717, 0o74757, 0o71122, 0o75757, 0o75717, 0o00700, 0o00002,
+    0o55755, 0o71247, 0o65556, 0o65656, 0o55655, 0o57755, 0o74717, 0o44447, 0o65655
+]
+
+/// One sign with its left upper dot at `x`, `y`. What lies beside the board is left out.
+@overflow(wrap)
+pub fn Field.sign(mut f: Field, x: u64, y: u64, c: u8, light: f32) {
+    let k: u64 = 0
+    while k < SHAPES.len() && SIGNS.byte(k) != c { k += 1 }
+    if k == SHAPES.len() || x + 3 > f.cols || y + 5 > f.rows { return }
+    for i in 0..15 {
+        if (SHAPES[k] >> (14 - i)) & 1 == 1 { f.set((y + i / 3) * f.cols + x + i % 3, 0.78, light) }
+    }
+}
+
+/// Signs from `x` on.
+pub fn Field.signs(mut f: Field, x: u64, y: u64, s: str, light: f32) { for i in 0..s.len() { f.sign(x + 4 * i, y, s.byte(i), light) } }
+
+/// A whole number that ends before the column `x`. Gives back where it begins.
+pub fn Field.figure(mut f: Field, x: u64, y: u64, v: i64, light: f32) -> u64 {
+    let n = std.num.min((if v < 0 { -v } else { v }).to_u64(), 99999)
+    let at = x
+    while at >= 4 {
+        at -= 4
+        f.sign(at + 1, y, (n % 10).to_u8() + '0', light)
+        n = n / 10
+        if n == 0 { break }
+    }
+    if v < 0 && at >= 4 {
+        at -= 4
+        f.sign(at + 1, y, '-', light)
+    }
+    at
+}
+
+/// The same colour, as lively as a lamp. Greys stay grey.
+priv fn vivid(k: Ink) -> Ink {
+    let m = std.f32.max(std.f32.abs(k.r), std.f32.max(std.f32.abs(k.g), std.f32.abs(k.b)))
+    if m < 0.08 { return Ink {} }
+    tween(k, k, 0.0, std.f32.max(1.0, ramp(0.08, 0.25, m) * 0.95 / m))
+}
+
+/// Between two colours, `by` times as strong.
+priv fn tween(a: Ink, b: Ink, t: f32, by: f32) -> Ink {
+    let r = mix(a.r, b.r, t) * by
+    let g = mix(a.g, b.g, t) * by
+    let l = mix(a.b, b.b, t) * by
+    let most = std.f32.max(r, std.f32.max(g, l))
+    Ink { r, g, b: l, reach: if most < 0.001 { 1000.0 } else { 1.0 / most } }
+}
+
+const TONES: u64 = 16
+
+/// Paper first, then sixteen steps from the cover's strongest colour to its second.
+priv fn dip_ramp(c: Cover, mut f: Field) {
+    let a = vivid(c.inks[0])
+    let b = vivid(c.inks[1])
+    // Beside a colour a grey would look like a lamp gone out.
+    if b.reach > 900.0 { b = a }
+    let inks: Vec<Ink> = [Ink {}]
+    for i in 0..TONES { inks.push(tween(a, b, ramp(0.25, 1.0, i.to_f32() / (TONES - 1).to_f32()), 1.0)) }
+    f.dip(inks)
+}
+
+/// The frequency that is loudest, between the bands: the top of the curve through the highest one and its neighbours.
+pub fn Frame.pitch(f: Frame) -> f32 {
+    let b: u64 = 1
+    for i in 1..BANDS - 1 { if f.db[i] > f.db[b] { b = i } }
+    let den = f.db[b - 1] - 2.0 * f.db[b] + f.db[b + 1]
+    let off = if den < -0.001 { std.f32.min(0.5, std.f32.max(-0.5, 0.5 * (f.db[b - 1] - f.db[b + 1]) / den)) } else { 0.0 }
+    let hz = 32.0 * std.f32.pow(500.0, (b.to_f32() + off) / 63.0)
+    // As exact as it is known: two figures, or three.
+    let step: f32 = if hz < 200.0 { 1.0 } else if hz < 1000.0 { 5.0 } else { 50.0 }
+    std.f32.floor(hz / step + 0.5) * step
+}

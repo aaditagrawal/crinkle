@@ -2,6 +2,8 @@
 namespace viz
 
 pub const BANDS: u64 = 64
+/// Points of the waveform.
+pub const WAVE: u64 = 512
 
 /// Strikes in one of the three ranges.
 @derive(Copy)
@@ -25,6 +27,17 @@ pub struct Frame {
     pub pan: Vec<f32>
     /// How much of each pitch class sounds, C first, the strongest 1.
     pub chroma: Vec<f32>
+    /// The sound itself around this moment, left and right, -1 to 1: 43 ms of it, begun where it looks most like the
+    /// last picture, so that a held tone stands still. Loud parts of the song reach 1, whatever its master.
+    pub wave_l: Vec<f32>
+    pub wave_r: Vec<f32>
+    /// Milliseconds from its first point to its last, and the highest sample of these 40 ms in dB below full scale.
+    pub wave_ms: f32 = 42.7
+    pub wave_db: f32 = -120.0
+    /// Per band, as it is: dB below a sine at full scale. At once up, 110 dB a second down.
+    pub db: Vec<f32>
+    /// The band that has been the loudest lately, in the same dB. It takes seconds to change.
+    pub top: f32 = -40.0
     pub low: Hit = Hit {}
     pub mid: Hit = Hit {}
     pub high: Hit = Hit {}
@@ -50,7 +63,7 @@ pub struct Frame {
 }
 
 pub fn Frame.new() -> Frame {
-    Frame { level: plane(BANDS, 0.0), pan: plane(BANDS, 0.0), chroma: plane(12, 0.0) }
+    Frame { level: plane(BANDS, 0.0), pan: plane(BANDS, 0.0), chroma: plane(12, 0.0), wave_l: plane(WAVE, 0.0), wave_r: plane(WAVE, 0.0), db: plane(BANDS, -120.0) }
 }
 
 /// The stage with the top spread out: a build is well below 1 and only a drop comes near.

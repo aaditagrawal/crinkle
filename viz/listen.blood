@@ -22,7 +22,12 @@ const LOUD: u64 = 143
 const STAGE: u64 = 144
 const NOISE: u64 = 145
 const BALANCE: u64 = 146
-const STEP: u64 = 147
+const TOP: u64 = 147
+const TRUE_DB: u64 = 148
+const PEAK: u64 = 212
+const STEP: u64 = 213
+/// Brings a sine at full scale on both sides to 0 dB.
+const FULL: f32 = 0.9
 
 pub struct Ear {
     plan: Plan
@@ -52,6 +57,9 @@ pub struct Ear {
     // Ballistics
     level: Vec<f32>
     glow: Vec<f32>
+    fall: Vec<f32>
+    /// The loudest band lately, on the true scale.
+    crown: f32
     pan: Vec<f32>
     chroma: Vec<f32>
     // Strikes
@@ -98,6 +106,8 @@ priv struct Bank {
     count: Vec<u64>
     from: Vec<u64>
     weight: Vec<f32>
+    /// What to add to a band's dB so that a pure tone says the same in every band, however wide.
+    lift: Vec<f32>
     /// Per tier and bin: the ear's weighting, 0 outside the range the tier answers for.
     heard: Vec<f32>
 }
@@ -109,7 +119,7 @@ const EDGE: [f32; 4] = [0.0, 400.0, 2500.0, 1000000.0]
 priv fn centre_of(b: u64) -> f32 { 32.0 * std.f32.pow(500.0, b.to_f32() / 63.0) }
 
 priv fn bank_for(inner: u32) -> Bank {
-    let b = Bank { tier: [], first: [], count: [], from: [], weight: [], heard: plane(TIERS * N / 2, 0.0) }
+    let b = Bank { tier: [], first: [], count: [], from: [], weight: [], lift: [], heard: plane(TIERS * N / 2, 0.0) }
     let step = std.f32.pow(500.0, 1.0 / 63.0)
     let fs = inner.to_f32()
     let norm: f32 = 2.0 / (N.to_f32() * 384.0) * 0.25
@@ -138,6 +148,7 @@ priv fn bank_for(inner: u32) -> Bank {
         b.first.push(first)
         b.count.push(count)
         b.from.push(from)
+        b.lift.push(if sum > 0.0 { db_of(sum) + FULL } else { 0.0 })
     }
     for t in 0..TIERS {
         let df = fs / SPAN[t].to_f32() / N.to_f32()
@@ -249,7 +260,7 @@ priv fn Ear.new(rate: u32) -> Ear {
         plan: Plan.new(), rate, inner, halvers: move halvers, hop, need, rings: move rings, written: RING, start: 0.0,
         re: plane(N, 0.0), im: plane(N, 0.0), bank: bank_for(inner), pl: plane(BANDS, 0.0), pr: plane(BANDS, 0.0),
         db: plane(BANDS, -120.0), awake: 0, top: -40.0, usual: plane(BANDS, -40.0),
-        level: plane(BANDS, 0.0), glow: plane(BANDS, 0.0), pan: plane(BANDS, 0.0), chroma: plane(12, 0.0), past: plane(BANDS, 0.0),
+        level: plane(BANDS, 0.0), glow: plane(BANDS, 0.0), fall: plane(BANDS, -120.0), crown: -30.0, pan: plane(BANDS, 0.0), chroma: plane(12, 0.0), past: plane(BANDS, 0.0),
         past2: plane(BANDS, 0.0), now_e: plane(BANDS, 0.0), rush: plane(4 * 64, 0.0), crest: plane(4, 0.0),
         last: Vec.filled(4, 0), strikes: Vec.filled(4 * 16, Strike { at: -1000.0, force: 0.0 }), struck: Vec.filled(4, 0),
         power: plane(40, 0.0), most: USUAL_MOST, seen: -70.0, stage: 0.0, noise: 0.0, sl: 0.0, sr: 0.0
@@ -274,6 +285,7 @@ pub fn Ear.seek(mut e: Ear, at: f64) {
     e.steps = 0
     flood(mut e.rush, 0.0)
     flood(mut e.out, 0.0)
+    flood(mut e.fall, -120.0)
     for l in mut e.last { l = 0 }
     for s in mut e.strikes { s = Strike { at: -1000.0, force: 0.0 } }
 }
@@ -380,6 +392,20 @@ priv fn Ear.step(mut e: Ear) {
         e.out[s + LEVEL + b] = e.level[b]
         e.out[s + PAN + b] = e.pan[b]
     }
+    let top: f32 = -120.0
+    for b in 0..BANDS {
+        let v = e.db[b] + e.bank.lift[b]
+        top = std.f32.max(top, v)
+        e.fall[b] = std.f32.max(v, e.fall[b] - 110.0 * DT)
+        e.out[s + TRUE_DB + b] = std.f32.max(-120.0, e.fall[b])
+    }
+    if top > -80.0 { e.crown += if top > e.crown { 12.0 * DT } else { -DT } }
+    e.out[s + TOP] = e.crown
+    // The highest point of the 10 ms, of all the sound there is.
+    let high: f32 = 0.0
+    let o = (RING + n * e.hop) & 4095
+    for i in o..o + std.num.min(e.hop, RING) { high = std.f32.max(high, std.f32.max(std.f32.abs(e.rings[0][i]), std.f32.abs(e.rings[1][i]))) }
+    e.out[s + PEAK] = high
     for c in 0..12 { e.out[s + CHROMA + c] = e.chroma[c] }
     e.out[s + BASS] = mean(e.level, 1, 13)
     e.out[s + MIDDLE] = mean(e.level, 14, 44)
@@ -673,9 +699,11 @@ pub fn Ear.look(mut e: Ear, moment: f64) {
     let b = (j % KEEP) * STEP
     for k in 0..BANDS {
         e.now.level[k] = mix(e.out[a + LEVEL + k], e.out[b + LEVEL + k], f)
+        e.now.db[k] = mix(e.out[a + TRUE_DB + k], e.out[b + TRUE_DB + k], f)
         e.now.pan[k] = mix(e.out[a + PAN + k], e.out[b + PAN + k], f)
     }
     for k in 0..12 { e.now.chroma[k] = mix(e.out[a + CHROMA + k], e.out[b + CHROMA + k], f) }
+    e.now.top = mix(e.out[a + TOP], e.out[b + TOP], f)
     e.now.bass = mix(e.out[a + BASS], e.out[b + BASS], f)
     e.now.middle = mix(e.out[a + MIDDLE], e.out[b + MIDDLE], f)
     e.now.treble = mix(e.out[a + TREBLE], e.out[b + TREBLE], f)
@@ -683,11 +711,75 @@ pub fn Ear.look(mut e: Ear, moment: f64) {
     e.now.stage = mix(e.out[a + STAGE], e.out[b + STAGE], f)
     e.now.noise = mix(e.out[a + NOISE], e.out[b + NOISE], f)
     e.now.balance = mix(e.out[a + BALANCE], e.out[b + BALANCE], f)
+    let high: f32 = 0.0
+    for k in (if i > oldest + 1 { i - 2 } else { oldest })..std.num.min(last, i + 1) + 1 { high = std.f32.max(high, e.out[(k % KEEP) * STEP + PEAK]) }
+    e.now.wave_db = 2.0 * db_of(high)
     e.now.section = e.sections[i % KEEP]
     e.now.low = e.hit(0, t)
     e.now.mid = e.hit(1, t)
     e.now.high = e.hit(2, t)
+    e.trace(t)
     e.looked = t
+}
+
+/// Frames of the slow rings that the start of the waveform may move: a whole turn of 45 Hz.
+const SLACK: u64 = 264
+
+/// Lays the sound around `t` into the frame. Of all places where it rises through zero the one is taken from where it
+/// is most like the last picture.
+@overflow(wrap)
+priv fn Ear.trace(mut e: Ear, t: f64) {
+    let newest = e.written / 4
+    let at = RING / 4 + (std.f64.min(std.f64.max(t - e.start, 0.0), 1000000.0) * e.inner.to_f64() / 4.0).to_u64()
+    // Never what has not come yet, nor what is gone.
+    let end = std.num.max(std.num.min(at + WAVE / 2 + SLACK / 2, newest), WAVE + SLACK)
+    if newest > end + RING - WAVE - SLACK - 8 { end = newest + WAVE + SLACK + 8 - RING }
+    let o = (end - WAVE - SLACK) & 4095
+    let l: [f32] = e.rings[4][o..o + WAVE + SLACK]
+    let r: [f32] = e.rings[5][o..o + WAVE + SLACK]
+    let from: u64 = SLACK / 2
+    let best: f32 = -1000000.0
+    let was = tail(l, r, 0)
+    for i in 1..SLACK {
+        let now = tail(l, r, i)
+        if was <= 0.0 && now > 0.0 {
+            let sum: f32 = 0.0
+            let all: f32 = 0.0000001
+            let k: u64 = 0
+            while k < WAVE {
+                let v = l[i + k] + r[i + k]
+                sum += v * (e.now.wave_l[k] + e.now.wave_r[k])
+                all += v * v
+                k += 4
+            }
+            let like = sum / std.f32.sqrt(all)
+            if like > best {
+                best = like
+                from = i
+            }
+        }
+        was = now
+    }
+    let k = 0.42 * std.f32.exp2(-e.most / 6.0206)
+    e.now.wave_ms = 4000.0 * WAVE.to_f32() / e.inner.to_f32()
+    for i in 0..WAVE {
+        e.now.wave_l[i] = soft_clip(k * l[from + i])
+        e.now.wave_r[i] = soft_clip(k * r[from + i])
+    }
+}
+
+/// Both sides, smoothed so that hiss makes no crossings of its own.
+@inline
+@overflow(wrap)
+priv fn tail(l: [f32], r: [f32], i: u64) -> f32 {
+    l[i] + r[i] + l[i + 1] + r[i + 1] + l[i + 2] + r[i + 2] + l[i + 3] + r[i + 3] + l[i + 4] + r[i + 4] + l[i + 5] + r[i + 5]
+}
+
+/// Straight in the middle, bent towards 1 at the ends.
+@inline
+priv fn soft_clip(x: f32) -> f32 {
+    let v = std.f32.min(3.0, std.f32.max(-3.0, x))
+    v * (27.0 + v * v) / (27.0 + 9.0 * v * v)
 }
 
 /// The last strike of a range that is not after `t`.
