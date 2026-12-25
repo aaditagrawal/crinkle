@@ -257,7 +257,8 @@ priv fn lateness(beats: u64) -> Vec<f64> needs { std.tasks.Tasks, std.sys.Unix, 
                 // Where the music is as the window gets the picture, and 19 ms later the screen shows it.
                 let at = ear.read().now + SEEN_AFTER_S - 0.003
                 let _ = e.words.try_send(.Taken { waited_ns: 0, spent_ns: 1000 })
-                if light > was * 1.005 {
+                // A click lights the board at once; a figure that changes or a cap that falls moves its light far less.
+                if light > was * 1.15 {
                     // A picture that came late on a busy machine says nothing about where it was drawn for.
                     if fading > 6 && at - was_at < 0.0167 * beats.to_f64() + 0.005 {
                         let n = std.f64.round((at - 0.5) / 0.61)
