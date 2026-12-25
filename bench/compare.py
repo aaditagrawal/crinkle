@@ -12,6 +12,7 @@
 Scenarios: cold warm memory cpu scroll pages search click seek size. Each prints one line of JSON per app.
 """
 import argparse
+import fcntl
 import json
 import os
 import pathlib
@@ -357,7 +358,11 @@ def click(app, o):
                 ear.hush()
                 t = app.play_row(s["row"])
                 time.sleep(3.6)
-                start, lost = began(ear, t, x) or (None, None)
+                found = began(ear, t, x)
+                if not found:  # a slow answer of the server is a slow start, not a missing one
+                    time.sleep(6.5)
+                    found = began(ear, t, x, 10)
+                start, lost = found or (None, None)
                 got[name + "_ms"].append(ms(start))
                 got[name + "_dropouts_ms"].append(lost)
                 got["wrong_sound_before_ms"].append(audible(ear.since(t, t + max(start - 0.005, 0))[0]) if start is not None else None)
@@ -503,6 +508,12 @@ def main():
                                   "-p", f"RuntimeMaxSec={7200 if o.what == 'all' else 600}", unit, sys.executable, *sys.argv])
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, stopped)
+    (TOOLS / "bench").mkdir(exist_ok=True)
+    alone = open(TOOLS / "bench/lock", "w")
+    try:
+        fcntl.flock(alone, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit("another bench is running, and both would use the same profiles")
     names = list(APPS) if o.app == "both" else [o.app]
     o.load = os.getloadavg()[0]
     if o.what == "prepare":

@@ -1,6 +1,6 @@
 # Feishin and Crinkle, side by side
 
-One command, on an idle machine on mains power, with nobody touching it (about 25 minutes):
+One command, on an idle machine on mains power, with nobody touching it (about 27 minutes):
 
     scripts/build-linux.sh && uv run bench/compare.py prepare && uv run bench/compare.py all
 
@@ -12,8 +12,9 @@ medians. `uv run bench/compare.py report FILE` prints that table again. `prepare
 One scenario alone: `uv run bench/compare.py click --app feishin`. Each takes about a minute per app (`click` and `cpu` up to 90 s)
 and prints one line of JSON: raw samples, median, quartiles, extremes, how many samples are missing, how busy the machine was, and
 how busy others kept it in the 2 s before (`others_busy_percent`; above 15 the table says so).
+Only one bench runs at a time, because they share the profiles.
 A failed scenario prints `failed` and why; a sample that never came is counted as missing, not left out in silence.
-On a busy machine `all --anyway --once` rehearses everything in a quarter of an hour; its files are named `rehearsal-` and say so in the table.
+On a busy machine `all --anyway --once` rehearses everything in 17 minutes; its files are named `rehearsal-` and say so in the table.
 
 Needs `Xvnc`, `openbox`, `pipewire`, `wireplumber`, `pipewire-pulse`, `dbus-daemon`, `ffmpeg`, `fincore`, `busctl` and Feishin 1.17.0 unpacked and
 signed in at `~/.local/share/chillifries-toolchain/feishin` (`BENCH_FEISHIN` for another place). `BENCH_SERVER`, `BENCH_USER` and
@@ -40,7 +41,7 @@ and in Feishin the page under its two bars, 870 x 570.
 | `scroll` | The wheel, turned so that the full song list moves 10,000 points a second, to its end | Time between frames that reached the screen; share later than 25 ms; CPU per frame; time until the covers are complete after the stop | 2 passes |
 | `pages` | Click on a page's name | `changed`: the page area first differs. `done`: it has reached its final picture, covers included. First visits apart | 5 laps of 4 pages |
 | `search` | Last letter of a word, with the results for the letters before it on screen | same two moments in the result area, with the pointer out of it | 6 words |
-| `click` | Press on a song row (Feishin: second press of its double click) | The clicked song's first sample above -80 dBFS at the null sink. `uncached`: song never fetched. `cached`: same songs again. `wrong_sound_before`: other sound between click and song. `dropouts`: silence in its first 3.5 s that the file doesn't have, a swallowed beginning included | 2 x 5 songs, each twice |
+| `click` | Press on a song row (Feishin: second press of its double click) | The clicked song's first sample above -80 dBFS at the null sink. `uncached`: song never fetched, listened for up to 10 s. `cached`: same songs again. `wrong_sound_before`: other sound between click and song. `dropouts`: silence in its first 3.5 s that the file doesn't have, a swallowed beginning included | 2 x 5 songs, each twice |
 | `seek` | Click in the seek bar while playing | First sound from the new place, to 2 ms. `landed_off_by_s` shows where it landed, `fell_silent` whether the seek ended the sound | 2 x 10 seeks |
 
 For `click` and `seek` the recording is compared with the decoded song, because sound alone proves nothing: in rehearsal Crinkle, clicked while

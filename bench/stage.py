@@ -68,14 +68,19 @@ class Stage:
 
     def _open(self):
         d = self.dir
-        n = next(i for i in range(210, 240) if not os.path.exists(f"/tmp/.X11-unix/X{i}"))
-        self.display = f":{n}"
         # `CRINKLE_OUTPUT=null` would silence what is to be heard here, and `CRINKLE_TRACE` would cost time.
         base = {k: v for k, v in os.environ.items()
                 if k not in ("WAYLAND_DISPLAY", "PULSE_SERVER", "PULSE_SINK", "PIPEWIRE_REMOTE", "PIPEWIRE_NODE", "XAUTHORITY")
                 and not k.startswith(("CLAUDE", "ANTHROPIC", "CRINKLE_", "VIRTUAL_ENV"))}
-        self.xvnc = self._run("Xvnc", self.display, "-geometry", "%dx%d" % SCREEN, "-depth", "24", "-rfbport", "-1",
-                              "-rfbunixpath", str(d / "rfb"), "-SecurityTypes", "None", "-rendernode", "/dev/dri/renderD128", env=base)
+        for n in (i for i in range(210, 240) if not os.path.exists(f"/tmp/.X11-unix/X{i}")):
+            self.display = f":{n}"
+            self.xvnc = self._run("Xvnc", self.display, "-geometry", "%dx%d" % SCREEN, "-depth", "24", "-rfbport", "-1",
+                                  "-rfbunixpath", str(d / "rfb"), "-SecurityTypes", "None", "-rendernode", "/dev/dri/renderD128", env=base)
+            wait_for("the screen", lambda: (d / "rfb").exists() or self.xvnc.poll() is not None, 30)
+            if self.xvnc.poll() is None:
+                break  # or else somebody took the number between the look and the start
+        else:
+            raise RuntimeError("no X screen would start")
         # The runtime folder too is ours: the user's holds the sockets of their desktop and their sound server.
         self.env = base | {"DISPLAY": self.display, "XDG_RUNTIME_DIR": str(d), "PIPEWIRE_RUNTIME_DIR": str(d), "PULSE_RUNTIME_PATH": str(d / "pulse"),
                            "PULSE_SERVER": f"unix:{d}/pulse/native", "DBUS_SESSION_BUS_ADDRESS": f"unix:path={d}/bus",
@@ -92,7 +97,6 @@ class Stage:
         wait_for("the sound server", (d / "pipewire-0").exists)
         self._run("wireplumber", "-p", "policy", env=own)
         self._run("pipewire-pulse", env=own)
-        wait_for("the screen", (d / "rfb").exists)
         wait_for("the sound server's Pulse side", (d / "pulse/native").exists)
         self.viewer = Viewer(d / "rfb")
         self.viewer.start()

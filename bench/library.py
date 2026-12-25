@@ -6,6 +6,8 @@ import os
 import pathlib
 import secrets
 import subprocess
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -22,8 +24,16 @@ def _get(path, head=None, **q):
     salt = secrets.token_hex(6)
     q |= {"u": USER, "s": salt, "t": hashlib.md5((PASSWORD + salt).encode()).hexdigest(), "v": "1.16.1", "c": "bench", "f": "json"}
     r = urllib.request.Request(f"{SERVER}/rest/{path}?{urllib.parse.urlencode(q)}", headers={"User-Agent": "crinkle-bench/1"} | (head or {}))
-    with urllib.request.urlopen(r, timeout=30) as f:
-        return f.read()
+    for wait in (2, 8, 20, None):  # a server or a line may drop one question of many; that says nothing about the apps
+        try:
+            with urllib.request.urlopen(r, timeout=30) as f:
+                return f.read()
+        except urllib.error.HTTPError:
+            raise
+        except OSError:
+            if wait is None:
+                raise
+            time.sleep(wait)
 
 
 def ask(path, **q):
