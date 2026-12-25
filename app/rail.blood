@@ -20,8 +20,8 @@ pub fn rail(mut v: ui.View<Msg>, s: State, g: Grid) {
             v.list("lists", box, ui.ListAt { first, end, anchor: first, top: first.to_f32() * RAIL_ROW_H - y, sticky: .None, count: rows }) { mut v =>
                 for i in first..end { if i < n { rail_row(mut v, s, g, i, goal == Goal.List { ix: i.to_u32() }) } else { new_list(mut v, s, g, n, goal is .NewList) } }
             }
-            if y > 0.5 { soft_edge(mut v, "cut", .Top, 0.0) }
-            if y + room < rows.to_f32() * RAIL_ROW_H - 0.5 { soft_edge(mut v, "more", .Bottom, room) }
+            if cuts_row(y, RAIL_ROW_H, 8.0) { soft_edge(mut v, "cut", .Top, 0.0) }
+            if y + room < rows.to_f32() * RAIL_ROW_H && cuts_row(y + room, RAIL_ROW_H, 8.0) { soft_edge(mut v, "more", .Bottom, room) }
         }
         foot(mut v, s, g, room, goal is .NewList)
     }

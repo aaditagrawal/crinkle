@@ -80,8 +80,8 @@ fn next_list(mut v: ui.View<Msg>, s: State, g: Grid, room: f32) {
                 if held is .Some(place) { next_row(mut v, s, g, place) }
             }
         }
-        if y > 0.5 { soft_edge(mut v, "cut", .Top, 0.0) }
-        if y + room < n.to_f32() * NEXT_ROW_H - 0.5 { soft_edge(mut v, "more", .Bottom, room) }
+        if cuts_row(y, NEXT_ROW_H, 6.0) { soft_edge(mut v, "cut", .Top, 0.0) }
+        if y + room < n.to_f32() * NEXT_ROW_H && cuts_row(y + room, NEXT_ROW_H, 6.0) { soft_edge(mut v, "more", .Bottom, room) }
         if s.goal(g) is .Next { place } { landing(mut v, (place - base).to_f32() * NEXT_ROW_H - y, room) }
     }
     v.on_input() { move e =>
