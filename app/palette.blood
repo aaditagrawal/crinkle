@@ -1,0 +1,256 @@
+/// The look as three parts that combine freely: the neutral ramp, where the accent comes from, and what lights a page.
+/// Every shown colour is worked out from them here, so that every combination reads.
+namespace app
+
+/// The neutral ramp: black, a warmer and lighter charcoal, or a light one.
+@derive(Copy, Eq, Show)
+pub enum Base { Black, Graphite, Paper }
+
+/// Where the accent comes from: the playing cover, nowhere, or one colour that stays.
+@derive(Copy, Eq, Show)
+pub enum Tint { Cover, Mono, Ember, Sun, Leaf, Sea, Iris }
+
+/// The light at the top of a page and in now playing: of its cover, of the accent, or none.
+@derive(Copy, Eq, Show)
+pub enum Glow { Cover, Tint, Off }
+
+@derive(Copy, Eq, Show)
+pub struct Palette {
+    pub base: Base = .Black
+    pub tint: Tint = .Cover
+    pub glow: Glow = .Cover
+}
+
+/// What a neutral is for. `Paper` is the strongest text and the fill of the round play button, `Ink` what is written on
+/// it; on the light base they are near black and near white.
+@derive(Copy, Eq, Show)
+pub enum Role { Ground, Panel, Raised, Line, Mute, MuteOnPaper, Soft, Text, Paper, Ink, Pale, RimLight, Hover, PaperHover, PaperSheer, PaperTinted, PaleTile }
+
+pub const BASES: [Base; 3] = [.Black, .Graphite, .Paper]
+pub const TINTS: [Tint; 7] = [.Cover, .Mono, .Ember, .Sun, .Leaf, .Sea, .Iris]
+pub const GLOWS: [Glow; 3] = [.Cover, .Tint, .Off]
+
+/// What lies on a picture, on an accent or on a visualiser's board, which stay as they are on every base: one step off
+/// `INK`, `PAPER` and `RAISED`, so that `dye` leaves them alone.
+pub const BOARD: ui.Color = ui.Color.srgb(1, 1, 1, 1.0)
+pub const CHALK: ui.Color = ui.Color.srgb(254, 254, 254, 1.0)
+pub const CHALK_BED: ui.Color = ui.Color.srgb(39, 39, 39, 1.0)
+
+/// The names in the settings file.
+pub fn Base.name(b: Base) -> str { match b { .Black => "black", .Graphite => "graphite", .Paper => "paper" } }
+pub fn Tint.name(t: Tint) -> str {
+    match t { .Cover => "cover", .Mono => "mono", .Ember => "ember", .Sun => "sun", .Leaf => "leaf", .Sea => "sea", .Iris => "iris" }
+}
+pub fn Glow.name(g: Glow) -> str { match g { .Cover => "cover", .Tint => "tint", .Off => "off" } }
+
+/// "black+cover+cover", for the settings.
+pub fn Palette.text(p: Palette) -> str { "${p.base.name()}+${p.tint.name()}+${p.glow.name()}" }
+
+/// A part that is missing or unknown takes its default, each on its own.
+pub fn Palette.parse(t: str) -> Palette {
+    let p = Palette {}
+    let i: u64 = 0
+    for part in t.split("+") {
+        let word = std.text.trim(part)
+        if i == 0 { for b in BASES { if b.name() == word { p.base = b } } }
+        if i == 1 { for c in TINTS { if c.name() == word { p.tint = c } } }
+        if i == 2 { for g in GLOWS { if g.name() == word { p.glow = g } } }
+        i += 1
+    }
+    p
+}
+
+priv fn neutral(v: u8) -> ui.Color { ui.Color.srgb(v, v, v, 1.0) }
+priv fn rgb(r: u8, g: u8, b: u8) -> ui.Color { ui.Color.srgb(r, g, b, 1.0) }
+
+pub fn Palette.role(p: Palette, r: Role) -> ui.Color {
+    match p.base {
+        .Black => match r {
+            .Ground => neutral(0)
+            // As black, but to be told from the ground.
+            .Ink => neutral(2)
+            .Panel => neutral(22)
+            .Raised => neutral(38)
+            .Line => neutral(52)
+            .Mute => neutral(130)
+            .MuteOnPaper => neutral(106)
+            .Soft => neutral(163)
+            .Text => neutral(242)
+            .Paper => neutral(255)
+            .Pale | .PaleTile => rgb(237, 237, 240)
+            // Blending is linear: this little white is a tenth to the eye, and lifts a tile to just over `Raised`.
+            .RimLight => ui.Color.srgb(255, 255, 255, 0.014)
+            .Hover => ui.Color.srgb(255, 255, 255, 0.011)
+            .PaperHover => ui.Color.srgb(2, 2, 2, 0.08)
+            .PaperSheer => ui.Color.srgb(255, 255, 255, 0.05)
+            .PaperTinted => ui.Color { r: 0.92, g: 0.92, b: 0.92, a: 1.0 }
+        }
+        .Graphite => match r {
+            .Ground | .Ink => rgb(17, 16, 15)
+            .Panel => rgb(33, 31, 29)
+            .Raised => rgb(52, 49, 46)
+            .Line => rgb(70, 66, 62)
+            .Mute => rgb(146, 141, 134)
+            .MuteOnPaper => rgb(104, 100, 94)
+            .Soft => rgb(182, 176, 168)
+            .Text => rgb(243, 239, 233)
+            .Paper => rgb(255, 252, 247)
+            .Pale | .PaleTile => rgb(238, 234, 227)
+            .RimLight => ui.Color.srgb(255, 248, 238, 0.018)
+            .Hover => ui.Color.srgb(255, 248, 238, 0.016)
+            .PaperHover => ui.Color.srgb(17, 16, 15, 0.08)
+            .PaperSheer => ui.Color.srgb(255, 248, 238, 0.06)
+            .PaperTinted => ui.Color.over_srgb(rgb(255, 252, 247), rgb(17, 16, 15), 0.04)
+        }
+        .Paper => match r {
+            .Ground => rgb(224, 225, 230)
+            .Panel => rgb(251, 251, 253)
+            .Raised => rgb(234, 235, 240)
+            .Line => rgb(208, 209, 216)
+            .Mute => rgb(98, 98, 106)
+            // The tiles that stand out are the dark ones here, so what is quiet on them is light.
+            .MuteOnPaper => rgb(150, 150, 158)
+            .Soft => rgb(80, 80, 88)
+            .Text => rgb(30, 30, 34)
+            .Paper => rgb(10, 10, 12)
+            .Ink => rgb(254, 254, 255)
+            .Pale | .PaleTile => rgb(24, 24, 28)
+            .RimLight => ui.Color.srgb(0, 0, 0, 0.06)
+            .Hover => ui.Color.srgb(10, 10, 20, 0.055)
+            .PaperHover => ui.Color.srgb(255, 255, 255, 0.022)
+            .PaperSheer => ui.Color.srgb(10, 10, 20, 0.10)
+            .PaperTinted => rgb(42, 42, 43)
+        }
+    }
+}
+
+/// The colour of a tint that has one of its own. `Mono` has none, and `Cover` only while something plays.
+pub fn Tint.colour(t: Tint) -> Option<ui.Color> {
+    match t {
+        .Ember => .Some(rgb(255, 84, 40))
+        .Sun => .Some(rgb(255, 207, 41))
+        .Leaf => .Some(rgb(74, 205, 133))
+        .Sea => .Some(rgb(38, 56, 238))
+        .Iris => .Some(rgb(122, 80, 240))
+        .Cover | .Mono => .None
+    }
+}
+
+/// To draw a choice of base: its body, its tile, and its strongest text.
+pub fn Base.swatch(b: Base) -> (ui.Color, ui.Color, ui.Color) {
+    let p = Palette { base: b }
+    (p.role(.Ground), p.role(.Panel), p.role(.Paper))
+}
+
+/// To draw a choice of tint on this palette. `cover` is the colour of what plays, as `Covers.tint` gives it.
+pub fn Palette.swatch(p: Palette, t: Tint, cover: Option<ui.Color>) -> ui.Color {
+    if t is .Cover { if cover is .Some(c) { return c } }
+    t.colour() ?? p.role(.PaleTile)
+}
+
+/// Its place among `TINTS`.
+pub fn Tint.place(t: Tint) -> u64 { match t { .Cover => 0, .Mono => 1, .Ember => 2, .Sun => 3, .Leaf => 4, .Sea => 5, .Iris => 6 } }
+
+// ---- how the views come to it ----
+
+/// Blood has no variable outside a function, so the palette in use stands in the window's state. The views go on naming
+/// the constants of `theme.blood`, which are the black base; `dye` turns those into the base that is worn, once, when the
+/// frame is declared. On black it has nothing to do.
+pub fn State.worn(s: State) -> Palette { s.covers.worn }
+
+/// Puts a palette on. The next frame has it, and pictures of light are made again as their names tell palettes apart.
+pub fn State.wear(mut s: State, p: Palette) { s.covers.worn = p }
+
+priv fn near(a: f32, b: f32) -> bool {
+    let far: f32 = if b < 0.01 { 0.0001 } else if b < 0.1 { 0.0003 } else { 0.0015 }
+    a - b < far && b - a < far
+}
+
+priv fn is_same(a: ui.Color, b: ui.Color) -> bool { near(a.r, b.r) && near(a.g, b.g) && near(a.b, b.b) }
+
+/// The colour `c` of the black base, on this one. What is no constant of the theme stays: covers, accents, boards.
+pub fn Palette.dyed(p: Palette, c: ui.Color) -> ui.Color {
+    if p.base is .Black || c.a <= 0.0 && c.r + c.g + c.b == 0.0 { return c }
+    let black = Palette {}
+    // The faint ones are told by how faint they are.
+    for r in [Role.Hover, .RimLight, .PaperSheer, .PaperHover] {
+        let from = black.role(r)
+        if is_same(c, from) && c.a - from.a < 0.0005 && from.a - c.a < 0.0005 { return p.role(r) }
+    }
+    if is_same(c, black.role(.PaperTinted)) { return p.role(.PaperTinted) }
+    for r in [Role.Ground, .Panel, .Raised, .Line, .Mute, .MuteOnPaper, .Soft, .Text, .Paper, .Pale] {
+        if is_same(c, black.role(r)) { return p.role(r).with_alpha(c.a) }
+    }
+    if is_same(c, black.role(.Ink)) {
+        // A veil over a cover stays dark.
+        if c.a > 0.5 && c.a < 0.9 { return c }
+        return p.role(.Ink).with_alpha(c.a)
+    }
+    c
+}
+
+priv fn Palette.dyed_some(p: Palette, c: Option<ui.Color>) -> Option<ui.Color> { if c is .Some(k) { .Some(p.dyed(k)) } else { .None } }
+
+/// Gives everything this frame declares the colours of the palette. Call it last in `draw`.
+pub fn State.dye(s: State, mut v: ui.View<Msg>) {
+    let p = s.worn()
+    if p.base is .Black { return }
+    for i in 0..v.decl.styles.len() {
+        let t = v.decl.styles[i]
+        t.bg = p.dyed_some(t.bg)
+        t.hover_bg = p.dyed_some(t.hover_bg)
+        t.pressed_bg = p.dyed_some(t.pressed_bg)
+        t.border = p.dyed_some(t.border)
+        t.hover_border = p.dyed_some(t.hover_border)
+        t.pressed_border = p.dyed_some(t.pressed_border)
+        t.color = p.dyed_some(t.color)
+        t.hover_color = p.dyed_some(t.hover_color)
+        t.pressed_color = p.dyed_some(t.pressed_color)
+        t.caret_ink = p.dyed_some(t.caret_ink)
+        if t.gradient is .Some(g) { t.gradient = .Some(ui.Gradient { from: p.dyed(g.from), to: p.dyed(g.to), ..g }) }
+        v.decl.styles[i] = t
+    }
+    for i in 0..v.decl.strokes.len() { v.decl.strokes[i].ink = p.dyed_ink(v.decl.strokes[i].ink) }
+    for i in 0..v.decl.tris.len() {
+        v.decl.tris[i].tri.ink_a = p.dyed_ink(v.decl.tris[i].tri.ink_a)
+        v.decl.tris[i].tri.ink_b = p.dyed_ink(v.decl.tris[i].tri.ink_b)
+        v.decl.tris[i].tri.ink_c = p.dyed_ink(v.decl.tris[i].tri.ink_c)
+    }
+}
+
+/// The same for a colour as the graphics card takes it, multiplied by its alpha.
+priv fn Palette.dyed_ink(p: Palette, ink: simd<f16, 4>) -> simd<f16, 4> {
+    let k = std.simd.f16x4.to_array(ink)
+    let a = k[3].to_f32()
+    if a <= 0.0 { return ink }
+    let c = ui.Color { r: k[0].to_f32() / a, g: k[1].to_f32() / a, b: k[2].to_f32() / a, a }
+    let d = p.dyed(c)
+    if d == c { return ink }
+    std.simd.f32x4.to_f16(std.simd.f32x4.from_array([d.r * d.a, d.g * d.a, d.b * d.a, d.a]))
+}
+
+// ---- the light ----
+
+/// What `Art.px` of a picture of light carries over its width: the base it ends in, and the tint it is made of, 0 for the
+/// cover itself. So pictures of two palettes are two pictures, and nothing has to be dropped when another is put on.
+pub const SHADE_AT: u32 = 10
+priv const WIDTH_BITS: u32 = 1023
+
+/// The picture of light this palette wants in place of `a`, which names a plain one. None where there is no light.
+pub fn Palette.lit(p: Palette, a: Art) -> Option<Art> {
+    if !(a.look is .Field | .Room) { return .Some(a) }
+    let base: u32 = match p.base { .Black => 0, .Graphite => 1, .Paper => 2 }
+    let of: u32 = match p.glow {
+        .Cover => 0
+        .Tint => p.tint.place().to_u32() + 1
+        .Off => return .None
+    }
+    .Some(Art { px: (a.px & WIDTH_BITS) | (base << SHADE_AT) | (of << (SHADE_AT + 2)), ..a })
+}
+
+/// What a worker reads out of such a name: the base, and the tint if it is not the cover's own light.
+pub fn shade_of(px: u32) -> (Base, Option<Tint>) {
+    let base = BASES[((px >> SHADE_AT) & 3).to_u64() % BASES.len()]
+    let of = ((px >> (SHADE_AT + 2)) & 7).to_u64()
+    (base, if of == 0 || of > TINTS.len() { .None } else { .Some(TINTS[of - 1]) })
+}

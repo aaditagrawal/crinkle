@@ -15,16 +15,19 @@ pub fn contrast(a: ui.Color, b: ui.Color) -> f32 {
     (std.num.max<f32>(x, y) + 0.05) / (std.num.min<f32>(x, y) + 0.05)
 }
 
-/// The ink for text on `fill`.
-pub fn ink_on(fill: ui.Color) -> ui.Color { if contrast(fill, PAPER) >= 4.6 { PAPER } else { INK } }
+/// The ink for text on `fill`, a colour that no palette changes.
+pub fn ink_on(fill: ui.Color) -> ui.Color { if contrast(fill, PAPER) >= 4.6 { CHALK } else { BOARD } }
 
 /// The fill of the one tile that takes its colour from what plays. Until the cover is here it is the colour before.
 pub fn State.accent(s: State) -> ui.Color {
     let .Some(song) = s.song() else { return PANEL }
-    if song.cover == 0 || s.covers.has_failed(song.cover) { return PALE_TILE }
+    let p = s.worn()
+    if p.tint.colour() is .Some(c) { return c }
+    if p.tint is .Mono { return p.role(.PaleTile) }
+    if song.cover == 0 || s.covers.has_failed(song.cover) { return p.role(.PaleTile) }
     if s.covers.tint(song.cover) is .Some(c) {
         s.covers.tinted.store(song.cover.to_u64(), .Relaxed)
-        return c
+        return if c == PALE_TILE { p.role(.PaleTile) } else { c }
     }
     let _ = s.covers.get(Art { cover: song.cover, px: TINT_PX, look: .Colour })
     s.covers.tint(s.covers.tinted.load(.Relaxed).to_u32()) ?? PANEL

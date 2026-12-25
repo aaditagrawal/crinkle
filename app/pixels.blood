@@ -11,16 +11,13 @@ pub const FIELD_W: u32 = 512
 pub const FIELD_H: u32 = 168
 pub const ROOM_W: u32 = 320
 pub const ROOM_H: u32 = 200
-/// `PANEL`, where the band ends.
-const FIELD_GROUND: f32 = 22.0 / 255.0
-
 /// The largest cover worth reading: a scan above this is refused before any pixel is allocated.
 const COVER_CAPS: image.Caps = image.Caps { max_pixels: 36_000_000 }
 
 /// Decodes a cover and gives it as `look` asks: `px` by `px`, or the light field's own size.
 pub fn prepare(file: [u8], px: u32, look: Look) -> image.Image fails { image.Error } {
     let whole = square(image.decode(file, COVER_CAPS)?)
-    if look is .Field | .Room { return light_field(whole, look)? }
+    if look is .Field | .Room { return light_field(whole, look, px)? }
     if look is .Lamp { return playing_lamp(whole, px)? }
     let out = image.resample(whole, px, px, .Lanczos)?
     if look is .Gray { to_gray(mut out.pixels) }
@@ -60,6 +57,9 @@ fn encode(linear: f32) -> f32 {
     if linear <= 0.0031308 { linear * 12.92 } else { 1.055 * std.f32.pow(linear, 1.0 / 2.4) - 0.055 }
 }
 
+/// A colour's three parts as a picture holds them, 0 to 1.
+fn srgb_of(c: ui.Color) -> [f32; 3] { [encode(c.r), encode(c.g), encode(c.b)] }
+
 @inline
 fn to_byte(v: f32) -> u8 { std.f32.round(std.num.clamp<f32>(v, 0.0, 1.0) * 255.0).to_u8() }
 
@@ -94,10 +94,15 @@ fn weigh(r: f32, g: f32, b: f32) -> f32 { 0.2126 * r + 0.7152 * g + 0.0722 * b }
 /// The cover as soft light in its own colours, blurred until no shape is left and kept dark enough for white type.
 /// `.Field` is a band behind a title, whose last rows fall off to the panel so that the table begins without an edge.
 /// `.Room` is darker and fills the whole window behind the words of a song.
-pub fn light_field(whole: view image.Image, look: Look) -> image.Image fails { image.Error } {
+/// `shade` says on which base and of what colour, as `Palette.lit` writes it. On paper the light is a breath of colour for
+/// dark type.
+pub fn light_field(whole: view image.Image, look: Look, shade: u32) -> image.Image fails { image.Error } {
     let small = image.resample(whole, SEED, SEED, .Box)?
     let side = SEED.to_u64()
     let room = look is .Room
+    let (base, tint) = shade_of(shade)
+    let ground = srgb_of(Palette { base }.role(.Panel))
+    let of: Option<[f32; 3]> = if tint is .Some(t) { .Some(srgb_of(t.colour() ?? if t is .Mono { PALE_TILE } else { tint_of(small.pixels.view_of()) })) } else { .None }
     let reach: u64 = if room { 5 } else { 6 }
     let light: Vec<Vec<f32>> = []
     for c in 0u64..3 {
@@ -131,14 +136,35 @@ pub fn light_field(whole: view image.Image, look: Look) -> image.Image fails { i
             let g = sample(light[1], side, u, 0.1 + v * 0.8)
             let b = sample(light[2], side, u, 0.1 + v * 0.8)
             let lum = weigh(r, g, b)
-            let tone = least + more * (lum - lo) / span
+            let rel = (lum - lo) / span
+            if of is .Some(one) {
+                r = one[0]
+                g = one[1]
+                b = one[2]
+                lum = weigh(r, g, b)
+            }
+            let tone = least + more * rel
             noise = shuffle_bits(noise)
             let grain = ((noise & 255).to_f32() - ((noise >> 8) & 255).to_f32()) / 65025.0
+            if base is .Paper {
+                let top = std.num.max<f32>(std.num.max<f32>(r, std.num.max<f32>(g, b)), 0.05)
+                let deep = (if room { 0.13 } else { 0.17 }) + 0.05 * (1.0 - rel)
+                let k: u64 = 0
+                for c in [r, g, b] {
+                    let lit = 1.0 - (1.0 - c / top) * deep
+                    out.push(to_byte(ground[k] * (1.0 - fall) + lit * 0.985 * fall + grain))
+                    k += 1
+                }
+                out.push(255)
+                continue
+            }
+            let k: u64 = 0
             for c in [r, g, b] {
                 // The hue a little stronger than it was, since the blur has grayed it. Its brightness is `tone`.
                 let hue = std.num.clamp<f32>((c + 0.02) / (lum + 0.02), 0.0, 2.6)
                 let lively = std.num.clamp<f32>(1.0 + (hue - 1.0) * 1.35, 0.1, 2.4)
-                out.push(to_byte(FIELD_GROUND * (1.0 - fall) + tone * lively * fall + grain))
+                out.push(to_byte(ground[k] * (1.0 - fall) + tone * lively * fall + grain))
+                k += 1
             }
             out.push(255)
         }

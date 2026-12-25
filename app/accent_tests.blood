@@ -21,9 +21,9 @@ test "a gray cover gives a pale tile, a red one a red tile" {
     assert tint_of(gray_.view_of()) == PALE_TILE
     let red = sheet_of_ink(200, 40, 30)
     let fill = tint_of(red.view_of())
-    assert fill.r > fill.g * 3.0 && fill.r > fill.b * 3.0 && ink_on(fill) == PAPER
+    assert fill.r > fill.g * 3.0 && fill.r > fill.b * 3.0 && ink_on(fill) == CHALK
     let sun = sheet_of_ink(250, 210, 60)
-    assert ink_on(tint_of(sun.view_of())) == INK
+    assert ink_on(tint_of(sun.view_of())) == BOARD
 }
 
 test "a song's colour stays until the next one is known" {
