@@ -13,7 +13,7 @@ pub struct Kin {
 
 /// Songs in the short table.
 pub const TOPS: u64 = 5
-/// Rows of artists at the end of the page at most.
+/// Rows of artists at the end of the page at most. The second one only when it is full.
 const LIKE_ROWS: u64 = 2
 
 fn State.kin_of(s: State, id: str) -> Option<u64> {
@@ -103,5 +103,5 @@ fn add_tops(mut out: Sheet, s: State) {
 fn add_like(mut out: Sheet, s: State, grid: Cells) {
     if s.like.is_empty() { return }
     out.add(.Label { text: .Similar }, LABEL_H + 12.0, 1)
-    out.add(.Artists { from: .Similar }, face_row_height(grid), std.num.min<u64>(grid.rows(s.like.len()), LIKE_ROWS))
+    out.add(.Artists { from: .Similar }, face_row_height(grid), std.num.clamp<u64>(s.like.len() / grid.n, 1, LIKE_ROWS))
 }

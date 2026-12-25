@@ -279,6 +279,7 @@ priv fn genre_pill(mut v: ui.View<Msg>, s: State, i: u64) {
 
 priv fn more_pill(mut v: ui.View<Msg>, text: str, name: str) {
     v.stack("more", fixed(MORE_W, PICK_PILL)) { mut v =>
+        bed_round(mut v, RAISED, PICK_PILL * 0.5)
         line_in(mut v, "text", text, 14.0, MEDIUM, SOFT, MORE_W, PICK_PILL, .Center)
         act_round(mut v, name, .Dark, PICK_PILL * 0.5, .UnfoldGenres)
     }

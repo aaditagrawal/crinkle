@@ -1,0 +1,222 @@
+/// The genres and orders over the album grid, and what an artist's page has besides albums and songs.
+namespace app
+
+/// The row of the sheet where line `i` of the album grid stands.
+fn album_line(s: State, i: u64) -> u64 {
+    let sh = sheet_of(s, s.grid())
+    let row = i
+    for k in 0..sh.len {
+        if sh.runs[k].band is .Albums { .. } { return row }
+        row += sh.runs[k].n
+    }
+    row
+}
+
+priv fn on_albums(w: f32) -> State {
+    let s = fixture_state(1200)
+    s.w = w
+    tell(mut s, .Open(.Albums))
+    s
+}
+
+priv fn shown(s: State) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..s.album_count(.Library) { out.push(s.album_at(.Library, i)) }
+    out
+}
+
+test "a genre shows its albums at once, again all of them, and asks nobody" {
+    let s = on_albums(1600.0)
+    let all = s.lib.albums.len()
+    assert s.album_count(.Library) == all
+    tell(mut s, .Scroll(900.0))
+    tell(mut s, .PickGenre(2))
+    assert shown(s) == s.lib.genres[2].albums && s.pick.genre == s.lib.genres[2].name && s.scroll <= sheet_of(s, s.grid()).most(s.grid().body)
+    // Another one takes its place.
+    tell(mut s, .PickGenre(0))
+    assert shown(s) == s.lib.genres[0].albums
+    // It holds while other pages are open, and when the page is asked for again.
+    tell(mut s, .Open(.Songs))
+    tell(mut s, .Open(.Albums))
+    tell(mut s, .Open(.Albums))
+    assert shown(s) == s.lib.genres[0].albums
+    tell(mut s, .PickGenre(0))
+    assert s.album_count(.Library) == all && s.pick.is_plain() && s.asks.is_empty()
+    tell(mut s, .PickGenre(9999))
+    assert s.pick.is_plain()
+}
+
+test "albums stand in the order asked for, and the same order again turns them round" {
+    let s = on_albums(1600.0)
+    // Nobody knows the year of this one, so it is last either way.
+    s.lib.albums[5].year = 0
+    tell(mut s, .OrderAlbums(.Year))
+    for turn in 0u64..2 {
+        let list = shown(s)
+        assert list.len() == s.lib.albums.len() && list[list.len() - 1] == 5
+        for i in 1..list.len() - 1 {
+            let (a, b) = (s.lib.albums[list[i - 1].to_u64()].year, s.lib.albums[list[i].to_u64()].year)
+            assert if turn == 0 { a > b || (a == b && list[i - 1] < list[i]) } else { a < b || (a == b && list[i - 1] < list[i]) }
+        }
+        assert s.pick.is_falling() == (turn == 0)
+        tell(mut s, .OrderAlbums(.Year))
+    }
+    tell(mut s, .OrderAlbums(.Artist))
+    let list = shown(s)
+    for i in 1..list.len() { assert s.lib.albums[list[i - 1].to_u64()].artist_ix <= s.lib.albums[list[i].to_u64()].artist_ix }
+    tell(mut s, .OrderAlbums(.Added))
+    let list = shown(s)
+    for i in 1..list.len() { assert s.lib.albums[list[i - 1].to_u64()].added >= s.lib.albums[list[i].to_u64()].added }
+    // The order holds inside a genre.
+    tell(mut s, .OrderAlbums(.Name))
+    tell(mut s, .OrderAlbums(.Name))
+    tell(mut s, .PickGenre(1))
+    let list = shown(s)
+    assert list.len() == s.lib.genres[1].albums.len()
+    for i in 1..list.len() { assert list[i - 1] > list[i] }
+}
+
+test "the most played albums come first" {
+    let s = on_albums(1600.0)
+    for i in 0..s.lib.songs.len() { s.lib.songs[i].plays = 0 }
+    s.lib.songs[s.lib.albums[7].songs[0].to_u64()].plays = 3
+    s.lib.songs[s.lib.albums[7].songs[1].to_u64()].plays = 3
+    s.lib.songs[s.lib.albums[9].songs[0].to_u64()].plays = 5
+    tell(mut s, .OrderAlbums(.Plays))
+    assert s.album_at(.Library, 0) == 7 && s.album_at(.Library, 1) == 9 && s.album_at(.Library, 2) == 0
+}
+
+test "a choice follows its genre into a new library, and goes when the genre does or the listener leaves" {
+    let s = on_albums(1600.0)
+    tell(mut s, .PickGenre(3))
+    let name = s.pick.genre.clone()
+    s.lib.genres = [Genre { name: "Newcomer", albums: [1, 2, 3] }, Genre { name, albums: [4, 6] }]
+    s.refresh()
+    assert shown(s) == [4, 6]
+    s.lib.genres = [Genre { name: "Newcomer", albums: [1, 2, 3] }]
+    s.refresh()
+    assert s.pick.is_plain() && s.album_count(.Library) == s.lib.albums.len()
+    tell(mut s, .PickGenre(0))
+    tell(mut s, .SignOut)
+    tell(mut s, .SignOut)
+    assert s.pick.is_plain() && s.kin.is_empty()
+}
+
+test "every genre has one pill at every width, and folded there is one line of them with the chosen one in it" {
+    for w in [820.0f32, 960.0, 1100.0, 1280.0, 1600.0, 2560.0] {
+        for long in [false, true] {
+            let s = on_albums(w)
+            if long { s.lib.genres[4].name = "The unreasonable length of certain names of music from everywhere at once" }
+            let g = s.grid()
+            let last = s.lib.genres.len() - 1
+            tell(mut s, .PickGenre(last.to_u32()))
+            let (c, lines) = s.chips(g, 0)
+            let n = s.lib.genres.len()
+            assert lines == 1 && (c.end == n || c.front == Option<u64>.Some(last))
+            assert c.end - c.from + c.more + (if c.front is .Some(_) { 1 } else { 0 }) == n
+            tell(mut s, .UnfoldGenres)
+            let (_, rows) = s.chips(g, 0)
+            let seen: u64 = 0
+            for row in 0..rows {
+                let (line, _) = s.chips(g, row)
+                assert line.from == seen && line.end > seen && line.more == 0 && line.fold == (row + 1 == rows && rows > 1)
+                seen = line.end
+                let x: f32 = if line.fold { MORE_W } else { 0.0 }
+                for i in line.from..line.end { x += genre_width(s.lib.genres[i].name) + PICK_GAP }
+                assert x - PICK_GAP <= s.lanes(g).full || line.end == line.from + 1
+            }
+            assert seen == n
+        }
+    }
+}
+
+test "a library that names no genre still has its orders" {
+    let s = on_albums(1600.0)
+    s.lib.genres.clear()
+    s.refresh()
+    assert s.pick_rows(s.grid()) == 1 && s.chips(s.grid(), 0).0 == Chips {}
+}
+
+test "a click on a pill filters the grid, a click on an order sorts it, and arrows go straight to the covers" {
+    let s = on_albums(1600.0)
+    s.player.playing = false
+    let r = Rig.new(move s)
+    let line = row_id(1).index(0)
+    r.click_on(line.child("genres").index(1).child("act"))
+    assert r.s.pick.genre == r.s.lib.genres[1].name && r.s.album_count(.Library) == r.s.lib.genres[1].albums.len()
+    r.click_on(line.child("orders").child("group").index(2).child("act"))
+    assert r.s.pick.by is .Year
+    let folded = r.s.pick_rows(r.s.grid())
+    r.click_on(line.child("genres").child("more").child("act"))
+    assert r.s.pick.open && r.s.pick_rows(r.s.grid()) > folded
+    r.key(.Down)
+    assert r.w.focused() == cell_id(album_line(r.s, 0), 0)
+    let first = r.s.album_at(.Library, 0)
+    r.key(.Enter)
+    assert r.s.page == Page.Album { ix: first }
+    r.cmd("q")
+    assert r.s.quitting
+}
+
+// ---- an artist's page ----
+
+priv fn on_artist() -> State {
+    let s = fixture_state(1200)
+    for i in 0..s.lib.artists.len() { s.lib.artists[i].id = "ar$i" }
+    tell(mut s, .Open(.Artist { ix: 1 }))
+    s
+}
+
+priv fn has_band(s: State, band: Band) -> bool {
+    let sh = sheet_of(s, s.grid())
+    for i in 0..sh.len { if sh.runs[i].band == band { return true } }
+    false
+}
+
+test "an artist opens at once with the songs heard most, and is asked about once" {
+    let s = on_artist()
+    assert s.tops.len() == TOPS && has_band(s, .Songs { from: .Tops }) && !has_band(s, .Artists { from: .Similar })
+    for i in 1..s.tops.len() { assert s.lib.songs[s.tops[i - 1].to_u64()].plays >= s.lib.songs[s.tops[i].to_u64()].plays }
+    assert s.asks == [Ask.Kin { artist: "ar1", name: s.lib.artists[1].name.clone() }]
+    s.asks.clear()
+    let own = s.lib.artists[1].songs.clone()
+    assert s.learn_kin(Kin { id: "ar1", songs: [own[3], own[1]], like: ["ar4", "nobody", "ar1", "ar2", "ar4"] })
+    // The server's songs first, then those heard most, none twice.
+    assert s.tops.len() == TOPS && s.tops[0] == own[3] && s.tops[1] == own[1]
+    for i in 0..s.tops.len() { for k in 0..i { assert s.tops[i] != s.tops[k] } }
+    assert s.like == [4, 2] && has_band(s, .Artists { from: .Similar })
+    // It is kept: no second question.
+    tell(mut s, .Open(.Home))
+    assert s.tops.is_empty() && s.like.is_empty()
+    tell(mut s, .Back)
+    assert s.asks.is_empty() && s.like == [4, 2] && s.tops[0] == own[3]
+}
+
+test "an answer about somebody else changes nothing on screen, and none moves a page that was scrolled" {
+    let s = on_artist()
+    let before = s.tops.clone()
+    assert !s.learn_kin(Kin { id: "ar3", songs: [1], like: ["ar1"] })
+    assert s.tops == before && s.like.is_empty()
+    tell(mut s, .Scroll(200.0))
+    let own = s.lib.artists[1].songs.clone()
+    assert s.learn_kin(Kin { id: "ar1", songs: [own[3]], like: ["ar2"] })
+    assert s.tops == before && s.like == [2] && s.scroll == 200.0
+}
+
+test "a click on a top song plays the short table from there" {
+    let s = on_artist()
+    let tops = s.tops.clone()
+    tell(mut s, .Play { from: .Tops, at: 2 })
+    assert s.queue == tops && s.at == 2 && s.player.song == tops[2]
+}
+
+test "an artist with a handful of songs, or none ever heard, has no short table" {
+    let s = on_artist()
+    s.lib.artists[1].songs.truncate(TOPS)
+    s.refresh()
+    assert s.tops.is_empty() && !has_band(s, .Label { text: .TopSongs })
+    let other = on_artist()
+    for i in 0..other.lib.songs.len() { other.lib.songs[i].plays = 0 }
+    other.refresh()
+    assert other.tops.is_empty()
+}
