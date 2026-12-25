@@ -66,8 +66,8 @@ Expose selection, disabled state, keyboard shortcuts and slider values through a
 | Synced lyric line | `Seek to {time}` with the line as its description. Plain lyrics are text. |
 | Down chevron in now playing | `Close now playing` |
 
-Ignore the mark, duplicate covers, decorative arrows and ring strokes in the accessibility tree.
-Use the ring name and count for its button. Announce each new error once at its source.
+Ignore the mark, duplicate covers, decorative arrows and arcs in the accessibility tree.
+Use the name of a set for its button. Announce each new error once at its source.
 
 ## Errors
 
