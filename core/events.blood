@@ -62,6 +62,8 @@ pub enum Event {
     Obeyed(u64)
     /// Everything is written; `Core.serve` returns.
     Over
+    /// A song's rating, 0 for none. Also takes back one the server refused.
+    Rate { song: u32, stars: u8 }
 }
 
 /// The way from the player to the window: a queue, and a descriptor that is readable while something waits in it.

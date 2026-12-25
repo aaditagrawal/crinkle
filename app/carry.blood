@@ -21,6 +21,8 @@ pub enum Load {
     Album(u32)
     /// The entry at this place of the queue.
     Next(u64)
+    /// The chosen rows of the open table.
+    Picks
 }
 
 /// What the same press does when it turns out to be a click.
@@ -71,6 +73,7 @@ pub fn State.songs_in(s: State, load: Load) -> Vec<u32> {
         .Page => for song in s.songs_of(.Page) { out.push(song) }
         .Album(ix) => if ix < s.lib.albums.len() { out.append_copy(s.lib.albums[ix.to_u64()].songs) }
         .Next(place) => if place < s.queue.len() { out.push(s.queue[place]) }
+        .Picks => out = s.picked()
     }
     out
 }
@@ -196,7 +199,10 @@ fn hand_keys(mut v: ui.View<Msg>, s: State, g: Grid) {
     let plain = ui.Mods {}
     let shift = ui.Mods { shift: true }
     v.key(char_key("z"), ui.Mods { cmd: true }, .Undo)
-    let song: u32 = match row_in_hand(mut v, s, g) {
+    let subject = row_in_hand(mut v, s, g)
+    // What is chosen goes before the row the hand happens to be on, but not before Up next.
+    if !(subject is .Next { .. }) && pick_keys(mut v, s) { return }
+    let song: u32 = match subject {
         .None => NONE
         .Row { from, ix } if ix < s.song_count(from) => {
             if s.can_edit() { v.key(.Delete, plain, .TakeOut(ix)) }
@@ -215,6 +221,7 @@ fn hand_keys(mut v: ui.View<Msg>, s: State, g: Grid) {
     if named < s.lib.songs.len() && s.lib.songs[named.to_u64()].album_ix != NONE {
         same_place(mut v, 'a', plain) { .Open(.Album { ix: s.lib.songs[named.to_u64()].album_ix }) }
     }
+    if named < s.lib.songs.len() { rate_keys(mut v) { n => .Rate { song: named, stars: n } } }
     if song == NONE { return }
     same_place(mut v, 'n', plain) { .PlayNext { song } }
     // A keyboard tells the capital, or the letter and Shift.
@@ -471,6 +478,7 @@ pub fn held(mut v: ui.View<Msg>, s: State, g: Grid) {
     let song: u32 = match p.load {
         .Song(song) => song
         .Next(_) => p.song
+        .Picks => s.picks.first()
         _ => NONE
     }
     let id: u32 = match p.load {
@@ -491,6 +499,7 @@ pub fn held(mut v: ui.View<Msg>, s: State, g: Grid) {
                 let edge = v.style(ui.Style { bg: .Some(INK), radius: ART_SMALL_R + HELD_EDGE, pad: ui.Insets.xy(HELD_EDGE, HELD_EDGE) })
                 v.stack("box", ui.Box { w: .Fixed { pt: side }, h: .Fill, style: edge }) { mut v =>
                     cover(mut v, s, "cover", id, HELD, false)
+                    if p.load is .Picks { pile_count(mut v, s.picks.rows.len(), HELD) }
                 }
             }
         }

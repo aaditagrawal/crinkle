@@ -2,7 +2,7 @@
 /// `shots FOLDER [PAGE,PAGE] [WIDTH]`. It is how the look is checked, and it opens no window.
 namespace app.shots
 
-const PAGES: [str; 105] = [
+const PAGES: [str; 109] = [
     "alone", "deep", "deep-home",
     "rail-bottom", "no-lib", "err-address", "err-rejected", "err-offline", "err-secure", "sign-empty", "signing", "folded", "folded-playing", "huge", "huge-playing", "huge-songs", "long-playing", "offline", "unsynced", "ended", "typing-search", "hov-cover", "hov-bars", "hov-tab", "hov-album", "hov-ring", "hov-rail", "hov-hero", "hov-lyric", "hov-star", "hov-time", "hov-next-link", "hov-volume", "foc-1", "foc-3", "foc-8", "foc-14", "foc-25", "foc-40", "foc-album", "foc-artists", "bottom", "short-list", "world-search",
     "two-lines", "three-lines", "three-beside", "hour", "hour-playing", "plain", "plain-side", "rest", "opening", "line-focus",
@@ -12,6 +12,7 @@ const PAGES: [str; 105] = [
     "board-0", "board-1", "board-2", "board-3", "board-4", "board-5", "board-6", "board-7", "vast", "vast-quiet", "slot", "beside", "beside-up",
     "over-row", "over-next", "sorted", "to-next", "to-list", "to-new", "sorting-next", "naming", "leaving", "repeat",
     "world", "world-albums", "world-album", "world-artists", "world-playing",
+    "picked", "pile", "over-rated", "nap",
 ]
 
 const NOW_NS: u64 = 10_000_000_000
@@ -115,6 +116,8 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         "huge-songs" | "hov-next-link" => .Some(.Open(.Songs))
         "hov-album" | "foc-album" => .Some(.Open(.Albums))
         "foc-artists" => .Some(.Open(.Artists))
+        "picked" | "pile" | "over-rated" => .Some(.Open(.Playlist { ix: 1 }))
+        "nap" => .Some(.Open(.Album { ix: 1 }))
         "hov-hero" | "hov-time" => .Some(.Open(.Album { ix: 1 }))
         "typing-search" => .Some(.Query("tides"))
         _ => .None
@@ -172,6 +175,12 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         "to-new" | "naming" => app.on(mut s, .ScrollRail(400.0), mut cmds)
         "leaving" => app.on(mut s, .SignOut, mut cmds)
         "repeat" => app.on(mut s, .Repeat, mut cmds)
+        "picked" | "pile" => {
+            app.on(mut s, .Pick { row: 1, reach: false }, mut cmds)
+            app.on(mut s, .Pick { row: 4, reach: true }, mut cmds)
+            app.on(mut s, .Pick { row: 6, reach: false }, mut cmds)
+        }
+        "nap" => for _ in 0u64..2 { app.on(mut s, .Nap, mut cmds) }
         "sign-in" => {
             s.server = "music.example.org"
             s.user = "listener"
@@ -228,6 +237,8 @@ fn point(name: str, s: app.State, scene: ui.Scene<app.Msg>) -> Vec<ui.Input> {
         "lit" => (app.cell_id(1, 0), ui.Id.none())
         "over-next" => (app.next_id(s.at + 2), ui.Id.none())
         "to-next" => (app.cell_id(3, 0), app.next_id(s.at + 4))
+        "pile" => (app.cell_id(4, 0), app.next_id(s.at + 3))
+        "over-rated" => (app.cell_id(5, 0), ui.Id.none())
         "to-fresh" => (app.cell_id(3, 0), app.next_id(0))
         "sorting-next" => (app.next_id(s.at + 3), app.next_id(s.at + 6))
         "to-list" => (app.cell_id(3, 0), app.rail_row_id(3))

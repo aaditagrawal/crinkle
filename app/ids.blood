@@ -54,7 +54,7 @@ pub struct Deck {
     pub play: f32
     pub bars: f32
     pub side: f32
-    /// Whether there is room for the repeat mark. Its key works without it.
+    /// Whether there is room for the repeat mark and the sleep timer. Their keys work without them.
     pub repeat: bool
 }
 
@@ -66,7 +66,7 @@ pub fn Deck.of(g: Grid, full: bool) -> Deck {
     let lead: f32 = if full { DECK_PAD + DECK_COVER + DECK_PAD } else { DECK_PAD }
     // On a narrow window the bars get the room of the repeat mark, except in now playing.
     let repeat = !full || !g.compact
-    let left = BRINK + lead + title + small * (if repeat { 5.0 } else { 4.0 }) + play
+    let left = BRINK + lead + title + small * (if repeat { 6.0 } else { 4.0 }) + play
     Deck { lead, title, small, play, bars: std.num.max<f32>(g.side_x() - left - 32.0, 60.0), side: g.side, repeat }
 }
 

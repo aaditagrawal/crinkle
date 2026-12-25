@@ -25,6 +25,8 @@ pub struct Song {
     pub starred: bool = false
     /// It left the server. The row stays so that others keep theirs; no list below names it, only playlists may.
     pub gone: bool = false
+    /// 1 to 5, or 0 for none.
+    pub rating: u8 = 0
 }
 
 pub struct Album {
@@ -128,7 +130,7 @@ pub fn facts_of(songs: Catalog, l: Library) -> Vec<Fact> {
     let out: Vec<Fact> = Vec.with_capacity(songs.len())
     for i in 0..songs.len() {
         let s = songs.list[i]
-        out.push(Fact { ms: s.duration_ms, starred: s.starred > 0, gone: s.missing, cover: l.songs[i].cover, format: format_of(s) })
+        out.push(Fact { ms: s.duration_ms, starred: s.starred > 0, gone: s.missing, cover: l.songs[i].cover, format: format_of(s), rating: s.rating })
     }
     out
 }
@@ -198,7 +200,7 @@ pub fn build_library(songs: Catalog, lists: [PlaylistFile], mut covers: CoverNam
         let one = Song {
             id: songs.id(i).to_owned(), title: songs.title(i).to_owned(), artist: songs.artist(i).to_owned(), album: songs.album(i).to_owned()
             cover, disc: s.disc.to_u32(), track: s.track.to_u32(), ms: s.duration_ms, plays: s.plays
-            starred: s.starred > 0, gone: s.missing
+            starred: s.starred > 0, gone: s.missing, rating: std.num.min<u8>(s.rating, 5)
         }
         if !s.missing {
             titles.push(Named { name: (if s.sort_title.is_empty() { sort_name(songs.title(i)) } else { songs.get(s.sort_title).to_owned() }), row })

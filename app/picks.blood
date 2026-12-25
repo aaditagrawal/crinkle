@@ -1,0 +1,216 @@
+/// Several songs of a table chosen at once: with Ctrl and Shift, by click or by arrow. What is done to one of them is done
+/// to all. They are rows of the open page's table, and are gone with it.
+namespace app
+
+pub struct Picks {
+    /// Rows of the table, in order, each once; and the song each of them was, to notice when the table changes.
+    pub rows: Vec<u32> = []
+    songs: Vec<u32> = []
+    /// Where a stretch begins that Shift makes.
+    from: Option<u32> = .None
+}
+
+pub fn Picks.is_empty(p: Picks) -> bool { p.rows.is_empty() }
+
+/// The song whose cover stands for all of them.
+fn Picks.first(p: Picks) -> u32 { if p.songs.is_empty() { NONE } else { p.songs[0] } }
+
+fn Picks.clear(mut p: Picks) {
+    p.rows.clear()
+    p.songs.clear()
+    p.from = .None
+}
+
+/// Where `row` stands or would stand among the chosen, and whether it is one of them.
+fn Picks.find(p: Picks, row: u32) -> (u64, bool) {
+    let lo: u64 = 0
+    let hi = p.rows.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if p.rows[mid] < row { lo = mid + 1 } else { hi = mid }
+    }
+    (lo, lo < p.rows.len() && p.rows[lo] == row)
+}
+
+pub fn Picks.has(p: Picks, row: u32) -> bool { !p.rows.is_empty() && p.find(row).1 }
+
+/// Whether the row `at` of the band `from` is chosen.
+fn State.is_picked(s: State, from: Source, at: u64) -> bool { !s.picks.is_empty() && from == table_of(s.page) && s.picks.has(at.to_u32()) }
+
+/// The chosen songs, in the order of the table.
+fn State.picked(s: State) -> Vec<u32> { s.picks.songs.clone() }
+
+/// Chooses the rows from `a` to `b` and no others.
+fn pick_stretch(mut s: State, a: u32, b: u32) {
+    let from = table_of(s.page)
+    let n = s.song_count(from)
+    s.picks.rows.clear()
+    s.picks.songs.clear()
+    if n == 0 { return }
+    for i in std.num.min<u32>(a, b).to_u64()..std.num.min<u64>(std.num.max<u32>(a, b).to_u64() + 1, n) {
+        let song = s.song_at(from, i)
+        s.picks.rows.push(i.to_u32())
+        s.picks.songs.push(song)
+    }
+}
+
+/// A click with Ctrl puts a row to the others or takes it away; with Shift everything from the last such row on is chosen.
+fn pick_row(mut s: State, row: u32, reach: bool) {
+    let from = table_of(s.page)
+    if row.to_u64() >= s.song_count(from) { return }
+    if s.keys && s.picks.from is .None && reach { s.picks.from = picked_row(s) }
+    s.keys = false
+    s.cursor = row_of_table(s, row)
+    if reach {
+        let start = s.picks.from ?? row
+        s.picks.from = .Some(start)
+        pick_stretch(mut s, start, row)
+        return
+    }
+    s.picks.from = .Some(row)
+    let (at, there) = s.picks.find(row)
+    if there {
+        let _ = s.picks.rows.try_remove(at)
+        let _ = s.picks.songs.try_remove(at)
+    } else {
+        let song = s.song_at(from, row.to_u64())
+        s.picks.rows.insert(at, row) ?? ()
+        s.picks.songs.insert(at, song) ?? ()
+    }
+}
+
+fn pick_all(mut s: State) {
+    let n = s.song_count(table_of(s.page))
+    if n == 0 { return }
+    pick_stretch(mut s, 0, (n - 1).to_u32())
+    s.picks.from = .Some(0)
+}
+
+/// Shift and an arrow: the cursor goes on a row, and everything between it and where that began is chosen.
+fn pick_step(mut s: State, down: bool, mut cmds: ui.Cmds<Msg>) {
+    let was = picked_row(s)
+    if was is .None || s.cursor is .None {
+        step_cursor(mut s, if down { 1 } else { -1 }, 0, mut cmds)
+        if picked_row(s) is .Some(row) {
+            s.picks.from = .Some(row)
+            pick_stretch(mut s, row, row)
+        }
+        return
+    }
+    if s.picks.from is .None { s.picks.from = was }
+    let stood = s.cursor
+    step_cursor(mut s, if down { 1 } else { -1 }, 0, mut cmds)
+    // At the end of the table it stays.
+    if picked_row(s) is .None && stood is .Some(back) { move_cursor(mut s, back, down, mut cmds) }
+    if s.picks.from is .Some(a) && picked_row(s) is .Some(b) { pick_stretch(mut s, a, b) }
+}
+
+/// The row of the table the cursor is on.
+fn picked_row(s: State) -> Option<u32> {
+    let .Some(row) = s.cursor else { return .None }
+    match song_at_row(sheet_of(s, s.grid()), row) {
+        .Row { ix, .. } => .Some(ix.to_u32())
+        _ => .None
+    }
+}
+
+/// The row of the page that row `ix` of the table is.
+fn row_of_table(s: State, ix: u32) -> Option<u64> {
+    let sh = sheet_of(s, s.grid())
+    let first: u64 = 0
+    for i in 0..sh.len {
+        if sh.runs[i].band is .Songs { .. } { return .Some(first + ix.to_u64()) }
+        first += sh.runs[i].n
+    }
+    .None
+}
+
+/// The table was laid out again: rows that are other songs now are not what was chosen.
+fn keep_picks(mut s: State) {
+    if s.picks.is_empty() { return }
+    let from = table_of(s.page)
+    let n = s.song_count(from)
+    let same = true
+    for k in 0..s.picks.rows.len() {
+        let row = s.picks.rows[k].to_u64()
+        if row >= n || s.song_at(from, row) != s.picks.songs[k] { same = false; break }
+    }
+    if !same { s.picks.clear() }
+}
+
+/// Stars all of them, or takes the stars away when all have one.
+fn star_picks(mut s: State) {
+    let on = false
+    for song in s.picks.songs { if !s.lib.songs[song.to_u64()].starred { on = true } }
+    for song in s.picked() {
+        if s.lib.songs[song.to_u64()].starred == on { continue }
+        s.lib.songs[song.to_u64()].starred = on
+        s.asks.push(.Star { song, on })
+    }
+}
+
+/// Takes all of them out of the open playlist.
+fn take_picks_out(mut s: State) {
+    let .Playlist { ix } = s.page else { return }
+    if !s.can_edit() { return }
+    let i = ix.to_u64()
+    let places: Vec<u64> = []
+    for row in s.picks.rows { if row.to_u64() < s.rows.len() { places.push(s.place_of(.Page, row.to_u64())) } }
+    places.sort()
+    s.picks.clear()
+    // From the end, so that every place still is what the window showed.
+    for k in 0..places.len() {
+        let at = places[places.len() - 1 - k]
+        if at >= s.lib.playlists[i].songs.len() { continue }
+        let song = s.lib.playlists[i].songs[at]
+        let _ = s.lib.playlists[i].songs.try_remove(at)
+        s.asks.push(.TakeOut { list: ix, at, song })
+    }
+    s.refresh()
+}
+
+/// The keys of the chosen. False when none are, or the hand is on Up next.
+fn pick_keys(mut v: ui.View<Msg>, s: State) -> bool {
+    if s.picks.is_empty() { return false }
+    let plain = ui.Mods {}
+    let shift = ui.Mods { shift: true }
+    if s.can_edit() { v.key(.Delete, plain, .PicksOut) }
+    same_place(mut v, 'n', plain) { .PicksNext { last: false } }
+    v.key(char_key("N"), shift, .PicksNext { last: true })
+    same_place(mut v, 'n', shift) { .PicksNext { last: true } }
+    rate_keys(mut v) { n => .PicksRate(n) }
+    true
+}
+
+/// The block behind a chosen row. With its neighbours it is one: only the first and the last corners are round.
+fn picked_bed(mut v: ui.View<Msg>, s: State, from: Source, at: u64) {
+    bed_round(mut v, RAISED, ROW_R)
+    let over = at > 0 && s.is_picked(from, at - 1)
+    let under = s.is_picked(from, at + 1)
+    if !over && !under { return }
+    v.col("join", ui.Box.fill()) { mut v =>
+        v.decorative()
+        let flat = tone(mut v, RAISED)
+        if over { v.rect("over", ui.Box { style: flat, h: .Fixed { pt: ROW_H * 0.5 } }) } else { drop(mut v, "above", ROW_H * 0.5) }
+        if under { v.rect("under", ui.Box { style: flat, h: .Fixed { pt: ROW_H * 0.5 } }) }
+    }
+}
+
+const PILE_H: f32 = 22.0
+
+/// How many are in the hand, on the corner of their cover.
+fn pile_count(mut v: ui.View<Msg>, n: u64, side: f32) {
+    let text = grouped(n)
+    let w = std.num.min<f32>(std.num.max<f32>(text_width(mut v, text, 12.0, SEMIBOLD) + 12.0, PILE_H), side)
+    v.col("count", fixed(side, side)) { mut v =>
+        v.decorative()
+        drop(mut v, "above", side - PILE_H)
+        v.row("at", tall(PILE_H)) { mut v =>
+            gap(mut v, "left", side - w)
+            v.stack("pill", fixed(w, PILE_H)) { mut v =>
+                bed_round(mut v, PAPER, PILE_H * 0.5)
+                line_in(mut v, "n", text, 12.0, SEMIBOLD, INK, w, PILE_H, .Center)
+            }
+        }
+    }
+}

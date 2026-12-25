@@ -43,6 +43,10 @@ priv struct Sim {
     /// The server does not take the queue.
     push_fails: bool = false
     starred: Vec<bool> = []
+    rated: Vec<u8> = []
+    promised_rates: Vec<(u32, u8)> = []
+    /// The volume the engine was told last.
+    level: f32 = -1.0
     played: Vec<u32> = []
     byes: u64 = 0
     loads: u64 = 0
@@ -66,13 +70,13 @@ priv struct Sim {
 
 priv fn new_sim(songs: u32, w: Weather) -> Sim {
     let s = Sim { m: Mind.new(Now { ms: 1000, wall: 1_700_000_000_000 }), now: Now { ms: 1000, wall: 1_700_000_000_000 }, weather: w, songs, song_ms: w.song_ms }
-    for _ in 0..songs { s.starred.push(false) }
+    for _ in 0..songs { s.starred.push(false); s.rated.push(0) }
     s
 }
 
 priv fn sim_facts(s: Sim) -> Vec<Fact> {
     let out: Vec<Fact> = []
-    for i in 0..s.songs { out.push(Fact { ms: s.song_ms, starred: s.starred[i.to_u64()], gone: i % 17 == 16 }) }
+    for i in 0..s.songs { out.push(Fact { ms: s.song_ms, starred: s.starred[i.to_u64()], gone: i % 17 == 16, rating: s.rated[i.to_u64()] }) }
     out
 }
 
@@ -204,7 +208,8 @@ priv fn work_all(mut s: Sim, mut t: std.Tape) {
                 engine_set(mut s, ms, s.runs)
                 post(mut s, 1, .Clock { token, ms, moving: s.runs })
             }
-            .Volume { .. } | .Pin { .. } | .Warm { .. } | .Heard { .. } | .Report { .. } => {}
+            .Volume { level } => s.level = level
+            .Pin { .. } | .Warm { .. } | .Heard { .. } | .Report { .. } => {}
             .SaveSettings => if !s.dead_disk { post(mut s, 2, .SettingsSaved(!s.full_disk)) }
             .Unload => {
                 s.token = 0
@@ -248,6 +253,7 @@ priv fn work_all(mut s: Sim, mut t: std.Tape) {
                     let (stars, edits) = s.m.promises()
                     s.promised_stars = stars
                     s.promised = edits
+                    s.promised_rates = s.m.promised_rates()
                 }
                 if !s.dead_disk { post(mut s, 2, .PromisesSaved(!s.full_disk)) }
             }
@@ -268,6 +274,12 @@ priv fn work_all(mut s: Sim, mut t: std.Tape) {
                 if !s.dead_disk { post(mut s, lag(mut t, s), .QueuePushed(!s.push_fails)) }
             }
             .Bye => s.byes += 1
+            .Rate { song, stars } => {
+                let r = t.pick(100)
+                let lost = r < s.weather.lose_request
+                if !lost || r % 3 == 1 { s.rated[song.to_u64()] = stars }
+                post(mut s, lag(mut t, s), .Rated { song, stars, answer: if !lost { .Done } else if r % 3 == 0 { .Never } else { .Later } })
+            }
         }
     }
 }

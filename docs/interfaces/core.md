@@ -37,7 +37,10 @@ clock_ms() -> u64  needs { Clock }                                        // the
 
 Songs are rows of `Library.songs`, queue entries are `Entry.key`.
 `SignIn SignOut Play Shuffle SetShuffle Radio PlayNext Append Insert Jump Remove Move Undo Toggle Resume Pause Next Previous SeekTo SeekBy Volume Mute Repeat Star
-NewPlaylist AddToPlaylist RemoveFromPlaylist Covers Search Remember Refresh Sleep Wake Quit`
+NewPlaylist AddToPlaylist RemoveFromPlaylist Covers Search Remember Refresh Sleep Wake Quit Rate Doze`
+
+- `Rate { song, stars }`: 1 to 5, 0 for none. Kept over an outage and a restart like a star, and taken back when the server refuses.
+- `Doze(minutes)`: the sleep timer, 0 for none, `TO_SONG_END` for the end of the song. It fades for 8 s, pauses, and is in every `Player` as `doze` and `doze_until_ms`.
 
 - `Play { songs, at, source }`: `source` is any text of yours; it comes back in `Queue` events and after a restart.
 - `Insert { songs, to }`: before the entry at place `to`, never before the current song. One step to undo, like every edit.
@@ -64,7 +67,7 @@ NewPlaylist AddToPlaylist RemoveFromPlaylist Covers Search Remember Refresh Slee
 | `Library(Library)` | From the disk at once, and after a sync that changed something. A first start asks for songs and playlists together; if the playlists are late the songs come first, without them. |
 | `Music { obeyed, now: Player }` | Something in the player bar would look different. Not for a clock that agrees with `Player.position(clock_ms())`. |
 | `Queue { obeyed, list, at, source, shuffled }` | The list, the place or the source changed. |
-| `Star { song, on }`, `Marked { song, fault }`, `Plays { song, plays }` | One song changed. `Star` also takes back a star the server refused. |
+| `Star { song, on }`, `Rate { song, stars }`, `Marked { song, fault }`, `Plays { song, plays }` | One song changed. `Star` also takes back a star the server refused. |
 | `Playlists(list)` | All playlists by name, after an edit of ours. Takes the place of `Library.playlists`; rows move. |
 | `Unsaved { queue, settings }` | `Can't save changes`: the disk refuses the queue (beside Up next) or the settings (beside the volume). All false when it is over. |
 | `Lyrics { song, lyrics }`, `Peaks { song, peaks }` | For the current song, once known. Peaks: 512 bytes; first what was heard, later the whole song. |

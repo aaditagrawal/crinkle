@@ -81,16 +81,20 @@ fn keys(mut v: ui.View<Msg>, s: State, g: Grid) {
         v.key(.End, plain, .Edge { end: true })
         v.key(.Backspace, plain, .Back)
         for i in 0u64..4 { v.key(.Char { ch: 49 + i.to_u32() }, plain, .Open(TABS[i])) }
+        v.key(.Down, ui.Mods { shift: true }, .PickStep { down: true })
+        v.key(.Up, ui.Mods { shift: true }, .PickStep { down: false })
+        same_place(mut v, 'a', cmd) { .PickAll }
     }
     v.key(char_key("/"), plain, .Find)
     same_place(mut v, 'l', plain) { .FoldLyrics }
     same_place(mut v, 's', plain) { .ShufflePage }
     same_place(mut v, 'r', plain) { .Radio }
     // Over a visualiser F is for the whole window; the star has its button.
-    same_place(mut v, 'f', plain) { if s.page is .Playing && s.board.up { .VastBoard } else { .Star } }
+    same_place(mut v, 'f', plain) { if s.page is .Playing && s.board.up { .VastBoard } else if !s.picks.is_empty() { .PicksStar } else { .Star } }
     if s.page is .Playing || s.slot_height(s.grid()) > 0.0 { same_place(mut v, 'v', plain) { .NextBoard } }
     same_place(mut v, 'm', plain) { .Mute }
     same_place(mut v, 'o', plain) { .Repeat }
+    same_place(mut v, 'z', plain) { .Nap }
     hand_keys(mut v, s, g)
 }
 

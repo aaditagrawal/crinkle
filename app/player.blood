@@ -28,7 +28,9 @@ pub fn player_bar(mut v: ui.View<Msg>, s: State, g: Grid, full: bool) {
             deck_button(mut v, "play", if s.player.playing { "Pause" } else { "Play" }, d.play, PLAY_DISC, Sign { icon: if s.player.playing { .Pause } else { .Play }, side: 20.0, ink: if idle { MUTE } else { INK }, rest: if idle { RAISED } else { PAPER } }, .Toggle)
             deck_button(mut v, "next", "Next song", d.small, SMALL_DISC, Sign { icon: .Next, ..small }, .Next)
             if d.repeat { repeat_button(mut v, s, d.small, quiet) }
-            deck_button(mut v, "radio", "Start radio from this song", d.small, SMALL_DISC, Sign { icon: .Radio, ..small }, .Radio)
+            if d.repeat || s.player.nap == 0 { deck_button(mut v, "radio", "Start radio from this song", d.small, SMALL_DISC, Sign { icon: .Radio, ..small }, .Radio) }
+            // Where only one of them has room, a timer that runs is the one to see.
+            if d.repeat || s.player.nap != 0 { nap_button(mut v, s, d.small, quiet) }
             gap(mut v, "before", 16.0)
             bars(mut v, s, d.bars)
             gap(mut v, "after", 16.0)

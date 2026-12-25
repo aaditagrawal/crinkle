@@ -1,0 +1,70 @@
+/// Ratings: five small stars in the row of a song, and the keys that set them.
+namespace app
+
+const STAR_W: f32 = 16.0
+const STAR_SIDE: f32 = 12.0
+/// The stars and the air between them and the plays.
+const RATE_W: f32 = STAR_W * 5.0 + 16.0
+
+/// The room the stars have in a table: all of it or none. `own`: the page is an album, whose table has two columns less.
+fn rate_room(g: Grid, own: bool) -> f32 { if g.centre >= (if own { 560.0 } else { 760.0 }) { RATE_W } else { 0.0 } }
+
+/// One star with its left upper corner at `(x, y)`.
+fn small_star(mut c: ui.canvas.Ctx, x: f32, y: f32, side: f32, full: bool, ink: ui.Color) {
+    let k = side / 20.0
+    let n = STAR.len()
+    let mid = ui.canvas.Pt.new(x + 10.0 * k, y + 10.0 * k)
+    // The corners of the fill are a little round, which such small ones need to look like one shape.
+    let look = ui.canvas.StrokeStyle { width: 1.0, ink, caps: ui.CAP_ROUND }
+    for i in 0..n {
+        let (ax, ay) = STAR[i]
+        let (bx, by) = STAR[(i + 1) % n]
+        let a = ui.canvas.Pt.new(x + ax * k, y + ay * k)
+        let b = ui.canvas.Pt.new(x + bx * k, y + by * k)
+        if full { c.tri_solid(a, b, mid, ink, 0) }
+        c.line(a, b, look)
+    }
+}
+
+/// The five stars of a song, `h` tall. They show when it has a rating or the pointer is on its row, and then each can be
+/// clicked: the one that is set takes the rating away.
+fn rating(mut v: ui.View<Msg>, title: str, stars: u8, over: bool, h: f32, ink: ui.Color, faint: ui.Color, send: |u8| -> Msg) {
+    if stars == 0 && !over { return }
+    v.stack("rating", fixed(STAR_W * 5.0, h)) { mut v =>
+        let aim: u8 = 0
+        if over { for k in 1u64..6 { if v.is_hovered(v.scope_id().child("set").index(k).child("act")) { aim = k.to_u8() } } }
+        let full = if aim > 0 { aim } else { stars }
+        v.canvas_static("stars", ui.Size { w: STAR_W * 5.0, h }) { mut c =>
+            for k in 0u64..5 {
+                let on = k < full.to_u64()
+                if !on && !over { continue }
+                small_star(mut c, k.to_f32() * STAR_W + (STAR_W - STAR_SIDE) * 0.5, (h - STAR_SIDE) * 0.5, STAR_SIDE, on, if on { ink } else { faint })
+            }
+        }
+        if !over { return }
+        v.row("set", ui.Box.fill()) { mut v =>
+            for k in 1u64..6 {
+                let n = k.to_u8()
+                v.stack_ix(k, fixed(STAR_W, h)) { mut v => act(mut v, if n == stars { "Remove rating" } else { "Rate $title $k" }, .Still, send(if n == stars { 0 } else { n })) }
+            }
+        }
+    }
+}
+
+/// Shift and a digit. Where the digit is typed without Shift the key says the sign over it; on Linux `by_place` knows the
+/// digit, on a Mac these are the signs of most layouts.
+fn rate_keys(mut v: ui.View<Msg>, send: |u8| -> Msg) {
+    let shift = ui.Mods { shift: true }
+    for n in 0u64..6 { v.key(.Char { ch: 48 + n.to_u32() }, shift, send(n.to_u8())) }
+    if !(std.os.target() is .MacOs) { return }
+    let signs = ")!@#$%"
+    for n in 0u64..6 { v.key(.Char { ch: signs.byte(n).to_u32() }, shift, send(n.to_u8())) }
+}
+
+/// Shown at once, then asked for.
+fn rate(mut s: State, song: u32, stars: u8) {
+    let i = song.to_u64()
+    if i >= s.lib.songs.len() || s.lib.songs[i].rating == stars { return }
+    s.lib.songs[i].rating = stars
+    s.asks.push(.Rate { song, stars })
+}

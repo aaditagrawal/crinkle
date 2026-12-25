@@ -135,6 +135,19 @@ pub enum Msg {
     SignOut
     /// The question is over.
     StayIn
+    /// 1 to 5 stars, or 0 for none.
+    Rate { song: u32, stars: u8 }
+    /// Chooses a row of the open table or lets it go; with `reach` everything up to it.
+    Pick { row: u32, reach: bool }
+    PickAll
+    PickStep { down: bool }
+    /// All chosen songs: after this one or at the end, starred, rated, out of the open playlist.
+    PicksNext { last: bool }
+    PicksStar
+    PicksRate(u8)
+    PicksOut
+    /// The sleep timer one step on.
+    Nap
 }
 
 /// What the window asks of the rest of the program. `on` never does work itself: it leaves these in `State.asks`,
@@ -171,6 +184,9 @@ pub enum Ask {
     TakeOut { list: u32, at: u64, song: u32 }
     /// Finish pending writes, then `State.may_quit`.
     Quit
+    Rate { song: u32, stars: u8 }
+    /// The sleep timer: minutes, 0 for none, or `NAP_SONG`.
+    Nap { minutes: u32 }
 }
 
 @derive(Copy)
@@ -286,6 +302,8 @@ pub struct State {
     pub now_ns: u64 = 0
     pub quitting: bool = false
     back: Vec<Visit> = []
+    /// The rows of the open table that are chosen.
+    pub picks: Picks = Picks {}
 }
 
 pub fn State.grid(s: State) -> Grid { s.grid_of(s.w, s.h) }

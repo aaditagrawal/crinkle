@@ -37,6 +37,8 @@ pub struct Song {
     pub fault: Fault = .Fine
     /// `Play {title} by {artist}`, made once by `Library.seal` so a scrolling table never builds it.
     pub spoken: str = ""
+    /// 1 to 5 stars, or 0 for none.
+    pub rating: u8 = 0
 }
 
 pub struct Album {
@@ -245,6 +247,9 @@ pub struct Player {
     pub repeat: bool = false
     /// `Audio output unavailable`, in place of the format.
     pub no_output: bool = false
+    /// The sleep timer as it was set: minutes, `NAP_SONG` or 0 for none; and when the minutes are over, by the host's clock.
+    pub nap: u32 = 0
+    pub nap_ns: u64 = 0
 }
 
 /// Where the song is at `now_ns`, never past its end.

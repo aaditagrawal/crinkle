@@ -79,6 +79,10 @@ pub enum Command {
     Sleep
     Wake
     Quit
+    /// 1 to 5 stars, or 0 to take the rating away.
+    Rate { song: u32, stars: u8 }
+    /// The sleep timer: minutes, 0 for none, or `TO_SONG_END`. The music fades out before it pauses.
+    Doze(u32)
 }
 
 @derive(Copy, Eq, Hash, Show)
@@ -119,6 +123,9 @@ pub struct Player {
     pub can_undo: bool = false
     pub can_next: bool = false
     pub can_previous: bool = false
+    /// The sleep timer as it was set: minutes, 0 for none, or `TO_SONG_END`; and when it is over, by the clock of `since_ms`.
+    pub doze: u32 = 0
+    pub doze_until_ms: u64 = 0
 }
 
 /// What the original file is encoded with, whatever the server makes of it on the way.
@@ -180,6 +187,8 @@ pub struct Fact {
     pub cover: u32 = 0
     /// The original file, as the library knows it.
     pub format: Format = Format {}
+    /// 1 to 5, or 0 for none.
+    pub rating: u8 = 0
 }
 
 /// What reporting playback says.
@@ -250,6 +259,7 @@ pub enum Work {
     PushQueue
     /// Everything is said: let go of all.
     Bye
+    Rate { song: u32, stars: u8 }
 }
 
 /// Something that happened.
@@ -303,4 +313,7 @@ pub enum News {
     SettingsSaved(bool)
     /// The server has the queue, or did not take it now.
     QueuePushed(bool)
+    Rated { song: u32, stars: u8, answer: Answer }
+    /// Ratings the last run could not tell the server any more. Comes with `Promised`.
+    PromisedRates(Vec<(u32, u8)>)
 }

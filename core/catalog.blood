@@ -118,6 +118,23 @@ pub fn Catalog.touch_up(old: Catalog, starred: nav.Songs, played: nav.Songs) -> 
     .Some(move c)
 }
 
+/// `old` with these ratings and no others. `.None` when nothing is different.
+pub fn Catalog.rate_up(old: Catalog, rated: nav.Songs) -> Option<Catalog> {
+    let list = old.list.clone()
+    let news = false
+    for i in 0..list.len() {
+        let now: u8 = if rated.find(old.id(i).to_owned()) is .Some(at) { rated.list[at].rating } else { 0 }
+        if list[i].rating != now {
+            list[i].rating = now
+            news = true
+        }
+    }
+    if !news { return .None }
+    let c = old.clone()
+    c.list = move list
+    .Some(move c)
+}
+
 // ---- on the disk ----
 
 priv fn put_text(mut b: std.bytes.Bytes, t: nav.Text) {

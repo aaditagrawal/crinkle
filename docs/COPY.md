@@ -12,11 +12,11 @@ No other headings, hints, captions, tooltips, banners, confirmations or status m
 | Top bar | Mark, then `Home`, `Albums`, `Artists`, `Songs`. Search field shows a magnifier and `Search` until typed into. |
 | Rail | Playlist cover, name and song count. Nothing above the list. Below 1100 pt, cover only until hover or focus reveals the name. |
 | Top of a page | An album's artist over its title, any other collection its name alone. Under it one line: year when applicable, song count, total duration, with a middle dot between, as in `2016 · 10 songs · 35 min`. An empty collection has no duration. Icon only for play and shuffle. |
-| Table header | Nothing over index or cover. `Song`, `Album`, `Plays`, then clock icon only for duration. |
-| Song row | Index, cover, title over artist, album, play count, duration. On an album omit cover and album, and the artist where it is the album's. Replace the index with a speaker while playing or pause bars while paused. |
+| Table header | Nothing over index or cover. `Song`, `Album`, `Plays`, then a star icon for the rating and a clock icon for duration. |
+| Song row | Index, cover, title over artist, album, play count, rating as five small stars while hovered or rated, duration. On an album omit cover and album, and the artist where it is the album's. Replace the index with a speaker while playing or pause bars while paused. |
 | Next | `Up next`, then covers and titles over artists in play order. Hide the whole section when empty. |
 | Lyrics | `Lyrics` with a disclosure arrow, then the supplied lines. A pause of 5 s or more is a row of dots without a word or a name. Nothing when absent. Give the space to Up next. |
-| Player bar | Cover, title over artist, elapsed time, duration, stream format. Icon only for star, previous, play or pause, next, repeat, radio and mute. Below 1100 pt leave out repeat; its key still works. Waveform and volume slider have no text. |
+| Player bar | Cover, title over artist, elapsed time, duration, stream format. Icon only for star, previous, play or pause, next, repeat, radio, sleep timer and mute. Below 1100 pt leave out repeat; its key still works. Waveform and volume slider have no text. |
 | Home | `Shuffle all` over the count of all songs, with crossed arrows in a round button. The four sets, then `Recently played` and `Recently added` over album covers with titles and artists. Omit empty shelves. |
 | The four sets | `Starred`, `Played`, `New`, `Unplayed`, each over its number. The number stands alone, without `songs`. Nothing above them. |
 | Open set | Its label as the title of the page, then the song table. |
@@ -45,6 +45,10 @@ Expose selection, disabled state, keyboard shortcuts and slider values through a
 | Triangle at the top of a page | `Play {name}` |
 | Crossed arrows there | `Shuffle {name}` |
 | Clock header | `Duration` |
+| Star header | `Rating` |
+| Small stars in a row | `Rate {title} {1 to 5}`; the one that is set, `Remove rating` |
+| Moon in the player | `Sleep timer`, described as `off`, `{minutes} min` or `end of song`. Visible are the moon or the minutes left as a number alone. |
+| Chosen rows | Their own names, exposed as selected. The number on a dragged pile is decorative. |
 | Count | Spoken as it is written: `1 song` or `{count} songs` |
 | Row speaker, pause bars, slashed speaker | `Playing`, `Paused`, `Unavailable` respectively. These are indicators. |
 | Song row, including Up next | `Play {title} by {artist}` |

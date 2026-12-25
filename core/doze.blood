@@ -1,0 +1,96 @@
+/// The sleep timer: after some minutes, or at the end of the song, the music fades out and pauses. It is the mind's, so it
+/// goes on when songs change and while no window is there to see it.
+namespace core
+
+/// In place of minutes: when the current song is over.
+pub const TO_SONG_END: u32 = 4294967295
+/// How long the music takes to fade out, and how often it gets quieter meanwhile.
+priv const FADE_MS: u64 = 8000
+priv const FADE_STEP_MS: u64 = 50
+/// A song's own end is not waited for: the engine would be in the next one already.
+priv const TAIL_MS: u64 = 400
+
+/// Sets the timer anew; 0 takes it away.
+priv fn doze(mut m: Mind, minutes: u32) {
+    m.doze = minutes
+    m.doze_until = if minutes == 0 || minutes == TO_SONG_END { 0 } else { m.now.ms + minutes.to_u64() * 60_000 }
+    if m.playing { lift(mut m) }
+}
+
+/// The time until the music is to be silent, or `std.u64.MAX` while nobody can say.
+priv fn doze_left(m: Mind) -> u64 {
+    if m.doze == 0 { return std.u64.MAX }
+    if m.doze != TO_SONG_END { return m.doze_until.saturating_sub(m.now.ms) }
+    let end = length(m, m.song())
+    if !m.moving || end == 0 { return std.u64.MAX }
+    end.saturating_sub(TAIL_MS).saturating_sub(m.position())
+}
+
+priv fn is_fading(m: Mind) -> bool { m.playing && doze_left(m) < FADE_MS }
+
+/// When the timer has something to do next; 0 is never.
+priv fn doze_due(m: Mind) -> u64 {
+    let left = doze_left(m)
+    if left == std.u64.MAX { return 0 }
+    if !m.playing { return m.now.ms + std.num.max<u64>(left, 1) }
+    m.now.ms + (if left > FADE_MS { left - FADE_MS } else { std.num.max<u64>(std.num.min<u64>(FADE_STEP_MS, left), 1) })
+}
+
+/// Brings the loudness in line with the timer, and ends it when its time has come. Part of every `settle`.
+priv fn drift(mut m: Mind) {
+    let left = doze_left(m)
+    if left == std.u64.MAX { return }
+    if left == 0 {
+        let at_end = m.doze == TO_SONG_END
+        drowse(mut m)
+        // The next song stands ready from its start, so that nobody hears the last blink of this one again.
+        if at_end { if after(m) is .Some(e) {
+            let _ = m.queue.jump(e.key)
+            m.chosen = false
+            start(mut m, 0)
+        } }
+        return
+    }
+    if !m.playing { return }
+    let share: f32 = if left >= FADE_MS { 1.0 } else { left.to_f32() / FADE_MS.to_f32() }
+    if share == m.hush { return }
+    m.hush = share
+    sound_out(mut m)
+}
+
+/// The timer is over: silence, then pause. The volume comes back with the music.
+priv fn drowse(mut m: Mind) {
+    m.doze = 0
+    m.doze_until = 0
+    if !m.playing { return }
+    m.hush = 0.0
+    sound_out(mut m)
+    pause(mut m)
+}
+
+/// The music is wanted: it has its full volume again, unless the timer is just taking it away.
+priv fn lift(mut m: Mind) {
+    if m.hush == 1.0 || is_fading(m) { return }
+    m.hush = 1.0
+    sound_out(mut m)
+}
+
+/// Whoever touches the music while it fades is awake, and the timer is over.
+priv fn stir(mut m: Mind, c: Command) {
+    if !is_fading(m) { return }
+    match c {
+        .Play { .. } | .Shuffle { .. } | .Radio(_) | .Jump(_) | .Next | .Previous | .SeekTo(_) | .SeekBy(_) => {
+            m.doze = 0
+            m.doze_until = 0
+            lift(mut m)
+        }
+        // It stays as quiet as it is and has its volume again when it goes on.
+        .Toggle | .Pause => {
+            m.doze = 0
+            m.doze_until = 0
+        }
+        _ => {}
+    }
+}
+
+priv fn sound_out(mut m: Mind) { m.work.push(.Volume { level: if m.muted { 0.0 } else { m.volume * m.hush } }) }
