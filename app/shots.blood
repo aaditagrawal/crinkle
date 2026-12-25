@@ -2,7 +2,7 @@
 /// `shots FOLDER [PAGE,PAGE] [WIDTH]`. It is how the look is checked, and it opens no window.
 namespace app.shots
 
-const PAGES: [str; 110] = [
+const PAGES: [str; 108] = [
     "alone", "deep", "deep-home",
     "rail-bottom", "no-lib", "err-address", "err-rejected", "err-offline", "err-secure", "sign-empty", "signing", "folded", "folded-playing", "huge", "huge-playing", "huge-songs", "long-playing", "offline", "unsynced", "ended", "typing-search", "hov-cover", "hov-bars", "hov-tab", "hov-album", "hov-ring", "hov-rail", "hov-hero", "hov-lyric", "hov-star", "hov-time", "hov-next-link", "hov-volume", "foc-1", "foc-3", "foc-8", "foc-14", "foc-25", "foc-40", "foc-album", "foc-artists", "bottom", "short-list", "world-search",
     "two-lines", "three-lines", "three-beside", "hour", "hour-playing", "plain", "plain-side", "rest", "opening", "line-focus",
@@ -11,7 +11,7 @@ const PAGES: [str; 110] = [
     "paused", "keys", "trouble", "unsaved", "bare", "scrolled",
     "board-0", "board-1", "board-2", "board-3", "board-4", "board-5", "board-6", "board-7", "vast", "vast-quiet", "slot", "beside", "beside-up",
     "over-row", "over-next", "sorted", "to-next", "to-list", "to-new", "sorting-next", "naming", "leaving", "repeat",
-    "wardrobe", "wardrobe-graphite", "wardrobe-paper", "wardrobe-keys", "wardrobe-fresh",
+    "wardrobe", "wardrobe-keys", "wardrobe-fresh",
     "world", "world-albums", "world-album", "world-artists", "world-playing",
 ]
 
@@ -180,14 +180,7 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         }
         _ => {}
     }
-    if name.starts_with("wardrobe") {
-        s.wear(app.Palette.parse(match name {
-            "wardrobe-graphite" => "graphite+sea+tint"
-            "wardrobe-paper" => "paper+ember+tint"
-            _ => ""
-        }))
-        s.dressing = true
-    }
+    s.dressing = name.starts_with("wardrobe")
     let _ = app.pretend(mut s)
     if name.starts_with("board-") || name.starts_with("vast") {
         s.board.up = true

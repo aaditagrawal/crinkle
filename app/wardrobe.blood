@@ -173,6 +173,6 @@ fn split(mut v: ui.View<Msg>, body: ui.Color, tile: ui.Color) {
 
 /// A colour that stays what it is on every base: [[State.dye]] knows the tones of the black one by their numbers, and a
 /// hair beside them it lets one be.
-fn kept(c: ui.Color) -> ui.Color { ui.Color { r: beside(c.r), g: beside(c.g), b: beside(c.b), a: c.a } }
+fn kept(c: ui.Color) -> ui.Color { ui.Color { r: hair_off(c.r), g: hair_off(c.g), b: hair_off(c.b), a: c.a } }
 
-fn beside(x: f32) -> f32 { if x < 0.01 { x + 0.0004 } else if x < 0.1 { x + 0.001 } else { x - 0.004 } }
+fn hair_off(x: f32) -> f32 { if x < 0.01 { x + 0.0004 } else if x < 0.1 { x + 0.001 } else { x - 0.004 } }

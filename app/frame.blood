@@ -16,6 +16,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.dressing && !(s.page is .SignIn) { wardrobe(mut v, s, g) }
     }
     keys(mut v, s, g)
+    s.dye(mut v)
 }
 
 fn browse(mut v: ui.View<Msg>, s: State, g: Grid) {
