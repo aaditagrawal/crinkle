@@ -1,39 +1,126 @@
-/// The words of what plays, in the side column and on the now playing page.
+/// The words of what plays, in the side column and on the now playing page. They stand on the colour of the cover.
 namespace app
-
-/// The words in a box `w` by `h`. Timed lines keep the one being sung a third of the way down and glide to
-/// the next; a click on a line plays from there. Lines without times only scroll.
-pub fn lyrics(mut v: ui.View<Msg>, s: State, w: f32, h: f32, pt: f32, pitch: f32, pad: f32) {
-    if h < pitch { return }
-    if s.lyrics.synced { timed_lines(mut v, s, w, h, pt, pitch, pad) } else { plain_lines(mut v, s, w, h, pt, pitch, pad) }
-}
 
 /// The air between two lines, which a line that wraps does not have.
 const BETWEEN: f32 = 12.0
 
-fn plain_lines(mut v: ui.View<Msg>, s: State, w: f32, h: f32, pt: f32, pitch: f32, pad: f32) {
+/// How the words are set.
+@derive(Copy)
+pub struct Setting {
+    pub pt: f32
+    pub pitch: f32
+    pub air: f32 = BETWEEN
+    /// From the edge to the words, left and right.
+    pub pad: f32
+    pub right: f32
+    /// The tile, and the ink on it.
+    pub fill: ui.Color
+    pub ink: ui.Color
+}
+
+/// The room a line has in a box `w` wide.
+fn Setting.room(t: Setting, w: f32) -> f32 { w - t.pad - t.right }
+
+/// The words in a box `w` by `h` that is filled with `State.accent`. Timed lines keep the one being sung a little above
+/// the middle and glide to the next; a click on a line plays from there. Lines without times only scroll.
+pub fn lyrics(mut v: ui.View<Msg>, s: State, w: f32, h: f32, pt: f32, pitch: f32, pad: f32) {
+    set_lyrics(mut v, s, w, h, Setting { pt, pitch, pad, right: pad, fill: s.accent(), ink: s.on_accent() })
+}
+
+/// The words as large as a tile `w` by `h` takes them.
+pub fn lyric_stage(mut v: ui.View<Msg>, s: State, w: f32, h: f32, pad: f32, right: f32) { set_lyrics(mut v, s, w, h, stage_setting(s, w, h, pad, right)) }
+
+fn stage_setting(s: State, w: f32, h: f32, pad: f32, right: f32) -> Setting {
+    let most = std.f32.round(std.num.clamp<f32>(std.num.min<f32>(w * 0.0352 + 10.5, h / 13.0), 26.0, 72.0))
+    // Without times there is more to read and nothing to follow.
+    let pt = if s.lyrics.synced { most } else { std.f32.round(std.num.max<f32>(most * 0.66, 20.0)) }
+    Setting { pt, pitch: std.f32.round(pt * 1.22), air: std.f32.round(pt * 0.62), pad, right, fill: s.accent(), ink: s.on_accent() }
+}
+
+fn set_lyrics(mut v: ui.View<Msg>, s: State, w: f32, h: f32, t: Setting) {
+    if h < t.pitch || s.lyrics.lines.is_empty() { return }
+    if s.lyrics.synced { timed_lines(mut v, s, w, h, t) } else { plain_lines(mut v, s, w, h, t) }
+}
+
+fn plain_lines(mut v: ui.View<Msg>, s: State, w: f32, h: f32, t: Setting) {
     v.stack("words", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: clipped(mut v) }) { mut v =>
         // Room under the last line, so that it can be scrolled out of the fade.
-        let pads = ui.Insets { left: pad, top: 16.0, right: pad, bottom: pitch * 2.0 }
-        v.scroll("plain", ui.Box { w: .Fill, h: .Fill, pad: pads, gap: BETWEEN }) { mut v =>
+        let pads = ui.Insets { left: t.pad, top: std.num.min<f32>(t.pad, t.pitch), right: t.right, bottom: std.num.max<f32>(t.pitch * 2.0, 72.0) }
+        v.scroll("plain", ui.Box { w: .Fill, h: .Fill, pad: pads, gap: std.f32.round(t.air * 0.5) }) { mut v =>
             for i in 0..s.lyrics.lines.len() {
-                let text = s.lyrics.lines[i].text
-                if whole_face(text, MEDIUM) is .Some(face) {
-                    let st = v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(SOFT) })
-                    v.item_styled(i, text, st)
-                } else { v.stack_ix(i, ui.Box {}) { mut v => words_over(mut v, "over", text, pt, MEDIUM, SOFT, w - pad * 2.0, pitch, 24) } }
+                v.stack_ix(i, ui.Box {}) { mut v => verse(mut v, "over", s.lyrics.lines[i].text, t, REGULAR, t.ink, t.room(w), .None) }
             }
         }
-        sink(mut v, "in", .Top, 20.0, 0.0)
-        sink(mut v, "out", .Bottom, pitch * 2.0, 0.0)
+        sink_into(mut v, "in", .Top, 24.0, 0.0, t.fill)
+        sink_into(mut v, "out", .Bottom, t.pitch * 2.0, 0.0, t.fill)
     }
 }
 
-/// How much of the paper is left in a tone on the ground.
-fn share_of(ink: ui.Color) -> f32 { (ink.r - GROUND.r) / (PAPER.r - GROUND.r) }
+priv fn linear(v: f32) -> f32 { if v <= 0.04045 { v / 12.92 } else { std.f32.pow((v + 0.055) / 1.055, 2.4) } }
+
+/// The opacity at which ink on a fill looks to be `t` of the way there. Blending is linear and the eye is not: the same
+/// share would leave white words loud on a deep colour and black ones lost on a light one.
+pub fn share_on(fill: ui.Color, ink: ui.Color, t: f32) -> f32 {
+    let (a, b) = (brightness(fill), brightness(ink))
+    if std.f32.abs(b - a) < 0.001 { return t }
+    let mid = encode(a) + (encode(b) - encode(a)) * t
+    std.num.clamp<f32>((linear(mid) - a) / (b - a), 0.0, 1.0)
+}
+
+/// What comes is brighter than what was, and both fall off with their distance from the line being sung.
+fn fall_off(i: u64, anchor: u64) -> f32 {
+    if i >= anchor { std.num.max<f32>(0.56 - 0.06 * (i - anchor).to_f32(), 0.30) } else { std.num.max<f32>(0.40 - 0.05 * (anchor - i).to_f32(), 0.25) }
+}
 
 /// A line changes its tone as it glides. By its opacity, for which no new frame has to be built.
 fn lit(mut v: ui.View<Msg>, share: f32, move_: ui.Transition) -> ui.StyleId { v.style(ui.Style { animate: true, transition: move_, opacity: share }) }
+
+/// The face of lines that wait: light where it is large enough for that.
+fn waiting(pt: f32) -> u8 { if pt >= 28.0 { LIGHT } else { REGULAR } }
+
+/// The rows of one line. They break where the heavy face needs it, whatever face they are in, so that a line keeps its
+/// shape when its turn comes. With `sung` only the part that has been sung is drawn.
+fn verse(mut v: ui.View<Msg>, key: str, text: str, t: Setting, face: u8, ink: ui.Color, w: f32, sung: Option<Voice>) {
+    v.col(key, ui.Box { w: .Fixed { pt: w } }) { mut v =>
+        let from: u64 = 0
+        let k: u64 = 0
+        while from < text.len() && k < ROWS_MOST {
+            let (shown, to) = row_in(mut v, text, from, t.pt, SEMIBOLD, w)
+            let part: view str = text[from..shown]
+            v.stack_at("line", k, fixed(w, t.pitch)) { mut v =>
+                match sung {
+                    .None => words(mut v, "words", part, t.pt, face, ink, w, t.pitch)
+                    .Some(voice) => {
+                        let x = sung_width(mut v, text, from, shown, voice, t.pt, face, w)
+                        if x > 0.0 {
+                            v.stack("sung", ui.Box { w: .Fixed { pt: x }, h: .Fixed { pt: t.pitch }, style: clipped(mut v) }) { mut v =>
+                                words(mut v, "words", part, t.pt, face, ink, w, t.pitch)
+                            }
+                        }
+                    }
+                }
+            }
+            from = to
+            k += 1
+        }
+    }
+}
+
+const ROWS_MOST: u64 = 24
+
+/// How far into the row `from..to` the voice has come, in points.
+fn sung_width(mut v: ui.View<Msg>, text: str, from: u64, to: u64, voice: Voice, pt: f32, face: u8, w: f32) -> f32 {
+    if voice.to >= to && voice.share >= 1.0 { return w }
+    let begun = width_to(mut v, text, from, std.num.min<u64>(voice.from, to), pt, face)
+    if voice.to <= from || voice.share <= 0.0 { return begun }
+    begun + (width_to(mut v, text, from, std.num.min<u64>(voice.to, to), pt, face) - begun) * voice.share
+}
+
+priv fn width_to(mut v: ui.View<Msg>, text: str, from: u64, to: u64, pt: f32, face: u8) -> f32 {
+    if to <= from { return 0.0 }
+    let part: view str = text[from..to]
+    v.measure_text(part, ui.Font.sized(pt, face))
+}
 
 /// Lines declared beyond what is seen. The words glide over no more than this many lines at once.
 const SPARE: u64 = 4
@@ -56,18 +143,21 @@ fn way_to(s: State, anchor: u64, held: bool) -> ui.Transition {
     .Curve(if held { ROLL.enter } else { GLIDE })
 }
 
-fn timed_lines(mut v: ui.View<Msg>, s: State, w: f32, h: f32, pt: f32, pitch: f32, pad: f32) {
+/// How far down the box the line being sung stands.
+fn sung_y(h: f32, t: Setting) -> f32 { std.num.max<f32>(std.f32.round(h * 0.38 - (t.pitch + t.air) * 0.5), 8.0) }
+
+fn timed_lines(mut v: ui.View<Msg>, s: State, w: f32, h: f32, t: Setting) {
     let count = s.lyrics.lines.len()
     let now = s.lyrics.at(s.shown_ms())
     let held = s.lyric_shift != 0.0 && s.lyric_hold_ms > s.now_ns / 1_000_000
     let anchor = now.unwrap_or(0)
     // The dots of the opening belong to the first line, which moves up by them when it is sung.
     let opening = s.lyrics.opening()
-    let above = if opening > 0 && now == Option<u64>.Some(0) { pitch + BETWEEN } else { 0.0 }
-    // Lines are at least one row tall. The one being sung has whole rows over it, so the edge cuts none in two.
-    let least = pitch + BETWEEN
+    // Lines are at least one row tall.
+    let least = t.pitch + t.air
+    let above = if opening > 0 && now == Option<u64>.Some(0) { least } else { 0.0 }
     // Between two lines nothing moves: the anchor changes and every line springs from where it was.
-    let rests = std.f32.round((h / 3.0 - 12.0) / least) * least + 16.0 - above
+    let rests = sung_y(h, t) - above
     let top = rests - (if held { s.lyric_shift } else { 0.0 })
     // So many reach past both ends of the box. While the hand has moved them, those they will come back to are there too.
     let up = std.num.max<f32>(std.num.max<f32>(top, rests) / least, 0.0).to_u64() + SPARE
@@ -75,13 +165,13 @@ fn timed_lines(mut v: ui.View<Msg>, s: State, w: f32, h: f32, pt: f32, pitch: f3
     let move_ = way_to(s, anchor, held)
     let first = if anchor > up { anchor - up } else { 0 }
     let end = std.num.min<u64>(anchor + down, count)
-    let whole = if held { (first, end) } else { whole_lines(mut v, s, anchor, first, end, top, opening, w - pad * 2.0, h, pt, pitch) }
+    let whole = if held { (first, end) } else { whole_lines(mut v, s, anchor, first, end, top, opening, w, h, t) }
     v.stack("words", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: clipped(mut v) }) { mut v =>
         v.list("lines", ui.Box.fill(), ui.ListAt { first, end, anchor, top, sticky: .None, count }) { mut v =>
-            for i in first..end { timed_line(mut v, s, i, now, i >= whole.0 && i < whole.1, if i == 0 { opening } else { 0 }, move_, w, pt, pitch, pad) }
+            for i in first..end { timed_line(mut v, s, i, now, i >= whole.0 && i < whole.1, if i == 0 { opening } else { 0 }, move_, w, t) }
         }
-        sink(mut v, "in", .Top, pitch * 1.5, FOCUS_X + FRAME_W)
-        sink(mut v, "out", .Bottom, pitch * 2.0, FOCUS_X + FRAME_W)
+        sink_into(mut v, "in", .Top, t.pitch, 0.0, t.fill)
+        sink_into(mut v, "out", .Bottom, t.pitch * 1.5, 0.0, t.fill)
     }
     v.on_input() { move e =>
         match e.kind {
@@ -96,22 +186,22 @@ const CLEAR: f32 = 18.0
 
 /// The lines of `first..end` that show whole once the words rest. One that the edge would cut goes out as it glides
 /// there, for a strip of letters reads as dirt. The two beside the one being sung stay if a row of them shows.
-fn whole_lines(mut v: ui.View<Msg>, s: State, anchor: u64, first: u64, end: u64, top: f32, opening: u64, w: f32, h: f32, pt: f32, pitch: f32) -> (u64, u64) {
-    let air_ = BETWEEN * 0.5
+fn whole_lines(mut v: ui.View<Msg>, s: State, anchor: u64, first: u64, end: u64, top: f32, opening: u64, w: f32, h: f32, t: Setting) -> (u64, u64) {
+    let air_ = t.air * 0.5
     let from = anchor
     let y = top
     while from > first {
-        let tall_ = line_height(mut v, s, from - 1, opening, w, pt, pitch)
-        let seen = if from == anchor { y - air_ - pitch } else { y - tall_ + air_ }
+        let tall_ = line_height(mut v, s, from - 1, opening, w, t)
+        let seen = if from == anchor { y - air_ - t.pitch } else { y - tall_ + air_ }
         if seen < CLEAR { break }
         from -= 1
         y -= tall_
     }
     let to = std.num.min<u64>(anchor + 1, end)
-    y = top + line_height(mut v, s, anchor, opening, w, pt, pitch)
+    y = top + line_height(mut v, s, anchor, opening, w, t)
     while to < end {
-        let tall_ = line_height(mut v, s, to, opening, w, pt, pitch)
-        let seen = if to == anchor + 1 { y + air_ + pitch } else { y + tall_ - air_ }
+        let tall_ = line_height(mut v, s, to, opening, w, t)
+        let seen = if to == anchor + 1 { y + air_ + t.pitch } else { y + tall_ - air_ }
         if seen > h - CLEAR { break }
         y += tall_
         to += 1
@@ -120,17 +210,16 @@ fn whole_lines(mut v: ui.View<Msg>, s: State, anchor: u64, first: u64, end: u64,
 }
 
 /// How tall a line of the words is, with its air and the dots before the first one.
-fn line_height(mut v: ui.View<Msg>, s: State, i: u64, opening: u64, w: f32, pt: f32, pitch: f32) -> f32 {
+fn line_height(mut v: ui.View<Msg>, s: State, i: u64, opening: u64, w: f32, t: Setting) -> f32 {
     let text = s.lyrics.lines[i].text
-    let rows: u64 = if words_width(mut v, text, pt, MEDIUM) <= w { 1 } else { lines_over(mut v, text, pt, MEDIUM, w, 24) }
-    let dots = if i == 0 && opening > 0 { pitch + BETWEEN } else { 0.0 }
-    rows.to_f32() * pitch + BETWEEN + dots
+    let n = if text.is_empty() { 1 } else { lines_over(mut v, text, t.pt, SEMIBOLD, t.room(w), ROWS_MOST) }
+    n.to_f32() * t.pitch + t.air + (if i == 0 && opening > 0 { t.pitch + t.air } else { 0.0 })
 }
 
-/// Where the bar of the keyboard stands: just inside the line between the columns.
-const FOCUS_X: f32 = 1.0
+/// Where the bar of the keyboard stands, inside the round edge of the tile.
+const FOCUS_X: f32 = 4.0
 
-fn timed_line(mut v: ui.View<Msg>, s: State, i: u64, now: Option<u64>, whole: bool, opening: u64, move_: ui.Transition, w: f32, pt: f32, pitch: f32, pad: f32) {
+fn timed_line(mut v: ui.View<Msg>, s: State, i: u64, now: Option<u64>, whole: bool, opening: u64, move_: ui.Transition, w: f32, t: Setting) {
     let line = s.lyrics.lines[i]
     let current = now == Option<u64>.Some(i)
     let anchor = now.unwrap_or(0)
@@ -138,47 +227,44 @@ fn timed_line(mut v: ui.View<Msg>, s: State, i: u64, now: Option<u64>, whole: bo
     v.stack_ix(i, ui.Box { style: glide }) { mut v =>
         let over = v.hover_within(v.scope_id())
         // Hidden is still there: the pointer or the keyboard on it brings it out.
-        let mute = if whole || s.lyric_focus == Option<u64>.Some(i) { share_of(MUTE) } else { 0.0 }
-        v.col("in", ui.Box { pad: ui.Insets.xy(pad, BETWEEN * 0.5) }) { mut v =>
+        let mute = if whole || s.lyric_focus == Option<u64>.Some(i) { share_on(t.fill, t.ink, fall_off(i, anchor)) } else { 0.0 }
+        v.col("in", ui.Box { pad: ui.Insets { left: t.pad, top: t.air * 0.5, right: t.right, bottom: t.air * 0.5 } }) { mut v =>
             if opening > 0 {
                 let on = now is .None
                 v.col("before", ui.Box { style: lit(mut v, if on { 1.0 } else { mute }, move_) }) { mut v =>
-                    rest(mut v, "dots", opening, if on { .Some(s.shown_ms() / 1000) } else { .None }, pitch)
+                    rest(mut v, "dots", if on { s.shown_ms().to_f32() / line.at_ms.to_f32() } else { 1.0 }, t)
                 }
-                drop(mut v, "then", BETWEEN)
+                drop(mut v, "then", t.air)
             }
-            let ahead = now is .None || i > anchor
-            // Dots that wait are mute one by one, so nothing changes when their turn comes.
-            let share = if current || (ahead && line.text.is_empty() && mute > 0.0) { 1.0 } else if over { share_of(SOFT) } else { mute }
-            v.col("words", ui.Box { style: lit(mut v, share, move_) }) { mut v =>
+            v.col("words", ui.Box {}) { mut v =>
                 if line.text.is_empty() {
-                    rest(mut v, "rest", s.lyrics.rest_after(i), if current { .Some(s.shown_ms() / 1000 - line.at_ms.to_u64() / 1000) } else if ahead { .Some(0) } else { .None }, pitch)
+                    if s.lyrics.rest_after(i) == 0 { drop(mut v, "breath", t.pitch); return }
+                    let long = (s.lyrics.lines[i + 1].at_ms - line.at_ms).to_f32()
+                    let gone = if current { (s.shown_ms() - line.at_ms.to_u64()).to_f32() / long } else { 1.0 }
+                    v.col("tone", ui.Box { style: lit(mut v, if current { 1.0 } else { mute }, move_) }) { mut v => rest(mut v, "rest", gone, t) }
                     return
                 }
                 let say = "Seek to "
                 say.push(clock(line.at_ms.to_u64() / 1000))
-                let chosen: u8 = if current { ui.SELECTED } else { 0 }
-                if whole_face(line.text, MEDIUM) is .Some(face) {
-                    let clear = ui.Color.clear()
-                    let st = v.style(ui.Style {
-                        font: ui.Font.sized(pt, face), color: .Some(PAPER), hover_color: .Some(PAPER), pressed_color: .Some(PAPER)
-                        bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets.zero()
-                    })
-                    v.text("say", line.text, st)
-                    v.on_click(.SeekTo { ms: line.at_ms.to_u64() })
-                    v.describe(chosen, say)
-                    line_input(mut v, i)
-                } else {
-                    v.stack("say", ui.Box {}) { mut v =>
-                        v.col("text", ui.Box {}) { mut v =>
-                            v.decorative()
-                            words_over(mut v, "over", line.text, pt, MEDIUM, PAPER, w - pad * 2.0, pitch, 24)
-                        }
-                        // The bar shows the keyboard, so there is no frame.
-                        act(mut v, line.text, .Cursor, .SeekTo { ms: line.at_ms.to_u64() })
-                        v.describe(chosen, say)
-                        line_input(mut v, i)
+                // Its words light one by one if they have their times and stand in one face from left to right.
+                let voice: Option<Voice> = if current && !line.cues.is_empty() && whole_face(line.text, SEMIBOLD) is .Some(_) { .Some(line.voice(s.shown_ms())) } else { .None }
+                let share = if voice is .Some(_) { share_on(t.fill, t.ink, 0.5) } else if current { 1.0 } else if over { share_on(t.fill, t.ink, 0.8) } else { mute }
+                let face = if current { SEMIBOLD } else { waiting(t.pt) }
+                v.stack("say", ui.Box {}) { mut v =>
+                    v.col("text", ui.Box { style: lit(mut v, share, move_) }) { mut v =>
+                        v.decorative()
+                        verse(mut v, "over", line.text, t, face, t.ink, t.room(w), .None)
                     }
+                    if voice is .Some(at) {
+                        v.col("voice", ui.Box {}) { mut v =>
+                            v.decorative()
+                            verse(mut v, "over", line.text, t, face, t.ink, t.room(w), .Some(at))
+                        }
+                    }
+                    // The bar shows the keyboard, so there is no frame.
+                    act(mut v, line.text, .Cursor, .SeekTo { ms: line.at_ms.to_u64() })
+                    v.describe(if current { ui.SELECTED } else { 0 }, say)
+                    line_input(mut v, i)
                 }
             }
         }
@@ -187,7 +273,7 @@ fn timed_line(mut v: ui.View<Msg>, s: State, i: u64, now: Option<u64>, whole: bo
             v.row("focus", ui.Box.fill()) { mut v =>
                 v.decorative()
                 gap(mut v, "edge", FOCUS_X)
-                v.rect("bar", ui.Box { style: tone(mut v, PAPER), w: .Fixed { pt: FRAME_W }, h: .Fill })
+                v.rect("bar", ui.Box { style: round_tone(mut v, t.ink, 1.0), w: .Fixed { pt: FRAME_W }, h: .Fill })
             }
         }
     }
@@ -205,22 +291,15 @@ fn line_input(mut v: ui.View<Msg>, i: u64) {
     }
 }
 
-/// A stretch without words: one dot for a second, and paper as far as it is gone. Without `gone` all are paper.
-fn rest(mut v: ui.View<Msg>, key: str, seconds: u64, gone: Option<u64>, pitch: f32) {
-    let n = std.num.min<u64>(seconds, REST_MOST)
-    v.stack(key, tall(pitch)) { mut v =>
+/// A stretch without words: three dots that fill one after the other until the next line.
+fn rest(mut v: ui.View<Msg>, key: str, gone: f32, t: Setting) {
+    let d = std.f32.round(std.num.max<f32>(t.pt * 0.42, 8.0))
+    v.row(key, ui.Box { h: .Fixed { pt: t.pitch }, gap: std.f32.round(d * 0.7), align: .Center }) { mut v =>
         v.decorative()
-        if n > 0 {
-            v.canvas_static("dots", ui.Size { w: n.to_f32() * REST_PITCH, h: pitch }) { mut c =>
-                for k in 0..n {
-                    let x = k.to_f32() * REST_PITCH + 3.0
-                    let ink = if gone is .Some(t) && k >= t * n / seconds { PAPER.with_alpha(share_of(MUTE)) } else { PAPER }
-                    c.line(ui.canvas.Pt.new(x, pitch * 0.5 - 2.0), ui.canvas.Pt.new(x, pitch * 0.5 + 2.0), ui.canvas.StrokeStyle { width: 4.0, ink })
-                }
-            }
+        for k in 0u64..3 {
+            let part = std.num.clamp<f32>(gone * 3.0 - k.to_f32(), 0.0, 1.0)
+            let share = share_on(t.fill, t.ink, 0.3 + 0.7 * part)
+            v.stack_at("dot", k, ui.Box { w: .Fixed { pt: d }, h: .Fixed { pt: d }, style: v.style(ui.Style { bg: .Some(t.ink), radius: d * 0.5, opacity: share, animate: true, transition: .Curve(GLIDE) }) }) { _ => {} }
         }
     }
 }
-
-const REST_PITCH: f32 = 12.0
-const REST_MOST: u64 = 16

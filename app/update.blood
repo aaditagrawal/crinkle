@@ -593,12 +593,15 @@ priv fn State.next_tick(s: State) -> Option<u64> {
     let ms = s.player.position(s.now_ns)
     if ms >= s.player.length_ms { return .None }
     let next = (ms / 1000 + 1) * 1000
-    if !s.lyrics_folded && s.lyrics.synced {
+    // Folded away in the side column they still show in now playing.
+    if (!s.lyrics_folded || s.page is .Playing) && s.lyrics.synced {
         let i: u64 = match s.lyrics.at(ms) {
             .Some(line) => line + 1
             .None => 0
         }
         if i < s.lyrics.lines.len() { next = std.num.min<u64>(next, s.lyrics.lines[i].at_ms.to_u64()) }
+        // Only while a word fills is there something new in every frame.
+        if i > 0 && s.lyrics.lines[i - 1].voice_beat(ms, if s.page is .Playing { 16 } else { 33 }) is .Some(at) { next = std.num.min<u64>(next, at) }
     }
     let ticks = std.num.max<u64>(s.ticks(), 1)
     let lit = ms * ticks / s.player.length_ms
