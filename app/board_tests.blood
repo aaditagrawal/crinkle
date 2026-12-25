@@ -81,7 +81,7 @@ test "a song without words shows a small visualiser, one with words does not" {
     assert s.board_wish().w == 0.0
     s.board.wordless = true
     let w = s.board_wish()
-    assert w.w == s.grid().side - 1.0 && w.h >= 96.0 && w.playing
+    assert w.w == s.grid().side && w.h >= 96.0 && w.playing
     press(mut s, .Toggle)
     // Paused before it ever drew: no dead board. Paused later: it stays and settles.
     assert s.board_wish().w == 0.0
@@ -98,7 +98,7 @@ test "a song without words shows a small visualiser, one with words does not" {
     assert !s.board.wordless
 }
 
-test "in now playing the board stands where the words are missing, until it takes the square" {
+test "in now playing the board stands where the words are missing, and stays there" {
     let s = watching()
     let lines = std.mem.replace(mut s.lyrics, Lyrics {})
     assert s.board_wish().w == 0.0
@@ -108,11 +108,16 @@ test "in now playing the board stands where the words are missing, until it take
         s.h = h
         let g = s.grid()
         let b = s.board_wish()
-        // Inside the page: beside the cover, under the names and above the player.
-        assert b.w >= 240.0 && b.h >= 240.0 && art_side(g) + b.w < w && b.h < h - PLAYER_H - TOP_H
+        // Inside the page: beside the cover and above the player.
+        assert b.w >= 240.0 && b.h >= 240.0 && art_side(g) + b.w < w && b.h < h - PLAYER_H
     }
-    press(mut s, .NextBoard)
-    assert s.board_wish().w == art_side(s.grid())
+    // The board stays where it is and every press shows another one.
+    let place = s.board_wish().w
+    for _ in 0u64..viz.KINDS.len() {
+        let was = s.board.kind
+        press(mut s, .NextBoard)
+        assert s.board_wish().w == place && s.board.kind != was
+    }
     s.board.up = false
     s.lyrics = move lines
     assert s.board_wish().w == 0.0

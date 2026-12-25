@@ -15,12 +15,12 @@ pub fn now_playing(mut v: ui.View<Msg>, s: State, g: Grid) {
         v.row("mid", ui.Box { h: .Fixed { pt: h + BRINK }, pad: ui.Insets { left: BRINK, top: BRINK, right: BRINK, bottom: 0.0 }, gap: GUT }) { mut v =>
             panel(mut v, "art", ui.Box { w: .Fixed { pt: left }, h: .Fixed { pt: h } }, PANEL, g.panel_r()) { mut v => art_side_of(mut v, s, g, left, h, alone) }
             if !alone {
-                let (w, _) = words_place(s, g)
+                let w = words_w(g)
                 let dark = s.lacks_words()
                 let fill = if dark { INK } else { s.accent() }
                 panel(mut v, "words", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }, fill, g.panel_r()) { mut v =>
                     let m = stage_margin(g)
-                    if dark { board(mut v, s, w, h) } else { lyric_stage(mut v, s, w, h, m, m + 20.0) }
+                    if dark { board_tile(mut v, s, w - BOARD_IN * 2.0, h - BOARD_IN * 2.0) } else { lyric_stage(mut v, s, w, h, m, m + 20.0) }
                     close_button(mut v, w, if dark { PAPER } else { s.on_accent() }, if dark { RAISED } else { fill }, dark)
                 }
             }
@@ -123,6 +123,13 @@ struct Names {
 fn Names.of(mut v: ui.View<Msg>, title: str, w: f32, room: f32, share: f32) -> Names {
     let most = std.f32.round(std.num.clamp<f32>(w * share, 28.0, 64.0))
     let out = Names { pt: most, pitch: 0.0, rows: 1, h: 0.0 }
+    // A little smaller and in one row beats a last word that stands by itself.
+    let full = words_width(mut v, title, most, SEMIBOLD)
+    if full * 0.72 <= w {
+        let pt = std.num.min<f32>(most, std.num.max<f32>(std.f32.floor(most * w / std.num.max<f32>(full, 1.0) * 0.99), 20.0))
+        let pitch = std.f32.round(pt * 1.14)
+        if words_width(mut v, title, pt, SEMIBOLD) <= w { return Names { pt, pitch, rows: 1, h: pitch + 6.0 + ARTIST_H } }
+    }
     for k in [1.0f32, 0.84, 0.7, 0.6] {
         let pt = std.num.max<f32>(std.f32.round(most * k), 20.0)
         let pitch = std.f32.round(pt * 1.14)
@@ -161,8 +168,18 @@ fn board_cover(mut v: ui.View<Msg>, s: State, id: u32, side: f32) {
     }
 }
 
-/// The tile beside the cover.
-pub fn words_place(s: State, g: Grid) -> (f32, f32) { (g.w - BRINK * 2.0 - GUT - art_tile(g), stage_h(g)) }
+/// The width of the tile beside the cover.
+fn words_w(g: Grid) -> f32 { g.w - BRINK * 2.0 - GUT - art_tile(g) }
+
+/// How far the dots of the visualiser stay from the round edge of its tile.
+const BOARD_IN: f32 = 12.0
+
+fn board_tile(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
+    v.col("instead", ui.Box { pad: ui.Insets.xy(BOARD_IN, BOARD_IN) }) { mut v => board(mut v, s, w, h) }
+}
+
+/// The visualiser in the tile beside the cover.
+pub fn words_place(s: State, g: Grid) -> (f32, f32) { (words_w(g) - BOARD_IN * 2.0, stage_h(g) - BOARD_IN * 2.0) }
 
 /// The side of the cover: as wide as its tile lets it, with room for its names under it on a low window.
 pub fn art_side(g: Grid) -> f32 { std.f32.floor(std.num.max<f32>(std.num.min<f32>(art_tile(g) - 2.0 * g.margin(), stage_h(g) - 2.0 * g.margin() - NAMES_ROOM), 160.0)) }
@@ -241,11 +258,12 @@ fn form_field(mut v: ui.View<Msg>, key: str, label: str, value: str, send: |move
     v.field(key, label, value, ui.FieldSpec { h: .Fixed { pt: FIELD_H_PT }, style: st }, send)
 }
 
-/// The mark as large as its tile, cut off by the bottom edge when the window is low.
+/// The mark, large, at the foot of its tile.
 fn poster(mut v: ui.View<Msg>, w: f32, h: f32) {
-    v.canvas_static("poster", ui.Size { w, h }) { mut c =>
-        let k = w / MARK
-        let top = std.num.max<f32>(h - MARK * k, 48.0)
-        draw_mark(mut c, k, top, h, INK, MUTE_ON_PAPER)
+    let m = std.f32.round(w * 0.09)
+    let k = std.f32.floor((std.num.min<f32>(w, h) - 2.0 * m) / MARK)
+    v.col("at", ui.Box { pad: ui.Insets { left: m, top: h - m - MARK * k, right: 0.0, bottom: 0.0 } }) { mut v =>
+        // The mark leaves a step of air on its left.
+        v.canvas_static("mark", ui.Size { w: MARK * k, h: MARK * k }) { mut c => draw_mark(mut c, k, 0.0, MARK * k, INK, MUTE_ON_PAPER) }
     }
 }
