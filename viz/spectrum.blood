@@ -4,7 +4,7 @@ namespace viz
 
 /// dB from the line to the top.
 const REACH: f32 = 63.0
-const HANG: f32 = 0.45
+const HANG: f32 = 0.38
 
 pub struct Spectrum {
     bars: u64
@@ -78,7 +78,7 @@ pub fn Spectrum.step(mut s: Spectrum, now: Frame, dt: f32, mut f: Field) {
         } else if s.hang[k] > 0.0 {
             s.hang[k] = s.hang[k] - dt
         } else {
-            s.speed[k] = s.speed[k] + 1.6 * dt
+            s.speed[k] = s.speed[k] + 2.0 * dt
             s.cap[k] = std.f32.max(h, s.cap[k] - s.speed[k] * dt)
         }
     }
@@ -98,7 +98,8 @@ pub fn Spectrum.step(mut s: Spectrum, now: Frame, dt: f32, mut f: Field) {
         for k in 0..s.bars {
             let o = y * cols + s.left + k * s.step
             let h = s.height[k] * tall
-            let c = s.cap[k] * tall
+            // At the end of the scale it stays on the last row.
+            let c = std.f32.min(s.cap[k] * tall, tall - 0.5)
             let on = unit(h - up)
             let light: f32 = 0.0
             let size: f32 = 0.0

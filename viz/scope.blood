@@ -70,7 +70,7 @@ pub fn Scope.step(mut s: Scope, now: Frame, dt: f32, mut f: Field) {
         high = std.f32.max(high, std.f32.abs(s.all[i]))
     }
     s.peak += (high - s.peak) * toward(dt, if high > s.peak { 0.08 } else { 3.0 })
-    let gain = std.f32.min(2.4, std.f32.pow(0.80 / std.f32.max(0.05, s.peak), 0.7))
+    let gain = std.f32.min(2.4, std.f32.pow(0.80 / std.f32.max(0.05, s.peak), 0.6))
     for v in mut s.all { v = v * gain }
     // What lies below 150 Hz: the same gentle filter forward and backward, so that it doesn't lag.
     let a: f32 = 0.065
@@ -97,28 +97,39 @@ pub fn Scope.step(mut s: Scope, now: Frame, dt: f32, mut f: Field) {
     }
     let rows = f.rows - s.foot - s.head
     let kick = now.low.pulse(0.16)
-    let lamp = 0.68 + 0.32 * now.stage
+    let lamp = 0.62 + 0.38 * now.stage
     s.hatch(f.cols, rows, lamp * (0.34 + 0.26 * kick))
     sweep(s.low, s.span, mut s.slow, f.cols, s.head, rows, lamp * (0.66 + 0.16 * kick), if rows > 60 { 1.0 } else { 0.6 })
     sweep(s.all, s.span, mut s.fast, f.cols, s.head, rows, 0.95 * lamp, 0.6)
-    let red: u32 = 1
-    for i in 0..f.dots() {
-        let w = s.fast[i]
-        let c = s.slow[i]
-        let g = s.grid[i]
-        if w > c && w > 0.10 {
-            // Fresh it is white, fading it takes the colour.
-            f.hue[i] = if w > 0.42 { 0 } else { red }
-            f.set(i, 0.40 + 0.46 * w, w)
-        } else if c > g {
-            f.hue[i] = red
-            f.set(i, 0.36 + 0.52 * c, c)
-        } else {
-            f.hue[i] = 0
-            f.set(i, if g > 0.0 { 0.44 } else { 0.0 }, g)
-        }
-    }
+    s.glow(mut f)
     s.tell(now, dt, mut f)
+}
+
+/// The board shows of every dot what is brightest: the thin beam, the broad one or the graticule. Fresh, the thin beam
+/// is white; fading it takes the colour.
+@overflow(wrap)
+priv fn Scope.glow(s: Scope, mut f: Field) {
+    let zero = std.simd.f32x8.splat(0.0)
+    let fresh = std.simd.f32x8.splat(0.42)
+    let paper = std.simd.u32x8.splat(0)
+    let ink = std.simd.u32x8.splat(1)
+    let small = std.simd.f32x8.splat(0.38)
+    let i: u64 = 0
+    while i < f.light.len() {
+        let w = std.simd.f32x8.load_slice(s.fast, i)
+        let c = std.simd.f32x8.load_slice(s.slow, i)
+        let g = std.simd.f32x8.load_slice(s.grid, i)
+        let beam = std.simd.f32x8.max(w, c)
+        let v = std.simd.f32x8.max(beam, g)
+        let lit = beam > g
+        let size = std.simd.f32x8.select(lit, small + std.simd.f32x8.splat(0.48) * beam, std.simd.f32x8.splat(0.44))
+        std.simd.f32x8.store_slice(v, mut f.light, i)
+        std.simd.f32x8.store_slice(std.simd.f32x8.select(v > zero, size, zero), mut f.size, i)
+        // Of white only what is brighter than the broad beam.
+        let white = std.simd.f32x8.select(w > c, w, zero) > fresh
+        std.simd.u32x8.store_slice(std.simd.u32x8.select(white, paper, std.simd.u32x8.select(lit, ink, paper)), mut f.hue, i)
+        i += 8
+    }
 }
 
 /// Fills what lies between the bass and the axis with slanting rows, the darker the nearer to the axis.
