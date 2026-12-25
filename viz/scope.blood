@@ -97,9 +97,10 @@ pub fn Scope.step(mut s: Scope, now: Frame, dt: f32, mut f: Field) {
     }
     let rows = f.rows - s.foot - s.head
     let kick = now.low.pulse(0.16)
-    s.hatch(f.cols, rows, 0.34 + 0.26 * kick)
-    sweep(s.low, s.span, mut s.slow, f.cols, s.head, rows, 0.66 + 0.16 * kick, if rows > 60 { 1.0 } else { 0.6 })
-    sweep(s.all, s.span, mut s.fast, f.cols, s.head, rows, 0.95, 0.6)
+    let lamp = 0.68 + 0.32 * now.stage
+    s.hatch(f.cols, rows, lamp * (0.34 + 0.26 * kick))
+    sweep(s.low, s.span, mut s.slow, f.cols, s.head, rows, lamp * (0.66 + 0.16 * kick), if rows > 60 { 1.0 } else { 0.6 })
+    sweep(s.all, s.span, mut s.fast, f.cols, s.head, rows, 0.95 * lamp, 0.6)
     let red: u32 = 1
     for i in 0..f.dots() {
         let w = s.fast[i]
@@ -191,7 +192,9 @@ priv fn Scope.tell(mut s: Scope, now: Frame, dt: f32, mut f: Field) {
         if x + 14 > f.cols { break }
         let wide: u64 = if t < 10 { 3 } else { 7 }
         let _ = f.figure(x - wide / 2 + wide, y, t.to_i64(), FIGURE_TONE)
-        if t == every { f.signs(x + wide / 2 + 3, y, "MS", FIGURE_TONE) }
+        // The unit stands beside the first one, or beside the last where it is narrow.
+        let last = ((t + every).to_f32() * one).to_u64() + 14 > f.cols
+        if (if every.to_f32() * one > 24.0 { t == every } else { last }) { f.signs(x + wide / 2 + 3, y, "MS", FIGURE_TONE) }
         t += every
     }
 }

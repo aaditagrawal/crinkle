@@ -247,7 +247,7 @@ test "a frame at the largest size costs a millisecond at most" {
 
 test "quiet parts of a song are dark boards, loud ones bright" {
     let song = song()
-    for k in [Kind.Relief, Kind.Sheets, Kind.Rooms] {
+    for k in [Kind.Spectrum, Kind.Scope] {
         let d = Deck.open(k, 344.0, 480.0, 1.0, 5, song.seconds())
         let e = Ear.open(song.rate)?
         e.start(song.seconds())
@@ -386,13 +386,8 @@ test "a soft passage still has something to look at" {
         let w = watch(k, Cover.none(), t, 6.0, 9.0)?
         // Light and movement of a dot, in thousandths and millionths.
         let least: (f32, f32) = match k {
-            .Relief => (220.0, 600.0)
-            .Sheets => (52.0, 4000.0)
-            .Overstrike => (240.0, 700.0)
-            .Rooms => (82.0, 1500.0)
-            .Recall => (62.0, 1000.0)
-            .Strata => (43.0, 600.0)
-            .Spectrum | .Scope => (0.0, 0.0)
+            .Spectrum => (40.0, 600.0)
+            .Scope => (30.0, 1500.0)
             .Phase => (30.0, 350.0)
             .Network => (30.0, 700.0)
         }
@@ -432,13 +427,13 @@ test "a strike is on the board within two pictures" {
     }
 }
 
-test "in silence nothing moves but the hand of the clock" {
+test "in silence nothing moves" {
     let t = Tape.new(48000, 5.0)
     t.groove(0.0, 1.5, 120.0, 0.9, 0.1)
     for k in KINDS {
         let w = watch(k, Cover.none(), t, 4.0, 4.8)?
-        // The head of the printer, the needle and the core go on with the song, the paper and the lamps rest.
-        assert w.moved < (if k == .Relief || k == .Sheets { 0.0001 } else { 0.0015 })
+        // The last seconds of the notes still run out of the picture.
+        assert w.moved < (if k == .Network { 0.0015 } else { 0.0001 })
     }
 }
 

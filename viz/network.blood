@@ -372,16 +372,17 @@ priv fn Network.speak(s: Network, mut f: Field) {
     let room = (s.cx - s.r).to_u64()
     let n = s.chord % 12
     let k = std.num.max(2, std.num.min(6, room / 14))
-    let wide = 3 * k + (if RAISED[n] { 6 * k } else { 0 }) + (if s.chord >= 12 { 6 * k } else { 0 })
-    if room < wide + 20 { return }
+    // The longest name has to stand beside the names of the notes.
+    if room < 14 * k { return }
     let v = 0.12 + 0.88 * s.sure
     let x = 6 + (room - 20 - std.num.min(room - 20, 13 * k)) / 2
     let y = s.cy.to_u64() - std.num.min(s.cy.to_u64(), 5 * k / 2)
     large(mut f, x, y, k, figure(LETTER.byte(n)).1, 3, v)
     let at = x + 4 * k
     if RAISED[n] {
-        large(mut f, at, y, k, SHARP, 5, v)
-        at += 6 * k
+        // Small and raised, as in print.
+        large(mut f, at - 1, y, std.num.max(1, k / 2), SHARP, 5, v)
+        at += 5 * std.num.max(1, k / 2) + k / 2
     }
     // A small m, for minor.
     if s.chord >= 12 { large(mut f, at, y, k, 0b00000_00000_11110_10101_10101, 5, v) }
@@ -392,7 +393,7 @@ priv fn Network.speak(s: Network, mut f: Field) {
         let c = 0.30 + 0.70 * s.note[m]
         let e = f.mark(q, y + 5 * k + 5, LETTER.byte(m), 0.70, c, 0)
         if RAISED[m] { let _ = f.sharp(e, y + 5 * k + 5, 0.60, c, 0) }
-        q += 15
+        q += 13
     }
 }
 

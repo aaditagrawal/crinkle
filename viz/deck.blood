@@ -19,29 +19,17 @@ namespace viz
 pub enum Kind {
     Spectrum
     Scope
-    Relief
-    Sheets
-    Overstrike
-    Rooms
-    Recall
-    Strata
     Phase
     Network
 }
 
-pub const KINDS: [Kind; 10] = [.Spectrum, .Scope, .Relief, .Sheets, .Overstrike, .Rooms, .Recall, .Strata, .Phase, .Network]
+pub const KINDS: [Kind; 4] = [.Spectrum, .Scope, .Phase, .Network]
 
 /// For settings and tools. The app shows no names.
 pub fn Kind.name(k: Kind) -> str {
     match k {
         .Spectrum => "spectrum"
         .Scope => "scope"
-        .Relief => "relief"
-        .Sheets => "sheets"
-        .Overstrike => "overstrike"
-        .Rooms => "rooms"
-        .Recall => "recall"
-        .Strata => "strata"
         .Phase => "phase"
         .Network => "network"
     }
@@ -49,9 +37,7 @@ pub fn Kind.name(k: Kind) -> str {
 
 priv fn Kind.shape(k: Kind) -> Shape {
     match k {
-        .Spectrum | .Scope | .Relief | .Recall | .Overstrike | .Phase | .Network => .Disc
-        .Sheets => .Slot
-        .Strata | .Rooms => .Square
+        .Spectrum | .Scope | .Phase | .Network => .Disc
     }
 }
 
@@ -59,12 +45,6 @@ priv fn Kind.shape(k: Kind) -> Shape {
 priv fn Kind.pitch(k: Kind, small: bool) -> u64 {
     match k {
         .Spectrum | .Scope => if small { 5 } else { 7 }
-        .Relief => if small { 6 } else { 9 }
-        .Sheets => if small { 8 } else { 14 }
-        .Overstrike => 6
-        .Rooms => if small { 6 } else { 14 }
-        .Recall => if small { 8 } else { 12 }
-        .Strata => if small { 6 } else { 10 }
         .Phase | .Network => if small { 5 } else { 7 }
     }
 }
@@ -89,12 +69,6 @@ pub struct Deck {
     // Only the one of `kind` holds something.
     spectrum: Vec<Spectrum> = []
     scope: Vec<Scope> = []
-    relief: Vec<Relief> = []
-    sheets: Vec<Sheets> = []
-    overstrike: Vec<Overstrike> = []
-    rooms: Vec<Rooms> = []
-    recall: Vec<Recall> = []
-    strata: Vec<Strata> = []
     phase: Vec<Phase> = []
     network: Vec<Network> = []
 }
@@ -136,12 +110,6 @@ pub fn Deck.start(mut d: Deck, seed: u64, length: f32) {
     match d.kind {
         .Spectrum => d.spectrum = [Spectrum.open(cols, rows)]
         .Scope => d.scope = [Scope.open(cols, rows)]
-        .Relief => d.relief = [Relief.open(cols, rows, seed)]
-        .Sheets => d.sheets = [Sheets.open(cols, rows)]
-        .Overstrike => d.overstrike = [Overstrike.open(cols, rows, seed, span)]
-        .Rooms => d.rooms = [Rooms.open(cols, rows, seed)]
-        .Recall => d.recall = [Recall.open(cols, rows, span)]
-        .Strata => d.strata = [Strata.open(rows, seed, span)]
         .Phase => d.phase = [Phase.open(cols, rows)]
         .Network => d.network = [Network.open(cols, rows)]
     }
@@ -159,12 +127,6 @@ priv fn Deck.redress(mut d: Deck) {
     match d.kind {
         .Spectrum => d.spectrum[0].dress(d.cover, mut d.field)
         .Scope => d.scope[0].dress(d.cover, mut d.field)
-        .Relief => d.relief[0].dress(d.cover, mut d.field)
-        .Sheets => d.sheets[0].dress(d.cover, mut d.field)
-        .Overstrike => d.overstrike[0].dress(d.cover, mut d.field)
-        .Rooms => d.rooms[0].dress(d.cover, mut d.field)
-        .Recall => d.recall[0].dress(d.cover, mut d.field)
-        .Strata => d.strata[0].dress(d.cover, mut d.field)
         .Phase => d.phase[0].dress(d.cover, mut d.field)
         .Network => d.network[0].dress(d.cover, mut d.field)
     }
@@ -173,7 +135,7 @@ priv fn Deck.redress(mut d: Deck) {
 /// One still picture for those who want no motion: a few made-up bars, played at once. Afterwards only `start` leads
 /// back to the song.
 pub fn Deck.pose(mut d: Deck, seed: u64) {
-    let length: f32 = if d.kind == .Strata || d.kind == .Recall { 20.0 } else { 6.0 }
+    let length: f32 = 6.0
     d.start(seed, length)
     let now = Frame.new()
     now.length = length
@@ -260,12 +222,6 @@ priv fn Deck.move_on(mut d: Deck, now: Frame, dt: f32) {
     match d.kind {
         .Spectrum => d.spectrum[0].step(now, dt, mut d.field)
         .Scope => d.scope[0].step(now, dt, mut d.field)
-        .Relief => d.relief[0].step(now, dt, mut d.field)
-        .Sheets => d.sheets[0].step(now, dt, mut d.field)
-        .Overstrike => d.overstrike[0].step(now, dt, mut d.field)
-        .Rooms => d.rooms[0].step(now, dt, mut d.field)
-        .Recall => d.recall[0].step(now, dt, mut d.field)
-        .Strata => d.strata[0].step(now, dt, mut d.field)
         .Phase => d.phase[0].step(now, dt, mut d.field)
         .Network => d.network[0].step(now, dt, mut d.field)
     }

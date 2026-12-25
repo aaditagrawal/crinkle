@@ -141,14 +141,14 @@ priv fn Phase.measure(mut s: Phase, now: Frame, dt: f32) {
     s.rr += (rr - s.rr) * k
     let both = std.f32.sqrt(s.ll * s.rr)
     // Where nothing sounds, nothing agrees.
-    let agree = if both > 0.0005 { std.f32.min(1.0, std.f32.max(-1.0, s.lr / both)) } else { 0.0 }
+    let agree = if ll + rr > 0.002 && both > 0.0001 { std.f32.min(1.0, std.f32.max(-1.0, s.lr / both)) } else { 0.0 }
     s.corr += (agree - s.corr) * toward(dt, 0.08)
     let power: [f32; 2] = [ll, rr]
     for c in 0..2 {
         // The waveform is stretched, its highest point is known: decibels below full scale, a full sine being 0.
         let db = 10.0 * std.f32.log10(std.f32.max(0.0000001, 2.0 * power[c] / WAVE.to_f32()) / std.f32.max(0.0000001, top * top)) + std.f32.min(0.0, now.wave_db)
         s.level[c] = if db > s.level[c] { mix(s.level[c], db, toward(dt, 0.012)) } else { std.f32.max(db, s.level[c] - 70.0 * dt) }
-        s.peak[c] = std.f32.max(s.level[c], s.peak[c] - 9.0 * dt)
+        s.peak[c] = std.f32.max(s.level[c], s.peak[c] - (if s.level[c] < -60.0 { 40.0 } else { 9.0 }) * dt)
     }
     s.due += dt * PER_SECOND
     while s.due >= 1.0 {
