@@ -88,6 +88,34 @@ pub fn Lattice.middle(l: Lattice, i: u64) -> (f32, f32) {
     (((l.left + c.to_u32() * l.pitch).to_f32() + half) / l.scale, ((l.top + r.to_u32() * l.pitch).to_f32() + half) / l.scale)
 }
 
+/// Where the playing song's lamp and the light around it lie. A lamp behind the title or the count would read as a stain
+/// on the letters, so it keeps its column, which is its time, and goes to the nearest row that is clear.
+pub fn Lattice.beside_words(l: Lattice, col: u64, row: u64) -> (u64, u64) {
+    let pitch = l.pitch.to_f32() / l.scale
+    let first = (l.top.to_f32() / l.scale) + pitch * 0.5
+    let x = l.left.to_f32() / l.scale + (col.to_f32() + 0.5) * pitch
+    let y = first + row.to_f32() * pitch
+    let reach = pitch * 2.5
+    let title = x < TITLE_RIGHT + reach
+    let count = x < COUNT_RIGHT + reach
+    let (top, foot) = (TITLE_TOP - reach, if count { HERO_H } else { TITLE_FOOT + reach })
+    if !title || y <= top || y >= foot { return (col, row) }
+    let up = std.num.max<f32>(std.f32.floor((top - first) / pitch), 0.0).to_u64()
+    let down = std.f32.ceil((foot - first) / pitch).to_u64()
+    if down >= l.rows || row - std.num.min<u64>(up, row) <= down - row { (col, up) } else { (col, down) }
+}
+
+/// Where the words of Home's hero stand: the title, and under it the count.
+priv const TITLE_RIGHT: f32 = 366.0
+priv const TITLE_TOP: f32 = 86.0
+priv const TITLE_FOOT: f32 = 144.0
+priv const COUNT_RIGHT: f32 = 100.0
+priv const COUNT_TOP: f32 = 186.0
+priv const COUNT_FOOT: f32 = 206.0
+
+/// Whether a lamp there would eat into the digits of the count, which are too small to stand it.
+priv fn under_count(x: f32, y: f32) -> bool { x < COUNT_RIGHT && y > COUNT_TOP && y < COUNT_FOOT }
+
 /// How far the field has come out from under the title and the count: 0 beneath them, 1 in the open.
 priv fn clear_of_words(x: f32, y: f32) -> f32 {
     let right = std.num.max<f32>(x - 380.0, 0.0) / 170.0
@@ -260,6 +288,7 @@ pub fn FieldJob.light(job: FieldJob) -> FieldMade {
             light += (top - light) * top * 0.8
         }
         let (x, y) = l.middle(i)
+        if under_count(x, y) { continue }
         let open = clear_of_words(x, y)
         let glass = std.num.min<f32>(light, GLASS_LIGHT)
         let tone = glass * (DIM_GLASS + (1.0 - DIM_GLASS) * open) + (light - glass) * (DIM_LIT + (1.0 - DIM_LIT) * open)
@@ -318,6 +347,7 @@ priv fn glow_name(l: Lattice, col: u64, row: u64) -> u32 {
 /// The playing song's lamp in its cover's colour, on nothing, with some of its light on the lamps around it.
 pub fn playing_lamp(whole: image.Image, name: u32) -> image.Image fails { image.Error } {
     let (r, g, b) = lead_colour(image.resample(whole, 24, 24, .Box)?)
+    let own = ui.Color.srgb(r, g, b, 1.0)
     let cell = (name & 255).to_u64()
     let left = ((name >> 8) & 3).to_u64() * cell
     let top = ((name >> 10) & 3).to_u64() * cell
@@ -327,21 +357,25 @@ pub fn playing_lamp(whole: image.Image, name: u32) -> image.Image fails { image.
     for y in top..side {
         for x in left..side {
             let light: f32 = 0.0
+            // The lamps next to it take its light alone: a gray one shining through would make it muddy.
+            let solid: f32 = 0.0
             for k in 0u64..16 {
                 let fx = (x.to_f32() + ((k % 4).to_f32() + 0.5) * 0.25) / pitch
                 let fy = (y.to_f32() + ((k / 4).to_f32() + 0.5) * 0.25) / pitch
                 let (cx, cy) = (std.f32.floor(fx) - 2.0, std.f32.floor(fy) - 2.0)
                 let (dx, dy) = (fx - 2.5, fy - 2.5)
-                if dx * dx + dy * dy < 0.56 * 0.56 { light += 1.0 } else {
+                if dx * dx + dy * dy < 0.56 * 0.56 {
+                    light += 1.0
+                    solid += 1.0
+                } else {
                     let (ex, ey) = (dx - cx, dy - cy)
                     let far = cx * cx + cy * cy
-                    if ex * ex + ey * ey < 0.32 * 0.32 && far < 5.5 { light += 0.5 * std.f32.exp(-far * 0.55) }
+                    if far < 2.5 && ex * ex + ey * ey < 0.47 * 0.47 { solid += 1.0 }
+                    if far < 2.5 && ex * ex + ey * ey < 0.34 * 0.34 { light += 0.42 * std.f32.exp(-far * 0.5) }
                 }
             }
-            out.push(r)
-            out.push(g)
-            out.push(b)
-            out.push(to_byte(light / 16.0))
+            for (c, full) in [(r, own.r), (g, own.g), (b, own.b)] { out.push(if solid > 0.0 { to_byte(encode(FLOOR + (full - FLOOR) * light / solid)) } else { c }) }
+            out.push(to_byte(solid / 16.0))
         }
     }
     image.Image { w: (side - left).to_u32(), h: (side - top).to_u32(), pixels: out }
@@ -390,7 +424,8 @@ pub fn field(mut v: ui.View<Msg>, s: State, w: f32) {
         layer(mut v, "all", size, f.all.image, 1.0, g, l.scale)
         if on > 0.0 { layer(mut v, "lit", size, f.lit.image, on, g, l.scale) }
         if f.seat is .Some(i) && s.song() is .Some(song) && i < s.lib.joined.len() {
-            let (col, row) = l.place(l.lamp_of(i, s.lib.joined.len()))
+            let (at_col, at_row) = l.place(l.lamp_of(i, s.lib.joined.len()))
+            let (col, row) = l.beside_words(at_col, at_row)
             let px = glow_name(l, col, row)
             let glow = s.covers.get(Art { cover: song.cover, px, look: .Lamp })
             if !glow.is_none() {
@@ -435,7 +470,7 @@ priv fn ripple(mut v: ui.View<Msg>, l: Lattice, w: f32, gone: f32) {
         for i in 0..l.lamps() {
             let (x, y) = l.middle(i)
             let off = std.f32.abs(std.f32.sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy)) - r)
-            if off >= band || n >= WAVE_LAMPS { continue }
+            if off >= band || n >= WAVE_LAMPS || under_count(x, y) { continue }
             n += 1
             let light = (1.0 - off / band) * (0.2 + 0.8 * clear_of_words(x, y))
             c.line(ui.canvas.Pt.new(x - 0.01, y), ui.canvas.Pt.new(x + 0.01, y), ui.canvas.StrokeStyle { width: pitch * 0.84, ink: PAPER.with_alpha(light), caps: ui.CAP_ROUND })

@@ -24,21 +24,36 @@ Colour never works alone: the playing row also shows a speaker icon (pause icon 
   a collapsed playlist shows its name on hover and focus, the player's cover shows an expand icon.
 
 ## Tones (sRGB)
-ink #000000 · ground #0A0A0A · panel #121212 · raised #1C1C1C · line #262626 · mute #6E6E6E · soft #A3A3A3 · text #F2F2F2 · paper #FFFFFF
+ink #000000 · ground #0A0A0A · panel #121212 · raised #1C1C1C · line #262626 · mute #7E7E7E (#6E6E6E on paper) · soft #A3A3A3 · text #F2F2F2 · paper #FFFFFF
 Selected = paper box with ink text (inverted block). Hover = raised. Playing row = colour cover + text at full white.
+Keyboard = a 2 pt frame in paper, or on a paper block one in ink that lies 4 pt inside it. A name that is a link is underlined instead.
 
 ## Layout (1280 x 800 reference, min 960 x 600)
 - **Top, 56**: mark · Home Albums Artists Songs (selected is an inverted block) · search box right.
 - **Rail, 232**: playlists. 40 pt cover, name, count in mono. Collapses to covers below 1100 wide.
+  Its foot, 56: the door, and at the right end the `+` for a new playlist. Collapsed, the `+` is the last cell of the list.
 - **Centre**: a hero, then a table.
   Hero 232: the cover blurred to a soft grayscale light field behind a very large title, one line of numbers
   (songs, length), a square Play block and a Shuffle block.
+  An album stands there with its sleeve, 232 square, sharp and flush to the corner: its artist over the title, which takes
+  36, 30 or 24 pt by its length and up to three lines, then year, songs and length.
   Table: index, cover, title over artist, album, plays, time. Header is icons/short words, sticky. Virtualised.
+  The title is never wider than 640, so in a wide window the album stands close to its song.
+  An album's own table has no covers, and an artist only under a song that isn't by the album's.
 - **Right, 344**: *Up next*, five rows, then **Lyrics** filling everything below it, about two thirds of the column.
   Lyrics are large (22/30), current line paper, others mute, glides to keep the current line at one third.
+  A line changes its tone while it glides; past four lines (a seek) the words are at the new place at once. The page ends
+  the words in a fade of about two lines, with no line cut in two over the one being sung.
+  Five seconds or more with nothing sung, in the song or before its first line: a row of 4 pt squares, one for each second,
+  that turn paper as they pass. The keyboard on a line is a 2 pt paper bar at the column's left edge.
   Click a line to seek. Unsynced: plain scroll. None: the column gives its room to Up next.
+  With nothing playing and nothing queued there is no column, and the page has its room. The first song brings it in one
+  frame, and so does anything carried: then it lies over the page, which does not move.
 - **Player, 88 full width**: colour cover 88 flush to the corner · title, artist · star · previous, play, next ·
   the **bars** · elapsed and length in mono · format as it is received (`FLAC 24/96`) · volume.
+  Marks are 40 wide and the title has 200, so the bars have the most: 360 at 1280. Below 1100 the repeat mark shows only in
+  now playing and the bars take its room (176 at 960); O works everywhere. The numbers' box fits the song's length and stays
+  so until the song ends; the volume has the rest.
   *Bars*: the real waveform of this song as thin vertical ticks: played paper, buffered mute, rest line. Click or drag to seek.
   Its loudest part fills the height and half of the bars stand above the middle, whatever the master; louder is never lower.
   While the song still comes in the scale holds, and settles once it is all there.
@@ -46,6 +61,10 @@ Selected = paper box with ink text (inverted block). Hover = raised. Playing row
 ## Pages
 Home (Shuffle all, four rings, Recently played, Recently added), Albums grid, Artists list, Songs table, album, artist,
 playlist, search results, now playing (full window: cover in colour, lyrics, bars), sign in (server, name, password, one button).
+
+**Now playing** stands on one left edge, 24 from the cover: the letters of the title begin where the artist and the words do.
+The title is 48 on one line. One that would have to shrink by more than a quarter takes two lines of 36, or three of 28. Artist
+20, words 28/38. Where the words have 900 or more: title 72 (54, 40), artist 24, words 40/52.
 
 **The field** behind Shuffle all is the whole library on an old display: one lamp for a song, in the order they joined, the
 oldest at the left, column by column. Unplayed is an unlit lamp, new a pilot light, played a glow, starred a large one, and the
@@ -81,14 +100,14 @@ No menus, no right click (the toolkit never hears one on Linux), no dialogs. Thi
 | Remove from Up next | the cross that appears while a row there is hovered | Delete |
 | Take the last queue edit back | | Ctrl/Cmd+Z |
 | Add to a playlist | drag the row, or the hero of an album, onto the playlist in the rail | |
-| New playlist | drag onto the `+` cell at the end of the rail; its name is typed in place | |
+| New playlist | drag onto the `+` at the foot of the rail, or click it; its name is typed in place | |
 | Remove from the open playlist | the cross on the hovered row | Delete |
-| Repeat this song | the repeat mark after `next` in the player | O |
+| Repeat this song | the repeat mark after `next` in the player; below 1100 pt, in now playing | O |
 | Sort Songs and any song table | click `Song`, `Album`, `Plays` or the clock; again turns it round | |
 | Open the artist or the album | click the name, in any row, in the player bar, in now playing | A opens the album |
 | Sign out | the door at the foot of the rail: the first click inverts it, the second within 3 s does it | |
 
-A dragged song is its cover, lifted by nothing but an ink edge, under the pointer; what would take it inverts.
+A dragged song is its cover, lifted by nothing but an ink edge, beside the pointer so that what is under the hand can be read; what would take it inverts.
 Only playlists the user owns take songs. An edit shows at once and is taken back if the server refuses.
 
 ## Decided

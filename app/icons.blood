@@ -46,6 +46,9 @@ struct Pen {
 @inline
 fn Pen.at(p: Pen, x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x * p.k, y * p.k) }
 
+/// The whole half point nearest to `x`: a whole pixel at twice the size.
+fn Pen.on(p: Pen, x: f32) -> f32 { std.f32.round(x * p.k * 2.0) * 0.5 / p.k }
+
 fn Pen.style(p: Pen) -> ui.canvas.StrokeStyle { ui.canvas.StrokeStyle { width: p.w, ink: p.ink } }
 
 /// A straight stroke from one point of the field to another.
@@ -150,9 +153,16 @@ pub fn draw_icon(mut c: ui.canvas.Ctx, icon: Icon, side: f32, w: f32, ink: ui.Co
             p.line(mut c, 18.2, 7.4, 13.0, 12.6)
         }
         .Note => {
-            p.bar(mut c, 3.5, 14.5, 8.5, 14.5, 4.0)
-            p.bar(mut c, 11.0, 12.5, 16.0, 12.5, 4.0)
-            p.path(mut c, [(7.8, 14.5), (7.8, 4.5), (15.3, 2.5), (15.3, 12.5)], false)
+            // Always small, so its strokes stand on whole half points, whatever the size.
+            let half = 0.5 / p.k
+            let (left, right) = (p.on(7.8), p.on(15.3))
+            let (low, high) = (p.on(16.5), p.on(14.5))
+            let (beam, over) = (p.on(4.5), p.on(2.5))
+            let (wide, tall) = (half * 5.0, half * 4.0)
+            let edge = p.w * 0.5 / p.k
+            p.bar(mut c, left + edge - wide, low - tall * 0.5, left + edge, low - tall * 0.5, tall)
+            p.bar(mut c, right + edge - wide, high - tall * 0.5, right + edge, high - tall * 0.5, tall)
+            p.path(mut c, [(left, low - half), (left, beam), (right, over), (right, high - half)], false)
         }
         .Clock => {
             c.ring(p.at(10.0, 10.0), 7.0 * p.k, 0.0, 6.2831855, 1.0, p.style())
@@ -183,9 +193,12 @@ pub fn draw_icon(mut c: ui.canvas.Ctx, icon: Icon, side: f32, w: f32, ink: ui.Co
             p.line(mut c, 15.5, 4.5, 4.5, 15.5)
         }
         .Repeat => {
-            // Round and back into the same song.
-            p.path(mut c, [(5.5, 14.5), (2.5, 14.5), (2.5, 5.5), (17.5, 5.5), (17.5, 14.5), (9.5, 14.5)], false)
-            p.path(mut c, [(12.3, 11.7), (9.5, 14.5), (12.3, 17.3)], false)
+            // Round and round, and one song in the middle.
+            p.path(mut c, [(2.75, 9.5), (2.75, 4.75), (16.5, 4.75)], false)
+            p.path(mut c, [(14.2, 1.95), (17.0, 4.75), (14.2, 7.55)], false)
+            p.path(mut c, [(17.25, 10.5), (17.25, 15.25), (3.5, 15.25)], false)
+            p.path(mut c, [(5.8, 12.45), (3.0, 15.25), (5.8, 18.05)], false)
+            p.line(mut c, 9.75, 7.75, 9.75, 12.25)
         }
         .Door => {
             // The doorway stands open to the right, and the arrow goes through it.
@@ -214,7 +227,7 @@ pub fn draw_icon(mut c: ui.canvas.Ctx, icon: Icon, side: f32, w: f32, ink: ui.Co
 
 /// Places `icon`, `side` points square, on whole points in the open container.
 pub fn icon(mut v: ui.View<Msg>, key: str, icon: Icon, side: f32, ink: ui.Color, style: ui.StyleId) {
-    let w: f32 = if side >= 24.0 { 2.0 } else { 1.5 }
+    let w: f32 = if side >= 24.0 { 2.0 } else if side <= 14.0 { 1.0 } else { 1.5 }
     v.canvas_static_styled(key, ui.Size { w: side, h: side }, style) { mut c => draw_icon(mut c, icon, side, w, ink) }
 }
 

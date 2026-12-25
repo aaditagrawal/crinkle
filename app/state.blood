@@ -120,6 +120,9 @@ pub enum Msg {
     /// The keyboard rests on the entry at this place, or left it.
     NextFocus(u64)
     NextBlur(u64)
+    /// The keyboard rests on this lyric line, or left it.
+    LyricFocus(u64)
+    LyricBlur(u64)
     Undo
     Repeat
     SortBy(Column)
@@ -222,6 +225,10 @@ pub struct State {
     pub user: str = ""
     pub password: Secret = Secret {}
     pub scroll: f32 = 0.0
+    /// The width of the centre that `scroll` and `cursor` were meant for.
+    laid: f32 = 0.0
+    /// The control that shows the keyboard, or none.
+    pub focus: ui.Id = ui.Id.none()
     /// Changes when the centre must jump instead of glide: a new page, a far key.
     pub jump: u64 = 0
     pub cursor: Option<u64> = .None
@@ -234,6 +241,8 @@ pub struct State {
     pub peek: u32 = NONE
     /// The control that gets the keyboard once it is drawn.
     pub wish: ui.Id = ui.Id.none()
+    /// Something is pressed or shows that it has the keyboard, so the pressable areas carry their frames.
+    pub framing: bool = false
     pub rail_scroll: f32 = 0.0
     /// The name of the playlist just made, until it takes its place in the rail and is brought into view.
     pub made: str = ""
@@ -254,6 +263,12 @@ pub struct State {
     /// Points the lyrics were scrolled away from the current line, and until when that holds.
     pub lyric_shift: f32 = 0.0
     pub lyric_hold_ms: u64 = 0
+    pub lyric_focus: Option<u64> = .None
+    /// The height of title and artist in now playing as last drawn: only there is a long title measured. 0 before.
+    pub names_h: Atomic<u64> = Atomic.new(0)
+    /// The song and the lyric line last drawn, and when the lines last leapt.
+    pub lyric_at: Atomic<u64> = Atomic.new(0)
+    pub leapt_ns: Atomic<u64> = Atomic.new(0)
     /// Where the held playhead is, 0 to 1.
     pub seeking: Option<f32> = .None
     /// Where the pointer rests over the bars.
@@ -271,7 +286,13 @@ pub struct State {
     back: Vec<Visit> = []
 }
 
-pub fn State.grid(s: State) -> Grid { Grid.of(s.w, s.h) }
+pub fn State.grid(s: State) -> Grid { s.grid_of(s.w, s.h) }
+
+/// The grid of a window `w` by `h`.
+pub fn State.grid_of(s: State, w: f32, h: f32) -> Grid {
+    let g = Grid.of(w, h)
+    if s.player.song == NONE && s.queue.is_empty() { g.bared() } else { g }
+}
 
 /// The song that plays, if any.
 pub fn State.song(s: State) -> Option<view Song> { s.lib.songs.get_view(s.player.song.to_u64()) }
@@ -397,7 +418,7 @@ priv fn add_songs(mut out: Sheet, from: Source, n: u64) {
     out.add(.Songs { from }, ROW_H, n)
 }
 
-pub fn ring_height(g: Grid) -> f32 { if g.compact { 176.0 } else { 200.0 } }
+pub fn ring_height(g: Grid) -> f32 { if g.compact { 144.0 } else { 200.0 } }
 
 /// Cells in one row of the band at `spot`: album covers stand side by side, everything else is one to a row.
 pub fn row_cells(s: State, g: Grid, sh: Sheet, spot: Spot) -> u64 {

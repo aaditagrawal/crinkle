@@ -1,0 +1,76 @@
+/// The top of an album and of a playlist, and what their rows leave out.
+namespace app
+
+priv fn block(which: str) -> ui.Id { row_id(0).child("hero").child("sides").child("in").child("foot").child(which) }
+
+test "an album shows its sleeve once, and names an artist only where it is somebody else" {
+    for (w, h) in [(1280.0f32, 800.0f32), (960.0, 600.0)] {
+        let s = fixture_state(400)
+        s.w = w
+        s.h = h
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Open(.Album { ix: 1 }), mut cmds)
+        s.player.playing = false
+        let guest = s.rows[1].to_u64()
+        let by = s.lib.albums[1].artist_ix
+        s.lib.songs[guest].artist_ix = by + 1
+        s.lib.songs[guest].artist = s.lib.artists[by.to_u64() + 1].name.clone()
+        let r = Rig.new(move s)
+        let .Some(sleeve) = r.w.rect_of(row_id(0).child("hero").child("sides").child("sleeve")) else { assert false; return }
+        assert sleeve.x == r.s.grid().rail && sleeve.w == HERO_H && sleeve.h == HERO_H
+        assert r.w.rect_of(row_id(2).index(0).child("in").child("cover")) is .None
+        assert r.w.rect_of(row_id(2).index(0).child("by")) is .None && r.w.rect_of(row_id(3).index(0).child("by")) is .Some(_)
+        // Elsewhere a row has its cover and its artist.
+        r.say(.Open(.Songs))
+        assert r.w.rect_of(row_id(2).index(0).child("in").child("cover")) is .Some(_) && r.w.rect_of(row_id(2).index(0).child("by")) is .Some(_)
+    }
+}
+
+test "the whole Play block plays, to its very edge" {
+    let r = in_use(.Playlist { ix: 1 })
+    let _ = asked(mut r.s)
+    let .Some(at) = r.w.rect_of(block("play")) else { assert false; return }
+    r.click(at.x + at.w - 2.0, at.y + 30.0)
+    assert r.s.at == 0 && asked(mut r.s) == [Ask.Start]
+    // Below the hero the same edge is the scroll bar's.
+    r.send(.Down { x: at.x + at.w - 10.0, y: 600.0 })
+    r.frame()
+    assert r.s.scroll > 0.0
+    r.send(.Up { x: at.x + at.w - 10.0, y: 600.0 })
+}
+
+test "a playlist with no songs offers nothing to press" {
+    let s = fixture_state(200)
+    s.lib.playlists[1].songs = []
+    s.player.playing = false
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Open(.Playlist { ix: 1 }), mut cmds)
+    let r = Rig.new(move s)
+    let _ = asked(mut r.s)
+    for which in ["play", "shuffle"] {
+        let .Some(at) = r.w.rect_of(block(which)) else { assert false; return }
+        r.click(at.x + 36.0, at.y + 36.0)
+    }
+    assert r.s.asks.is_empty() && r.w.rect_of(row_id(0).child("hero").child("sides").child("in").child("foot").child("facts").child("time")) is .None
+}
+
+test "a long title comes down in steps, and never takes more room than its lines" {
+    let last: f32 = 1000.0
+    let seen: Vec<f32> = []
+    for words_ in 3u64..16 {
+        let s = fixture_state(200)
+        s.player.playing = false
+        let name = "Long"
+        for _ in 0..words_ { name.push(" drives") }
+        s.lib.playlists[1].name = move name
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Open(.Playlist { ix: 1 }), mut cmds)
+        let r = Rig.new(move s)
+        let .Some(text) = r.w.rect_of(row_id(0).child("hero").child("sides").child("in").child("top").child("title").child("text")) else { assert false; return }
+        assert text.h <= HERO_H - BLOCK
+        if !seen.contains(text.h) { seen.push(text.h) }
+        last = text.h
+    }
+    // Two lines of 36, of 30 and of 24, and three of 24.
+    assert seen.contains(96.0) && seen.contains(80.0) && last == 96.0
+}

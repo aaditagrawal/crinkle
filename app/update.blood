@@ -13,6 +13,51 @@ const MAX_BACK: u64 = 64
 const LEAVE_MS: i64 = 3_000
 
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    hear(mut s, move msg, mut cmds)
+    keep_place(mut s, mut cmds)
+}
+
+/// The side column comes with the first song and goes with the last, and the window changes its width. Whatever stood at
+/// the top of the page then still does, though the covers of a grid stand in other rows, and so does the keyboard.
+fn keep_place(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let g = s.grid()
+    let was = s.laid
+    s.laid = g.centre
+    if was == g.centre || was == 0.0 { return }
+    let before = Grid { centre: was, ..g }
+    let old = sheet_of(s, before)
+    let new = sheet_of(s, g)
+    if old.len == 0 || new.len != old.len { return }
+    let at = old.seek(s.scroll)
+    let (row, _) = moved(s, before, g, old, new, at, 0)
+    let top = new.spot(row)
+    let into = (s.scroll - at.top) / old.runs[at.run].h
+    s.scroll = std.f32.round(top.top + into * new.runs[top.run].h)
+    s.jump += 1
+    settle_scroll(mut s)
+    let .Some(stood) = s.cursor else { return }
+    let (now, cell) = moved(s, before, g, old, new, old.spot(stood), s.cell)
+    if now == stood && cell == s.cell { return }
+    s.cursor = .Some(now)
+    s.cell = cell
+    if !s.keys || s.next_focus is .Some(_) || s.typing { return }
+    // Its cover is larger now, and may have left the page.
+    move_cursor(mut s, now, true, mut cmds)
+    focus_on(mut s, cell_id(now, s.cell), true, mut cmds)
+}
+
+/// Where what stood in cell `cell` of the row at `at` stands in the new sheet: its row, and its cell there.
+fn moved(s: State, before: Grid, g: Grid, old: Sheet, new: Sheet, at: Spot, cell: u64) -> (u64, u64) {
+    let first: u64 = 0
+    for i in 0..at.run { first += new.runs[i].n }
+    let last = new.runs[at.run].n - 1
+    if !(old.runs[at.run].band is .Albums { .. }) || s.page is .Home { return (first + std.num.min<u64>(at.ix, last), cell) }
+    let item = at.ix * s.cells(before).n + cell
+    let n = s.cells(g).n
+    (first + std.num.min<u64>(item / n, last), item % n)
+}
+
+fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if !(msg is .Beat(_) | .Wake | .Window(_) | .Settle) { s.board.stir_ns = s.now_ns }
     match move msg {
         .Wake => {}
@@ -36,6 +81,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Back => if s.press is .Some(_) { s.press = .None } else if s.naming is .Some(_) {
             // Nothing is made, and the caret leaves.
             s.naming = .None
+            scroll_rail(mut s, 0.0)
             s.typing = false
             cmds.focus(ui.Id.none())
         } else if s.typing && !(s.page is .SignIn) {
@@ -176,6 +222,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             show_entry(mut s, place)
         }
         .NextBlur(place) => if s.next_focus == Option<u64>.Some(place) { s.next_focus = .None }
+        .LyricFocus(i) => s.lyric_focus = .Some(i)
+        .LyricBlur(i) => if s.lyric_focus == Option<u64>.Some(i) { s.lyric_focus = .None }
         .Undo => s.asks.push(.Undo)
         .Repeat => if s.player.song != NONE {
             s.player.repeat = !s.player.repeat
@@ -481,6 +529,7 @@ fn start(mut s: State, at: u64) {
     s.player.buffered = 0
     s.seeking = .None
     s.lyric_shift = 0.0
+    s.lyric_focus = .None
     if !same {
         s.player.peaks.clear()
         s.player.codec.clear()

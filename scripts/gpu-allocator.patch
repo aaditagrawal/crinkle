@@ -17,7 +17,7 @@
              #[cfg(feature = "visualizer")]
              dedicated_allocation: allocation_scheme != AllocationScheme::GpuAllocatorManaged,
          })
-@@ -455,9 +458,40 @@
+@@ -455,9 +458,44 @@
      pub(crate) mappable: bool,
      pub(crate) active_general_blocks: usize,
      pub(crate) buffer_device_address: bool,
@@ -25,17 +25,21 @@
 +    pub(crate) served: u64,
  }
  
-+/// Blocks are this large, or as large as the one allocation that needs more, in these steps.
++/// Blocks are this large, or as large as the one allocation that needs more, in these steps. Not less: Mesa's Intel
++/// driver cuts what is up to 1 MiB out of larger blocks of its own, and those it keeps.
 +const BLOCK: u64 = 2 * 1024 * 1024;
 +const STEP: u64 = 256 * 1024;
-+/// A larger block is kept empty for this many allocations, so that a picture replaced in every frame
-+/// finds the last one's memory. One small block is always kept.
-+const SPARE_FOR: u64 = 32;
++/// A larger block is kept empty for this many allocations, so that a picture replaced in every frame finds the last
++/// one's memory: textures are made one a frame, the buffers they are filled from among ten others. One block of the
++/// usual size is always kept.
++const SPARE_FOR: u64 = 6;
++const SPARE_FOR_HOST: u64 = 32;
 +
  impl MemoryType {
 +    /// Gives empty blocks back to the driver, all but one small one and the larger ones used a moment ago.
 +    fn drop_spares(&mut self, device: &ash::Device) {
 +        let (now, mut small, mut large) = (self.served, 0, 0);
++        let spare_for = if self.mappable { SPARE_FOR_HOST } else { SPARE_FOR };
 +        for slot in self.memory_blocks.iter_mut() {
 +            let Some(block) = slot else { continue };
 +            if !block.sub_allocator.supports_general_allocations() || !block.sub_allocator.is_empty() {
@@ -46,7 +50,7 @@
 +                small == 1
 +            } else {
 +                large += 1;
-+                large <= 2 && now - block.empty_since < SPARE_FOR
++                large <= 2 && now - block.empty_since < spare_for
 +            };
 +            if !keep {
 +                self.active_general_blocks -= 1;
@@ -58,7 +62,7 @@
      fn allocate(
          &mut self,
          device: &ash::Device,
-@@ -476,9 +510,16 @@
+@@ -476,9 +514,16 @@
              .memory_properties
              .contains(vk::MemoryPropertyFlags::HOST_VISIBLE);
  
@@ -77,7 +81,7 @@
          let alignment = desc.requirements.alignment;
  
          let dedicated_allocation = desc.allocation_scheme != AllocationScheme::GpuAllocatorManaged;
-@@ -544,8 +585,12 @@
+@@ -544,8 +589,12 @@
          }
  
          let mut empty_block_index = None;
@@ -91,7 +95,7 @@
                  let allocation = mem_block.sub_allocator.allocate(
                      size,
                      alignment,
-@@ -664,22 +709,13 @@
+@@ -664,22 +713,13 @@
  
          mem_block.sub_allocator.free(allocation.chunk_id)?;
  
@@ -120,7 +124,7 @@
          }
  
          Ok(())
-@@ -753,6 +789,7 @@
+@@ -753,6 +793,7 @@
                      .contains(vk::MemoryPropertyFlags::HOST_VISIBLE),
                  active_general_blocks: 0,
                  buffer_device_address: desc.buffer_device_address,

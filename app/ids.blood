@@ -16,8 +16,11 @@ pub fn next_row_id(place: u64) -> ui.Id { body_id().child("mid").child("side").c
 /// A row of the centre.
 pub fn row_id(row: u64) -> ui.Id { body_id().child("mid").child("centre").child("rows").index(row) }
 
-/// The rail's rows, the cell that makes a new playlist behind them.
+/// The rail's rows. Behind the last one comes the cell of a new playlist.
 pub fn rail_row_id(i: u64) -> ui.Id { body_id().child("mid").child("rail").child("lists").index(i) }
+
+/// The plus at the foot of a wide rail.
+pub fn rail_plus_id() -> ui.Id { body_id().child("mid").child("rail").child("foot").child("low").child("in").child("plus") }
 
 /// The field that names a new playlist: in its cell, or beside it when the rail has no room.
 pub fn name_id(s: State, g: Grid) -> ui.Id {
@@ -36,16 +39,20 @@ pub struct Deck {
     pub play: f32
     pub bars: f32
     pub side: f32
+    /// Whether there is room for the repeat mark. Its key works without it.
+    pub repeat: bool
 }
 
 /// `full`: with cover and title. The bars take what is left, up to the side column.
 pub fn Deck.of(g: Grid, full: bool) -> Deck {
-    let small: f32 = if g.compact { 40.0 } else { 48.0 }
+    let small: f32 = 40.0
     let play: f32 = if g.compact { 48.0 } else { 56.0 }
-    let title: f32 = if !full { 0.0 } else if g.compact { 160.0 } else { std.f32.floor(std.num.clamp<f32>(232.0 + (g.w - 1280.0) * 0.25, 200.0, 360.0) / 4.0) * 4.0 }
+    let title: f32 = if !full { 0.0 } else if g.compact { 160.0 } else { std.f32.floor(std.num.clamp<f32>(200.0 + (g.w - 1280.0) * 0.25, 200.0, 360.0) / 4.0) * 4.0 }
     let cover = if full { PLAYER_H } else { 0.0 }
-    let left = cover + title + small * 5.0 + play
-    Deck { title, small, play, bars: std.num.max<f32>(g.w - g.side - left - 32.0, 60.0), side: g.side }
+    // On a narrow window the bars get the room of the repeat mark, except in now playing.
+    let repeat = !full || !g.compact
+    let left = cover + title + small * (if repeat { 5.0 } else { 4.0 }) + play
+    Deck { title, small, play, bars: std.num.max<f32>(g.w - g.side - left - 32.0, 60.0), side: g.side, repeat }
 }
 
 /// One bar every 3 points: 2 of ink and 1 of air.

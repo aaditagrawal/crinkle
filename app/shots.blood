@@ -1,8 +1,10 @@
-/// Every page at three sizes, drawn off screen at two pixels to the point: `blood build app.shots.main`, then
+/// Every page at four sizes, drawn off screen at two pixels to the point: `blood build app.shots.main`, then
 /// `shots FOLDER [PAGE,PAGE] [WIDTH]`. It is how the look is checked, and it opens no window.
 namespace app.shots
 
-const PAGES: [str; 45] = [
+const PAGES: [str; 59] = [
+    "two-lines", "three-lines", "three-beside", "hour", "hour-playing", "plain", "plain-side", "rest", "opening", "line-focus",
+    "fresh", "empty-list", "to-fresh", "focus",
     "home", "lit", "albums", "artists", "songs", "album", "artist", "playlist", "ring", "search", "nothing", "playing", "sign-in",
     "paused", "keys", "trouble", "unsaved", "bare", "scrolled",
     "board-0", "board-1", "board-2", "board-3", "board-4", "board-5", "vast", "vast-quiet", "slot", "beside", "beside-up",
@@ -12,7 +14,7 @@ const PAGES: [str; 45] = [
 
 const NOW_NS: u64 = 10_000_000_000
 
-const SIZES: [(f32, f32); 3] = [(1280.0, 800.0), (1600.0, 1000.0), (960.0, 600.0)]
+const SIZES: [(f32, f32); 4] = [(1280.0, 800.0), (1600.0, 1000.0), (960.0, 600.0), (2560.0, 1440.0)]
 
 /// The fixture turned to page `name`.
 fn posed(name: str, w: f32, h: f32) -> app.State {
@@ -24,6 +26,34 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
     order.sort_by_key { i => s.lib.songs[i.to_u64()].title.clone() }
     s.lib.order = move order
     if name.starts_with("world") { app.fixture_world(mut s) }
+    if name == "empty-list" { s.lib.playlists[1].songs = [] }
+    if name == "fresh" || name == "to-fresh" {
+        // Nothing has played yet.
+        s.player = app.Player { volume: 0.72 }
+        s.queue = []
+        s.at = 0
+        s.source = app.NONE
+        s.lyrics = app.Lyrics {}
+    }
+    if name.starts_with("two-") || name.starts_with("three-") {
+        let i = s.player.song.to_u64()
+        s.lib.songs[i].title = if name == "two-lines" { "Hollow Machinery for a Northern Shoreline" } else { "The Unreasonable Length of Certain Titles, Which Continue Well Past the Edge (Live)" }
+        s.lib.songs[i].artist = if name == "two-lines" { "Marlo Vesk" } else { "The Sunday Cartographers and the Hana Oduya Quartet with the Tin Observatory" }
+    }
+    if name.starts_with("hour") {
+        s.player.length_ms = 97_449_000
+        s.player.at_ms = 38_000_000
+    }
+    if name.starts_with("plain") { s.lyrics.synced = false }
+    if name == "rest" {
+        // A pause in the middle of the words, half gone.
+        let i = s.lyrics.at(s.player.at_ms) ?? 0
+        s.lyrics.lines[i].text = ""
+        let at = s.lyrics.lines[i].at_ms
+        for k in i + 1..s.lyrics.lines.len() { s.lyrics.lines[k].at_ms += 9_000 }
+        s.player.at_ms = at.to_u64() + 6_000
+    }
+    if name == "opening" { s.player.at_ms = 4_000 }
     let cmds: ui.Cmds<app.Msg> = ui.Cmds.new<app.Msg>()
     let say: Option<app.Msg> = match name {
         "albums" | "world-albums" => .Some(.Open(.Albums))
@@ -32,13 +62,14 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         "album" => .Some(.Open(.Album { ix: 3 }))
         "world-album" => .Some(.Open(.Album { ix: 16 }))
         "artist" => .Some(.Open(.Artist { ix: 1 }))
-        "playlist" | "keys" | "paused" | "over-row" => .Some(.Open(.Playlist { ix: 1 }))
-        "over-next" | "to-next" | "to-list" => .Some(.Open(.Songs))
+        "playlist" | "empty-list" | "keys" | "paused" | "over-row" => .Some(.Open(.Playlist { ix: 1 }))
+        "over-next" | "to-next" | "to-list" | "to-fresh" => .Some(.Open(.Songs))
         "sorted" => .Some(.Open(.Playlist { ix: 1 }))
         "to-new" => .Some(.Open(.Album { ix: 1 }))
         "ring" => .Some(.Open(.Ring { ring: .Starred }))
         "search" => .Some(.Query("sl"))
         "nothing" => .Some(.Query("zzzz"))
+        "two-lines" | "three-lines" | "three-beside" | "hour-playing" | "plain" | "rest" | "opening" | "line-focus" => .Some(.Open(.Playing))
         "playing" | "world-playing" | "beside" | "beside-up" | "board-0" | "board-1" | "board-2" | "board-3" | "board-4" | "board-5" | "vast" | "vast-quiet" => .Some(.Open(.Playing))
         "sign-in" => .Some(.Open(.SignIn))
         _ => .None
@@ -48,6 +79,7 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         "paused" => app.on(mut s, .Toggle, mut cmds)
         "keys" => for _ in 0u64..4 { app.on(mut s, .Step { rows: 1, cells: 0 }, mut cmds) }
         "trouble" => s.trouble = .Unreachable
+        "line-focus" => app.on(mut s, .LyricFocus((s.lyrics.at(s.player.at_ms) ?? 0) + 2), mut cmds)
         "unsaved" => {
             s.unsaved_queue = true
             s.unsaved_settings = true
@@ -77,7 +109,7 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         s.board.vast = name.starts_with("vast")
         s.board.stir_ns = if name == "vast-quiet" { 0 } else { NOW_NS }
     }
-    if name == "slot" || name.starts_with("beside") {
+    if name == "slot" || name.starts_with("beside") || name == "three-beside" {
         s.board.up = name == "beside-up"
         s.lyrics = app.Lyrics {}
         s.board.wordless = true
@@ -88,23 +120,27 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
 
 /// Moves the pointer to where page `name` wants it.
 fn point(name: str, s: app.State, scene: ui.Scene<app.Msg>) -> Vec<ui.Input> {
+    if name == "focus" { return [.Key { key: .Tab }] }
+    let plus = if app.Grid.of(s.w, s.h).compact { app.rail_row_id(s.lib.playlists.len()) } else { app.rail_plus_id() }
     let (from, to): (ui.Id, ui.Id) = match name {
         "over-row" => (app.cell_id(4, 0), ui.Id.none())
         "lit" => (app.cell_id(1, 0), ui.Id.none())
         "over-next" => (app.next_id(s.at + 2), ui.Id.none())
         "to-next" => (app.cell_id(3, 0), app.next_id(s.at + 4))
+        "to-fresh" => (app.cell_id(3, 0), app.next_id(0))
         "sorting-next" => (app.next_id(s.at + 3), app.next_id(s.at + 6))
         "to-list" => (app.cell_id(3, 0), app.rail_row_id(3))
-        "to-new" => (app.cell_id(3, 0), app.rail_row_id(s.lib.playlists.len()))
-        "naming" => (app.rail_row_id(s.lib.playlists.len()), ui.Id.none())
+        "to-new" => (app.cell_id(2, 0), plus)
+        "naming" => (plus, ui.Id.none())
         _ => return []
     }
     let .Some(a) = scene.rect_of(from) else { return [] }
     let (ax, ay) = (a.x + std.num.min<f32>(a.w * 0.5, 200.0), a.y + a.h * 0.5)
     if name == "naming" { return [.Move { x: ax, y: ay }, .Down { x: ax, y: ay }, .Up { x: ax, y: ay }] }
     if to.is_none() { return [.Move { x: ax, y: ay }] }
-    // In a low window the row to land on is only laid out once the held song has opened the list: three rows down.
-    let b = scene.rect_of(to) ?? ui.Rect { y: a.y + a.h * 3.0, ..a }
+    // In a low window the row to land on is only laid out once the held song has opened the list: three rows down. Up next
+    // itself only comes for what is held when nothing plays.
+    let b = if name == "to-fresh" { ui.Rect { x: s.w - 300.0, y: a.y, w: 200.0, h: a.h } } else { scene.rect_of(to) ?? ui.Rect { y: a.y + a.h * 3.0, ..a } }
     [.Move { x: ax, y: ay }, .Down { x: ax, y: ay }, .Move { x: b.x + b.w * 0.6, y: b.y + b.h * 0.55 }]
 }
 
@@ -227,6 +263,7 @@ fn shoot(mut s: app.State, page: str, path: str, jobs: std.sync.Channel<app.Art>
                         cmds
                     })
                 }
+                let _ = app.rest_focus(mut slot.session.scene, mut s)
                 r.restore_slot(ix, move slot)
             } }
             if page == "naming" {

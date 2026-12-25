@@ -195,7 +195,7 @@ priv fn put32(mut out: Vec<u8>, x: u32) { for i in 0u32..4 { out.push(((x >> (8 
 
 /// Plays `file` in the null output and runs `body` beside a painter that hears it.
 @inline
-priv fn with_painter(move file: Vec<u8>, purse_ns: u64, beats: u64, body: (Easel, sound.Deck) -> ()) needs { std.tasks.Tasks, std.sys.Unix, std.sys.Net, sound.AlsaSys, sound.QueueSys } fails { std.sys.IoError } {
+priv fn with_painter(move file: Vec<u8>, beats: u64, body: (Easel, sound.Deck) -> ()) needs { std.tasks.Tasks, std.sys.Unix, std.sys.Net, sound.AlsaSys, sound.QueueSys } fails { std.sys.IoError } {
     let e = Easel.new()?
     let (engine, deck) = sound.Engine.new(sound.EngineOptions { output: .Null })
     let hand: std.sync.Channel<sound.Engine> = std.sync.Channel.new(1)
@@ -212,7 +212,7 @@ priv fn with_painter(move file: Vec<u8>, purse_ns: u64, beats: u64, body: (Easel
     }
     scope {
         let running = fork { if move hand.try_recv() is .Ok(it) { it.run() } }
-        let painting = fork { if move ears.try_recv() is .Ok(t) { e.paint_as(move t, Painter { purse_ns, beats }) } }
+        let painting = fork { if move ears.try_recv() is .Ok(t) { e.paint_as(move t, Painter { steady: true, beats }) } }
         let _ = deck.load(sound.Track.new(1, sound.Source.from_bytes(move file)))
         deck.play()
         body(e, deck)
@@ -255,12 +255,12 @@ priv fn nap_ms(ms: u64) {
 }
 
 /// Plays clicks and says how many seconds after each was heard its first picture was seen.
-priv fn lateness(purse_ns: u64, beats: u64) -> Vec<f64> needs { std.tasks.Tasks, std.sys.Unix, std.sys.Net, sound.AlsaSys, sound.QueueSys } fails { std.sys.IoError } {
+priv fn lateness(beats: u64) -> Vec<f64> needs { std.tasks.Tasks, std.sys.Unix, std.sys.Net, sound.AlsaSys, sound.QueueSys } fails { std.sys.IoError } {
     // A click every 0.61 s, with silence between.
     let tape = viz.Tape.new(48000, 9.0)
     for i in 0u64..14 { tape.kick(0.5 + i.to_f32() * 0.61, 0.8) }
     let late: Vec<f64> = []
-    with_painter(wav_of(tape), purse_ns, beats, { e, d =>
+    with_painter(wav_of(tape), beats, { e, d =>
         let _ = e.words.try_send(.Want(Wish { length_ms: 9000, ..small_wish(true) }))
         let ear = d.tap()
         // The light of the last picture, when it was seen, and for how many pictures it had been fading.
@@ -301,13 +301,13 @@ priv fn far_off(late: Vec<f64>) -> u64 {
 
 test "a click is seen within 20 ms of the moment it is heard" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sound.AlsaSys, sound.QueueSys } {
-        let .Some(every) = (try lateness(1_000_000_000, 1)).ok() else {
+        let .Some(every) = (try lateness(1)).ok() else {
             assert false
             return
         }
         dbg("a picture for every refresh, seen after heard, s: ${every}")
         assert every.len() >= 4 && far_off(every) * 5 <= every.len()
-        let .Some(second) = (try lateness(1, 2)).ok() else {
+        let .Some(second) = (try lateness(2)).ok() else {
             assert false
             return
         }
@@ -316,10 +316,10 @@ test "a click is seen within 20 ms of the moment it is heard" {
     }
 }
 
-test "pictures that cost too much come half as often, and all of them again once that is cheap" {
+test "pictures of a large board that cost too much come half as often, and all of them again once that is cheap" {
     let p = Painter.new()
     let s = Slate {}
-    p.turn_to(mut s, small_wish(true))
+    p.turn_to(mut s, Wish { w: 700.0, h: 700.0, ..small_wish(true) })
     let now: u64 = 10_000_000_000
     p.pay(0, now)
     let beats: Vec<u64> = []
@@ -333,13 +333,15 @@ test "pictures that cost too much come half as often, and all of them again once
         beats.push(p.beats)
     }
     assert beats == [1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1]
-    // A long rest is not a cheap second, and a large board may cost more.
-    let large = Painter { wish: Wish { w: 700.0, h: 700.0 } }
-    large.pay(0, now)
-    large.pay(90_000_000, now + 1_000_000_000)
-    assert large.beats == 1
-    large.pay(110_000_000, now + 9_000_000_000)
-    assert large.beats == 1
-    large.pay(110_000_000, now + 10_000_000_000)
-    assert large.beats == 2
+    // A long rest is not a cheap second.
+    p.pay(110_000_000, now + 9_000_000_000)
+    assert p.beats == 1
+    p.pay(110_000_000, now + 10_000_000_000)
+    assert p.beats == 2
+    // A small board always has this pace, and leaves nothing of it to a large one.
+    p.turn_to(mut s, small_wish(true))
+    p.pay(0, now + 11_000_000_000)
+    assert p.beats == 2
+    p.turn_to(mut s, Wish { w: 700.0, h: 700.0, ..small_wish(true) })
+    assert p.beats == 1
 }

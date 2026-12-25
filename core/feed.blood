@@ -261,12 +261,38 @@ priv fn play_file(file: store.SongFile, f: sound.Feed, stop: nav.Stop) -> bool n
     true
 }
 
+priv fn begins(head: [u8], with: str) -> bool {
+    for i in 0..with.len() { if i >= head.len() || head[i] != with.byte(i) { return false } }
+    true
+}
+
+/// Where the music begins in a file that starts with `head`, as far as that tells. A cover in front of it can be as long
+/// as many seconds of music.
+fn music_at(head: [u8]) -> u64 {
+    if head.len() < 10 { return 0 }
+    if begins(head, "ID3") {
+        let n: u64 = 0
+        for i in 6u64..10 { n = (n << 7) | (head[i] & 0x7F).to_u64() }
+        return n + 10
+    }
+    if !begins(head, "fLaC") { return 0 }
+    let at: u64 = 4
+    while at + 4 <= head.len() {
+        let last = head[at] & 0x80 != 0
+        at += 4 + ((head[at + 1].to_u64() << 16) | (head[at + 2].to_u64() << 8) | head[at + 3].to_u64())
+        if last { break }
+    }
+    at
+}
+
 /// Answers one order: what the disk has first, then the server.
 priv fn Core.carry(c: Core, s: nav.Session, p: Plan, f: sound.Feed, order: sound.Order, mut pipe: Pipe) -> Result<Carried, nav.Error>
     needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Clock } {
     let at = order.from
     let told: u64 = 0
     let lead: u64 = 0
+    // What the engine was given that is no music.
+    let front: u64 = 0
     loop {
         let size = pipe.size
         if size != told {
@@ -279,18 +305,23 @@ priv fn Core.carry(c: Core, s: nav.Session, p: Plan, f: sound.Feed, order: sound
         }
         // Enough to play for a while: what is still missing goes to the disk ahead of the music, so the rest of the song
         // survives a bad network, its shape is known early and the next song can come.
-        let lead_ms = if size == 0 { lead / FLAC_BYTES_PER_MS } else { lead * p.ms / size }
+        let music = lead.saturating_sub(front)
+        let lead_ms = if size == 0 { music / FLAC_BYTES_PER_MS } else { music * p.ms / size }
         if lead_ms >= LEAD_MS && pipe.keep is .Some(_) {
             let until = std.sys.Clock.now() + lead_ms / 2 * 1_000_000
             match try c.run_ahead(s, p, f, at, mut pipe, until) {
                 .Ok(true) => return .Ok(.Kept)
-                .Ok(false) => lead = 0
+                .Ok(false) => {
+                    lead = 0
+                    front = 0
+                }
                 .Err(e) => return .Err(e)
             }
         }
         let kept = pipe.read_kept(at)
         if kept.len() > 0 {
             pipe.got = true
+            if at == 0 { front = music_at(kept) }
             c.keep_head(p, size, at, kept)
             if f.push(order, kept) != .Taken { return .Ok(.Over) }
             at += kept.len()
@@ -317,6 +348,7 @@ priv fn Core.carry(c: Core, s: nav.Session, p: Plan, f: sound.Feed, order: sound
         pipe.misses = 0
         c.reached()
         pipe.keep_bytes(at, data)
+        if at == 0 { front = music_at(data) }
         c.keep_head(p, pipe.size, at, data)
         if f.push(order, data) != .Taken { return .Ok(.Over) }
         at += data.len()

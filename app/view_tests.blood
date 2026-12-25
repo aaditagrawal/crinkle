@@ -214,6 +214,115 @@ test "a click on a row plays it and a click on its album opens the album" {
     assert r.s.page == Page.Album { ix: 0 } && r.s.player.song == 2 && r.s.asks.is_empty()
 }
 
+/// The window before anything has been played.
+priv fn untouched(page: Page) -> Rig {
+    let s = fixture_state(400)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Open(page), mut cmds)
+    s.player = Player { volume: 0.5 }
+    s.lyrics = Lyrics {}
+    s.queue.clear()
+    s.at = 0
+    s.source = NONE
+    Rig.new(move s)
+}
+
+test "with nothing playing the centre goes to the window's edge, and the first song brings the column in one frame" {
+    for page in [Page.Songs, .Album { ix: 1 }, .Playlist { ix: 1 }] {
+        let r = untouched(page)
+        let side = body_id().child("mid").child("side")
+        assert r.s.grid().bare && r.w.rect_of(side) is .None
+        let .Some(centre) = r.w.rect_of(body_id().child("mid").child("centre")) else { assert false; return }
+        assert centre.x + centre.w == r.s.w
+        let row = cell_id(4, 0)
+        let .Some(before) = r.w.rect_of(row) else { assert false; return }
+        r.click(before.x + 200.0, before.y + 20.0)
+        assert r.s.player.song != NONE && !r.s.grid().bare
+        let .Some(there) = r.w.rect_of(side) else { assert false; return }
+        // What was clicked is still under the pointer, and nothing glides.
+        let .Some(after) = r.w.rect_of(row) else { assert false; return }
+        assert there.w == SIDE_W && after.x == before.x && after.y == before.y && !r.w.wants_frame()
+    }
+}
+
+test "the column comes for what is held, and nothing on the page moves under the hand" {
+    for page in [Page.Albums, .Songs] {
+        let r = untouched(page)
+        let side = body_id().child("mid").child("side")
+        let one = cell_id(if page is .Albums { 0 } else { 3 }, 0)
+        let .Some(before) = r.w.rect_of(one) else { assert false; return }
+        r.pull(one, 640.0, 300.0)
+        let .Some(there) = r.w.rect_of(side) else { assert false; return }
+        assert there.x == r.s.w - SIDE_W && r.w.rect_of(one) == Option<ui.Rect>.Some(before)
+        r.put_down(640.0, 300.0)
+        assert r.w.rect_of(side) is .None && r.s.asks.is_empty()
+        r.pull(one, r.s.w - 100.0, 300.0)
+        r.put_down(r.s.w - 100.0, 300.0)
+        assert r.s.asks.len() == 1 && r.s.asks[0] is .Insert { .. } && r.w.rect_of(side) is .Some(_)
+    }
+}
+
+test "a page of covers keeps its place, and the keyboard its cover, when the column comes" {
+    for by_key in [false, true] {
+        let r = untouched(.Albums)
+        let many = r.s.cells(r.s.grid()).n
+        for _ in 0u64..4 { r.key(.Down) }
+        r.key(.Right)
+        let item = (r.s.cursor ?? 0) * many + r.s.cell
+        let first = sheet_of(r.s, r.s.grid()).seek(r.s.scroll + 1.0).ix * many
+        assert r.s.scroll > 0.0
+        r.s.keys = by_key
+        // The player starts something by itself, as it does after Shuffle.
+        r.s.queue = [7, 8, 9]
+        r.s.player.song = 7
+        r.key(.Char { ch: 109 })
+        // The cover is new on screen, and gets the keyboard one timer later.
+        for _ in 0u64..3 {
+            r.now += 32_000_000
+            r.send(.Tick { now_ns: r.now })
+            r.frame()
+        }
+        let n = r.s.cells(r.s.grid()).n
+        assert n < many && (r.s.cursor ?? 0) * n + r.s.cell == item
+        if by_key {
+            let here = cell_id(r.s.cursor ?? 0, r.s.cell)
+            let .Some(at) = r.w.rect_of(here) else { assert false; return }
+            assert r.w.focused() == here && at.y >= TOP_H && at.y + at.h <= TOP_H + r.s.grid().body + 1.0
+        } else {
+            let row = sheet_of(r.s, r.s.grid()).seek(r.s.scroll + 1.0).ix
+            assert first >= row * n && first < (row + 1) * n
+        }
+    }
+}
+
+test "the keyboard on a name shows as a line under it, and on paper as a frame inside the block" {
+    let r = in_use(.Songs)
+    let by = cell_id(1, 0)
+    let link = row_id(1).index(0).child("by")
+    for _ in 0u64..200 {
+        r.key(.Tab)
+        if r.w.focused() == link.child("link") { break }
+    }
+    assert rest_focus(mut r.w, mut r.s) && !rest_focus(mut r.w, mut r.s)
+    r.w.invalidate()
+    r.frame()
+    let .Some(line) = r.w.rect_of(link.child("under").child("line")) else { assert false; return }
+    let .Some(name) = r.w.rect_of(link.child("link")) else { assert false; return }
+    assert line.h == 2.0 && line.w == name.w && line.y > name.y + 12.0 && line.y + 2.0 <= name.y + name.h && name.h >= 24.0
+    r.key(.Tab)
+    assert rest_focus(mut r.w, mut r.s)
+    r.w.invalidate()
+    r.frame()
+    assert r.w.rect_of(link.child("under")) is .None && r.w.rect_of(by) is .Some(_)
+}
+
+test "small text reads on every ground it stands on" {
+    for (ink, bg) in [(MUTE, GROUND), (MUTE, PANEL), (SOFT, RAISED), (MUTE_ON_PAPER, PAPER)] {
+        let (a, b) = (std.num.max<f32>(ink.r, bg.r) + 0.05, std.num.min<f32>(ink.r, bg.r) + 0.05)
+        assert a / b >= 4.5
+    }
+}
+
 test "a click on the bars seeks to the place under it, and its very start is the start" {
     let r = in_use(.Home)
     let _ = asked(mut r.s)
@@ -236,7 +345,7 @@ test "a click on a lyric line plays from it" {
     let r = in_use(.Playing)
     let _ = asked(mut r.s)
     let now = r.s.lyrics.at(r.s.shown_ms()) ?? 0
-    let line = body_id().child("mid").child("words").child("words").child("lines").index(now + 2).child("say")
+    let line = body_id().child("mid").child("words").child("words").child("lines").index(now + 2).child("in").child("words").child("say")
     let at = r.s.lyrics.lines[now + 2].at_ms.to_u64()
     r.click_on(line)
     assert asked(mut r.s) == [Ask.Seek { ms: at }] && r.s.lyrics.at(r.s.shown_ms()) == Option<u64>.Some(now + 2)

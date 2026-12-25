@@ -1,23 +1,23 @@
-/// The rail: the playlists, the cell that makes a new one, and the door. On a narrow window only covers stay, and a
+/// The rail: the playlists, the plus that makes a new one, and the door. On a narrow window only covers stay, and a
 /// name shows beside the one in question.
 namespace app
 
 pub fn rail(mut v: ui.View<Msg>, s: State, g: Grid) {
-    // The cell for a new playlist is the last row.
     let n = s.lib.playlists.len()
+    let rows = s.rail_rows(g)
     let y = v.spring("rail", s.rail_scroll, ROLL)
     let room = rail_room(g)
     let goal = s.goal(g)
     v.stack("rail", ui.Box { w: .Fixed { pt: g.rail }, h: .Fill, style: clipped(mut v) }) { mut v =>
         if !s.lib.songs.is_empty() {
-            let first = std.num.min<u64>((y / RAIL_ROW_H).to_u64(), n)
-            let end = std.num.min<u64>(((y + room) / RAIL_ROW_H).to_u64() + 1, n + 1)
+            let first = std.num.min<u64>((y / RAIL_ROW_H).to_u64(), rows)
+            let end = std.num.min<u64>(((y + room) / RAIL_ROW_H).to_u64() + 1, rows)
             let box = ui.Box { h: .Fixed { pt: room } }
-            v.list("lists", box, ui.ListAt { first, end, anchor: first, top: first.to_f32() * RAIL_ROW_H - y, sticky: .None, count: n + 1 }) { mut v =>
+            v.list("lists", box, ui.ListAt { first, end, anchor: first, top: first.to_f32() * RAIL_ROW_H - y, sticky: .None, count: rows }) { mut v =>
                 for i in first..end { if i < n { rail_row(mut v, s, g, i, goal == Goal.List { ix: i.to_u32() }) } else { new_list(mut v, s, g, n, goal is .NewList) } }
             }
         }
-        door(mut v, s, g, room)
+        foot(mut v, s, g, room, goal is .NewList)
         hairline(mut v, "edge", .Right)
     }
     v.on_input() { move e =>
@@ -49,7 +49,7 @@ fn rail_row(mut v: ui.View<Msg>, s: State, g: Grid, i: u64, taking: bool) {
                 let w = g.rail - 84.0
                 v.col("names", ui.Box { w: .Fixed { pt: w }, h: .Hug, style: clipped(mut v) }) { mut v =>
                     line_in(mut v, "name", p.name, 14.0, MEDIUM, if turned { INK } else if lit { PAPER } else { TEXT }, w, 20.0, .Left)
-                    song_count(mut v, "count", p.songs.len(), 12.0, if turned { INK } else if lit { PAPER } else { MUTE }, 16.0)
+                    song_count(mut v, "count", p.songs.len(), 12.0, if turned { MUTE_ON_PAPER } else if lit { PAPER } else { MUTE }, 16.0)
                 }
             }
         }
@@ -65,7 +65,7 @@ fn rail_row(mut v: ui.View<Msg>, s: State, g: Grid, i: u64, taking: bool) {
     }
 }
 
-/// The last cell of the rail: a plus, and while a playlist is being named a field beside it.
+/// The last cell of a narrow rail is a plus. While a playlist is being named, the last cell of a wide one is its field.
 fn new_list(mut v: ui.View<Msg>, s: State, g: Grid, i: u64, taking: bool) {
     let naming = s.naming is .Some(_)
     v.stack_ix(i, tall(RAIL_ROW_H)) { mut v =>
@@ -118,20 +118,42 @@ fn name_field(mut v: ui.View<Msg>, s: State, w: f32) {
     }
 }
 
-/// The way out, at the foot of the rail. It inverts and waits for a second click.
-fn door(mut v: ui.View<Msg>, s: State, g: Grid, above: f32) {
+/// How much of a wide rail's foot belongs to the plus.
+pub const FOOT_PLUS_W: f32 = 48.0
+
+/// The foot of the rail stays where it is: the way out, and in a wide rail the plus that makes a playlist.
+fn foot(mut v: ui.View<Msg>, s: State, g: Grid, above: f32, taking: bool) {
     v.col("foot", ui.Box.fill()) { mut v =>
         drop(mut v, "above", above)
-        v.stack("door", tall(RAIL_ROW_H)) { mut v =>
-            if s.leaving { bed(mut v, PAPER) }
-            v.row("in", ui.Box { h: .Fill, align: .Center }) { mut v =>
-                v.decorative()
-                gap(mut v, "in", rail_inset(g))
-                sign(mut v, .Door, 20.0, if s.leaving { INK } else { SOFT }, 40.0, 40.0)
+        v.stack("low", tall(RAIL_ROW_H)) { mut v =>
+            hairline(mut v, "over", .Top)
+            v.row("in", ui.Box.fill()) { mut v =>
+                door(mut v, s, g)
+                if !g.compact && !s.lib.songs.is_empty() { plus(mut v, s, taking) }
             }
-            if !s.leaving { hairline(mut v, "over", .Top) }
-            act(mut v, "Sign out", s.quiet(if s.leaving { .Paper } else { .Dark }), .SignOut)
         }
+    }
+}
+
+/// It inverts and waits for a second click.
+fn door(mut v: ui.View<Msg>, s: State, g: Grid) {
+    v.stack("door", ui.Box.fill()) { mut v =>
+        if s.leaving { bed(mut v, PAPER) }
+        // In a wide rail its line begins where the covers do.
+        v.row("in", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            gap(mut v, "in", if g.compact { rail_inset(g) } else { 3.0 })
+            sign(mut v, .Door, 20.0, if s.leaving { INK } else { SOFT }, 40.0, 40.0)
+        }
+        act(mut v, "Sign out", s.quiet(if s.leaving { .Paper } else { .Dark }), .SignOut)
+    }
+}
+
+fn plus(mut v: ui.View<Msg>, s: State, taking: bool) {
+    v.stack("plus", wide(FOOT_PLUS_W)) { mut v =>
+        if taking { bed(mut v, PAPER) }
+        sign(mut v, .Plus, 20.0, if taking { INK } else if s.naming is .Some(_) { PAPER } else { SOFT }, FOOT_PLUS_W, RAIL_ROW_H)
+        act(mut v, "New playlist", s.quiet(.Dark), .NewList)
     }
 }
 
@@ -139,7 +161,7 @@ fn door(mut v: ui.View<Msg>, s: State, g: Grid, above: f32) {
 /// new one.
 pub fn peek(mut v: ui.View<Msg>, s: State, g: Grid) {
     if s.naming is .Some(_) {
-        beside(mut v, "naming", TOP_H + s.lib.playlists.len().to_f32() * RAIL_ROW_H - s.rail_scroll, g, 232.0) { mut v => name_field(mut v, s, 200.0) }
+        beside(mut v, "naming", TOP_H + s.lib.playlists.len().to_f32() * RAIL_ROW_H - s.rail_scroll, g, 232.0, RAISED) { mut v => name_field(mut v, s, 200.0) }
         return
     }
     let ix = s.peek
@@ -153,17 +175,20 @@ pub fn peek(mut v: ui.View<Msg>, s: State, g: Grid) {
     if ix.to_u64() >= s.lib.playlists.len() { return }
     let name = s.lib.playlists[ix.to_u64()].name
     let w = std.num.min<f32>(text_width(mut v, name, 14.0, MEDIUM), g.w * 0.5)
-    beside(mut v, "peek", TOP_H + ix.to_f32() * RAIL_ROW_H - s.rail_scroll, g, w + 32.0) { mut v =>
-        words(mut v, "name", name, 14.0, MEDIUM, TEXT, w, RAIL_ROW_H)
+    // What takes the load inverts, its name too, which stands behind the carried cover.
+    let room: f32 = if carrying { HELD + HELD_EDGE * 2.0 } else { 0.0 }
+    beside(mut v, "peek", TOP_H + ix.to_f32() * RAIL_ROW_H - s.rail_scroll, g, w + 32.0 + room, if carrying { PAPER } else { RAISED }) { mut v =>
+        if carrying { gap(mut v, "held", room) }
+        words(mut v, "name", name, 14.0, MEDIUM, if carrying { INK } else { TEXT }, w, RAIL_ROW_H)
     }
 }
 
-fn beside(mut v: ui.View<Msg>, key: str, y: f32, g: Grid, w: f32, body: |mut ui.View<Msg>| -> ()) {
+fn beside(mut v: ui.View<Msg>, key: str, y: f32, g: Grid, w: f32, bg: ui.Color, body: |mut ui.View<Msg>| -> ()) {
     v.col(key, ui.Box.fill()) { mut v =>
         drop(mut v, "above", y)
         v.row("at", tall(RAIL_ROW_H)) { mut v =>
             gap(mut v, "rail", g.rail)
-            let st = v.style(ui.Style { bg: .Some(RAISED), pad: ui.Insets.xy(16.0, 0.0), clip_children: true })
+            let st = v.style(ui.Style { bg: .Some(bg), pad: ui.Insets.xy(16.0, 0.0), clip_children: true })
             v.row("label", ui.Box { w: .Fixed { pt: w }, h: .Fill, align: .Center, style: st }) { mut v => body(mut v) }
         }
     }

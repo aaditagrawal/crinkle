@@ -24,7 +24,7 @@ pub fn player_bar(mut v: ui.View<Msg>, s: State, g: Grid, full: bool) {
             icon_button(mut v, "previous", "Previous song", d.small, PLAYER_H, Sign { icon: .Previous, ..small }, .Previous)
             icon_button(mut v, "play", if s.player.playing { "Pause" } else { "Play" }, d.play, PLAYER_H, Sign { icon: if s.player.playing { .Pause } else { .Play }, side: 28.0, ink: PAPER }, .Toggle)
             icon_button(mut v, "next", "Next song", d.small, PLAYER_H, Sign { icon: .Next, ..small }, .Next)
-            repeat_button(mut v, s, d.small, quiet)
+            if d.repeat { repeat_button(mut v, s, d.small, quiet) }
             icon_button(mut v, "radio", "Start radio from this song", d.small, PLAYER_H, Sign { icon: .Radio, ..small }, .Radio)
             gap(mut v, "before", 16.0)
             bars(mut v, s, d.bars)
@@ -179,7 +179,9 @@ fn readout(mut v: ui.View<Msg>, s: State, g: Grid, d: Deck) {
     let p = s.player
     v.row("read", wide(d.side)) { mut v =>
         gap(mut v, "in", 16.0)
-        v.col("numbers", ui.Box { w: .Fixed { pt: 136.0 }, h: .Fill, pad: ui.Insets { left: 0.0, top: 22.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        // As wide as the numbers get in this song, so nothing moves while it plays. The volume has the rest.
+        let numbers = std.num.max<f32>(text_width(mut v, clock(p.length_ms / 1000), 15.0, MONO) * 2.0 + 10.0, 136.0)
+        v.col("numbers", ui.Box { w: .Fixed { pt: numbers }, h: .Fill, pad: ui.Insets { left: 0.0, top: 22.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             if p.song != NONE {
                 v.row("times", tall(24.0)) { mut v =>
                     let shown = match s.hint {
@@ -198,7 +200,7 @@ fn readout(mut v: ui.View<Msg>, s: State, g: Grid, d: Deck) {
         }
         let quiet = p.muted || p.volume == 0.0
         icon_button(mut v, "mute", if p.muted { "Unmute" } else { "Mute" }, 48.0, PLAYER_H, Sign { icon: if quiet { .Muted } else { .Speaker }, ink: if quiet { MUTE } else { TEXT } }, .Mute)
-        volume(mut v, s, g.side - 16.0 - 136.0 - 48.0 - 16.0)
+        volume(mut v, s, g.side - 16.0 - numbers - 48.0 - 16.0)
     }
 }
 

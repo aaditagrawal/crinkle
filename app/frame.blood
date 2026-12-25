@@ -5,8 +5,9 @@ namespace app
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     s.covers.begin_frame()
     // The window's own size, not the last message about it, so the first frame after a resize is right.
-    let g = Grid.of(v.width(), v.height())
+    let g = s.grid_of(v.width(), v.height())
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: tone(mut v, GROUND) }) { mut v =>
+        mark_frames(mut v, s.framing)
         match s.page {
             .SignIn => sign_in(mut v, s, g)
             .Playing => now_playing(mut v, s, g)
@@ -22,7 +23,8 @@ fn browse(mut v: ui.View<Msg>, s: State, g: Grid) {
         v.row("mid", tall(g.body)) { mut v =>
             rail(mut v, s, g)
             centre(mut v, s, g)
-            side(mut v, s, g)
+            // With nothing in it the column is not there, but it comes as soon as something is held that it would take.
+            if !g.bare || s.carried() is .Some(_) { side(mut v, s, g) }
         }
         player_bar(mut v, s, g, true)
     }
@@ -144,12 +146,16 @@ fn tabs(mut v: ui.View<Msg>, s: State) {
                 let st = v.style(ui.Style {
                     font: ui.Font.aligned(14.0, MEDIUM, .Center), color: .Some(if on { INK } else { SOFT }), hover_color: .Some(if on { INK } else { PAPER }), text_trim: .Cap
                     bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(if on { clear } else { RAISED }), pad: ui.Insets.zero()
-                    border_w: FRAME_W, border: .Some(clear), hover_border: .Some(clear), pressed_border: .Some(if on { INK } else { PAPER })
+                    border_w: if on { RIM + FRAME_W } else { FRAME_W }, border: .Some(clear), hover_border: .Some(clear), pressed_border: .Some(if on { INK } else { PAPER })
                 })
                 v.button_box(TAB_NAMES[i], TAB_NAMES[i], .Fixed { pt: w[i] }, .Fill, st, .Open(TABS[i]))
                 v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
             }
         }
+        if lit is .Some(i) { v.row("rim", ui.Box { h: .Fill, pad: ui.Insets { left: x[i], top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            v.stack("over", wide(w[i])) { mut v => rim(mut v, PAPER) }
+        } }
     }
 }
 

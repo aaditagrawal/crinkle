@@ -24,11 +24,20 @@ fn light(mut v: ui.View<Msg>, s: State, cover: u32, w: f32) {
 const TITLE_ONE_LINE: f32 = 44.0
 
 /// The air a face keeps at the left of a first letter: stems and bowls have some, crossbars and diagonals almost none.
-fn air(text: str) -> f32 {
+pub fn air(text: str) -> f32 {
     if text.is_empty() { return 0.0 }
     let open = "AJTVWXYZ"
     for i in 0..open.len() { if open.byte(i) == text.byte(0) { return 0.02 } }
     0.055
+}
+
+/// A long title takes the largest of these at which two lines hold it, or three lines of the last.
+const TITLE_SIZES: [f32; 3] = [36.0, 30.0, 24.0]
+
+pub fn title_size(mut v: ui.View<Msg>, text: str, w: f32) -> f32 {
+    let full = words_width(mut v, text, TITLE_SIZES[0], SEMIBOLD)
+    for pt in TITLE_SIZES { if full * pt / TITLE_SIZES[0] <= w * 1.8 { return pt } }
+    TITLE_SIZES[2]
 }
 
 /// The page's name, standing on the row of numbers under it. Its first letter stands on the column's edge.
@@ -37,11 +46,11 @@ fn title(mut v: ui.View<Msg>, text: str, w: f32, h: f32) {
     let bearing = std.f32.round(pt * air(text))
     v.col("title", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, justify: .End, pad: ui.Insets { left: 16.0 - bearing, top: 0.0, right: 16.0, bottom: 0.0 }, style: clipped(mut v) }) { mut v =>
         if pt >= TITLE_ONE_LINE { words(mut v, "text", text, pt, SEMIBOLD, PAPER, w - 32.0 + bearing, std.f32.ceil(pt * 1.25)) } else {
-            // Two lines at 36, or three at 24 when it is longer than that.
-            let long = words_width(mut v, text, 36.0, SEMIBOLD) > (w - 32.0) * 1.8
-            let st = v.style(ui.Style { font: ui.Font.sized(if long { 24.0 } else { 36.0 }, SEMIBOLD), color: .Some(PAPER) })
-            if whole_face(text, SEMIBOLD) == Option<u8>.Some(SEMIBOLD) { v.text_box("text", text, .Fill, .Fixed { pt: 96.0 }, st) } else {
-                words_over(mut v, "text", text, if long { 24.0 } else { 36.0 }, SEMIBOLD, PAPER, w - 32.0, if long { 32.0 } else { 48.0 }, if long { 3 } else { 2 })
+            let size = title_size(mut v, text, w - 32.0)
+            let st = v.style(ui.Style { font: ui.Font.sized(size, SEMIBOLD), color: .Some(PAPER) })
+            let (pitch, lines): (f32, u64) = (std.f32.round(size * 4.0 / 3.0), if words_width(mut v, text, size, SEMIBOLD) <= (w - 32.0) * 1.8 { 2 } else { 3 })
+            if whole_face(text, SEMIBOLD) == Option<u8>.Some(SEMIBOLD) { v.text_box("text", text, .Fill, .Fixed { pt: pitch * lines.to_f32() }, st) } else {
+                words_over(mut v, "text", text, size, SEMIBOLD, PAPER, w - 32.0, pitch, lines)
             }
             drop(mut v, "foot", 8.0)
         }
@@ -80,51 +89,82 @@ fn page_cover(s: State) -> u32 {
     }
 }
 
-fn hero_of(mut v: ui.View<Msg>, s: State, g: Grid, name: str, cover: u32, by: Option<str>, by_ix: u32, year: u32) {
+/// Over the title of an album: whose it is.
+const BY_H: f32 = 48.0
+
+fn hero_of(mut v: ui.View<Msg>, s: State, g: Grid, name: str, cover_id: u32, by: Option<str>, by_ix: u32, year: u32) {
+    // An album shows its sleeve, whole and sharp, and the words stand beside it.
+    let sleeve = s.page is .Album { .. }
+    let above: f32 = if sleeve { BY_H } else { 0.0 }
+    let w = if sleeve { g.centre - HERO_H } else { g.centre }
     v.stack("hero", ui.Box.fill()) { mut v =>
-        light(mut v, s, cover, g.centre)
+        light(mut v, s, cover_id, g.centre)
         // All of the page's songs can be taken along by the hero.
         v.rect("grip", ui.Box { style: tone(mut v, ui.Color.clear()), h: .Fill })
         if !s.rows.is_empty() { takes(mut v, .Page, .None) }
-        v.col("in", ui.Box.fill()) { mut v =>
-            v.row("top", tall(HERO_H - BLOCK)) { mut v =>
-                title(mut v, name, g.centre, HERO_H - BLOCK)
-            }
-            v.row("foot", tall(BLOCK)) { mut v =>
-                gap(mut v, "in", 16.0)
-                v.row("facts", ui.Box { h: .Fill, gap: 20.0, align: .Center, style: clipped(mut v) }) { mut v =>
-                    if by is .Some(artist) && !artist.is_empty() { artist_link(mut v, artist, by_ix, std.f32.floor(g.centre * 0.3)) }
-                    if year > 0 {
-                        let y: str = ""
-                        y.push_u64(year.to_u64())
-                        line_in(mut v, "year", y, 13.0, MONO, SOFT, 34.0, BLOCK, .Left)
-                    }
-                    song_count(mut v, "songs", s.rows.len(), 13.0, SOFT, BLOCK)
-                    let long = clock(s.row_seconds)
-                    line_in(mut v, "time", long, 13.0, MONO, SOFT, text_width(mut v, long, 13.0, MONO), BLOCK, .Left)
+        v.row("sides", ui.Box.fill()) { mut v =>
+            if sleeve { cover(mut v, s, "sleeve", cover_id, HERO_H, s.plays_page()) }
+            v.col("in", ui.Box.fill()) { mut v =>
+                if sleeve { v.col("who", ui.Box { h: .Fixed { pt: BY_H }, pad: ui.Insets { left: 16.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    if by is .Some(artist) && !artist.is_empty() { artist_link(mut v, s, artist, by_ix, w - 32.0) }
+                } }
+                v.row("top", tall(HERO_H - BLOCK - above)) { mut v =>
+                    title(mut v, name, w, HERO_H - BLOCK - above)
                 }
-                let play = "Play "
-                play.push(name)
-                let mix = "Shuffle "
-                mix.push(name)
-                icon_button(mut v, "shuffle", mix, BLOCK, BLOCK, Sign { icon: .Shuffle, side: 24.0, ink: TEXT, rest: RAISED }, .ShufflePage)
-                icon_button(mut v, "play", play, BLOCK, BLOCK, Sign { icon: .Play, side: 24.0, ink: INK, rest: PAPER }, .PlayPage)
+                v.row("foot", tall(BLOCK)) { mut v =>
+                    gap(mut v, "in", 16.0)
+                    v.row("facts", ui.Box { h: .Fill, gap: 20.0, align: .Center, style: clipped(mut v) }) { mut v =>
+                        if year > 0 {
+                            let y: str = ""
+                            y.push_u64(year.to_u64())
+                            line_in(mut v, "year", y, 13.0, MONO, SOFT, 34.0, BLOCK, .Left)
+                        }
+                        song_count(mut v, "songs", s.rows.len(), 13.0, SOFT, BLOCK)
+                        if !s.rows.is_empty() {
+                            let long = clock(s.row_seconds)
+                            line_in(mut v, "time", long, 13.0, MONO, SOFT, text_width(mut v, long, 13.0, MONO), BLOCK, .Left)
+                        }
+                    }
+                    blocks(mut v, name, !s.rows.is_empty())
+                }
             }
         }
     }
 }
 
-fn artist_link(mut v: ui.View<Msg>, name: str, ix: u32, most: f32) {
-    let w = std.num.min<f32>(text_width(mut v, name, 14.0, MEDIUM), most)
-    let clear = ui.Color.clear()
-    let st = v.style(ui.Style {
-        font: ui.Font.sized(14.0, MEDIUM), color: .Some(TEXT), hover_color: .Some(PAPER), text_trim: .Cap
-        bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(LINE), pad: ui.Insets.zero(), clip_children: true
-    })
-    if ix == NONE { words(mut v, "by", name, 14.0, MEDIUM, TEXT, w, 32.0) } else if !is_plain(name) {
-        words_button(mut v, "by", name, 14.0, MEDIUM, TEXT, PAPER, w, 32.0, .Open(.Artist { ix }))
-    } else {
-        v.button_box("by", name, .Fixed { pt: w }, .Fixed { pt: 32.0 }, st, .Open(.Artist { ix }))
+/// Whether what plays is of the open album, which then has its colours.
+fn State.plays_page(s: State) -> bool {
+    match s.page {
+        .Album { ix } => s.song() is .Some(song) && song.album_ix == ix
+        _ => false
+    }
+}
+
+/// Shuffle and play. With no songs there is nothing to press.
+fn blocks(mut v: ui.View<Msg>, name: str, any: bool) {
+    let mix = "Shuffle "
+    mix.push(name)
+    let play = "Play "
+    play.push(name)
+    if !any {
+        for (key, sign_, said) in [("shuffle", Icon.Shuffle, mix), ("play", Icon.Play, play)] {
+            v.stack(key, fixed(BLOCK, BLOCK)) { mut v =>
+                bed(mut v, RAISED)
+                sign(mut v, sign_, 24.0, MUTE, BLOCK, BLOCK)
+                v.rect("act", ui.Box { h: .Fill })
+                v.describe(ui.DISABLED, said)
+            }
+        }
+        return
+    }
+    icon_button(mut v, "shuffle", mix, BLOCK, BLOCK, Sign { icon: .Shuffle, side: 24.0, ink: TEXT, rest: RAISED }, .ShufflePage)
+    icon_button(mut v, "play", play, BLOCK, BLOCK, Sign { icon: .Play, side: 24.0, ink: INK, rest: PAPER }, .PlayPage)
+}
+
+fn artist_link(mut v: ui.View<Msg>, s: State, name: str, ix: u32, most: f32) {
+    let look = Link { x: 0.0, most, h: 32.0, pt: 14.0, face: MEDIUM, ink: TEXT, bright: PAPER, focus: s.focus }
+    v.stack("by", ui.Box { w: .Fixed { pt: most }, h: .Fixed { pt: 32.0 } }) { mut v =>
+        name_or_link(mut v, "name", name, look, .Page, if ix == NONE { .None } else { .Some(.Artist { ix }) })
     }
 }
 
@@ -179,9 +219,6 @@ pub fn rings(mut v: ui.View<Msg>, s: State, g: Grid, h: f32) {
                             if on { c.ring(mid, r, -1.5707964, 4.712389, std.num.max<f32>(share, 0.004), ui.canvas.StrokeStyle { width: 6.0, ink: PAPER }) }
                         }
                         line_in(mut v, "n", grouped(n), 26.0, LIGHT, if on { TEXT } else { MUTE }, side, side, .Center)
-                        v.col("unit", ui.Box { w: .Fixed { pt: side }, h: .Fill, pad: ui.Insets { left: (side - 12.0) * 0.5, top: std.f32.floor(side * 0.5) + 18.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                            app.icon(mut v, "note", .Note, 12.0, MUTE, ui.StyleId.none())
-                        }
                     }
                 }
                 drop(mut v, "gap", 8.0)

@@ -207,6 +207,39 @@ test "shuffle sends one wave, which is over within half a second, and none with 
     assert r.w.rect_of(wave) is .None && !r.w.wants_frame()
 }
 
+test "the playing lamp never lies behind the title or the count, and keeps its column" {
+    for (n, w) in [(300u64, 704u32), (3400, 704), (3400, 1048), (3400, 1984), (40000, 704)] {
+        for scale in [1.0f32, 2.0] {
+            let l = Lattice.of(n, (w.to_f32() * scale).to_u32(), (HERO_H * scale).to_u32(), scale)
+            let pitch = l.pitch.to_f32() / l.scale
+            for i in 0..l.lamps() {
+                let (col, row) = l.place(i)
+                let (c, r) = l.beside_words(col, row)
+                assert c == col && r < l.rows
+                let x = l.left.to_f32() / scale + (c.to_f32() + 0.5) * pitch
+                let y = l.top.to_f32() / scale + (r.to_f32() + 0.5) * pitch
+                // The lamp with the light around it, against the letters.
+                let near = pitch * 1.5
+                assert x - near >= TITLE_RIGHT || y + near <= TITLE_TOP || y - near >= TITLE_FOOT
+                assert x - near >= COUNT_RIGHT || y + near <= COUNT_TOP
+                let off = if r > row { r - row } else { row - r }
+                assert off == 0 || off.to_f32() * pitch < HERO_H
+            }
+        }
+    }
+}
+
+test "no lamp lies under the count" {
+    let marks: Vec<u8> = Vec.filled<u8>(3400, 63)
+    let made = FieldJob { of: FieldWish { w: 704, h: 232, scale: 1.0 }, marks }.light()
+    let lit: u64 = 0
+    for x in 16u64..96 {
+        for y in 190u64..202 { assert made.picture.pixels[(y * 704 + x) * 4] == 10 }
+        for y in 212u64..230 { if made.picture.pixels[(y * 704 + x) * 4] > 10 { lit += 1 } }
+    }
+    assert lit > 0
+}
+
 test "the playing lamp has the cover's own colour, alone on nothing" {
     let file = a_file(300, 300)
     let made = (try prepare(file.view_of(), 14, .Lamp)).ok()

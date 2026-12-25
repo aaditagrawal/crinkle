@@ -1,8 +1,8 @@
 /// The centre column: one virtual list of rows, whatever the page. Only rows in view are declared.
 namespace app
 
-/// Room at the right of the table for the scroll bar.
-const BAR_W: f32 = 8.0
+/// How wide the scroll bar is to the hand. Only three points of it are drawn.
+const BAR_W: f32 = 12.0
 /// The line of ground that keeps two covers side by side from running into one picture.
 pub const SEAM: f32 = 1.0
 const PLAYS_W: f32 = 72.0
@@ -11,7 +11,9 @@ const TIME_W: f32 = 72.0
 pub fn centre(mut v: ui.View<Msg>, s: State, g: Grid) {
     let sh = sheet_of(s, g)
     let most = sh.most(g.body)
-    v.stack("centre", ui.Box { w: .Fixed { pt: g.centre }, h: .Fixed { pt: g.body }, style: clipped(mut v) }) { mut v =>
+    // A column that comes for what is carried lies over the right of the page, so nothing on it moves under the hand.
+    let seen = if g.bare && s.carried() is .Some(_) { g.centre - g.side } else { g.centre }
+    v.stack("centre", ui.Box { w: .Fixed { pt: seen }, h: .Fixed { pt: g.body }, style: clipped(mut v) }) { mut v =>
         if sh.len > 0 {
             // The spring has a new name after a jump, so it starts where it ends.
             let name = "roll"
@@ -19,9 +21,11 @@ pub fn centre(mut v: ui.View<Msg>, s: State, g: Grid) {
             let rolled = v.spring(name, s.scroll, ROLL)
             let y = std.f32.round(std.num.clamp<f32>(rolled, 0.0, most) * s.scale) / s.scale
             rows(mut v, s, g, sh, y)
-            // Over a hero the thumb would cut into its blocks, so it waits until the page has left the top.
-            let shown = y >= 72.0 || !(sh.runs[0].band is .Hero | .ShuffleAll)
-            if most > 0.5 { scroll_bar(mut v, g, y / (most + g.body), g.body / (most + g.body), shown) }
+            // Over a hero the thumb would cut into its blocks, so it waits until the page has left the top. Until then
+            // the hand finds the bar only below them.
+            let over = sh.runs[0].band is .Hero | .ShuffleAll
+            let skip: f32 = if over && y < 72.0 { HERO_H - y } else { 0.0 }
+            if most > 0.5 { scroll_bar(mut v, g, y / (most + g.body), g.body / (most + g.body), skip) }
         }
     }
     v.on_input() { move e =>
@@ -45,7 +49,7 @@ fn rows(mut v: ui.View<Msg>, s: State, g: Grid, sh: Sheet, y: f32) {
         .None => .None
     }
     let at = ui.ListAt { first, end, anchor: top.row, top: top.top - y, sticky, count: total }
-    v.list("rows", ui.Box.fill(), at) { mut v =>
+    v.list("rows", ui.Box { w: .Fixed { pt: g.centre }, h: .Fill }, at) { mut v =>
         let spot = sh.spot(first)
         for row in first..end {
             let run = sh.runs[spot.run]
@@ -100,7 +104,7 @@ fn has_cursor(s: State, at: Spot, cell: u64) -> bool { s.keys && s.cursor == Opt
 struct Tones { rest: ui.Color, under: Under, text: ui.Color, soft: ui.Color, mute: ui.Color }
 
 priv fn row_tones(cursor: bool, playing: bool) -> Tones {
-    if cursor { Tones { rest: PAPER, under: .Cursor, text: INK, soft: LINE, mute: MUTE } } else {
+    if cursor { Tones { rest: PAPER, under: .Cursor, text: INK, soft: LINE, mute: MUTE_ON_PAPER } } else {
         Tones { rest: ui.Color.clear(), under: .Dark, text: if playing { PAPER } else { TEXT }, soft: if playing { PAPER } else { SOFT }, mute: if playing { PAPER } else { MUTE } }
     }
 }
@@ -108,21 +112,31 @@ priv fn row_tones(cursor: bool, playing: bool) -> Tones {
 /// Where the columns of the song table stand. The album column goes when its album is the page, or when the
 /// keyboard is on the row and the title needs the room.
 @derive(Copy)
-struct Columns { title: f32, album: f32 }
+struct Columns {
+    /// Where titles begin: behind the number, and behind the cover where there is one.
+    left: f32
+    title: f32
+    album: f32
+}
 
-fn columns(g: Grid, album: bool) -> Columns {
-    let free = g.centre - ROW_H * 2.0 - 16.0 - PLAYS_W - TIME_W - 16.0
-    if !album { return Columns { title: free - 16.0, album: 0.0 } }
-    let a = std.f32.floor(free * 0.4 / 4.0) * 4.0
-    Columns { title: free - a - 16.0, album: a }
+/// A title gets no more than this, so that on a very wide window the eye still finds the album beside it.
+const TITLE_COLUMN_MOST: f32 = 640.0
+
+/// `own`: the page is an album. Its sleeve and its name stand over the table and not in every row.
+fn columns(g: Grid, own: bool) -> Columns {
+    let left = if own { ROW_H } else { ROW_H * 2.0 } + 16.0
+    let free = g.centre - left - PLAYS_W - TIME_W - 16.0
+    if own { return Columns { left, title: free - 16.0, album: 0.0 } }
+    let title = std.num.min<f32>(free - std.f32.floor(free * 0.4 / 4.0) * 4.0 - 16.0, TITLE_COLUMN_MOST)
+    Columns { left, title, album: free - title - 16.0 }
 }
 
 fn table_head(mut v: ui.View<Msg>, s: State, g: Grid) {
-    let c = columns(g, !(s.page is .Album { .. }))
+    let c = columns(g, s.page is .Album { .. })
     let by = s.sorted_by()
     v.stack("head", ui.Box { h: .Fill, style: tone(mut v, GROUND) }) { mut v =>
         v.row("cells", ui.Box.fill()) { mut v =>
-            gap(mut v, "in", ROW_H * 2.0 + 16.0)
+            gap(mut v, "in", c.left)
             head_cell(mut v, "Song", c.title + 16.0, .Song, by, false)
             if c.album > 0.0 { head_cell(mut v, "Album", c.album, .Album, by, false) }
             head_cell(mut v, "Plays", PLAYS_W, .Plays, by, true)
@@ -181,8 +195,10 @@ fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
     let cursor = has_cursor(s, at, 0)
     let t = row_tones(cursor, playing)
     let own_album = s.page is .Album { .. }
-    let c = columns(g, !own_album)
+    let c = columns(g, own_album)
     let faulty = !(song.fault is .Fine)
+    // An album names its artist once, over the table. In a row only somebody else is worth a word.
+    let alone = !faulty && s.is_by_album(song)
     // Under the keyboard a title too long for its column takes the album's room.
     let wide_title = cursor && c.album > 0.0 && words_width(mut v, song.title, 14.0, MEDIUM) > c.title
     let title_w = if wide_title { c.title + c.album } else { c.title }
@@ -202,11 +218,11 @@ fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
                 n.push_u64(if own_album && song.track > 0 { song.track.to_u64() } else if from is .Page { s.place_of(from, at.ix) + 1 } else { at.ix + 1 })
                 line_in(mut v, "n", n, 12.0, MONO, t.mute, ROW_H, ROW_H, .Center)
             }
-            cover_box(mut v, s, "cover", song.cover, ROW_H, ROW_H - SEAM, ROW_H, playing)
+            if !own_album { cover_box(mut v, s, "cover", song.cover, ROW_H, ROW_H - SEAM, ROW_H, playing) }
             gap(mut v, "in", 16.0)
-            v.col("names", ui.Box { w: .Fixed { pt: title_w }, h: .Fill, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+            v.col("names", ui.Box { w: .Fixed { pt: title_w }, h: .Fill, pad: ui.Insets.xy(0.0, if alone { 15.0 } else { 6.0 }) }) { mut v =>
                 line_in(mut v, "title", song.title, 14.0, MEDIUM, t.text, title_w, 18.0, .Left)
-                if faulty || song.artist_ix == NONE { line_in(mut v, "artist", if faulty { song.fault.line() } else { song.artist }, 13.0, REGULAR, t.soft, title_w, 18.0, .Left) }
+                if !alone && (faulty || song.artist_ix == NONE) { line_in(mut v, "artist", if faulty { song.fault.line() } else { song.artist }, 13.0, REGULAR, t.soft, title_w, 18.0, .Left) }
             }
             gap(mut v, "mid", 16.0 + c.title + c.album - title_w)
             if over { gap(mut v, "plays", PLAYS_W) } else { line_in(mut v, "plays", plays, 12.0, MONO, t.mute, PLAYS_W, ROW_H, .Right) }
@@ -215,16 +231,15 @@ fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
         act(mut v, song.spoken, s.quiet(t.under), .Play { from, at: at.ix.to_u32() })
         takes(mut v, load, tap)
         if !cursor { glow(mut v, over) }
-        let left = ROW_H * 2.0 + 16.0
         let bright = if s.carried() is .Some(_) { t.soft } else { t.text }
-        if !faulty && song.artist_ix != NONE {
-            link(mut v, "by", song.artist, Link { x: left, y: 24.0, most: title_w, h: 18.0, ink: t.soft, bright }, load, .Artist { ix: song.artist_ix })
+        if !faulty && !alone && song.artist_ix != NONE {
+            link(mut v, "by", song.artist, Link { x: c.left, y: 21.0, most: title_w, h: 24.0, ink: t.soft, bright, focus: s.focus }, load, .Artist { ix: song.artist_ix })
         }
         if c.album > 0.0 && !wide_title && !song.album.is_empty() {
             // A long name goes on up to the number of plays, or to the signs that take its place.
             let taken = if cross { ACTION_W * 2.0 } else if over { ACTION_W } else { std.f32.ceil(plays.len().to_f32() * 12.0 * DIGIT) }
             let most = c.album + PLAYS_W - 16.0 - std.num.min<f32>(taken, PLAYS_W + c.album * 0.5)
-            let look = Link { x: left + c.title + 16.0, most, h: ROW_H, ink: t.soft, bright }
+            let look = Link { x: c.left + c.title + 16.0, most, h: ROW_H, ink: t.soft, bright, focus: s.focus }
             if song.album_ix == NONE {
                 v.row("album", ui.Box.fill()) { mut v =>
                     v.decorative()
@@ -234,6 +249,17 @@ fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
             } else { link(mut v, "album", song.album, look, load, .Album { ix: song.album_ix }) }
         }
         if over { actions(mut v, s, g, i, at.ix, cross, t) }
+    }
+}
+
+/// Whether a song on the page of its album is by the one the album is by.
+fn State.is_by_album(s: State, song: Song) -> bool {
+    match s.page {
+        .Album { ix } if ix < s.lib.albums.len() => {
+            let a = s.lib.albums[ix.to_u64()]
+            if song.artist_ix != NONE && a.artist_ix != NONE { song.artist_ix == a.artist_ix } else { song.artist == a.artist }
+        }
+        _ => false
     }
 }
 
@@ -312,26 +338,27 @@ fn name_row(mut v: ui.View<Msg>, s: State, g: Grid, at: Spot, name: str, cover_i
     }
 }
 
-/// A thin bar at the right edge that shows how far the page is scrolled and can be dragged.
-fn scroll_bar(mut v: ui.View<Msg>, g: Grid, from: f32, part: f32, shown: bool) {
+/// A thin bar at the right edge that shows how far the page is scrolled and can be dragged. With `skip` it is not drawn,
+/// and the hand finds it only that far down.
+fn scroll_bar(mut v: ui.View<Msg>, g: Grid, from: f32, part: f32, skip: f32) {
     let h = std.num.max<f32>(std.f32.round(part * g.body), 32.0)
     let y = std.f32.round((g.body - h) * std.num.clamp<f32>(from / std.num.max<f32>(1.0 - part, 0.0001), 0.0, 1.0))
     v.row("bar", ui.Box.fill()) { mut v =>
         v.decorative()
         v.spacer("left", .Fill, .Fill)
-        v.stack("track", ui.Box { w: .Fixed { pt: BAR_W }, h: .Fill }) { mut v =>
+        v.stack("track", ui.Box { w: .Fixed { pt: BAR_W }, h: .Fill, pad: ui.Insets { left: 0.0, top: skip, right: 0.0, bottom: 0.0 } }) { mut v =>
             v.rect("grab", ui.Box { style: tone(mut v, ui.Color.clear()), h: .Fill })
             v.on_drag() { e =>
                 match e.kind {
                     .Start | .Move => {
-                        let room = std.num.max<f32>(e.rect.h - h, 1.0)
-                        // The page follows the middle of the thumb.
-                        .Some(.ScrollTo(std.num.clamp<f32>((e.y - e.rect.y - h * 0.5) / room, 0.0, 1.0)))
+                        let room = std.num.max<f32>(g.body - h, 1.0)
+                        // The page follows the middle of the thumb, by the whole bar even while the hand finds less of it.
+                        .Some(.ScrollTo(std.num.clamp<f32>((e.y - TOP_H - h * 0.5) / room, 0.0, 1.0)))
                     }
                     _ => .None
                 }
             }
-            if shown { v.col("at", ui.Box.fill()) { mut v =>
+            if skip == 0.0 { v.col("at", ui.Box.fill()) { mut v =>
                 drop(mut v, "above", y)
                 v.row("thumb", tall(h)) { mut v =>
                     gap(mut v, "in", BAR_W - 3.0)

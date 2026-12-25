@@ -95,6 +95,9 @@ proxy, 5xx, a redirect, a refusal of everything), it is the server, so nothing i
 music waits and goes on by itself. Not there or not allowed marks at once, unreadable bytes after three tries, no answer at all after eight (about 20 s).
 Bytes that can't be decoded are thrown away and fetched once more before the song is marked. The place is never written for a list that is not on the disk yet.
 
+A song from the server is given to the engine 12 s ahead before the rest of the file goes to the disk first. A cover inside the file is not
+counted as music (`music_at`).
+
 Without a network the library, covers, search and every song that is wholly on the disk go on as before; a song that is not waits, with
 `Trouble(.Offline)`. After a seek or a change of song the place may be corrected once by less than 0.1 s when the sound itself begins.
 

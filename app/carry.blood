@@ -93,7 +93,10 @@ pub fn State.ahead(s: State) -> u64 { if s.queue.len() > s.at + 1 { s.queue.len(
 pub fn State.next_place(s: State) -> u64 { if s.queue.is_empty() { 0 } else { s.at + 1 } }
 
 /// Whether the hand is over the side column with something it could put there. The column then belongs to Up next.
-pub fn State.reaching(s: State, g: Grid) -> bool { s.carried() is .Some(p) && over_body(g, p) && p.x >= g.w - g.side }
+pub fn State.reaching(s: State, g: Grid) -> bool {
+    // Where nothing plays yet, the column is there for nothing else.
+    s.carried() is .Some(p) && (g.bare || (over_body(g, p) && p.x >= g.w - g.side))
+}
 
 fn over_body(g: Grid, p: Press) -> bool { p.y >= TOP_H && p.y < TOP_H + g.body }
 
@@ -117,18 +120,25 @@ pub fn State.next_y(s: State, g: Grid) -> f32 {
     std.num.clamp<f32>(s.next_scroll, 0.0, std.num.max<f32>(s.ahead().to_f32() * NEXT_ROW_H - s.next_room(g), 0.0))
 }
 
-/// The rail's list ends where the door begins.
+/// The rail's list ends where its foot begins.
 pub fn rail_room(g: Grid) -> f32 { g.body - RAIL_ROW_H }
+
+/// The rows of the rail's list. A wide rail has the plus at its foot, so the last row is only there while a new playlist
+/// is being named in it.
+pub fn State.rail_rows(s: State, g: Grid) -> u64 {
+    s.lib.playlists.len() + (if g.compact || s.naming is .Some(_) { 1 } else { 0 })
+}
 
 pub fn State.goal(s: State, g: Grid) -> Goal {
     let .Some(p) = s.carried() else { return .None }
     if !over_body(g, p) || s.page is .Playing || s.page is .SignIn { return .None }
     if p.x < g.rail {
-        if p.y >= TOP_H + rail_room(g) || p.x < 0.0 { return .None }
+        if p.x < 0.0 { return .None }
+        if p.y >= TOP_H + rail_room(g) { return if !g.compact && p.x >= g.rail - FOOT_PLUS_W { .NewList } else { .None } }
         let row = ((p.y - TOP_H + s.rail_scroll) / RAIL_ROW_H).to_u64()
         let n = s.lib.playlists.len()
         if row < n && !s.lib.playlists[row].fixed { return .List { ix: row.to_u32() } }
-        return if row == n { .NewList } else { .None }
+        return if row == n && g.compact { .NewList } else { .None }
     }
     if p.x < g.w - g.side { return .None }
     let y = p.y - TOP_H - HEAD_H + s.next_y(g)
@@ -272,7 +282,7 @@ fn edge_pull(s: State) -> f32 {
     let g = s.grid()
     let .Some(p) = s.carried() else { return 0.0 }
     if !over_body(g, p) { return 0.0 }
-    let (top, room, y, tall) = if p.x < g.rail { (TOP_H, rail_room(g), s.rail_scroll, (s.lib.playlists.len() + 1).to_f32() * RAIL_ROW_H) } else if p.x >= g.w - g.side {
+    let (top, room, y, tall) = if p.x < g.rail { (TOP_H, rail_room(g), s.rail_scroll, s.rail_rows(g).to_f32() * RAIL_ROW_H) } else if p.x >= g.w - g.side {
         (TOP_H + HEAD_H, s.next_room(g), s.next_y(g), s.ahead().to_f32() * NEXT_ROW_H)
     } else { return 0.0 }
     let most = std.num.max<f32>(tall - room, 0.0)
@@ -294,7 +304,8 @@ fn edge_tick(mut s: State, mut cmds: ui.Cmds<Msg>) {
 }
 
 fn scroll_rail(mut s: State, dy: f32) {
-    let most = std.num.max<f32>((s.lib.playlists.len() + 1).to_f32() * RAIL_ROW_H - rail_room(s.grid()), 0.0)
+    let g = s.grid()
+    let most = std.num.max<f32>(s.rail_rows(g).to_f32() * RAIL_ROW_H - rail_room(g), 0.0)
     s.rail_scroll = std.num.clamp<f32>(s.rail_scroll + dy, 0.0, most)
 }
 
@@ -315,14 +326,19 @@ fn scroll_next(mut s: State, dy: f32) {
 /// What the pointer pressed does not keep the keyboard: otherwise the next key, whatever it does, would draw a frame
 /// around the last thing clicked. Fields keep it, and what the keyboard reached by itself.
 /// A search asked for by key marks what was searched for before, so that the next letter replaces it.
-pub fn rest_focus(mut w: ui.Scene<Msg>, mut s: State) {
+/// True when the window must be drawn again, because the keyboard shows somewhere else.
+pub fn rest_focus(mut w: ui.Scene<Msg>, mut s: State) -> bool {
+    let shown = if w.focus_visible() { w.focused() } else { ui.Id.none() }
+    let anew = shown != s.focus
+    s.focus = shown
     if s.mark_query && w.focused() == search_id() {
         s.mark_query = false
         put_in(mut w, mut s, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
-        return
+        return anew
     }
-    if w.focused().is_none() || w.focus_visible() || !w.pressed().is_none() || s.in_field() || !s.wish.is_none() { return }
+    if w.focused().is_none() || w.focus_visible() || !w.pressed().is_none() || s.in_field() || !s.wish.is_none() { return anew }
     put_in(mut w, mut s, .Focus { id: ui.Id.none() })
+    anew
 }
 
 priv fn put_in(mut w: ui.Scene<Msg>, mut s: State, e: ui.Input) {
@@ -417,6 +433,8 @@ fn make_list(mut s: State, mut cmds: ui.Cmds<Msg>) {
     s.wish = ui.Id.none()
     cmds.focus(ui.Id.none())
     let name = n.name.trim()
+    // The row it stood in is gone from a wide rail.
+    scroll_rail(mut s, 0.0)
     if name.is_empty() { return }
     s.made = name.clone()
     s.asks.push(.NewList { name, songs: n.songs.clone() })
@@ -424,7 +442,7 @@ fn make_list(mut s: State, mut cmds: ui.Cmds<Msg>) {
 
 // ---- what it looks like ----
 
-/// The carried cover under the pointer, over a veil that keeps everything below from lighting up.
+/// The carried cover beside the pointer, over a veil that keeps everything below from lighting up.
 pub fn held(mut v: ui.View<Msg>, s: State, g: Grid) {
     let .Some(p) = s.carried() else { return }
     let song: u32 = match p.load {
@@ -446,7 +464,7 @@ pub fn held(mut v: ui.View<Msg>, s: State, g: Grid) {
             let side = HELD + HELD_EDGE * 2.0
             drop(mut v, "above", std.num.clamp<f32>(snapped(p.y, s.scale) - side * 0.5, 0.0, g.h - side))
             v.row("at", tall(side)) { mut v =>
-                gap(mut v, "left", std.num.clamp<f32>(snapped(p.x, s.scale) - side * 0.5, 0.0, g.w - side))
+                gap(mut v, "left", std.num.clamp<f32>(held_at(s, g, snapped(p.x, s.scale)), 0.0, g.w - side))
                 let edge = v.style(ui.Style { bg: .Some(INK), pad: ui.Insets.xy(HELD_EDGE, HELD_EDGE) })
                 v.stack("box", ui.Box { w: .Fixed { pt: side }, h: .Fill, style: edge }) { mut v =>
                     cover(mut v, s, "cover", id, HELD, song != NONE && song == s.player.song)
@@ -465,6 +483,15 @@ pub fn held(mut v: ui.View<Msg>, s: State, g: Grid) {
     }
 }
 
+/// The left edge of what is carried by a pointer at `x`. It never hides the name of a playlist that would take it: it
+/// waits at the edge of the rail, and beside a narrow one the name makes room for it.
+fn held_at(s: State, g: Grid, x: f32) -> f32 {
+    if !(s.goal(g) is .List { .. }) { return x + HELD_BESIDE }
+    if g.compact { g.rail } else { std.num.max<f32>(x + HELD_BESIDE, g.rail - 16.0) }
+}
+
+/// From the pointer to what it carries.
+const HELD_BESIDE: f32 = 16.0
 const HELD: f32 = 48.0
 const HELD_EDGE: f32 = 2.0
 

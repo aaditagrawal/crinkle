@@ -160,6 +160,23 @@ pub fn Lyrics.at(l: Lyrics, ms: u64) -> Option<u64> {
     if lo == 0 { .None } else { .Some(lo - 1) }
 }
 
+/// A stretch without words shorter than this is a breath and not a pause.
+const REST_LEAST: u64 = 5
+
+/// The seconds before the first line when they are worth counting, or 0.
+pub fn Lyrics.opening(l: Lyrics) -> u64 {
+    if !l.synced || l.lines.is_empty() || l.lines[0].text.is_empty() { return 0 }
+    let s = l.lines[0].at_ms.to_u64() / 1000
+    if s < REST_LEAST { 0 } else { s }
+}
+
+/// The seconds from line `i`, which says nothing, to the next one, or 0.
+pub fn Lyrics.rest_after(l: Lyrics, i: u64) -> u64 {
+    if i + 1 >= l.lines.len() { return 0 }
+    let s = l.lines[i + 1].at_ms.to_u64() / 1000 - l.lines[i].at_ms.to_u64() / 1000
+    if s < REST_LEAST { 0 } else { s }
+}
+
 /// The music, as the engine last reported it. While `playing`, the position now is `at_ms` plus the time
 /// since `since_ns`; the window works that out itself, so a playing song needs no stream of reports.
 pub struct Player {

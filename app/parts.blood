@@ -76,9 +76,28 @@ const FRAME_W: f32 = 2.0
 /// The tint of a hovered row. Blending is linear, where this much white lifts the ground to just over `RAISED`.
 const HOVER: ui.Color = ui.Color.srgb(255, 255, 255, 0.011)
 
+/// How far inside a paper block the keyboard's frame lies. On its very edge it would only make the block smaller.
+const RIM: f32 = 4.0
+/// Paper under the tint of `Under.Paper`.
+const PAPER_TINTED: ui.Color = ui.Color { r: 0.92, g: 0.92, b: 0.92, a: 1.0 }
+
+/// Covers the outer `RIM` points of the button declared before it in the same stack. The frame of a button on paper is
+/// that much thicker, so what is left of it stands inside the block.
+pub fn rim(mut v: ui.View<Msg>, ink: ui.Color) {
+    let st = v.style(ui.Style { border_w: RIM, border: .Some(ink) })
+    v.stack("rim", ui.Box { h: .Fill, style: st }) { mut v => v.decorative() }
+}
+
+/// Says at the very start of the window whether `act` has frames in this drawing. A frame costs the graphics card a
+/// step of its own even while it is clear, a hundred on a full page, so there are none while nobody would see one.
+pub fn mark_frames(mut v: ui.View<Msg>, on: bool) { if on { v.spacer("frames", .Fixed { pt: 0.0 }, .Fixed { pt: 0.0 }) } }
+
+priv fn has_frames(v: ui.View<Msg>) -> bool { v.decl.kind.len() > 1 && v.decl.kind[1] is ui.engine.Kind.Spacer }
+
 /// The button of a composed view. It fills the stack it is declared last in, so its tint and its frame lie over
 /// the content; it carries the spoken name and shows no text.
 pub fn act(mut v: ui.View<Msg>, name: str, under: Under, move msg: Msg) {
+    let framed = has_frames(v)
     let clear = ui.Color.clear()
     let tint = match under {
         .Dark => HOVER
@@ -93,9 +112,10 @@ pub fn act(mut v: ui.View<Msg>, name: str, under: Under, move msg: Msg) {
     let st = v.style(ui.Style {
         font: ui.Font.sized(0.0, REGULAR), pad: ui.Insets.zero()
         bg: .Some(clear), hover_bg: .Some(tint), pressed_bg: .Some(tint)
-        border_w: FRAME_W, border: .Some(clear), hover_border: .Some(clear), pressed_border: .Some(frame)
+        border_w: if !framed { 0.0 } else if under is .Paper { RIM + FRAME_W } else { FRAME_W }, border: .Some(clear), hover_border: .Some(clear), pressed_border: .Some(frame)
     })
     v.button_box("act", name, .Fill, .Fill, st, move msg)
+    if framed && under is .Paper { rim(mut v, if v.is_hovered(v.scope_id().child("act")) { PAPER_TINTED } else { PAPER }) }
 }
 
 /// A tone behind the content of a stack; clear draws nothing.
@@ -183,18 +203,24 @@ pub fn song_count(mut v: ui.View<Msg>, key: str, n: u64, pt: f32, ink: ui.Color,
     }
 }
 
-/// Lets what scrolls under it sink into the ground along the top or the bottom of the stack it is in.
-pub fn sink(mut v: ui.View<Msg>, key: str, edge: Edge, h: f32) {
+/// The strip at the very edge where nothing shows.
+const SUNK: f32 = 10.0
+
+/// Lets what scrolls under it sink into the ground along the top or the bottom of the stack it is in. The first
+/// `inset` points from the left stay clear of it, for the bar of the keyboard.
+pub fn sink(mut v: ui.View<Msg>, key: str, edge: Edge, h: f32, inset: f32) {
     let clear = GROUND.with_alpha(0.0)
     let (from, to) = if edge == .Top { (GROUND, clear) } else { (clear, GROUND) }
     let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from, to, vertical: true }) })
-    // Blending is linear, so one even fade leaves cut letters readable at the very edge. The second, shorter
-    // one takes them away.
-    for (layer, tall) in [("far", h), ("near", h * 0.6)] {
-        v.col("${key}${layer}", ui.Box.fill()) { mut v =>
+    let shut = tone(mut v, GROUND)
+    // Blending is linear, so one even fade leaves cut letters readable near the edge. Two shorter ones take
+    // them away, and at the edge itself the ground is whole.
+    for (layer, tall) in [("far", h), ("near", h * 0.7), ("nearest", h * 0.5)] {
+        v.col("${key}${layer}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: inset, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             v.decorative()
-            if edge == .Bottom { v.spacer("to", .Fill, .Fill) }
-            v.rect("fade", ui.Box { style: st, h: .Fixed { pt: tall } })
+            if edge == .Bottom { v.spacer("to", .Fill, .Fill) } else { v.rect("shut", ui.Box { style: shut, h: .Fixed { pt: SUNK } }) }
+            v.rect("fade", ui.Box { style: st, h: .Fixed { pt: std.num.max<f32>(tall - SUNK, 0.0) } })
+            if edge == .Bottom { v.rect("shut", ui.Box { style: shut, h: .Fixed { pt: SUNK } }) }
         }
     }
 }
@@ -232,6 +258,8 @@ pub struct Link {
     pub face: u8 = REGULAR
     pub ink: ui.Color = SOFT
     pub bright: ui.Color = TEXT
+    /// `State.focus`: the name is underlined while the keyboard is on it.
+    pub focus: ui.Id = ui.Id.none()
 }
 
 /// The whole of what it lies over, inset to where the name begins. One box, because every row has two of them.
@@ -257,6 +285,16 @@ pub fn link(mut v: ui.View<Msg>, key: str, text: str, look: Link, load: Load, pa
         }
         v.button_box("link", text, .Fixed { pt: w }, .Fixed { pt: look.h }, st, .Open(page))
         takes(mut v, load, .Open(page))
+        if look.focus == v.scope_id().child("link") { underline(mut v, w, look.h, look.pt, look.bright) }
+    }
+}
+
+/// The keyboard on a name: a line under its words, which stand in the middle of a box `w` by `h`.
+pub fn underline(mut v: ui.View<Msg>, w: f32, h: f32, pt: f32, ink: ui.Color) {
+    v.col("under", fixed(w, h)) { mut v =>
+        v.decorative()
+        drop(mut v, "above", std.num.min<f32>(std.f32.round(h * 0.5 + pt * 0.36 + 2.5), h - FRAME_W))
+        v.rect("line", ui.Box { style: tone(mut v, ink), h: .Fixed { pt: FRAME_W } })
     }
 }
 

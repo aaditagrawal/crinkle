@@ -15,11 +15,11 @@ priv const FRAME_NS: u64 = 16_666_667
 priv const HALF_S: f64 = 0.008333
 /// How long a strike has to sound before the ear is sure of it.
 priv const RISES_S: f64 = 0.004
-/// What the pictures of one second may cost all threads together: a twentieth of one core for the small board, a tenth
-/// for a large one. What costs more is painted for every second refresh.
-priv const SMALL_PURSE_NS: u64 = 50_000_000
-priv const PURSE_NS: u64 = 100_000_000
-/// Up to so many square points a board is small.
+/// What the pictures of one second may cost all threads together on a large board: a sixteenth of one core. What costs
+/// more is painted for every second refresh.
+priv const PURSE_NS: u64 = 60_000_000
+/// Up to so many square points a board is small. It gets a picture for every second refresh, which is still faster than
+/// the displays it plays, and costs half.
 priv const SMALL_AREA: f32 = 250_000.0
 /// Seconds that must have been cheap before every refresh gets a picture again.
 priv const CHEAP_SECS: u64 = 8
@@ -129,8 +129,8 @@ pub struct Painter {
     priv settled: bool = false
     /// Refreshes from picture to picture, 1 or 2.
     beats: u64 = 1
-    /// What a second may cost, 0 for the usual.
-    purse_ns: u64 = 0
+    /// Tests hold the pace whatever the board is and costs.
+    steady: bool = false
     /// What this second cost so far, when it began, and how many cheap ones went before it.
     priv spent_ns: u64 = 0
     priv since_ns: u64 = 0
@@ -141,15 +141,14 @@ pub struct Painter {
 fn Painter.pay(mut p: Painter, ns: u64, now_ns: u64) {
     p.spent_ns += ns
     if now_ns < p.since_ns + 1_000_000_000 { return }
-    let purse = if p.purse_ns > 0 { p.purse_ns } else if p.wish.w * p.wish.h <= SMALL_AREA { SMALL_PURSE_NS } else { PURSE_NS }
     // After a rest the second was longer than one, and tells nothing.
-    if now_ns < p.since_ns + 1_500_000_000 {
+    if now_ns < p.since_ns + 1_500_000_000 && !p.steady && !p.wish.is_small() {
         if p.beats == 1 {
-            if p.spent_ns > purse { p.beats = 2 }
+            if p.spent_ns > PURSE_NS { p.beats = 2 }
             p.cheap = 0
         } else {
             // Twice the pictures must leave some room.
-            p.cheap = if p.spent_ns * 5 < purse * 2 { p.cheap + 1 } else { 0 }
+            p.cheap = if p.spent_ns * 5 < PURSE_NS * 2 { p.cheap + 1 } else { 0 }
             if p.cheap >= CHEAP_SECS { p.beats = 1 }
         }
     }
@@ -166,6 +165,8 @@ pub fn Painter.is_busy(p: Painter) -> bool {
     p.wish.playing || !p.settled
 }
 
+priv fn Wish.is_small(w: Wish) -> bool { w.w * w.h <= SMALL_AREA }
+
 priv fn Wish.board_of(a: Wish, b: Wish) -> bool { a.kind == b.kind && a.w == b.w && a.h == b.h && a.scale == b.scale }
 
 /// Takes a new wish and makes the board for it when the last one won't do.
@@ -173,6 +174,7 @@ fn Painter.turn_to(mut p: Painter, mut s: Slate, w: Wish) {
     let was = p.wish
     p.wish = w
     if w.w <= 0.0 { return }
+    if !p.steady && (w.is_small() || was.is_small()) { p.beats = if w.is_small() { 2 } else { 1 } }
     let length = w.length_ms.to_f32() / 1000.0
     let new_board = s.deck.is_empty() || !w.board_of(s.of)
     if new_board {
@@ -324,9 +326,6 @@ pub struct Plate {
     pub of: Wish = Wish {}
 }
 
-/// How many turns without a place for the board before its picture is let go.
-priv const AWAY_TURNS: u64 = 8
-
 /// The board's part of the window's state.
 pub struct Board {
     /// The design, by its place in `viz.KINDS`.
@@ -340,6 +339,9 @@ pub struct Board {
     /// The current song has no words, and nobody expects some to come.
     pub wordless: bool = false
     pub plate: Plate = Plate {}
+    /// Music plays and the last turn brought no word, at most a picture, so nothing happened to the window. The clock
+    /// speaks once a second, which bounds how long anything can go unnoticed.
+    pub quiet: bool = false
     /// The last touch of the pointer or a key, by the host's clock.
     pub stir_ns: u64 = 0
     priv asked: Wish = Wish {}
@@ -353,8 +355,6 @@ pub struct Board {
     priv host: u64 = 0
     priv watch: u64 = 0
     priv rung: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16)
-    /// Turns since the page had a place for the board.
-    priv away: u64 = 0
 }
 
 /// Whether the player bar shows. Over a board that fills the window it goes when nothing moved for a while.
@@ -380,7 +380,7 @@ pub fn State.board_place(s: State) -> (f32, f32) {
     let g = s.grid()
     match s.page {
         .SignIn => (0.0, 0.0)
-        .Playing => if s.player.song == NONE { (0.0, 0.0) } else if !s.board.up { if s.lacks_words() { words_place(g) } else { (0.0, 0.0) } } else if s.board.vast { (g.w, g.h) } else { (art_side(g), art_side(g)) }
+        .Playing => if s.player.song == NONE { (0.0, 0.0) } else if !s.board.up { if s.lacks_words() { words_place(s, g) } else { (0.0, 0.0) } } else if s.board.vast { (g.w, g.h) } else { (art_side(g), art_side(g)) }
         _ => {
             let h = s.slot_height(g)
             // The hairlines keep their point.
@@ -490,12 +490,6 @@ pub fn Board.leave(mut b: Board) needs { ui.WindowHost } {
 /// the picture has another size or stands for the first time.
 pub fn Easel.show(e: Easel, mut s: State, mut slot: ui.app.WindowSlot<Win, Msg>) -> bool needs { ui.WindowHost, std.sys.Net, KeySys } {
     e.listen(mut s, slot.sh.host_handle())
-    // Its picture is let go once no frame can still show it.
-    s.board.away = if s.board.asked.w == 0.0 { s.board.away + 1 } else { 0 }
-    if s.board.away >= AWAY_TURNS && !s.board.plate.image.is_none() {
-        slot.sh.release_image(s.board.plate.image)
-        s.board.plate.image = ui.ImageId.none()
-    }
     // The painter waits for its last picture to be taken, so it sleeps until the window is back.
     if is_hidden() { return false }
     // The last picture was not seen, and a frame since then was: the window is back.

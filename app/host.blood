@@ -31,6 +31,8 @@ pub struct Host {
     priv inside: bool = false
     /// The desktop asked for the window.
     priv raise: bool = false
+    /// This turn brought a message.
+    priv heard: bool = false
     /// The window is the one that gets the keys.
     priv front: bool = false
     /// The library before this one. Letting go of its many texts takes a while, so a helper does it.
@@ -968,8 +970,13 @@ priv fn Host.keep_board(h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, p
     let leased = r.take_slot(at)
     let anew = false
     if move leased is .Some(slot) {
-        rest_focus(mut slot.session.scene, mut s)
-        anew = p.easel.show(mut s, mut slot)
+        anew = rest_focus(mut slot.session.scene, mut s)
+        let framing = !slot.session.scene.pressed().is_none() || (!s.focus.is_none() && !s.typing)
+        if framing != s.framing { anew = true }
+        s.framing = framing
+        if p.easel.show(mut s, mut slot) { anew = true }
+        let v = slot.session.scene.slab.v
+        s.board.quiet = !h.heard && !anew && s.player.playing && v.vw == s.w && v.vh == s.h
         r.restore_slot(at, move slot)
     }
     anew
@@ -979,6 +986,8 @@ priv fn Host.keep_board(h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, p
 pub fn Host.turn(mut h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, c: core.Core, d: desk.Desk, p: Shop, bell: Bell) -> bool
     needs { ui.WindowHost, std.sys.Net, std.sys.Clock, desk.Panel, KeySys } {
     for f in move std.mem.take(mut h.families) { install_family(mut r, f) }
+    h.heard = false
+    let asked = !s.board.quiet
     let more = r.next(mut s,
         { s, mut sh =>
             stage(s, mut sh, bell.fd())
@@ -991,6 +1000,7 @@ pub fn Host.turn(mut h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, c: c
         },
         { mut s, move msg, mut cmds =>
             s.now_ns = std.perf.now_ns()
+            h.heard = true
             if msg is .Wake {
                 bell.hush()
                 let _ = h.catch_up(mut s, c, p)
@@ -1007,14 +1017,15 @@ pub fn Host.turn(mut h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, c: c
             s.hang_field(mut w, made)
             changed = true
         }
-        if h.raise && !h.front {
+        if h.raise && asked && !h.front {
             // On Linux nothing brings a window forward that is open already, but every desktop does it with a new one.
             if std.os.target() is .Linux { w.set_visible(false) }
             w.set_visible(true)
         }
         if h.rescale(s, mut w) { changed = true }
     }
-    h.raise = false
+    // Whether the window is in front is only known in a turn that asked; the next one does.
+    if h.raise && !asked { bell.ring() } else { h.raise = false }
     let orders: Vec<Art> = []
     while p.orders.try_recv() is .Ok(a) { orders.push(a) }
     if !orders.is_empty() { c.send(h.fetch(orders)) }

@@ -1,0 +1,182 @@
+/// Now playing, the words and the player's numbers.
+namespace app
+
+priv fn rig_of(move s: State, page: Page) -> Rig {
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Open(page), mut cmds)
+    s.player.playing = false
+    s.asks.clear()
+    Rig.new(move s)
+}
+
+priv fn deck_id() -> ui.Id { body_id().child("player").child("in") }
+
+priv fn side_words() -> ui.Id { body_id().child("mid").child("side").child("in").child("words") }
+
+priv fn page_words() -> ui.Id { body_id().child("mid").child("words") }
+
+priv fn line_id(i: u64) -> ui.Id { page_words().child("words").child("lines").index(i).child("in").child("words").child("say") }
+
+test "the bars get the room of the repeat mark on a narrow window" {
+    let wide_ = Deck.of(Grid.of(1280.0, 800.0), true)
+    assert wide_.bars == 360.0 && wide_.repeat && wide_.title == 200.0
+    let narrow = Deck.of(Grid.of(960.0, 600.0), true)
+    assert narrow.bars == 176.0 && !narrow.repeat
+    assert Deck.of(Grid.of(960.0, 600.0), false).repeat
+    let s = fixture_state(120)
+    s.w = 960.0
+    s.h = 600.0
+    let r = rig_of(move s, .Home)
+    assert r.w.rect_of(deck_id().child("repeat")) is .None
+    r.key(.Char { ch: 111 })
+    assert r.s.player.repeat
+    // Nothing overlaps, and the row ends at the edge.
+    let .Some(bars_) = r.w.rect_of(deck_id().child("bars")) else { assert false; return }
+    let .Some(read) = r.w.rect_of(deck_id().child("read")) else { assert false; return }
+    assert bars_.x + bars_.w + 16.0 == read.x && read.x + read.w == 960.0
+}
+
+test "the length of a very long song is whole, and the volume has what is left" {
+    for (w, h) in [(960.0f32, 600.0f32), (1280.0, 800.0)] {
+        let s = fixture_state(120)
+        s.w = w
+        s.h = h
+        s.player.length_ms = 97_449_000
+        s.player.at_ms = 38_000_000
+        let r = rig_of(move s, .Home)
+        let read = deck_id().child("read")
+        let .Some(numbers) = r.w.rect_of(read.child("numbers")) else { assert false; return }
+        let .Some(length) = r.w.rect_of(read.child("numbers").child("times").child("length")) else { assert false; return }
+        let .Some(volume_) = r.w.rect_of(read.child("volume")) else { assert false; return }
+        // Both numbers are eight digits wide in the same face, ten points apart.
+        assert numbers.w > 136.0 && (length.x - numbers.x) * 2.0 - 10.0 <= numbers.w
+        assert volume_.x >= numbers.x + numbers.w + 48.0 && volume_.x + volume_.w == w - 16.0 && volume_.w >= 48.0
+    }
+}
+
+test "a long title takes more lines, is still one link, and the board makes room for it" {
+    let s = fixture_state(120)
+    let i = s.player.song.to_u64()
+    s.lib.songs[i].title = "Short"
+    let r = rig_of(move s, .Playing)
+    let short_h = r.w.rect_of(page_words().child("names"))
+    let board_h = words_place(r.s, r.s.grid()).1
+    r.s.lib.songs[i].title = "The Unreasonable Length of Certain Titles, Which Continue Well Past the Edge (Live)"
+    r.w.invalidate()
+    r.frame()
+    let .Some(tall_) = r.w.rect_of(page_words().child("names")) else { assert false; return }
+    assert short_h is .Some(a) && a.h == 112.0 && tall_.h > a.h + 30.0
+    assert words_place(r.s, r.s.grid()).1 == board_h - (tall_.h - 112.0)
+    let title = page_words().child("names").child("title").child("rows")
+    r.click_on(title.child("act"))
+    assert r.s.page == Page.Album { ix: r.s.lib.songs[i].album_ix }
+}
+
+test "a near miss on the artist in Up next opens the artist and plays nothing" {
+    let r = rig_of(fixture_state(400), .Home)
+    let place = r.s.at + 1
+    while r.s.lib.songs[r.s.queue[place].to_u64()].artist_ix == NONE { place += 1 }
+    let .Some(by) = r.w.rect_of(next_row_id(place).child("by").child("link")) else { assert false; return }
+    assert by.h == 24.0
+    let who = r.s.lib.songs[r.s.queue[place].to_u64()].artist_ix
+    r.click(by.x + 4.0, by.y + 2.0)
+    assert r.s.page == Page.Artist { ix: who } && r.s.asks.is_empty()
+}
+
+test "words without times scroll under the fade, and the last line comes clear of it" {
+    let s = fixture_state(120)
+    s.lyrics.synced = false
+    let r = rig_of(move s, .Playing)
+    let last = page_words().child("words").child("plain").index(r.s.lyrics.lines.len() - 1)
+    let .Some(box_) = r.w.rect_of(page_words().child("words")) else { assert false; return }
+    for _ in 0u64..80 {
+        r.send(.Wheel { x: box_.x + 60.0, y: box_.y + box_.h - 20.0, dy: 200.0 })
+        r.frame()
+    }
+    let .Some(end) = r.w.rect_of(last) else { assert false; return }
+    assert end.y + end.h <= box_.y + box_.h - 70.0 && end.y > box_.y
+}
+
+test "only a pause worth counting is counted" {
+    let l = Lyrics { synced: true, lines: [Line { at_ms: 8_900, text: "a" }, Line { at_ms: 12_000, text: "" }, Line { at_ms: 14_000, text: "b" }, Line { at_ms: 20_000, text: "" }, Line { at_ms: 31_500, text: "c" }, Line { at_ms: 40_000, text: "" }] }
+    assert l.opening() == 8
+    assert l.rest_after(1) == 0 && l.rest_after(3) == 11 && l.rest_after(5) == 0
+    l.lines[0].at_ms = 3_000
+    assert l.opening() == 0
+    l.lines[0].at_ms = 9_000
+    l.synced = false
+    assert l.opening() == 0 && Lyrics {}.opening() == 0
+}
+
+test "the first line stands where every line does once it is sung" {
+    let s = fixture_state(120)
+    s.player.at_ms = 2_000
+    let r = rig_of(move s, .Playing)
+    let before = r.w.rect_of(line_id(0))
+    r.s.player.at_ms = r.s.lyrics.lines[0].at_ms.to_u64()
+    r.w.invalidate()
+    r.frame()
+    let first = r.w.rect_of(line_id(0))
+    r.s.player.at_ms = r.s.lyrics.lines[1].at_ms.to_u64()
+    r.w.invalidate()
+    r.frame()
+    let second = r.w.rect_of(line_id(1))
+    assert before is .Some(a) && first is .Some(b) && second is .Some(c) && a.y == b.y + 50.0 && b.y == c.y
+}
+
+test "the keyboard shows on a lyric line, and a click leaves no sign" {
+    for page in [Page.Home, .Playing] {
+        let r = rig_of(fixture_state(400), page)
+        let seen: u64 = 0
+        for _ in 0u64..160 {
+            r.key(.Tab)
+            let .Some(i) = r.s.lyric_focus else { continue }
+            let row = (if page is .Home { side_words() } else { page_words().child("words") }).child("lines").index(i)
+            let .Some(bar) = r.w.rect_of(row.child("focus").child("bar")) else { assert false; return }
+            assert bar.w == 2.0 && bar.h > 30.0
+            seen += 1
+        }
+        assert seen > 3
+    }
+    let r = rig_of(fixture_state(400), .Playing)
+    let now = r.s.lyrics.at(r.s.shown_ms()) ?? 0
+    r.click_on(line_id(now + 1))
+    let row = page_words().child("words").child("lines").index(now + 1)
+    assert r.w.rect_of(row.child("focus")) is .None
+}
+
+test "lines glide to a near place and leap to a far one" {
+    let s = fixture_state(120)
+    s.now_ns = 5_000_000_000
+    assert way_to(s, 10, false) is .Snap
+    s.now_ns += LEAP_NS
+    assert way_to(s, 10, false) is .Curve(a) && a == GLIDE
+    assert way_to(s, 11, false) is .Curve(_) && way_to(s, 15, false) is .Curve(_)
+    assert way_to(s, 15, true) is .Curve(b) && b == ROLL.enter
+    // Every frame of the leap agrees, and then lines glide again.
+    assert way_to(s, 20, false) is .Snap && way_to(s, 20, false) is .Snap && way_to(s, 21, false) is .Snap
+    s.now_ns += LEAP_NS
+    assert way_to(s, 21, false) is .Curve(_)
+    s.player.song += 1
+    assert way_to(s, 21, false) is .Snap
+}
+
+test "a warm frame of now playing allocates nothing, with words and in a pause" {
+    let s = fixture_state(120)
+    let i = s.lyrics.at(s.player.at_ms) ?? 0
+    s.lyrics.lines[i].text = ""
+    let r = rig_of(move s, .Playing)
+    for k in 0u64..6 {
+        r.s.player.at_ms = r.s.lyrics.lines[i + k % 3].at_ms.to_u64() + 100
+        r.w.invalidate()
+        r.frame()
+    }
+    let before = std.perf.heap_allocs()
+    for k in 0u64..12 {
+        r.s.player.at_ms = r.s.lyrics.lines[i + k % 3].at_ms.to_u64() + 100
+        r.w.invalidate()
+        let _ = r.w.step_with(r.s, mut r.sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+    }
+    let spent = std.perf.heap_allocs() - before
+    assert spent == 0
+}

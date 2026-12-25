@@ -11,14 +11,14 @@ No other headings, hints, captions, tooltips, banners, confirmations or status m
 | --- | --- |
 | Top bar | Mark, then `Home`, `Albums`, `Artists`, `Songs`. Search field shows a magnifier and `Search` until typed into. |
 | Rail | Playlist cover, name and song count. Nothing above the list. Below 1100 pt, cover only until hover or focus reveals the name. |
-| Hero | Collection name, album artist and year when applicable, song count and total duration. Icon only for play and shuffle. |
+| Hero | Collection name, album artist and year when applicable, song count and total duration. An empty collection has no duration. Icon only for play and shuffle. |
 | Table header | Nothing over index or cover. `Song`, `Album`, `Plays`, then clock icon only for duration. |
-| Song row | Index, cover, title over artist, album, play count, duration. Omit the album column on its own album. Replace the index with a speaker while playing or pause bars while paused. |
+| Song row | Index, cover, title over artist, album, play count, duration. On an album omit cover and album, and the artist where it is the album's. Replace the index with a speaker while playing or pause bars while paused. |
 | Next | `Up next`, then covers and titles over artists in play order. Hide the whole section when empty. |
-| Lyrics | `Lyrics` with a disclosure arrow, then the supplied lines. Nothing when absent. Give the space to Up next. |
-| Player bar | Cover, title over artist, elapsed time, duration, stream format. Icon only for star, previous, play or pause, next, radio and mute. Waveform and volume slider have no text. |
+| Lyrics | `Lyrics` with a disclosure arrow, then the supplied lines. A pause of 5 s or more is a row of dots without a word or a name. Nothing when absent. Give the space to Up next. |
+| Player bar | Cover, title over artist, elapsed time, duration, stream format. Icon only for star, previous, play or pause, next, repeat, radio and mute. Below 1100 pt leave out repeat; its key still works. Waveform and volume slider have no text. |
 | Home | `Shuffle all` beside crossed arrows. Rings, then `Recently played` and `Recently added` over album covers with titles and artists. Omit empty shelves. |
-| Rings | `Starred`, `Played`, `New`, `Unplayed`. Each has a song count. Nothing above them. |
+| Rings | `Starred`, `Played`, `New`, `Unplayed`. Each has a song count without the note icon. Nothing above them. |
 | Open ring | Its label as the hero title, then the song table. |
 | Albums | Cover, album title and artist. Nothing above the grid. |
 | Artists | Artist name per row. Nothing above the list. |
@@ -27,7 +27,7 @@ No other headings, hints, captions, tooltips, banners, confirmations or status m
 | Artist | Hero, then `Albums` and `Songs` over their respective groups. Omit empty groups. |
 | Playlist | Hero and song table. Use playlist order for the index. |
 | Search | Query stays in the field. `Artists`, `Albums`, `Songs`, `Playlists` only above groups with matches. Use rail entries for playlists. Show `No results` only for a completed search with no matches. |
-| Now playing | Cover, title, artist, lyrics and the player bar controls and values. Show each once. Icon only for return. |
+| Now playing | Cover, title, artist, lyrics and the player bar controls and values, repeat at every width. Show each once. A long title takes up to three lines. Icon only for return. |
 | Sign in | Persistent field labels `Server address`, `Username`, `Password`. One button, `Sign in`. Nothing else. |
 | Offline or connection trouble | One connection error from the list below, beside the mark or under the server field at sign in. |
 | Song that can't play | Slashed speaker icon only in the index slot or over the cover in Up next. One playback error in place of the artist. |
@@ -56,7 +56,7 @@ Expose selection, disabled state, keyboard shortcuts and slider values through a
 | Next arrow on a hovered row | `Play {title} next` |
 | Cross on a hovered row | `Remove {title}` |
 | Repeat mark | `Repeat this song` or `Stop repeating` |
-| Plus at the end of the rail | `New playlist`. Its field is named `Playlist name`; nothing is visible but what is typed. |
+| Plus at the foot of the rail, or at its end below 1100 pt | `New playlist`. Its field is named `Playlist name`; nothing is visible but what is typed. |
 | Door at the foot of the rail | `Sign out`. The visible sign is the door alone, inverted while it waits for the second click. |
 | Sorted header | The visible label with `ascending` or `descending`. A 5 pt triangle shows the way. |
 | Visualiser | `Next visualiser`. The field itself is decorative. No visualiser has a visible name. |
@@ -99,7 +99,7 @@ Use tabular figures. Use Geist Mono for times and stream formats. Keep a space b
 
 | Value | Format | Example |
 | --- | --- | --- |
-| Song count | Note icon followed by a grouped integer everywhere. Speak the unit with singular or plural. | `3,400` |
+| Song count | Note icon followed by a grouped integer everywhere but in the rings. Speak the unit with singular or plural. | `3,400` |
 | Duration or elapsed time below one hour | Minutes and two-digit seconds. Drop fractional seconds. | `3:07` |
 | Duration or elapsed time from one hour | Hours, two-digit minutes and two-digit seconds. Hours can exceed 23. | `27:04:09` |
 | Plays | Grouped integer, including zero. | `1,024` |

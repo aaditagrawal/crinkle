@@ -40,7 +40,7 @@ if [ "$VARIANT" = lean ]; then
   panic=abort
   # Blocks of 2 MiB that stay so, where the allocator doubles each next one, and none kept that nobody uses.
   patch=$(realpath "$(dirname "$0")/gpu-allocator.patch")
-  target+=-$(sha256sum "$patch" | cut -c1-8) # Cargo takes a dependency for unchanged, whatever is in its files
+  target+=-$(cat "$patch" "$0" | sha256sum | cut -c1-8) # Cargo takes a dependency for unchanged, whatever is in its files
   flags+=" -C force-unwind-tables=no"
 fi
 
@@ -57,9 +57,16 @@ in_box() { docker run --rm --init -u "$(id -u):$(id -g)" -v "$WORK:/work" -w "/w
   -e CARGO_PROFILE_RELEASE_OPT_LEVEL="$OPT" -e CARGO_PROFILE_RELEASE_STRIP=symbols \
   chillifries-wgpu-build cargo "$@"; }
 
-rm -rf "$WORK"/cargo/registry/src/*/gpu-allocator-0.28.0 # unpacked anew, without the patch
+rm -rf "$WORK"/cargo/registry/src/*/{gpu-allocator-0.28.0,wgpu-hal-29.0.3} # unpacked anew, as they were
 in_box fetch --locked
-[ -z "${patch:-}" ] || patch -p1 -d "$WORK"/cargo/registry/src/*/gpu-allocator-0.28.0 < "$patch"
+if [ -n "${patch:-}" ]; then
+  patch -p1 -d "$WORK"/cargo/registry/src/*/gpu-allocator-0.28.0 < "$patch"
+  # Every encoder keeps the command buffers it once had, sixteen at a time and 20 KB each. `ui` uses one or two.
+  for f in "$WORK"/cargo/registry/src/*/wgpu-hal-29.0.3/src/vulkan/command.rs; do
+    sed -i 's/^const ALLOCATION_GRANULARITY: u32 = 16;/const ALLOCATION_GRANULARITY: u32 = 2;/' "$f"
+    [ "$(grep -c '^const ALLOCATION_GRANULARITY: u32 = 2;' "$f")" = 1 ]
+  done
+fi
 in_box build --locked --release "${features[@]}"
 
 built=$WORK/target/$target/release

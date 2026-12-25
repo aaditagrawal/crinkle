@@ -6,7 +6,9 @@ pub const GROUND: ui.Color = ui.Color.srgb(10, 10, 10, 1.0)
 pub const PANEL: ui.Color = ui.Color.srgb(18, 18, 18, 1.0)
 pub const RAISED: ui.Color = ui.Color.srgb(28, 28, 28, 1.0)
 pub const LINE: ui.Color = ui.Color.srgb(38, 38, 38, 1.0)
-pub const MUTE: ui.Color = ui.Color.srgb(110, 110, 110, 1.0)
+pub const MUTE: ui.Color = ui.Color.srgb(126, 126, 126, 1.0)
+/// `MUTE` on paper, where the lighter one is too faint to read.
+pub const MUTE_ON_PAPER: ui.Color = ui.Color.srgb(110, 110, 110, 1.0)
 pub const SOFT: ui.Color = ui.Color.srgb(163, 163, 163, 1.0)
 pub const TEXT: ui.Color = ui.Color.srgb(242, 242, 242, 1.0)
 pub const PAPER: ui.Color = ui.Color.srgb(255, 255, 255, 1.0)
@@ -55,6 +57,8 @@ pub struct Grid {
     pub centre: f32
     /// Height between the top bar and the player.
     pub body: f32
+    /// Nothing plays and nothing waits, so the centre has the side column's room too.
+    pub bare: bool = false
 }
 
 pub fn Grid.of(w: f32, h: f32) -> Grid {
@@ -63,6 +67,10 @@ pub fn Grid.of(w: f32, h: f32) -> Grid {
     let side: f32 = if compact { SIDE_COMPACT_W } else { SIDE_W }
     Grid { w, h, compact, rail, side, centre: std.num.max<f32>(w - rail - side, 200.0), body: std.num.max<f32>(h - TOP_H - PLAYER_H, 100.0) }
 }
+
+/// The same window while there is nothing to put into the side column. `side` stays, for the search and the volume over
+/// and under it.
+pub fn Grid.bared(g: Grid) -> Grid { Grid { centre: g.w - g.rail, bare: true, ..g } }
 
 /// Cells of equal width that fill `w` exactly on whole points; the grid behind rings, shelves and albums.
 @derive(Copy, Eq, Show)

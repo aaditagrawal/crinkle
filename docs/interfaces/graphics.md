@@ -4,7 +4,7 @@
 macOS uses Metal directly and needs none of this.
 
 ```sh
-scripts/build-wgpu.sh OUTDIR     # git and docker; about 90 s on 8 cores
+scripts/build-wgpu.sh OUTDIR     # git, patch and docker; about 90 s on 8 cores
 ```
 
 `OUTDIR/lib/libwgpu_native.so` is a drop-in for the official library. `OUTDIR/static/libwgpu_native.a` links into the program instead:
@@ -14,7 +14,7 @@ What differs from upstream:
 
 | Change | Why |
 |---|---|
-| `MemoryHints::MemoryUsage` | GPU memory comes in 8 and 4 MiB blocks, not 128 and 64 |
+| `MemoryHints::MemoryUsage` and `scripts/gpu-allocator.patch` | GPU memory comes in 2 MiB blocks, or as large as one texture needs (at 1 MiB and below Mesa takes it from larger blocks of its own and keeps those). Upstream starts at 128 and 64 MiB; with the hint alone at 8 and 4, and doubles each next one up to 64. Empty blocks go back |
 | Vulkan only, WGSL only | the GLES backend loads EGL and another Mesa driver at start |
 | `wgpuInstanceCreateSurface` answers NULL on failure | upstream aborts. With GLES gone that would crash every machine without a Vulkan driver; now `ui.run` returns 2 |
 | LTO, one unit, `opt-level=s`, `panic=abort`, no unwind tables | size. A panic could never cross the C API anyway |
@@ -78,6 +78,22 @@ Medians of 3; start is 20 interleaved runs of `--frames 1`, process start to exi
 Files: official 9.3 MB, lean 3.1 MB. Program and library: 4.55 MB shared, 4.28 MB static.
 
 AMD is not measured. Fedora's Radeon driver links LLVM, so expect about 9 MB more there than on Intel.
+
+### In the player
+
+Memory from the i915 driver in MB (`drm-total-system0`), the mock's library, one run each. "Before" doubled its blocks and kept every cover up to 64 MB:
+
+| | 1920 x 1080 before | now | 960 x 600 before | now |
+|---|---|---|---|---|
+| start, Home | 80 | 60 | 59 | 41 |
+| Albums, scrolled | 112 | 89 | 59 | 47 |
+| Songs, scrolled | 112 | 77 | 59 | 49 |
+| an album, a playlist | 112 | 73 to 75 | 59 | 47 to 49 |
+
+With the official shared library the same program took about 226. What is left at 1920 x 1080: three swapchain images 24, Mesa's boxes for small
+buffers and its pools 22, the text atlas 4, `ui`'s buffers 3, covers and pictures 4 to 25, holes between them 4 to 10.
+`ANV_DEBUG=no-slab` takes 14 off Mesa's share, but costs about 1 ms of processor time a frame in the songs table, so it is not set.
+An encoder gets 2 command buffers and not 16: the 16 held 2 MB of heap at the start and 5 after a minute of use.
 
 ## What else is in there
 

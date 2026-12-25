@@ -64,6 +64,8 @@ priv struct Day {
 
     /// What sounds since when, and whether the books are sure of it.
     heard_ns: u64 = 0
+    /// Pauses in this song: what the output held at each still sounded, and counts.
+    pauses: u64 = 0
     counted: bool = false
     unsure: bool = false
     /// A radio from the song that sounds: the next entry takes over what was heard of this one.
@@ -297,6 +299,7 @@ priv fn close_entry(mut d: Day) needs { std.sys.Stdio } {
     }
     d.last_heard = heard
     d.heard_ns = 0
+    d.pauses = 0
     d.counted = false
     d.unsure = d.carries
     d.carries = false
@@ -334,7 +337,7 @@ priv fn take_in(mut d: Day, e: core.Event) needs { std.sys.Stdio, std.sys.Clock 
                 }
                 close_entry(mut d)
                 d.entries += 1
-            }
+            } else if d.p.moving && !p.moving { d.pauses += 1 }
             if p.moving { d.row = 0 }
             if d.p.playing && !p.playing && d.now > d.halted_at + 2500 * MS && !d.locks && d.row < 9 {
                 blame(mut d, "the music stopped by itself")
@@ -366,7 +369,7 @@ priv fn take_in(mut d: Day, e: core.Event) needs { std.sys.Stdio, std.sys.Clock 
             let heard = d.heard_ns / MS
             if !d.unsure && song == d.p.song {
                 if d.counted { blame(mut d, "one listening counted twice") }
-                if heard + 400 < enough(d) { blame(mut d, "a play after $heard ms of ${enough(d)}") }
+                if heard + 400 + d.pauses * 130 < enough(d) { blame(mut d, "a play after $heard ms of ${enough(d)}") }
             }
             d.counted = true
             d.plays.push(Heard { song: d.ids[song.to_u64()].clone(), wall: wall() })

@@ -485,6 +485,17 @@ priv fn break_at(mut v: ui.View<Msg>, text: str, from: u64, pt: f32, face: u8, w
 /// Kana and Chinese characters, which are as wide as they are tall and may start any line.
 priv fn is_wide(c: u32) -> bool { (c >= 0x2e80 && c < 0xa000 && c != 0x3001 && c != 0x3002) || (c >= 0xf900 && c < 0xfb00) || (c >= 0x20000 && c < 0x32000) }
 
+/// How many lines `text` takes in `w`, counted up to `most`.
+pub fn lines_over(mut v: ui.View<Msg>, text: str, pt: f32, face: u8, w: f32, most: u64) -> u64 {
+    let from: u64 = 0
+    let k: u64 = 0
+    while from < text.len() && k < most {
+        from = break_at(mut v, text, from, pt, face, w)
+        k += 1
+    }
+    if from < text.len() { most + 1 } else { k }
+}
+
 /// Any text over as many lines as it takes in `w`, `pitch` apart, but at most `most` of them.
 pub fn words_over(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, ink: ui.Color, w: f32, pitch: f32, most: u64) {
     v.col(key, ui.Box { w: .Fixed { pt: w } }) { mut v =>

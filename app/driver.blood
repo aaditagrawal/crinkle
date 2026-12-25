@@ -101,8 +101,6 @@ pub fn choose_driver() -> Option<str> needs { std.sys.Env, std.sys.Fs, EnvSys } 
                 if !set { return .None }
                 // Overlays and choosers of cards: one of them opens every card, and wakes the one that sleeps.
                 let _ = EnvSys.setenv(c"VK_LOADER_LAYERS_DISABLE", c"~implicit~", 0)
-                // Mesa sorts Intel's small buffers into nine boxes of 2 MB, for a few hundred kilobytes in all.
-                if prefix == "intel_icd" { let _ = EnvSys.setenv(c"ANV_DEBUG", c"no-slab", 0) }
                 return .Some(library_in(text_of(file)))
             }
         }
@@ -115,7 +113,6 @@ pub fn choose_driver() -> Option<str> needs { std.sys.Env, std.sys.Fs, EnvSys } 
 pub fn allow_all_drivers() needs { EnvSys } {
     let _ = EnvSys.unsetenv(c"VK_ICD_FILENAMES")
     let _ = EnvSys.unsetenv(c"VK_LOADER_LAYERS_DISABLE")
-    let _ = EnvSys.unsetenv(c"ANV_DEBUG")
 }
 
 /// Loads the driver's library while the window's thread still talks to the desktop. It stays loaded, so the loader

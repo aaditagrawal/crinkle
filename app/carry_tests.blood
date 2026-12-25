@@ -101,20 +101,20 @@ test "a click counts when the hand slips a little, or is gone before the button 
     assert r.s.queue.len() == queue.len() + 1
 }
 
-test "the cover lies under the pointer, on the same frame, and whole at the window's edge" {
+test "the cover lies beside the pointer, on the same frame, and whole at the window's edge" {
     let r = held_song(.Songs)
     let box = root_id().child("veil").child("carried").child("at").child("box")
     assert r.w.rect_of(box) is .None
     r.pull(cell_id(3, 0), 640.0, 300.0)
     let .Some(one) = r.w.rect_of(box) else { assert false; return }
-    assert one.x + one.w * 0.5 == 640.0 && one.y + one.h * 0.5 == 300.0 && one.w == HELD + HELD_EDGE * 2.0
+    assert one.x == 640.0 + HELD_BESIDE && one.y + one.h * 0.5 == 300.0 && one.w == HELD + HELD_EDGE * 2.0
     r.carry(655.0, 311.0)
     let .Some(two) = r.w.rect_of(box) else { assert false; return }
     assert two.x == one.x + 15.0 && two.y == one.y + 11.0
-    r.carry(1.0, 799.0)
+    r.carry(1279.0, 799.0)
     let .Some(low) = r.w.rect_of(box) else { assert false; return }
-    assert low.x == 0.0 && low.y + low.h == 800.0
-    r.put_down(1.0, 799.0)
+    assert low.x + low.w == 1280.0 && low.y + low.h == 800.0
+    r.put_down(1279.0, 799.0)
     assert r.w.rect_of(box) is .None && r.s.asks.is_empty() && !r.w.wants_frame()
 }
 
@@ -224,6 +224,29 @@ test "playlists the user owns take a song, others and the door do not" {
     assert r.s.asks.is_empty() && !r.s.leaving && r.s.page is .Songs
 }
 
+test "what is carried never hides the name that would take it" {
+    for (w, h) in [(1280.0f32, 800.0f32), (960.0, 600.0)] {
+        let s = fixture_state(400)
+        s.page = .Songs
+        s.player.playing = false
+        s.w = w
+        s.h = h
+        let r = Rig.new(move s)
+        let box = root_id().child("veil").child("carried").child("at").child("box")
+        for x in [4.0f32, 30.0, r.s.grid().rail - 1.0] {
+            r.pull(cell_id(5, 0), x, TOP_H + RAIL_ROW_H * 3.5)
+            assert r.s.goal(r.s.grid()) == Goal.List { ix: 3 }
+            let .Some(held) = r.w.rect_of(box) else { assert false; return }
+            if w < COMPACT_BELOW {
+                let .Some(name) = r.w.rect_of(root_id().child("peek").child("at").child("label").child("name")) else { assert false; return }
+                assert name.x >= held.x + held.w && held.x >= r.s.grid().rail
+            } else { assert held.x >= RAIL_W - 16.0 }
+            r.key(.Escape)
+            r.put_down(x, 300.0)
+        }
+    }
+}
+
 test "the hero of an album takes all its songs along" {
     let r = held_song(.Album { ix: 1 })
     let songs = r.s.rows.clone()
@@ -243,7 +266,9 @@ test "a song on the plus asks for a name in place, and Enter makes the playlist"
         let r = Rig.new(move s)
         r.say(.ScrollRail(10000.0))
         let n = r.s.lib.playlists.len()
-        let .Some(plus) = r.w.rect_of(rail_row_id(n)) else { assert false; return }
+        // In a wide rail the plus stands still at the foot, however long the list is.
+        let .Some(plus) = r.w.rect_of(if w < COMPACT_BELOW { rail_row_id(n) } else { rail_plus_id() }) else { assert false; return }
+        assert w < COMPACT_BELOW || (plus.x + plus.w == RAIL_W && plus.y == TOP_H + rail_room(r.s.grid()) && r.w.rect_of(rail_row_id(n)) is .None)
         let (x, y) = (plus.x + 20.0, plus.y + 20.0)
         r.pull(cell_id(5, 0), x, y)
         assert r.s.goal(r.s.grid()) is .NewList
@@ -276,8 +301,9 @@ test "a list scrolls while something is held at its edge, and stops at its end" 
         r.send(.Tick { now_ns: r.now })
         r.frame()
     }
-    let most = (r.s.lib.playlists.len() + 1).to_f32() * RAIL_ROW_H - rail_room(g)
-    assert most > 0.0 && r.s.rail_scroll == most && !r.s.edging && r.s.goal(g) is .NewList
+    let n = r.s.lib.playlists.len()
+    let most = n.to_f32() * RAIL_ROW_H - rail_room(g)
+    assert most > 0.0 && r.s.rail_scroll == most && !r.s.edging && r.s.goal(g) == Goal.List { ix: n.to_u32() - 1 }
     r.key(.Escape)
     // In Up next an entry can be taken further than the column reaches.
     let first = r.s.at + 1
@@ -450,7 +476,7 @@ test "the names of the artist and the song in the player lead to their pages" {
 
 test "the door asks once, forgets the question after three seconds, and the second click goes out" {
     let r = held_song(.Songs)
-    let door = body_id().child("mid").child("rail").child("foot").child("door").child("act")
+    let door = body_id().child("mid").child("rail").child("foot").child("low").child("in").child("door").child("act")
     r.send(.Tick { now_ns: r.now })
     r.click_on(door)
     assert r.s.leaving && r.s.asks.is_empty() && r.s.page is .Songs

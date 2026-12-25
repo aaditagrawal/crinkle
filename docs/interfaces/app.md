@@ -14,7 +14,10 @@ blood build app.demo.main             ./demo                               the i
 
 `shots` pages: home lit albums artists songs album artist playlist ring search nothing playing sign-in paused keys trouble
 bare scrolled, `board-0` to `board-5` vast vast-quiet slot beside beside-up, and with a pointer in them: over-row over-next to-next to-list to-new
-sorting-next naming sorted leaving repeat. Widths: 1280 (x800), 1600 (x1000), 960 (x600).
+sorting-next naming sorted leaving repeat; with nothing played yet: fresh to-fresh; an empty playlist: empty-list; the keyboard on a tab: focus.
+Now playing: two-lines three-lines three-beside (long titles) hour hour-playing (a song of a day) plain plain-side (words without
+times) rest opening (pauses) line-focus.
+Widths: 1280 (x800), 1600 (x1000), 960 (x600), 2560 (x1440).
 
 ## What the host fills
 
@@ -83,7 +86,9 @@ nothing plays: then there is no timer and no frame. Without the font files the s
 4 points on. Let go before that it is the click `tap`; also within 0.2 s, wherever the hand is by then, and when it never was 16 points
 away and nothing there takes the load. `State.goal(grid)` says what would take it, from
 the pointer and the grid alone: `Next { place }`, `List { ix }` (not `fixed`), `NewList`, or `None`. The picture and the
-drop both ask it. While something is carried, rows show no tint and only Escape and quitting are bound. A list with
+drop both ask it. `State.grid()` is `Grid.bared()` while nothing plays and nothing is queued: `centre` reaches the window's edge
+and `side` stays what it will be. What is carried brings the column over the page without changing the grid. `on` ends with
+`keep_place`: when the centre changes its width the row at the top and the cover under the keyboard stay. While something is carried, rows show no tint and only Escape and quitting are bound. A list with
 something at its edge scrolls by itself (`EdgeTick`) and stops at its end.
 
 Keys act on the row under the pointer or under the keyboard, whichever moved last, and are bound with that song in them.
@@ -100,15 +105,18 @@ pub fn prepare(file: [u8], px: u32, look: Look) -> image.Image fails { image.Err
 
 A view asks `s.covers.get(Art { cover, px, look })` while drawing. A miss draws the raised ground and is noted.
 `serve_covers`, once per turn on the UI thread, uploads what is ready (at most 12 MB a turn) and hands out the misses;
-true means draw again. At most 12 covers are in work, so fast scrolling leaves no backlog. The GPU holds at most 224
-covers and 64 MB; the longest unseen goes first, never one on screen. A failed cover is not asked for again until `retry`.
+true means draw again. At most 12 covers are in work, so fast scrolling leaves no backlog. The GPU holds what
+is on screen and as much again above and below, or the fullest page of the last 20 seconds beside it, at least 8 MB and at most 224
+covers and 64 MB; the longest unseen goes first, never one on screen or draining away. One above 2 MB goes a second after its last
+use. `colour_cover` lets the gray one go once the colour has flooded in. A failed cover is not asked for again until `retry`.
 
 ## The visualiser (`board.blood`)
 
 `V` or a click steps cover, `viz.KINDS` in order, cover; `F` gives the board the window; the choice is saved as the `page` of
 `core.Look` (`cover:NAME`, `board:NAME`). `State.board_place` says where it stands: the cover's square, the whole window, under
 Up next, or under title and artist in now playing; the last two only for a song known to have no words (`board.wordless`).
-There the cover moves to that place while the board has the square.
+There the cover moves to that place while the board has the square. `words_place` follows the height of title and artist,
+which `State.names_h` keeps from the last frame, so a long title makes the board lower.
 
 ```blood
 pub fn Easel.new() -> Easel;  Easel.stop(e);  Easel.close(move e)
@@ -121,11 +129,15 @@ pub fn Easel.show(e: Easel, mut s: State, mut slot) -> bool     // each turn: ha
 - One picture is under way at a time. The painter paints, rings a bell of its own, and waits until the window says that the
   screen took it. A window nobody sees never says so. Paused, calm (one still pose) or without a board nobody waits for a timer.
   X11 does not tell a minimised window apart, so `stand_in.blood` listens for it (`is_hidden`). A window merely covered under X11 goes on.
+- A page without a board keeps the last picture on the card, 1 to 8 MB. Whoever releases it has to make the painter paint again: a paused
+  one has settled, and `turn_to` does not notice that the board was away.
 - A new picture replaces the image in the last frame and flushes it: nothing is declared, laid out or shaped.
 - It is drawn for the moment it will be seen: `SEEN_AFTER_S` and half the time it stays. A click track in the null output is seen
   within 20 ms of when it is heard, at both paces; the test is in `board_tests.blood`.
-- Pace: every refresh, at most 60 a second. When a second of pictures costs all threads more than 5 % (up to 250,000 square points)
-  or 10 % of a core, every second refresh, until eight seconds in a row were cheap (`Painter.pay`).
+- Pace: a board up to 250,000 square points gets a picture for every second refresh, 30 a second. A larger one gets one for every
+  refresh, and for every second when they cost more than 6 % of a core, until eight seconds in a row were cheap (`Painter.pay`).
+- `stage` leaves out `on_change` while music plays and the last turn brought no message (`Board.quiet`): `ui` asks the X server six
+  questions for it, twice a turn. The clock's message once a second bounds how long a change of focus or scale can go unnoticed.
 
 ## Threads
 
@@ -186,8 +198,12 @@ A field with emoji among Latin letters therefore writes the letters in the emoji
 - The toolkit asks only the nearest listener (`on_input`) about the wheel, whatever it answers. A row that listens for
   its focus has to pass the wheel on by itself.
 - What the pointer pressed loses the keyboard again (`rest_focus`), or the next key would draw a frame around it.
+- Only the toolkit's own paint knows the focus. `rest_focus` puts it in `s.focus` for what `ui` can't paint, the line under a
+  link (`Link.focus`), and answers true when that needs a frame. Call it once a turn, after the input.
 - An empty field writes its name in the colour of its text. Give it a clear one where nothing may show.
 - Declare `act(...)` last in its stack: it is the button, the hover tint and the focus frame, and must lie on top.
+- `act` has its frame only while `State.framing` says that something is pressed or shows the keyboard, which the host sets each turn.
+  A clear border is still drawn, and as it lies over text it starts a new run of draws: 122 instead of 66 a frame on Home.
 - `cmds.focus(id)` for a control the last frame did not have is dropped silently. Set it through `focus_on` in
   `update.blood`, which asks again one frame later (`Msg.Settle`).
 - Blending is linear. White at 1.1 % is the whole hover tint; 8 % would be mid gray.
