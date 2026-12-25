@@ -1,0 +1,69 @@
+namespace app
+
+fn mix_fixture(page: Page, w: f32) -> Rig {
+    let s = fixture_state(400)
+    s.w = w
+    s.h = 600.0
+    s.lib.albums[1].id = "album-one"
+    s.lib.artists[1].id = "artist-one"
+    s.lib.playlists[1].id = "playlist-one"
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Open(page), mut cmds)
+    s.player.playing = false
+    let _ = asked(mut s)
+    Rig.new(move s)
+}
+
+test "collection radio asks for the opened id and never replaces the queue on empty, failed or stale replies" {
+    for (page, id) in [(Page.Album { ix: 1 }, "album-one"), (.Artist { ix: 1 }, "artist-one"), (.Playlist { ix: 1 }, "playlist-one")] {
+        for w in [960.0f32, 1280.0] {
+            let r = mix_fixture(page, w)
+            let before = r.s.queue.clone()
+            r.click_on(block("radio").child("act"))
+            assert r.s.dialog is .Radio && r.s.mix.pending
+            let ticket = r.s.mix.ticket
+            assert asked(mut r.s) == [Ask.RadioPreview { id: id.clone(), ticket }]
+            assert accept_radio(mut r.s, ticket, [], false)
+            r.say(.UseRadio(.Now))
+            assert before == r.s.queue && r.s.asks.is_empty()
+            r.click_on(dialog_tile().child("again").child("act"))
+            assert r.s.mix.ticket > ticket && !accept_radio(mut r.s, ticket, [2, 4], false)
+            assert accept_radio(mut r.s, r.s.mix.ticket, [1], true)
+            assert r.s.mix.failed && r.s.mix.songs.is_empty()
+            r.key(.Escape)
+            assert r.s.dialog is .None && r.s.page == page && r.s.queue == before
+            r.say(.CollectionRadio)
+            let latest = r.s.mix.ticket
+            r.key(.Escape)
+            assert !accept_radio(mut r.s, latest, [1, 2], false)
+            r.say(.CollectionRadio)
+            r.cmd("q")
+            assert r.s.quitting
+        }
+    }
+}
+
+test "album radio has three queue actions and drops missing songs and duplicates" {
+    for action in ["now", "next", "last"] {
+        let r = mix_fixture(.Album { ix: 1 }, 960.0)
+        let before = r.s.queue.clone()
+        let at = r.s.at
+        r.s.lib.songs[5].away = true
+        r.s.lib.songs[6].fault = .Unavailable
+        r.say(.CollectionRadio)
+        let _ = asked(mut r.s)
+        assert accept_radio(mut r.s, r.s.mix.ticket, [13, 5, 6, NONE, 13, 10, 9], false)
+        assert r.s.mix.songs == [13, 10, 9]
+        r.w.invalidate()
+        r.frame()
+        r.click_on(dialog_tile().child("buttons").child(action).child("act"))
+        assert r.s.dialog is .None
+        if action == "now" {
+            assert r.s.queue == [13, 10, 9] && r.s.player.song == 13 && asked(mut r.s) == [Ask.Start]
+        } else {
+            let to = if action == "next" { at + 1 } else { before.len() - std.num.min<u64>(r.s.auto, before.len() - at - 1) }
+            assert r.s.at == at && r.s.queue.len() == before.len() + 3 && r.s.queue[to] == 13
+            assert asked(mut r.s) == [Ask.Insert { songs: [13, 10, 9], to }]
+        }
+    }
+}

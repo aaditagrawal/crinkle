@@ -130,3 +130,15 @@ test "saving a place allocates nothing" {
         assert f.load() is .Some(q) && q.position_ms == 495_000
     }
 }
+
+test "a queue remembers the number of automatic songs across restarts" {
+    provide { std.sys.MemFs } {
+        let a = mem_account()?
+        let q = sample_queue()
+        q.automatic = 1
+        let f = QueueFile.open(a)?
+        defer QueueFile.close(move f)
+        f.save(q)?
+        assert queue_now(a)? is .Some(found) && found == q
+    }
+}

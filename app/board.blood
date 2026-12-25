@@ -504,7 +504,7 @@ fn State.board_seat(s: State) -> Seat {
     let of = s.board.asked
     // The song and its cover change on the board and not its place.
     let bare = Wish { kind: of.kind, w: of.w, h: of.h, scale: of.scale, sharp: of.sharp }
-    let clear = of.w > 0.0 && !of.calm && !s.dressing && !s.framing && s.carried() is .None && s.press is .None
+    let clear = of.w > 0.0 && !of.calm && !s.dressing && s.dialog is .None && !s.framing && s.carried() is .None && s.press is .None
     Seat { of: bare, page: s.page is .Playing, vast: s.is_vast(), w: s.w, h: s.h, zoom: s.zoom(), clear }
 }
 

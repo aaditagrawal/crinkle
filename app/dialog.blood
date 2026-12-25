@@ -1,0 +1,71 @@
+/// A small sheet over the current page. Keep its actions out of the page's shortcut and focus order.
+namespace app
+
+@derive(Copy, Eq)
+pub enum Dialog { None, Radio }
+
+fn dialog_tile() -> ui.Id { root_id().child("dialog").child("at").child("edge").child("content") }
+
+fn close_dialog(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    s.dialog = .None
+    s.mix = Mix {}
+    s.wish = ui.Id.none()
+    s.typing = false
+    cmds.focus(ui.Id.none())
+}
+
+fn dialog(mut v: ui.View<Msg>, s: State, g: Grid) {
+    let (w, h) = match s.dialog {
+        .Radio => (480.0f32, 372.0f32)
+        .None => return
+    }
+    let shade = v.style(ui.Style { bg: .Some(BOARD.with_alpha(0.55)), overlay: true, blocks_input: true })
+    v.stack("dialog", ui.Box { style: shade, ..ui.Box.fill() }) { mut v =>
+        keys(mut v, s, g)
+        let clear = ui.Color.clear()
+        let shut = v.style(ui.Style { font: ui.Font.sized(0.0, REGULAR), pad: ui.Insets.zero(), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear) })
+        v.button_box("away", "Close", .Fill, .Fill, shut, .Back)
+        let left = std.f32.floor((g.w - w) * 0.5)
+        let top = std.f32.floor((g.h - h) * 0.5)
+        v.col("at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left, top } }) { mut v =>
+            let tile = v.style(ui.Style { blocks_input: true, ..panel_look(PANEL, g.panel_r()) })
+            v.stack("edge", ui.Box { style: tile, ..fixed(w, h) }) { mut v =>
+                v.describe_dialog()
+                v.col("content", ui.Box { h: .Fill, pad: ui.Insets.xy(24.0, 24.0) }) { mut v =>
+                    match s.dialog {
+                        .Radio => radio_dialog(mut v, s)
+                        .None => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn dialog_title(mut v: ui.View<Msg>, title: str) {
+    v.row("top", tall(44.0)) { mut v =>
+        line(mut v, "title", title, 24.0, MEDIUM, PAPER, 44.0)
+        round_button(mut v, "close", "Close", 44.0, Sign { icon: .Close, side: 18.0, ink: TEXT, rest: RAISED }, .Back)
+    }
+}
+
+fn action_button(mut v: ui.View<Msg>, key: str, name: str, width: f32, primary: bool, move msg: Msg) {
+    v.stack(key, fixed(width, 44.0)) { mut v =>
+        bed_round(mut v, if primary { PAPER } else { RAISED }, 22.0)
+        line_in(mut v, "name", name, 14.0, MEDIUM, if primary { INK } else { TEXT }, width, 44.0, .Center)
+        act_round(mut v, name, if primary { .Paper } else { .Dark }, 22.0, move msg)
+    }
+}
+
+fn preview_track(mut v: ui.View<Msg>, s: State, i: u64, row: u32) {
+    if row.to_u64() >= s.lib.songs.len() { return }
+    let song = s.lib.songs[row.to_u64()]
+    v.row_ix(i, ui.Box { h: .Fixed { pt: 54.0 }, align: .Center, gap: 12.0 }) { mut v =>
+        cover(mut v, s, "art", song.cover, 40.0, false)
+        v.col("words", ui.Box { h: .Fixed { pt: 40.0 } }) { mut v =>
+            line(mut v, "title", song.title, 15.0, MEDIUM, PAPER, 22.0)
+            line(mut v, "artist", song.artist, 13.0, REGULAR, SOFT, 18.0)
+        }
+        line_in(mut v, "time", clock(song.seconds.to_u64()), 13.0, MONO, SOFT, 64.0, 40.0, .Right)
+    }
+}

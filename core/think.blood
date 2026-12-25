@@ -7,7 +7,7 @@ enum TasteJob {
     Learn { lists: Vec<Known>, albums: Vec<str>, artists: Vec<str> }
     Shuffle { turn: u64, songs: Vec<u32>, after: u32 }
     /// Waits up to `patience` ms for `Similar`.
-    GoOn { turn: u64, last: u32, queue: Vec<u32>, patience: u64 }
+    GoOn { turn: u64, last: u32, queue: Vec<u32>, patience: u64, shuffle: bool }
     /// What the server thinks goes with the song, the best first; empty when it has no opinion or can't be asked.
     Similar { song: u32, songs: Vec<u32> }
     /// The playlists by the window's rows.
@@ -194,7 +194,16 @@ priv fn Core.work_out(c: Core, mut b: Brain, move j: TasteJob) needs { std.sys.C
             }
             c.hear(.Shuffled { turn, songs: got })
         }
-        .GoOn { turn, last, queue, patience } => {
+        .GoOn { turn, last, queue, patience, shuffle } => {
+            if shuffle {
+                b.waiting = .None
+                b.freshen(now)
+                let deal = taste.Deal { count: MORE, seed: any_seed(), from: last }
+                let songs = b.world.shuffle(.Everything, deal, queue)
+                b.world.spend(songs, now)
+                c.hear(.Follows { turn, songs })
+                return
+            }
             b.waiting = .Some(Waiting { turn, last, queue, until: std.sys.Clock.now() + patience * 1_000_000 })
             if patience == 0 || b.similar_to == last { c.go_on(mut b) }
         }

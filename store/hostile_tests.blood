@@ -235,7 +235,7 @@ test "files cut at every length under a good checksum" {
                     .Session => assert h.load_session().is_none()
                     .Promises => assert load_promises(a).is_empty()
                     // The old formats ended just before the lyric mask, the empty theme or the scale.
-                    _ => assert h.load_settings() == Settings { page: if n == file.len() - 4 || n == file.len() - 8 || n == file.len() - 12 { "home" } else { "" } }
+                    _ => assert h.load_settings() == Settings { page: if n == file.len() - 4 || n == file.len() - 8 || n == file.len() - 12 || n == file.len() - 16 { "home" } else { "" } }
                 }
             }
         }

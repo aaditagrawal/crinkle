@@ -91,6 +91,13 @@ pub fn similar_songs(s: Session, id: str, count: u64) -> Songs needs { http.Clie
     subsonic_songs(ask(s, "getSimilarSongs", q)?, "similarSongs", "song")?
 }
 
+/// Instant mixes accept collection IDs. The sonic tracks endpoint only accepts recordings.
+pub fn collection_radio(s: Session, id: str, count: u64) -> Songs needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let q = with_id(s, id)
+    add_num(mut q, "count", std.num.min<u64>(count, 500))
+    subsonic_songs(ask(s, "getSimilarSongs", q)?, "similarSongs", "song")?
+}
+
 /// Songs from artists like this one.
 pub fn similar_artists_songs(s: Session, artist_id: str, count: u64) -> Songs needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
     let q = signed(s)

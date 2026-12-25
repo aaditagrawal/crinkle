@@ -14,9 +14,11 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             _ => browse(mut v, s, g)
         } }
         crew_off(mut v, s, g)
-        if s.dressing && !(s.page is .SignIn) { wardrobe(mut v, s, g) }
+        if !(s.page is .SignIn) {
+            if s.dressing { wardrobe(mut v, s, g) } else if !(s.dialog is .None) { dialog(mut v, s, g) }
+        }
     }
-    if !s.dressing || s.page is .SignIn { keys(mut v, s, g) }
+    if (!s.dressing && s.dialog is .None) || s.page is .SignIn { keys(mut v, s, g) }
     s.dye(mut v)
 }
 
@@ -57,6 +59,10 @@ fn keys(mut v: ui.View<Msg>, s: State, g: Grid) {
     if s.carried() is .Some(_) { return }
     v.key(char_key(","), cmd, .Wardrobe)
     v.key(char_key("f"), cmd, .Find)
+    if !(s.dialog is .None) {
+        v.key(.Space, plain, .Toggle)
+        return
+    }
     if s.dressing {
         wardrobe_keys(mut v)
         return
@@ -109,6 +115,7 @@ fn keys(mut v: ui.View<Msg>, s: State, g: Grid) {
     same_place(mut v, 'l', plain) { if s.show_board() || s.lyrics_folded || s.page is .Playing { .ShowLyrics } else { .FoldLyrics } }
     same_place(mut v, 's', plain) { .ShufflePage }
     same_place(mut v, 'r', plain) { .Radio }
+    same_place(mut v, 'r', ui.Mods { shift: true }) { .CollectionRadio }
     // Preserve F for starring songs while browsing unless the listener chose the visualiser.
     same_place(mut v, 'f', plain) { if !s.picks.is_empty() { .PicksStar } else if s.has_board() && (s.page is .Playing || s.board.companion is .Visualiser) { .VastBoard } else { .Star } }
     if s.page is .Playing || s.slot_height(s.grid()) > 0.0 { same_place(mut v, 'v', plain) { .NextBoard } }

@@ -1,7 +1,12 @@
 /// What the server knows about an artist besides the library: the best known songs, and who is like them.
 namespace core
 
-struct KinJob { artist: str, name: str }
+enum KinJob {
+    Artist { artist: str, name: str }
+    Radio { id: str, ticket: u64 }
+}
+
+priv struct ArtistQuery { artist: str, name: str }
 
 /// Songs and artists worth asking for. The window shows fewer.
 priv const KIN_SONGS: u64 = 20
@@ -12,9 +17,16 @@ priv const KIN_ARTISTS: u64 = 40
 /// again when the page is opened again.
 fn Core.find_kin(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Clock } {
     loop {
-        let job = match move try c.kin_jobs.recv() {
+        let task = match move try c.kin_jobs.recv() {
             .Ok(j) => move j
             .Err(_) => return
+        }
+        let job = match move task {
+            .Artist { artist, name } => ArtistQuery { artist, name }
+            .Radio { id, ticket } => {
+                c.radio_preview(id, ticket)
+                continue
+            }
         }
         // Whoever turns the pages fast wants the last one.
         if c.kin_jobs.len() > 1 || job.artist.is_empty() { continue }
@@ -39,4 +51,20 @@ fn Core.find_kin(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Random, 
         c.keep(key, bytes)
         if bytes != kept { c.post.tell(.Kin { artist: job.artist.clone(), songs: c.rows_of(ids), like: artists }) }
     }
+}
+
+/// This is a preview. Even a late reply cannot start music. A collection can change
+/// independently of its ID, so ask Navidrome afresh each time.
+fn Core.radio_preview(c: Core, id: str, ticket: u64) needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Net } {
+    let rows: Vec<u32> = []
+    let failed = true
+    if !id.is_empty() && !c.is_troubled() {
+        if move c.ask({ s => try nav.collection_radio(s, id, 50) }) is .Ok(got) {
+            failed = false
+            let ids: Vec<str> = []
+            for i in 0..std.num.min<u64>(50, got.len()) { ids.push(got.id(i).to_owned()) }
+            rows = c.rows_of(ids)
+        }
+    }
+    c.post.tell(.RadioPreview { ticket, songs: move rows, failed })
 }

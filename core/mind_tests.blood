@@ -273,7 +273,7 @@ test "an outage keeps plays and stars, and recovery sends them" {
 test "a queue from the disk is ready and silent" {
     let t = std.tape.zeros()
     let s = ready_sim(60, calm(), mut t)
-    s.m.hear(.Queue { songs: row(0, 10), at: 4, ms: 61_000, source: "x", shuffled: false, repeat: false }, s.now)
+    s.m.hear(.Queue { songs: row(0, 10), at: 4, ms: 61_000, source: "x", shuffled: false, automatic: 0, repeat: false }, s.now)
     pass(mut s, mut t, 1000)
     assert s.m.player().song == 4 && !s.m.playing && s.m.position() == 61_000
     assert s.loads == 1
@@ -323,7 +323,7 @@ test "repeating comes back from the disk with the queue" {
     let t = std.tape.zeros()
     let s = ready_sim(60, calm(), mut t)
     let saved = s.saved
-    s.m.hear(.Queue { songs: row(0, 10), at: 4, ms: 0, source: "x", shuffled: false, repeat: true }, s.now)
+    s.m.hear(.Queue { songs: row(0, 10), at: 4, ms: 0, source: "x", shuffled: false, automatic: 0, repeat: true }, s.now)
     pass(mut s, mut t, 1000)
     assert s.m.player().repeat && s.saved == saved
     say(mut s, mut t, .Repeat(false))
@@ -882,4 +882,63 @@ test "the songs after the next one are fetched ahead, a few and no more" {
     say(mut s, mut t, .PlayNext([20]))
     pass(mut s, mut t, 5_000)
     assert s.warmed == [1, 2, 3, 4, 5]
+}
+
+test "Stop retires automatic entries but leaves hand-picked songs and playback alone" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    say(mut s, mut t, .Play { songs: [3], at: 0, source: "" })
+    pass(mut s, mut t, 1000)
+    assert s.m.queue.automatic() > 0
+    say(mut s, mut t, .Append([30, 31]))
+    let key = s.m.player().entry
+    say(mut s, mut t, .Remember(Look { ending: .Stop }))
+    assert s.m.queue.len() == 3 && s.m.queue.list[2].song == 31
+    assert s.m.player().entry == key && s.m.moving && s.loads == 1
+    pass(mut s, mut t, 3 * 180_000)
+    assert !s.m.playing && s.m.queue.len() == 3 && s.m.song() == 31
+}
+
+test "a late continuation cannot defeat Stop, an edit, a timer or clearing an empty tail" {
+    for mode in 0..4 {
+        let t = std.tape.zeros()
+        let s = ready_sim(60, calm(), mut t)
+        s.m.obey(.Play { songs: [1], at: 0, source: "" }, s.now)
+        let first = s.m.more_turn
+        assert first > 0
+        match mode {
+            0 => s.m.obey(.Remember(Look { ending: .Stop }), s.now)
+            1 => s.m.obey(.ClearNext, s.now)
+            2 => s.m.obey(.Doze(TO_SONG_END), s.now)
+            _ => s.m.obey(.Append([2]), s.now)
+        }
+        s.m.hear(.Follows { turn: first, songs: [50, 51] }, s.now)
+        assert s.m.more_turn != first
+        if mode == 3 { assert s.m.queue.len() == 2 && s.m.queue.list[1].song == 2 }
+        else { assert s.m.queue.len() == 1 && s.m.more_turn == 0 }
+    }
+}
+
+test "a restored queue knows its recommendations and shuffling the library is a distinct request" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    s.m.hear(.Queue { songs: [3, 4, 50, 51], at: 0, ms: 500, source: "", shuffled: false, repeat: false, automatic: 2 }, s.now)
+    assert !s.m.playing && s.m.queue.automatic() == 2
+    s.m.obey(.Remember(Look { ending: .Shuffle }), s.now)
+    assert s.m.queue.len() == 2 && s.m.position() == 500
+    s.m.obey(.Resume, s.now)
+    let saw = false
+    for work in s.m.work { if work is .GoOn { last: 4, shuffle: true, .. } { saw = true } }
+    assert saw
+}
+
+test "song radio still gets an explicit first set when the end of the queue is Stop" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    say(mut s, mut t, .Remember(Look { ending: .Stop }))
+    say(mut s, mut t, .Radio(5))
+    pass(mut s, mut t, 500)
+    assert s.m.queue.len() == 8 && s.m.song() == 5
+    pass(mut s, mut t, 8 * 180_000)
+    assert !s.m.playing && s.m.queue.len() == 8
 }

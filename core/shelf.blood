@@ -191,26 +191,28 @@ priv fn Core.show_rest(c: Core, mut sh: Shelves) needs { std.sys.Fs } {
     let kept = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].queue.load() } else { Option.None } })
     if kept is .Some(q) {
         c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].songs.line_up(q.songs) } else { () } })
-        c.show_queue(q.songs, q.index.to_u64(), q.position_ms, q.source, q.shuffled, q.repeat)
+        c.show_queue(q.songs, q.index.to_u64(), q.position_ms, q.source, q.shuffled, q.repeat, q.automatic)
     }
 }
 
 /// A saved queue as rows. Songs that are gone from the library fall out, and the place moves with the rest.
-fn Core.show_queue(c: Core, ids: [str], at: u64, ms: u64, source: str, shuffled: bool, repeat: bool) {
+fn Core.show_queue(c: Core, ids: [str], at: u64, ms: u64, source: str, shuffled: bool, repeat: bool, automatic: u32 = 0) {
     let rows: Vec<u32> = []
     let place: u64 = 0
     let same = false
+    let tail: u32 = 0
     let _ = c.songs.with_mutex({ mut held => if held is .Some(all) { all.with({ songs =>
         for i in 0..ids.len() {
             if songs.find(ids[i]) is .Some(row) {
                 if i < at { place += 1 }
+                if i > at && i >= ids.len().saturating_sub(automatic.to_u64()) { tail += 1 }
                 if i == at { same = true }
                 rows.push(row.to_u32())
             }
         }
     }) } else { () } })
     if rows.is_empty() { return }
-    c.hear(.Queue { at: std.num.min(place, rows.len() - 1), ms: if same { ms } else { 0 }, songs: rows, source: source.clone(), shuffled, repeat: repeat && same })
+    c.hear(.Queue { at: std.num.min(place, rows.len() - 1), ms: if same { ms } else { 0 }, songs: rows, source: source.clone(), shuffled, repeat: repeat && same, automatic: tail })
 }
 
 /// A new sign in: everything of the one before is put away first.

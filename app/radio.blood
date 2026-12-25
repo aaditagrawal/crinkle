@@ -1,0 +1,110 @@
+/// Album, artist and playlist radio. Until a queue action is chosen this is only a preview.
+namespace app
+
+@derive(Copy, Eq)
+pub enum QueueAction { Now, Next, Last }
+
+pub struct Mix {
+    pub ticket: u64 = 0
+    pub id: str = ""
+    pub title: str = ""
+    pub name: str = ""
+    pub songs: Vec<u32> = []
+    pub pending: bool = false
+    pub failed: bool = false
+}
+
+fn open_radio(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.carried() is .Some(_) || s.dressing || s.rows.is_empty() { return }
+    let mix = match s.page {
+        .Album { ix } if ix < s.lib.albums.len() => {
+            let a = s.lib.albums[ix.to_u64()]
+            Mix { title: "Album radio", id: a.id.clone(), name: a.title.clone() }
+        }
+        .Artist { ix } if ix < s.lib.artists.len() => {
+            let a = s.lib.artists[ix.to_u64()]
+            Mix { title: "Artist radio", id: a.id.clone(), name: a.name.clone() }
+        }
+        .Playlist { ix } if ix < s.lib.playlists.len() => {
+            let p = s.lib.playlists[ix.to_u64()]
+            Mix { title: "Playlist radio", id: p.id.clone(), name: p.name.clone() }
+        }
+        _ => return
+    }
+    if mix.id.is_empty() { return }
+    s.serial += 1
+    mix.ticket = s.serial
+    mix.pending = true
+    s.asks.push(.RadioPreview { id: mix.id.clone(), ticket: mix.ticket })
+    s.dialog = .Radio
+    s.mix = move mix
+    s.typing = false
+    focus_on(mut s, dialog_tile().child("top").child("close").child("act"), true, mut cmds)
+}
+
+/// Keep the order Navidrome returned and omit unavailable songs and duplicate IDs.
+fn accept_radio(mut s: State, ticket: u64, songs: [u32], failed: bool) -> bool {
+    if !(s.dialog is .Radio) || ticket != s.mix.ticket || !s.mix.pending { return false }
+    s.mix.pending = false
+    s.mix.failed = failed
+    if !failed {
+        for i in songs {
+            if i >= s.lib.songs.len() || s.mix.songs.contains(i) { continue }
+            let song = s.lib.songs[i.to_u64()]
+            if !song.away && song.fault is .Fine { s.mix.songs.push(i) }
+        }
+    }
+    true
+}
+
+fn use_radio(mut s: State, action: QueueAction, mut cmds: ui.Cmds<Msg>) {
+    if !(s.dialog is .Radio) || s.mix.pending || s.mix.failed || s.mix.songs.is_empty() { return }
+    let songs = std.mem.take(mut s.mix.songs)
+    close_dialog(mut s, mut cmds)
+    match action {
+        .Now => {
+            s.queue = move songs
+            s.auto = 0
+            s.source = NONE
+            start(mut s, 0)
+        }
+        .Next => insert_songs(mut s, move songs, s.next_place())
+        .Last => append_songs(mut s, move songs)
+    }
+}
+
+fn radio_button(mut v: ui.View<Msg>, name: str, label: bool) {
+    let w: f32 = if label { 104.0 } else { ROUND }
+    v.stack("radio", fixed(w, ROUND)) { mut v =>
+        bed_round(mut v, PAPER_SHEER, ROUND * 0.5)
+        v.row("in", ui.Box.fill()) { mut v =>
+            v.decorative()
+            sign(mut v, .Radio, 19.0, TEXT, ROUND, ROUND)
+            if label { line(mut v, "label", "Radio", 14.0, MEDIUM, TEXT, ROUND) }
+        }
+        act_round(mut v, "Radio from $name", .Dark, ROUND * 0.5, .CollectionRadio)
+    }
+}
+
+fn radio_dialog(mut v: ui.View<Msg>, s: State) {
+    dialog_title(mut v, s.mix.title)
+    line(mut v, "seed", s.mix.name, 15.0, REGULAR, TEXT, 28.0)
+    drop(mut v, "above", 10.0)
+    let n = s.mix.songs.len()
+    if n == 0 {
+        let why = if s.mix.pending { "Finding songs…" } else if s.mix.failed { "Couldn’t load radio" } else { "No similar songs" }
+        line(mut v, "status", why, 15.0, REGULAR, SOFT, 190.0)
+        if !s.mix.pending { action_button(mut v, "again", "Try again", 128.0, false, .CollectionRadio) }
+        return
+    }
+    v.col("songs", tall(162.0)) { mut v =>
+        for i in 0..std.num.min<u64>(n, 3) { preview_track(mut v, s, i, s.mix.songs[i]) }
+    }
+    line(mut v, "count", count_words(n), 13.0, REGULAR, SOFT, 32.0)
+    drop(mut v, "air", 4.0)
+    v.row("buttons", ui.Box { h: .Fixed { pt: 44.0 }, gap: 8.0 }) { mut v =>
+        action_button(mut v, "now", "Play now", 124.0, true, .UseRadio(.Now))
+        action_button(mut v, "next", "Play next", 128.0, false, .UseRadio(.Next))
+        action_button(mut v, "last", "Add to queue", 164.0, false, .UseRadio(.Last))
+    }
+}

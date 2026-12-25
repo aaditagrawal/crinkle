@@ -502,3 +502,19 @@ test "server events" {
     assert read_change("refreshResource", r#"{"playlist":["*"]}"#) is .Some(.Playlists)
     assert read_change("refreshResource", r#"{"album":["a"]}"#) is .None && read_change("keepAlive", r#"{"ts":1}"#) is .None && read_change("scanStatus", "[") is .None
 }
+
+test "collection radio uses the given id on instant mix even with sonic analysis available" {
+    provide {
+        std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}),
+        Script([text_reply(200, r#"{"subsonic-response":{"status":"ok","similarSongs":{"song":[{"id":"b"},{"id":"a"}]}}}"#), text_reply(200, OK)]),
+    } {
+        let s = guest()
+        s.offers = Offers { bits: USUAL.code() | SONIC }
+        let got = collection_radio(s, "album/one", 50)?
+        assert got.len() == 2 && got.id(0) == "b" && got.id(1) == "a"
+        assert collection_radio(s, "artist", 800)?.len() == 0
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 2 && sent[0].url.contains("/getSimilarSongs") && sent[0].url.contains("id=album%2Fone&count=50")
+        assert sent[1].url.ends_with("id=artist&count=500")
+    }
+}

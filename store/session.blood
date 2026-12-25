@@ -63,6 +63,18 @@ pub fn Home.forget_session(h: Home) needs { std.sys.Fs } fails { std.sys.IoError
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(h.state))?
 }
 
+/// How to fill the end of a queue. The numeric values on disk are stable.
+@derive(Copy, Eq, Show)
+pub enum Ending { Personal, Shuffle, Stop }
+
+fn Ending.code(e: Ending) -> u32 {
+    match e { .Personal => 0, .Shuffle => 1, .Stop => 2 }
+}
+
+fn ending_from(code: u32) -> Ending {
+    match code { 1 => .Shuffle, 2 => .Stop, _ => .Personal }
+}
+
 /// What the window and the player remember. The defaults are a first start.
 @derive(Eq)
 pub struct Settings {
@@ -81,6 +93,7 @@ pub struct Settings {
     pub theme: str = ""
     /// Optional lyric sites, one bit per provider. Zero keeps all requests on the server.
     pub lyric_sources: u32 = DEFAULT_LYRIC_SOURCES
+    pub ending: Ending = .Personal
     /// How many bytes of songs to keep on this disk.
     pub song_bytes: u64 = 4_294_967_296
 }
@@ -102,6 +115,7 @@ pub fn Home.save_settings(h: Home, s: Settings) needs { std.sys.Fs } fails { std
     b.push_u32_le(s.scale)
     put_text(mut b, s.theme)
     b.push_u32_le(s.lyric_sources)
+    b.push_u32_le(s.ending.code())
     write_frame(settings_path(h), mut b, .Settings, SETTINGS_VERSION)?
 }
 
@@ -130,5 +144,6 @@ priv fn parse_settings(file: [u8]) -> Settings fails { Damaged } {
         // And those from before there were colours, here.
         theme: if r.is_empty() { "" } else { get_text(mut r)? }
         lyric_sources: if r.is_empty() { DEFAULT_LYRIC_SOURCES } else { get_u32(mut r)? }
+        ending: if r.is_empty() { .Personal } else { ending_from(get_u32(mut r)?) }
     }
 }

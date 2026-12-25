@@ -90,7 +90,7 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.asks.push(.Quit)
         }
         .Open(page) => open(mut s, page)
-        .Back => if s.press is .Some(_) { s.press = .None } else if s.dressing { open_wardrobe(mut s, false, mut cmds) } else if s.is_vast() { s.board.vast = false } else if s.renaming is .Some(_) { end_name(mut s, false, mut cmds) } else if s.naming is .Some(_) {
+        .Back => if !(s.dialog is .None) { close_dialog(mut s, mut cmds) } else if s.press is .Some(_) { s.press = .None } else if s.dressing { open_wardrobe(mut s, false, mut cmds) } else if s.is_vast() { s.board.vast = false } else if s.renaming is .Some(_) { end_name(mut s, false, mut cmds) } else if s.naming is .Some(_) {
             // Nothing is made, and the caret leaves.
             s.naming = .None
             scroll_rail(mut s, 0.0)
@@ -189,6 +189,8 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.asks.push(.Star { song: s.player.song, on })
             }
         }
+        .CollectionRadio => open_radio(mut s, mut cmds)
+        .UseRadio(action) => use_radio(mut s, action, mut cmds)
         .Radio => if s.player.song != NONE { s.asks.push(.Radio { song: s.player.song }) }
         .FoldLyrics => s.lyrics_folded = !s.lyrics_folded
         .ShowLyrics => {
@@ -201,6 +203,7 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.board.up = false
             s.lyrics_folded = false
         }
+        .Ending(choice) => { s.leaving = false; s.ending = choice }
         .LyricSite(site) => {
             s.leaving = false
             s.lyric_sources = s.lyric_sources ^ (site & core.ALL_LYRIC_SITES)
@@ -223,7 +226,8 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(ui.Id.none())
         }
         .Find => if !(s.page is .SignIn) {
-            let hidden = s.dressing || s.page is .Playing || s.is_vast()
+            let hidden = s.dressing || !(s.dialog is .None) || s.page is .Playing || s.is_vast()
+            if !(s.dialog is .None) { close_dialog(mut s, mut cmds) }
             s.board.vast = false
             if s.dressing { open_wardrobe(mut s, false, mut cmds) }
             if s.page is .Playing { go_back(mut s) }
@@ -378,6 +382,8 @@ fn sign_out(mut s: State) {
 fn forget_listener(mut s: State) {
     s.leaving = false
     s.dressing = false
+    s.dialog = .None
+    s.mix = Mix {}
     s.lib = Library {}
     s.player = Player { volume: s.player.volume, muted: s.player.muted }
     s.lyrics = Lyrics {}

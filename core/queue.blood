@@ -135,10 +135,16 @@ pub fn Queue.go_on(mut q: Queue, songs: [u32]) {
     if songs.len() > 0 { q.rev += 1 }
 }
 
+/// A moved recommendation belongs to the listener. Only an untouched tail can be replaced.
+fn Queue.automatic(q: Queue) -> u32 {
+    let from = q.len()
+    while from > q.at + 1 && q.list[from - 1].auto { from -= 1 }
+    (q.len() - from).to_u32()
+}
+
 /// Drops what came by itself and was not reached yet.
 pub fn Queue.drop_auto(mut q: Queue) {
-    let keep = q.list.len()
-    while keep > 0 && keep - 1 > q.at && q.list[keep - 1].auto { keep -= 1 }
+    let keep = q.len() - q.automatic().to_u64()
     if keep == q.list.len() { return }
     q.list.truncate(keep)
     q.rev += 1
@@ -168,7 +174,7 @@ pub fn Queue.shift(mut q: Queue, key: u64, to: u64, ms: u64) {
     } else {
         for i in 0..from - goal { q.list[from - i] = q.list[from - i - 1] }
     }
-    q.list[goal] = e
+    q.list[goal] = Entry { auto: false, ..e }
     q.at = q.find(held) ?? 0
     q.rev += 1
 }

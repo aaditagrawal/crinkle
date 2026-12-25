@@ -179,7 +179,7 @@ fn hero_of(mut v: ui.View<Msg>, s: State, g: Grid, name: str, cover_id: u32, by:
                         line(mut v, "songs", s.facts(year), 14.0, REGULAR, TEXT, 20.0)
                     }
                     if s.own_list() is .Some(_) { bin(mut v, s, name) }
-                    blocks(mut v, name, !s.rows.is_empty())
+                    blocks(mut v, s, name, w)
                 }
             }
         }
@@ -187,7 +187,8 @@ fn hero_of(mut v: ui.View<Msg>, s: State, g: Grid, name: str, cover_id: u32, by:
 }
 
 /// Shuffle and play. With no songs there is nothing to press.
-fn blocks(mut v: ui.View<Msg>, name: str, any: bool) {
+fn blocks(mut v: ui.View<Msg>, s: State, name: str, w: f32) {
+    let any = !s.rows.is_empty()
     let mix = "Shuffle "
     mix.push(name)
     let play = "Play "
@@ -203,6 +204,9 @@ fn blocks(mut v: ui.View<Msg>, name: str, any: bool) {
                 }
             }
             return
+        }
+        if s.page is .Album { .. } | .Artist { .. } | .Playlist { .. } {
+            radio_button(mut v, name, w >= 450.0)
         }
         round_button(mut v, "shuffle", mix, ROUND, Sign { icon: .Shuffle, side: 20.0, ink: TEXT, rest: PAPER_SHEER }, .ShufflePage)
         round_button(mut v, "play", play, ROUND_PLAY, Sign { icon: .Play, side: 24.0, ink: INK, rest: PAPER }, .PlayPage)

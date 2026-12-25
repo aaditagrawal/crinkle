@@ -89,6 +89,8 @@ pub enum Command {
     MoveInPlaylist { list: str, from: u64, to: u64, song: u32 }
     /// Asks the server for the best known songs of this artist and who is like them: `Event.Kin`, if it answers.
     Kin { artist: str, name: str }
+    /// Look up a mix without touching playback or the queue.
+    RadioPreview { id: str, ticket: u64 }
     /// Refresh only if this song is still current. Allowed while paused.
     RetryLyrics(u32)
     /// 1 to 5 stars, or 0 to take the rating away.
@@ -252,7 +254,7 @@ pub enum Work {
     /// Puts songs in a good order. The answer is `News.Shuffled` with this turn.
     Shuffle { turn: u64, songs: Vec<u32>, after: u32 }
     /// Songs that go well after `last`. The answer is `News.Follows` with this turn.
-    GoOn { turn: u64, last: u32, queue: Vec<u32> }
+    GoOn { turn: u64, last: u32, queue: Vec<u32>, shuffle: bool }
     /// A song was heard, wholly or in part: 0 to 1.
     Heard { song: u32, at: i64, share: f32, chosen: bool }
 
@@ -292,7 +294,7 @@ pub enum News {
     /// ones come at the end.
     Library { turn: u64, facts: Vec<Fact>, lists: Vec<Playlist> }
     /// The queue as the disk had it.
-    Queue { songs: Vec<u32>, at: u64, ms: u64, source: str, shuffled: bool, repeat: bool }
+    Queue { songs: Vec<u32>, at: u64, ms: u64, source: str, shuffled: bool, repeat: bool, automatic: u32 }
     Synced { turn: u64, ok: bool }
     /// A request could not reach the server. Any answer at all is `Reached`.
     Lost(Trouble)

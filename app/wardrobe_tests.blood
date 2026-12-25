@@ -177,3 +177,18 @@ test "text nobody knows falls back part by part" {
     assert Palette.parse("paper+mud+tint") == Palette { base: .Paper, glow: .Tint }
     assert Palette.parse("paper+sun+42") == Palette { base: .Paper, tint: .Sun } && Palette.parse("graphite") == Palette { base: .Graphite }
 }
+
+test "the end of queue setting has three visible choices and is remembered" {
+    let r = in_use(.Home)
+    let h = Host {}
+    assert h.new_look(r.s) is .None && r.s.ending is .Personal
+    r.cmd(",")
+    let row = settings_tile_id().child("ending")
+    for i in [2u64, 1, 0] {
+        r.click_on(row.index(i).child("act"))
+        assert r.s.dressing && r.s.ending == [store.Ending.Personal, .Shuffle, .Stop][i]
+        assert h.new_look(r.s) is .Some(next) && next.ending == r.s.ending
+    }
+    r.cmd("q")
+    assert r.s.quitting
+}

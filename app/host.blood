@@ -77,6 +77,7 @@ pub struct Host {
     /// The colours the player last heard of.
     priv kept_palette: Palette = Palette {}
     priv kept_lyric_sources: u32 = store.DEFAULT_LYRIC_SOURCES
+    priv kept_ending: store.Ending = .Personal
     /// The visualiser it was chosen last, as the player last heard it.
     priv noted: str = ""
     /// The cover media panels show, and the file it lies in once there is one.
@@ -139,6 +140,7 @@ pub fn Host.obey(mut h: Host, mut s: State, mut out: Vec<core.Command>) {
             }
             .Shuffle { songs } => out.push(.Shuffle { songs: move songs, source: s.lib.source_id(s.source) })
             .Radio { song } => out.push(.Radio(song))
+            .RadioPreview { id, ticket } => out.push(.RadioPreview { id: move id, ticket })
             .RetryLyrics(song) => out.push(.RetryLyrics(song))
             .Search => {
                 if out.len() > before && out[out.len() - 1] is .Search(_) { out.truncate(out.len() - 1) }
@@ -699,6 +701,7 @@ priv fn Host.accept(mut h: Host, mut s: State, move e: core.Event) -> bool {
             h.detail_song = song
             false
         }
+        .RadioPreview { ticket, songs, failed } => accept_radio(mut s, ticket, songs, failed)
         .Kin { artist, songs, like } => s.learn_kin(Kin { id: move artist, songs: move songs, like: move like })
         .Rate { song, stars } => {
             let i = song.to_u64()
@@ -967,7 +970,7 @@ fn Host.new_look(mut h: Host, s: State) -> Option<core.Look> {
     // The screen's size should never become the size of the next window.
     let (w, tall) = if s.is_vast() || s.board.native_full { (h.w, h.h) } else { (s.w.to_u32(), s.h.to_u32()) }
     let note = s.board.note()
-    if (w == h.w && tall == h.h && note == h.noted && s.chosen_scale == h.kept_scale && s.worn() == h.kept_palette && s.lyric_sources == h.kept_lyric_sources) || w == 0 || tall == 0 { return .None }
+    if (w == h.w && tall == h.h && note == h.noted && s.chosen_scale == h.kept_scale && s.worn() == h.kept_palette && s.lyric_sources == h.kept_lyric_sources && s.ending == h.kept_ending) || w == 0 || tall == 0 { return .None }
     // The first time it is only noted, unless the desktop has already chosen other colours than were kept.
     let first = h.w == 0 && s.worn() == h.kept_palette
     h.w = w
@@ -976,9 +979,10 @@ fn Host.new_look(mut h: Host, s: State) -> Option<core.Look> {
     h.kept_scale = s.chosen_scale
     h.kept_palette = s.worn()
     h.kept_lyric_sources = s.lyric_sources
+    h.kept_ending = s.ending
     if first { return .None }
     h.sent += 1
-    .Some(core.Look { width: w, height: tall, page: note, scale: s.chosen_scale, theme: s.worn().text(), lyric_sources: s.lyric_sources })
+    .Some(core.Look { width: w, height: tall, page: note, scale: s.chosen_scale, theme: s.worn().text(), lyric_sources: s.lyric_sources, ending: s.ending })
 }
 
 /// Gives the window a size in points and tells its own view of it. On Linux nothing else does: on Wayland a program that

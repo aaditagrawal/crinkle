@@ -6,14 +6,14 @@ const SWATCH: f32 = 44.0
 const DISC: f32 = 34.0
 const SWATCH_GAP: f32 = 4.0
 const WARDROBE_PAD: f32 = 24.0
-const ROW_AIR: f32 = 12.0
+const ROW_AIR: f32 = 8.0
 const WARDROBE_LABEL: f32 = 128.0
 const SAMPLE_PT: f32 = 17.0
 const WARDROBE_W: f32 = WARDROBE_LABEL + SWATCH * 7.0 + SWATCH_GAP * 7.0 + WARDROBE_PAD * 2.0
 /// Base, tint, glow and typeface.
 const PARTS: u64 = 4
 const LYRIC_NOTE_H: f32 = 24.0
-const WARDROBE_H: f32 = SWATCH * 8.0 + ROW_AIR * 8.0 + WARDROBE_PAD * 2.0 + LYRIC_NOTE_H + 1.0
+const WARDROBE_H: f32 = SWATCH * 9.0 + ROW_AIR * 9.0 + WARDROBE_PAD * 2.0 + LYRIC_NOTE_H + 1.0
 const SETTING_NAMES: [str; 4] = ["Theme", "Accent", "Glow", "Font"]
 
 /// The row of swatches `row`, from the top: how many it has.
@@ -53,6 +53,7 @@ fn chosen_cell(p: Palette, row: u64) -> u64 {
 fn open_wardrobe(mut s: State, open: bool, mut cmds: ui.Cmds<Msg>) {
     if open && (s.page is .SignIn || s.carried() is .Some(_)) { return }
     s.leaving = false
+    if open && !(s.dialog is .None) { close_dialog(mut s, mut cmds) }
     s.dressing = open
     s.typing = false
     if open { focus_on(mut s, swatch_id(0, chosen_cell(s.worn(), 0)), true, mut cmds) } else {
@@ -126,6 +127,7 @@ pub fn wardrobe(mut v: ui.View<Msg>, s: State, g: Grid) {
                         }
                     }
                     zoom_row(mut v, s)
+                    ending_row(mut v, s)
                     source_row(mut v, s)
                     v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: tone(mut v, LINE) })
                     v.row("account", tall(SWATCH)) { mut v =>
@@ -171,6 +173,25 @@ fn zoom_row(mut v: ui.View<Msg>, s: State) {
             act_round(mut v, "Reset interface size", .Dark, ROW_R, .Rescale(0))
         }
         round_button(mut v, "more", "Zoom in", SWATCH, Sign { icon: .Plus, ink: TEXT, rest: RAISED }, .Rescale(1))
+    }
+}
+
+/// A change affects only the upcoming automatic tail, never songs the listener chose.
+fn ending_row(mut v: ui.View<Msg>, s: State) {
+    v.row("ending", ui.Box { h: .Fixed { pt: SWATCH }, gap: SWATCH_GAP }) { mut v =>
+        line_in(mut v, "name", "End of queue", 14.0, MEDIUM, PAPER, WARDROBE_LABEL, SWATCH, .Left)
+        for i in 0u64..3 {
+            let mode = [store.Ending.Personal, .Shuffle, .Stop][i]
+            let on = s.ending == mode
+            let name = ["For you", "Library shuffle", "Stop"][i]
+            let w = [97.0f32, 152.0, 73.0][i]
+            v.stack_ix(i, fixed(w, SWATCH)) { mut v =>
+                bed_round(mut v, if on { PAPER } else { RAISED }, SWATCH * 0.5)
+                line_in(mut v, "label", name, 13.0, MEDIUM, if on { INK } else { TEXT }, w, SWATCH, .Center)
+                act_round(mut v, name, if on { .Paper } else { .Dark }, SWATCH * 0.5, .Ending(mode))
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+            }
+        }
     }
 }
 

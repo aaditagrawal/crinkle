@@ -131,6 +131,9 @@ pub struct Mind {
     /// The shuffle is for the rest of the queue, not a new one.
     priv shuffle_rest: bool = false
     priv more_turn: u64 = 0
+    ending: store.Ending = .Personal
+    /// The first batch from an explicit song radio is wanted even with Stop selected.
+    priv radio_seed: bool = false
     /// The last song for which nothing more was found.
     priv barren: u64 = 0
     priv sync_turn: u64 = 0
@@ -558,6 +561,16 @@ pub fn Mind.obey(mut m: Mind, move c: Command, now: Now) {
     soak(mut m, now)
     let ms = m.position()
     stir(mut m, c)
+    // A late recommendation or shuffle must never overwrite an edit made while it was running.
+    match c {
+        .PlayNext(_) | .Insert { .. } | .Append(_) | .Move { .. } | .Remove(_) | .ClearNext | .SetShuffle(_) | .Undo => {
+            m.more_turn = 0
+            m.shuffle_turn = 0
+            m.radio_seed = false
+        }
+        .Doze(_) => m.more_turn = 0
+        _ => {}
+    }
     match move c {
         .SignIn { .. } => {
             m.door = .Knocking
@@ -596,6 +609,7 @@ pub fn Mind.obey(mut m: Mind, move c: Command, now: Now) {
             if song.to_u64() >= m.facts.len() { return }
             forget_answers(mut m)
             let on = m.cur is .Some(d) && d.song == song
+            m.radio_seed = true
             m.queue.replace([song], 0, "radio", false, ms)
             if on && m.queue.now() is .Some(e) {
                 // It plays already: the new entry takes over the sound.
@@ -688,9 +702,18 @@ pub fn Mind.obey(mut m: Mind, move c: Command, now: Now) {
         }
         // The runner answers these two; nothing here depends on them.
         .Covers(_) | .Search(_) => {}
-        .Remember(_) => m.settings_at = soon(m, m.settings_at, 1000)
+        .Remember(look) => {
+            if m.ending != look.ending {
+                m.ending = look.ending
+                m.more_turn = 0
+                m.radio_seed = false
+                m.queue.drop_auto()
+            }
+            m.settings_at = soon(m, m.settings_at, 1000)
+        }
         .Quit => quit(mut m)
-        .ClearNext => if m.queue.clear_next(ms) {
+        .ClearNext => {
+            let _ = m.queue.clear_next(ms)
             m.shuffle_turn = 0
             m.more_turn = 0
             // Cleared is cleared: nothing comes by itself until something else is asked for.
@@ -712,7 +735,7 @@ pub fn Mind.obey(mut m: Mind, move c: Command, now: Now) {
             let ticket = turn(mut m)
             if m.door is .Open && m.lists.reorder(ticket, list, from, to, song, m.facts) { edited(mut m) }
         }
-        .Kin { .. } | .RetryLyrics(_) => {}
+        .Kin { .. } | .RadioPreview { .. } | .RetryLyrics(_) => {}
         .Rate { song, stars } => wish_for(mut m, .Rating, song, std.num.min<u8>(stars, 5))
         .Doze(minutes) => doze(mut m, minutes)
     }
@@ -724,6 +747,7 @@ priv fn forget_answers(mut m: Mind) {
     m.shuffle_turn = 0
     m.more_turn = 0
     m.barren = 0
+    m.radio_seed = false
 }
 
 priv fn loudness(mut m: Mind) {
@@ -1087,9 +1111,11 @@ pub fn Mind.hear(mut m: Mind, move n: News, now: Now) {
             library(mut m, turn, facts)
             m.lists.renew(lists, turn, m.facts)
         }
-        .Queue { songs, at, ms, source, shuffled, repeat } => if m.queue.len() == 0 && !songs.is_empty() && !m.playing {
+        .Queue { songs, at, ms, source, shuffled, repeat, automatic } => if m.queue.len() == 0 && !songs.is_empty() && !m.playing {
             m.queue.replace(songs, at, source, shuffled, 0)
+            for i in m.queue.len().saturating_sub(automatic.to_u64())..m.queue.len() { m.queue.list[i].auto = i > m.queue.at }
             m.seen_rev = m.queue.rev
+            if m.ending is .Stop { m.queue.drop_auto() }
             m.repeat = if repeat && m.queue.now() is .Some(e) { e.key } else { 0 }
             m.seen_repeat = m.repeat != 0
             m.at_ms = ms
@@ -1167,6 +1193,7 @@ pub fn Mind.hear(mut m: Mind, move n: News, now: Now) {
         }
         .Follows { turn, songs } => if turn == m.more_turn && turn != 0 {
             m.more_turn = 0
+            m.radio_seed = false
             if m.queue.len() == 0 { return }
             let good: Vec<u32> = []
             for s in songs { if playable(m, s) { good.push(s) } }
@@ -1332,14 +1359,15 @@ priv fn settle(mut m: Mind) {
     drift(mut m)
     if m.repeat != 0 && !(m.queue.now() is .Some(e) && e.key == m.repeat) { m.repeat = 0 }
     // More songs before the last one ends.
-    if m.door is .Open && m.more_turn == 0 && m.queue.len() > 0 && runs_low(m) && (m.playing || m.cur is .Some(_)) {
+    let continue_music = m.doze != TO_SONG_END && m.hush > 0.0 && !is_fading(m) && (m.radio_seed || !(m.ending is .Stop))
+    if continue_music && m.door is .Open && m.more_turn == 0 && m.queue.len() > 0 && runs_low(m) && (m.playing || m.cur is .Some(_)) {
         let last = m.queue.list[m.queue.len() - 1]
         if m.barren != last.key {
             m.more_turn = turn(mut m)
             let songs: Vec<u32> = []
             let from = m.queue.len().saturating_sub(300)
             for e in m.queue.list.view_of()[from..] { songs.push(e.song) }
-            m.work.push(.GoOn { turn: m.more_turn, last: last.song, queue: songs })
+            m.work.push(.GoOn { turn: m.more_turn, last: last.song, queue: songs, shuffle: !m.radio_seed && m.ending is .Shuffle })
         }
     }
     if m.hungry && m.more_turn == 0 { stop(mut m) }

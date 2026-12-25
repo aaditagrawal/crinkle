@@ -23,6 +23,7 @@ pub struct Look {
     /// The colours of the window, in the app's own spelling.
     pub theme: str = ""
     pub lyric_sources: u32 = store.DEFAULT_LYRIC_SOURCES
+    pub ending: store.Ending = .Personal
 }
 
 priv struct Near {
@@ -171,6 +172,7 @@ pub fn clock_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_0
 
 priv fn Core.run_mind(c: Core, move deck: sound.Deck) needs { std.sys.Clock, std.sys.Net } {
     let r = Runner { mind: Mind.new(now_is()), deck: move deck }
+    r.mind.ending = c.settings.ending
     r.words.sources = c.settings.lyric_sources & ALL_LYRIC_SITES
     c.hand_out(mut r)
     while !r.mind.over {
@@ -240,7 +242,8 @@ priv fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock
             match cmd {
                 .SignIn { server, user, password } => r.login = Login { server: server.clone(), user: user.clone(), password: password.clone() }
                 .Search(q) => { let _ = c.taste_jobs.try_send(.Search(q.clone())) }
-                .Kin { artist, name } => { let _ = c.kin_jobs.try_send(KinJob { artist: artist.clone(), name: name.clone() }) }
+                .Kin { artist, name } => { let _ = c.kin_jobs.try_send(.Artist { artist: artist.clone(), name: name.clone() }) }
+                .RadioPreview { id, ticket } => { let _ = c.kin_jobs.try_send(.Radio { id: id.clone(), ticket }) }
                 .Remember(look) => {
                     let sources = look.lyric_sources & ALL_LYRIC_SITES
                     if sources != r.words.sources {
@@ -249,7 +252,7 @@ priv fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock
                         r.words.dirty = true
                         for x in mut r.near { x.online = .None }
                     }
-                    r.look = .Some(Look { width: look.width, height: look.height, maximized: look.maximized, page: look.page.clone(), scale: look.scale, theme: look.theme.clone(), lyric_sources: sources })
+                    r.look = .Some(Look { width: look.width, height: look.height, maximized: look.maximized, page: look.page.clone(), scale: look.scale, theme: look.theme.clone(), lyric_sources: sources, ending: look.ending })
                 }
                 .RetryLyrics(song) => if song == r.mind.song() { c.retry_lyrics(mut r, song) }
                 _ => {}
@@ -422,11 +425,11 @@ priv fn Core.do_work(c: Core, mut r: Runner, move w: Work) needs { std.sys.Clock
         .Warm { songs } => c.warm(mut r, songs)
 
         .Shuffle { turn, songs, after } => { let _ = c.taste_jobs.try_send(.Shuffle { turn, songs, after }) }
-        .GoOn { turn, last, queue } => {
+        .GoOn { turn, last, queue, shuffle } => {
             // The server's opinion is worth a moment only while nobody waits for the songs.
-            let patience: u64 = if r.mind.hungry || c.is_troubled() { 0 } else if queue.len() > 1 { SIMILAR_LONG_MS } else { SIMILAR_MS }
+            let patience: u64 = if shuffle || r.mind.hungry || c.is_troubled() { 0 } else if queue.len() > 1 { SIMILAR_LONG_MS } else { SIMILAR_MS }
             if patience > 0 { let _ = c.look_jobs.try_send(.Similar { song: last }) }
-            let _ = c.taste_jobs.try_send(.GoOn { turn, last, queue, patience })
+            let _ = c.taste_jobs.try_send(.GoOn { turn, last, queue, patience, shuffle })
         }
         .Heard { song, at, share, chosen } => { let _ = c.taste_jobs.try_send(.Heard { song, at, share, chosen }) }
 
@@ -463,7 +466,7 @@ priv fn Core.do_work(c: Core, mut r: Runner, move w: Work) needs { std.sys.Clock
             let _ = c.songs.with_mutex({ mut held => if held is .Some(all) { all.with({ s => for e in q.list { songs.push(s.id(e.song.to_u64()).to_owned()) } }) } else { () } })
             let _ = c.disk_jobs.try_send(.Queue(store.Queue {
                 songs, index: q.at.to_u32(), position_ms: r.mind.position(), source: q.source.clone(), shuffled: q.shuffled
-                repeat: r.mind.repeat != 0
+                repeat: r.mind.repeat != 0, automatic: q.automatic()
             }))
         }
         .SavePlace { index, ms } => { let _ = c.disk_jobs.try_send(.Place { index, ms }) }

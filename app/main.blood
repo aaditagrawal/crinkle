@@ -158,6 +158,7 @@ priv fn attend(c: core.Core, d: desk.Desk, shop: Shop, bell: Bell, leaving: std.
     s.chosen_scale = if kept.scale == 0 { 0 } else { std.num.clamp<u32>(kept.scale, SCALE_LEAST, SCALE_MOST) }
     s.wear(Palette.parse(kept.theme))
     s.lyric_sources = kept.lyric_sources & core.ALL_LYRIC_SITES
+    s.ending = kept.ending
     h.kept_palette = s.worn()
     s.board.env = x11_env()
     s.desk_scale = x11_scale(s.board.env) ?? 1000
