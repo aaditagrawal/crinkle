@@ -59,6 +59,8 @@ pub struct Core {
     cover_bell: std.sync.Channel<u8>
     library_jobs: std.sync.Channel<LibraryJob>
     disk_jobs: std.sync.Channel<DiskJob>
+    /// Answers `DiskJob.Settle`.
+    settled: std.sync.Channel<u8>
     talk_jobs: std.sync.Channel<TalkJob>
     look_jobs: std.sync.Channel<LookJob>
     taste_jobs: std.sync.Channel<TasteJob>
@@ -104,7 +106,7 @@ pub fn open(move o: Options) -> Core needs { std.sys.Fs, std.sys.Unix } fails { 
         wishes: Shared.new_mutex(Wishes {})
         heads: Shared.new_mutex([])
         cover_bell: std.sync.Channel.new(0)
-        library_jobs: std.sync.Channel.new(0), disk_jobs: std.sync.Channel.new(0), talk_jobs: std.sync.Channel.new(0)
+        library_jobs: std.sync.Channel.new(0), disk_jobs: std.sync.Channel.new(0), settled: std.sync.Channel.new(0), talk_jobs: std.sync.Channel.new(0)
         look_jobs: std.sync.Channel.new(0), taste_jobs: std.sync.Channel.new(0), wave_jobs: std.sync.Channel.new(0)
         watch_jobs: std.sync.Channel.new(0), feed_jobs: std.sync.Channel.new(0)
         engine: move engines, decks: move decks, tap: Shared.new_mutex(move tap)
@@ -168,13 +170,14 @@ pub fn Core.account(c: Core) -> (str, str) needs { std.sys.Fs, std.sys.Random } 
 /// Gives everything back. Call it after `serve` has returned.
 pub fn Core.close(move c: Core) needs { std.sys.Fs, std.sys.Net } {
     let Core {
-        inbox, post, lock, vault, key, songs, names, wishes, heads, cover_bell, library_jobs, disk_jobs, talk_jobs, look_jobs
+        inbox, post, lock, vault, key, songs, names, wishes, heads, cover_bell, library_jobs, disk_jobs, settled, talk_jobs, look_jobs
         taste_jobs, wave_jobs, watch_jobs, feed_jobs, engine, decks, tap, troubled, closing, ..
     } = move c
     std.sync.Channel.release(move inbox)
     std.sync.Channel.release(move cover_bell)
     std.sync.Channel.release(move library_jobs)
     std.sync.Channel.release(move disk_jobs)
+    std.sync.Channel.release(move settled)
     std.sync.Channel.release(move talk_jobs)
     std.sync.Channel.release(move look_jobs)
     std.sync.Channel.release(move taste_jobs)

@@ -40,6 +40,7 @@ pub fn stage(s: State, mut sh: ui.app.Shell<Win, Msg>, bell: i32) {
         kind: .Standard { initial_size: ui.app.Size { w: 1280.0, h: 800.0 }, min: .Some(ui.app.Size { w: MIN_W, h: MIN_H })
             // Gone at once on quitting; the last writes finish behind it.
             visible: !s.quitting }
+        motion: if s.board.calm { .Reduced } else { .Full }
     })
     // Asking after the window takes the X server six answers, too much for every picture of the board.
     if !s.board.quiet { sh.on_change() { info => .Window(info) } }

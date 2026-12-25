@@ -179,3 +179,19 @@ test "a writer that waits for room hears that the song is gone" {
         }
     }
 }
+
+test "the feed knows what came and was not read yet" {
+    provide { std.sys.Clock.Live } {
+        let _ = std.sys.Clock.now()
+        let (feed, source) = Source.open(SourceOptions { total: .Some(1000) })
+        let .Some(order) = feed.next() else { assert false }
+        assert feed.unread() == 0
+        assert feed.push(order, Vec.filled(600, 7u8)) == .Taken
+        assert feed.unread() == 600
+        let out: Vec<u8> = Vec.filled(400, 0u8)
+        assert source.read(0, mut out, 0, 400) == .Bytes(400)
+        assert feed.unread() == 200
+        feed.close()
+        source.close()
+    }
+}

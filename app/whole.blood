@@ -47,7 +47,7 @@ pub fn now_playing(mut v: ui.View<Msg>, s: State, g: Grid) {
                             if s.board.up { board_cover(mut v, s, id, std.num.min<f32>(bw, bh)) } else { board(mut v, s, bw, bh) }
                         }
                     } else if is_roomy(w) { lyrics(mut v, s, w, h - TOP_H - n.h, 40.0, 52.0, NAMES_X) } else {
-                        lyrics(mut v, s, w, h - TOP_H - n.h, 28.0, 38.0, NAMES_X)
+                        lyrics(mut v, s, w, h - TOP_H - n.h, 28.0, 37.0, NAMES_X)
                     }
                 }
             }

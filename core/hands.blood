@@ -10,6 +10,8 @@ enum DiskJob {
     Promises(store.Promises)
     /// The peaks that were kept for a song, or making them.
     Peaks { song: u32 }
+    /// Says on `Core.settled` that all before it is written.
+    Settle
 }
 
 /// Things the server is told, in order.
@@ -69,6 +71,7 @@ fn Core.write_down(c: Core) needs { std.sys.Fs } {
                 let ok = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { (try store.save_promises(v[0].account, p)).is_ok() } else { false } })
                 c.note(.Wrote(.PromisesSaved(ok)))
             }
+            .Settle => { let _ = c.settled.try_send(1) }
             .Peaks { song } => {
                 let key = c.peaks_key(song)
                 let out = std.bytes.Bytes.new()
@@ -203,7 +206,9 @@ fn Core.look_up(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Random, s
                 let _ = c.taste_jobs.try_send(.Similar { song, songs })
             }
             .Probe => if c.ask({ s => try nav.library_mark(s) }) is .Ok(_) { c.hear(.Reached) }
-            .Queue => if move c.ask({ s => try nav.load_queue(s) }) is .Ok(q) {
+            .Queue => if c.vault.with_mutex({ mut v => v.len_linear() > 0 && v[0].queue.load() is .Some(_) }) {
+                // An empty one of our own is one the listener emptied.
+            } else if move c.ask({ s => try nav.load_queue(s) }) is .Ok(q) {
                 let ids: Vec<str> = []
                 for i in 0..q.songs.len() { ids.push(q.songs.id(i).to_owned()) }
                 c.show_queue(ids, q.current, q.position_ms, "", false, false)

@@ -16,14 +16,17 @@ blood build app.demo.main             ./demo                               the i
 bare scrolled, `board-0` to `board-5` vast vast-quiet slot beside beside-up, and with a pointer in them: over-row over-next to-next to-list to-new
 sorting-next naming sorted leaving repeat; with nothing played yet: fresh to-fresh; an empty playlist: empty-list; the keyboard on a tab: focus.
 Now playing: two-lines three-lines three-beside (long titles) hour hour-playing (a song of a day) plain plain-side (words without
-times) rest opening (pauses) line-focus.
+times) rest opening (pauses) line-focus folded-playing long-playing unsynced.
+States: rail-bottom no-lib offline folded ended bottom short-list typing-search world-search, huge huge-playing huge-songs (the longest
+numbers), sign in as err-address err-rejected err-offline err-secure sign-empty signing, the pointer as `hov-` and the keyboard as
+`foc-` (`foc-8` is eight times Tab).
 Widths: 1280 (x800), 1600 (x1000), 960 (x600), 2560 (x1440).
 
 ## What the host fills
 
 ```blood
 pub struct Library { songs, order: Vec<u32>, albums, artists, playlists, rings: Vec<Vec<u32>>, recent, newest, joined, heard }
-pub fn Library.seal(mut l: Library)          // once after filling: spoken names, and `order` if it is empty
+pub fn Library.seal(mut l: Library)          // once after filling: spoken names, `order` if it is empty, and `known`: before that no count shows
 pub struct Player { song, refused: u32, playing, at_ms, since_ns, length_ms, buffered, peaks: Vec<u8>, codec, bits, rate, volume, muted, no_output }
 pub struct Lyrics { synced: bool, lines: Vec<Line> }        // Line { at_ms: u32, text }
 pub struct Found { artists, albums, songs, playlists }       // rows of the library
@@ -131,13 +134,14 @@ pub fn Easel.show(e: Easel, mut s: State, mut slot) -> bool     // each turn: ha
   X11 does not tell a minimised window apart, so `stand_in.blood` listens for it (`is_hidden`). A window merely covered under X11 goes on.
 - A page without a board keeps the last picture on the card, 1 to 8 MB. Whoever releases it has to make the painter paint again: a paused
   one has settled, and `turn_to` does not notice that the board was away.
+- A board that is opened while paused strikes a pose (`viz.Deck.pose` at `POSE_LIGHT`), once more when its cover comes, and keeps it until music sounds.
 - A new picture replaces the image in the last frame and flushes it: nothing is declared, laid out or shaped.
 - It is drawn for the moment it will be seen: `SEEN_AFTER_S` and half the time it stays. A click track in the null output is seen
   within 20 ms of when it is heard, at both paces; the test is in `board_tests.blood`.
 - Pace: a board up to 250,000 square points gets a picture for every second refresh, 30 a second. A larger one gets one for every
   refresh, and for every second when they cost more than 6 % of a core, until eight seconds in a row were cheap (`Painter.pay`).
 - `stage` leaves out `on_change` while music plays and the last turn brought no message (`Board.quiet`): `ui` asks the X server six
-  questions for it, twice a turn. The clock's message once a second bounds how long a change of focus or scale can go unnoticed.
+  questions for it, twice a turn. It asks once a second all the same, so a change of focus or scale is not missed for longer.
 
 ## Threads
 
@@ -200,6 +204,9 @@ A field with emoji among Latin letters therefore writes the letters in the emoji
 - What the pointer pressed loses the keyboard again (`rest_focus`), or the next key would draw a frame around it.
   It also marks an older search when `/` or Ctrl/Cmd+F asks for the field (`mark_query`), so that the next letter replaces it.
 - The rail brings a playlist into view when it is opened or just made (`show_list`, `State.made`).
+- The rail jumps (`State.rail_jump`) to the cell of a new name. While it glides the cell is not declared, so it can't take the caret,
+  and the first letters typed would be keys of the player.
+- Quitting drops a name that is still being typed. One confirmed with Enter is sent, or kept on the disk for the next run.
 - Only the toolkit's own paint knows the focus. `rest_focus` puts it in `s.focus` for what `ui` can't paint, the line under a
   link (`Link.focus`), and answers true when that needs a frame. Call it once a turn, after the input.
 - An empty field writes its name in the colour of its text. Give it a clear one where nothing may show.

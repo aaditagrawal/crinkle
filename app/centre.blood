@@ -188,6 +188,9 @@ fn way(mut v: ui.View<Msg>, down: bool) { app.icon(mut v, "way", if down { .Fall
 /// The advance of a digit of the mono face, in parts of its size.
 const DIGIT: f32 = 0.6
 
+/// The size of the row numbers in a table of `n` songs: from 100,000 on smaller, so that the longest keeps its air.
+fn number_pt(n: u64) -> f32 { if n < 100_000 { 12.0 } else if n < 1_000_000 { 10.0 } else { 8.5 } }
+
 fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
     let i = s.song_at(from, at.ix)
     let song = s.lib.songs[i.to_u64()]
@@ -216,7 +219,7 @@ fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
             } else {
                 let n: str = ""
                 n.push_u64(if own_album && song.track > 0 { song.track.to_u64() } else if from is .Page { s.place_of(from, at.ix) + 1 } else { at.ix + 1 })
-                line_in(mut v, "n", n, 12.0, MONO, t.mute, ROW_H, ROW_H, .Center)
+                line_in(mut v, "n", n, number_pt(s.song_count(from)), MONO, t.mute, ROW_H, ROW_H, .Center)
             }
             if !own_album { cover_box(mut v, s, "cover", song.cover, ROW_H, ROW_H - SEAM, ROW_H, playing) }
             gap(mut v, "in", 16.0)

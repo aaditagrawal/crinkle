@@ -29,7 +29,7 @@ No other headings, hints, captions, tooltips, banners, confirmations or status m
 | Search | Query stays in the field. `Artists`, `Albums`, `Songs`, `Playlists` only above groups with matches. Use rail entries for playlists. Show `No results` only for a completed search with no matches. |
 | Now playing | Cover, title, artist, lyrics and the player bar controls and values, repeat at every width. Show each once. A long title takes up to three lines. Icon only for return. |
 | Sign in | Persistent field labels `Server address`, `Username`, `Password`. One button, `Sign in`. Nothing else. |
-| Offline or connection trouble | One connection error from the list below, beside the mark or under the server field at sign in. |
+| Offline or connection trouble | One connection error from the list below, beside the mark, below 1100 pt at the far end of the tabs, or under the server field at sign in. |
 | Song that can't play | Slashed speaker icon only in the index slot or over the cover in Up next. One playback error in place of the artist. |
 | Window title | `Chillifries` in every state. |
 
@@ -111,7 +111,8 @@ Use tabular figures. Use Geist Mono for times and stream formats. Keep a space b
 
 - Give each song one ring. Take starred songs first, then songs with plays, then unheard songs added within
   45 days, then all remaining unheard songs. Put frequent plays first in Played. A filled star always means a user star.
-- Draw each ring as its share of the library. Open the matching list on activation. Keep zero counts visible and disabled.
+- Draw each ring as its share of the library. Open the matching list on activation. Keep zero counts visible and disabled,
+  but leave every count out, and its place empty, until the library is known.
 - Keep Shuffle all above the rings. Inside a collection the hero buttons act on that collection. Use the same crossed arrows.
 - Use a speaker to identify the playing row even when the original art is grayscale. Swap it for pause bars on pause.
 - Open now playing from the player cover. Give it a focus outline and a pointer cursor. A down chevron returns to the prior view.

@@ -33,6 +33,8 @@ priv const USUAL_NS: u64 = 1_000_000
 priv const LISTEN_NS: u64 = 20_000_000
 /// How long the player bar stays when nothing moves.
 pub const BAR_STAYS_NS: u64 = 3_000_000_000
+/// The light of a board that was opened while the music stands.
+priv const POSE_LIGHT: f32 = 0.7
 /// Pixels to a side of the cover a board is dressed in.
 priv const DRESS_PX: u32 = 160
 
@@ -84,7 +86,7 @@ pub struct Easel {
 
 pub fn Easel.new() -> Easel needs { std.sys.Unix } fails { std.sys.IoError } {
     let bell = Bell.new()?
-    Easel { words: std.sync.Channel.new(32), slate: Shared.new_mutex(Slate {}), bell: move bell, count: Shared.new_atomic<u64>(0) }
+    Easel { words: std.sync.Channel.new(0), slate: Shared.new_mutex(Slate {}), bell: move bell, count: Shared.new_atomic<u64>(0) }
 }
 
 /// Ends the painter.
@@ -192,6 +194,16 @@ fn Painter.turn_to(mut p: Painter, mut s: Slate, w: Wish) {
     s.of = w
 }
 
+/// Takes the colours of `cover`. A picture that stands still is then painted once more.
+fn Painter.dress(mut p: Painter, cover: u32, move cloth: viz.Cover, mut s: Slate) {
+    p.cover = cover
+    p.cloth.clear()
+    p.cloth.push(move cloth)
+    if p.posed { p.settled = false }
+    if p.wish.calm { p.posed = false }
+    p.put_on(mut s)
+}
+
 /// Dresses the board in the song's cover, or in grey while that is not there.
 priv fn Painter.put_on(p: Painter, mut s: Slate) {
     if s.deck.is_empty() { return }
@@ -223,8 +235,23 @@ pub fn Painter.paint(mut p: Painter, mut d: viz.Deck, moving: bool, t: f64, now_
     p.last_ns = now_ns
     if p.wish.calm {
         d.pose(p.wish.song.to_u64())
+        // Also when it had settled before.
+        d.field.dim = 1.0
         p.posed = true
         return d.paint()
+    }
+    // Opened while the music stands: nothing sounds that could light it, so it strikes a pose too, a calmer one, and
+    // keeps it until the music sounds.
+    if !moving && (p.posed || !p.wish.playing && !d.has_begun()) {
+        d.pose(p.wish.song.to_u64())
+        d.field.dim = POSE_LIGHT
+        p.posed = true
+        p.settled = true
+        return d.paint()
+    }
+    if p.posed {
+        p.posed = false
+        d.start(p.wish.song.to_u64(), p.wish.length_ms.to_f32() / 1000.0)
     }
     if p.ear.is_empty() { if (try viz.Ear.open(48000)) is .Ok(e) { p.ear.push(move e) } }
     if p.ear.is_empty() { return false }
@@ -238,16 +265,30 @@ pub fn Painter.paint(mut p: Painter, mut d: viz.Deck, moving: bool, t: f64, now_
 /// Paints until [[Easel.stop]]. Give it a thread, and it takes one only while there is something to paint.
 pub fn Easel.paint(e: Easel, move ears: sound.Tap) needs { std.sys.Net } { e.paint_as(move ears, Painter.new()) }
 
+/// The newest of the wishes that wait behind `w`. A dragged window wishes for more sizes than anybody can make boards for,
+/// 20 ms each. What was said in between comes next, in `kept`.
+fn Easel.newest(e: Easel, w: Wish, mut kept: Option<Cue>) -> Wish {
+    let last = w
+    while move e.words.try_recv() is .Ok(cue) {
+        if cue is .Want(newer) { last = newer } else {
+            kept = .Some(move cue)
+            break
+        }
+    }
+    last
+}
+
 fn Easel.paint_as(e: Easel, move ears: sound.Tap, move by: Painter) needs { std.sys.Net } {
     let tap = move ears
     let p = move by
     // Whether the window owes us a word about the last picture, and when the next one is due.
     let owed = false
     let due: u64 = 0
+    let kept: Option<Cue> = .None
     loop {
         let now = std.perf.now_ns()
-        let cue: Option<Cue> = .None
-        if owed || !p.is_busy() {
+        let cue: Option<Cue> = std.mem.take(mut kept)
+        if cue is .Some(_) {} else if owed || !p.is_busy() {
             // Nothing to do before somebody speaks.
             if !owed { p.last_ns = 0 }
             let got = try e.words.recv()
@@ -261,7 +302,8 @@ fn Easel.paint_as(e: Easel, move ears: sound.Tap, move by: Painter) needs { std.
         }
         if e.words.is_closed() { break }
         match move cue {
-            .Some(.Want(w)) => {
+            .Some(.Want(first)) => {
+                let w = e.newest(first, mut kept)
                 let new = !w.board_of(p.wish) || w.song != p.wish.song || w.calm != p.wish.calm
                 e.slate.with_mutex { mut s => p.turn_to(mut s, w) }
                 // A picture of another board will never be taken.
@@ -276,11 +318,7 @@ fn Easel.paint_as(e: Easel, move ears: sound.Tap, move by: Painter) needs { std.
                 continue
             }
             .Some(.Dress { cover, cloth }) => {
-                p.cover = cover
-                p.cloth.clear()
-                p.cloth.push(move cloth)
-                if p.wish.calm { p.posed = false }
-                e.slate.with_mutex { mut s => p.put_on(mut s) }
+                e.slate.with_mutex { mut s => p.dress(cover, move cloth, mut s) }
                 continue
             }
             .None => if due > std.perf.now_ns() { continue }
@@ -339,9 +377,11 @@ pub struct Board {
     /// The current song has no words, and nobody expects some to come.
     pub wordless: bool = false
     pub plate: Plate = Plate {}
-    /// Music plays and the last turn brought no word, at most a picture, so nothing happened to the window. The clock
-    /// speaks once a second, which bounds how long anything can go unnoticed.
+    /// Music plays and the last turn brought no word, at most a picture, so nothing happened to the window. Over a whole
+    /// window not even the clock speaks, so after a second a turn asks all the same.
     pub quiet: bool = false
+    /// The last turn that asked.
+    priv asked_ns: u64 = 0
     /// The last touch of the pointer or a key, by the host's clock.
     pub stir_ns: u64 = 0
     priv asked: Wish = Wish {}
@@ -355,6 +395,12 @@ pub struct Board {
     priv host: u64 = 0
     priv watch: u64 = 0
     priv rung: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16)
+}
+
+/// Decides whether the next turn may leave the window unasked.
+fn Board.hush(mut b: Board, still: bool, now_ns: u64) {
+    if !b.quiet { b.asked_ns = now_ns }
+    b.quiet = still && now_ns < b.asked_ns + 1_000_000_000
 }
 
 /// Whether the player bar shows. Over a board that fills the window it goes when nothing moved for a while.

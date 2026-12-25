@@ -5,7 +5,10 @@ namespace app
 pub fn rail(mut v: ui.View<Msg>, s: State, g: Grid) {
     let n = s.lib.playlists.len()
     let rows = s.rail_rows(g)
-    let y = v.spring("rail", s.rail_scroll, ROLL)
+    // The spring has a new name after a jump, so it starts where it ends.
+    let name = "rail"
+    name.push_u64(s.rail_jump)
+    let y = v.spring(name, s.rail_scroll, ROLL)
     let room = rail_room(g)
     let goal = s.goal(g)
     v.stack("rail", ui.Box { w: .Fixed { pt: g.rail }, h: .Fill, style: clipped(mut v) }) { mut v =>

@@ -2,7 +2,8 @@
 /// `shots FOLDER [PAGE,PAGE] [WIDTH]`. It is how the look is checked, and it opens no window.
 namespace app.shots
 
-const PAGES: [str; 59] = [
+const PAGES: [str; 100] = [
+    "rail-bottom", "no-lib", "err-address", "err-rejected", "err-offline", "err-secure", "sign-empty", "signing", "folded", "folded-playing", "huge", "huge-playing", "huge-songs", "long-playing", "offline", "unsynced", "ended", "typing-search", "hov-cover", "hov-bars", "hov-tab", "hov-album", "hov-ring", "hov-rail", "hov-hero", "hov-lyric", "hov-star", "hov-time", "hov-next-link", "hov-volume", "foc-1", "foc-3", "foc-8", "foc-14", "foc-25", "foc-40", "foc-album", "foc-artists", "bottom", "short-list", "world-search",
     "two-lines", "three-lines", "three-beside", "hour", "hour-playing", "plain", "plain-side", "rest", "opening", "line-focus",
     "fresh", "empty-list", "to-fresh", "focus",
     "home", "lit", "albums", "artists", "songs", "album", "artist", "playlist", "ring", "search", "nothing", "playing", "sign-in",
@@ -54,6 +55,31 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         s.player.at_ms = at.to_u64() + 6_000
     }
     if name == "opening" { s.player.at_ms = 4_000 }
+    if name.starts_with("huge") {
+        for i in 0..s.lib.songs.len() { s.lib.songs[i].plays = 1_234_567; s.lib.songs[i].seconds = 97_449 }
+        for k in 0u64..60_000 { s.lib.playlists[2].songs.push((k % 3400).to_u32()) }
+        s.player.length_ms = 97_449_000
+        s.player.at_ms = 38_000_000
+        s.player.rate = 352_800
+        s.player.bits = 32
+    }
+    if name == "short-list" { s.lib.playlists[2].songs.truncate(3) }
+    if name == "no-lib" {
+        s.player = app.Player { volume: 0.72 }
+        s.queue = []
+        s.at = 0
+        s.source = app.NONE
+        s.lyrics = app.Lyrics {}
+    }
+    if name == "no-lib" {
+        s.lib = app.Library {}
+        s.trouble = .NoLibrary
+    }
+    if name == "long-playing" {
+        let i = s.player.song.to_u64()
+        s.lib.songs[i].title = "The Unreasonable Length of Certain Titles, Which Continue Well Past the Edge (Live)"
+        s.lib.songs[i].artist = "The Sunday Cartographers and the Hana Oduya Quartet with the Tin Observatory Orchestra"
+    }
     let cmds: ui.Cmds<app.Msg> = ui.Cmds.new<app.Msg>()
     let say: Option<app.Msg> = match name {
         "albums" | "world-albums" => .Some(.Open(.Albums))
@@ -71,12 +97,51 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         "nothing" => .Some(.Query("zzzz"))
         "two-lines" | "three-lines" | "three-beside" | "hour-playing" | "plain" | "rest" | "opening" | "line-focus" => .Some(.Open(.Playing))
         "playing" | "world-playing" | "beside" | "beside-up" | "board-0" | "board-1" | "board-2" | "board-3" | "board-4" | "board-5" | "vast" | "vast-quiet" => .Some(.Open(.Playing))
-        "sign-in" => .Some(.Open(.SignIn))
+        "sign-in" | "err-address" | "err-rejected" | "err-offline" | "err-secure" | "sign-empty" | "signing" => .Some(.Open(.SignIn))
+        "folded-playing" | "huge-playing" | "long-playing" | "unsynced" | "hov-lyric" => .Some(.Open(.Playing))
+        "huge" | "short-list" => .Some(.Open(.Playlist { ix: 2 }))
+        "huge-songs" | "hov-next-link" => .Some(.Open(.Songs))
+        "hov-album" | "foc-album" => .Some(.Open(.Albums))
+        "foc-artists" => .Some(.Open(.Artists))
+        "hov-hero" | "hov-time" => .Some(.Open(.Album { ix: 1 }))
+        "typing-search" => .Some(.Query("tides"))
         _ => .None
     }
     if move say is .Some(msg) { app.on(mut s, move msg, mut cmds) }
     match name {
         "paused" => app.on(mut s, .Toggle, mut cmds)
+        "folded" | "folded-playing" => app.on(mut s, .FoldLyrics, mut cmds)
+        "rail-bottom" => app.on(mut s, .ScrollRail(4000.0), mut cmds)
+        "bottom" => app.on(mut s, .Scroll(9000.0), mut cmds)
+        "unsynced" => s.lyrics.synced = false
+        "ended" => {
+            s.at = s.queue.len() - 1
+            s.player.playing = false
+        }
+        "offline" => s.trouble = .Offline
+        "err-address" => {
+            s.server = "music example org"
+            s.user = "listener"
+            s.sign_in_fault = .BadAddress
+        }
+        "err-rejected" => {
+            s.server = "https://music.example.org"
+            s.user = "listener"
+            s.sign_in_fault = .Rejected
+        }
+        "err-offline" => {
+            s.server = "https://music.example.org"
+            s.sign_in_fault = .Offline
+        }
+        "err-secure" => {
+            s.server = "https://music.example.org"
+            s.sign_in_fault = .Insecure
+        }
+        "signing" => {
+            s.server = "https://music.example.org"
+            s.user = "listener"
+            s.signing_in = true
+        }
         "keys" => for _ in 0u64..4 { app.on(mut s, .Step { rows: 1, cells: 0 }, mut cmds) }
         "trouble" => s.trouble = .Unreachable
         "line-focus" => app.on(mut s, .LyricFocus((s.lyrics.at(s.player.at_ms) ?? 0) + 2), mut cmds)
@@ -122,6 +187,30 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
 fn point(name: str, s: app.State, scene: ui.Scene<app.Msg>) -> Vec<ui.Input> {
     if name == "focus" { return [.Key { key: .Tab }] }
     let plus = if app.Grid.of(s.w, s.h).compact { app.rail_row_id(s.lib.playlists.len()) } else { app.rail_plus_id() }
+    let g = app.Grid.of(s.w, s.h)
+    let at: Option<(f32, f32)> = match name {
+        "hov-cover" => .Some((60.0, s.h - 30.0))
+        "hov-bars" => .Some((s.w * 0.62, s.h - 40.0))
+        "hov-tab" => .Some((g.rail + 110.0, 28.0))
+        "hov-album" => .Some((g.rail + 90.0, 180.0))
+        "hov-ring" => .Some((g.rail + g.centre * 0.62, 400.0))
+        "hov-rail" => .Some((g.rail * 0.4, 56.0 * 4.0))
+        "hov-hero" => .Some((g.rail + g.centre - 36.0, 56.0 + 232.0 - 30.0))
+        "hov-lyric" => .Some((app.art_side(g) + 90.0, s.h * 0.62))
+        "hov-star" => .Some((s.w * 0.29, s.h - 40.0))
+        "hov-time" => .Some((g.rail + g.centre - 26.0, 56.0 + 232.0 + 16.0))
+        "hov-next-link" => .Some((g.rail + 130.0, 56.0 + 32.0 + 48.0 * 3.0 + 33.0))
+        "hov-volume" => .Some((s.w - 60.0, s.h - 44.0))
+        _ => .None
+    }
+    if at is .Some((x, y)) { return [.Move { x, y }] }
+    if name.starts_with("foc-") {
+        if name == "foc-album" { return [.Key { key: .Down }, .Key { key: .Right }] }
+        if name == "foc-artists" { return [.Key { key: .Down }, .Key { key: .Down }] }
+        let out: Vec<ui.Input> = []
+        for _ in 0u64..(std.num.parse_u64(name[4..]) ?? 1) { out.push(.Key { key: .Tab }) }
+        return out
+    }
     let (from, to): (ui.Id, ui.Id) = match name {
         "over-row" => (app.cell_id(4, 0), ui.Id.none())
         "lit" => (app.cell_id(1, 0), ui.Id.none())
@@ -264,6 +353,8 @@ fn shoot(mut s: app.State, page: str, path: str, jobs: std.sync.Channel<app.Art>
                     })
                 }
                 let _ = app.rest_focus(mut slot.session.scene, mut s)
+                // As the host does it.
+                s.framing = !s.focus.is_none() && !s.typing
                 r.restore_slot(ix, move slot)
             } }
             if page == "naming" {

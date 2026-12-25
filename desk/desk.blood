@@ -242,6 +242,7 @@ priv const KIND_RAISE: u32 = 12
 priv const KIND_QUIT: u32 = 13
 priv const KIND_SLEEP: u32 = 14
 priv const KIND_WAKE: u32 = 15
+priv const KIND_STILL: u32 = 16
 
 /// `e` as bytes at the end of `out`.
 pub fn pack(mut out: std.bytes.Bytes, e: Event) {
@@ -261,6 +262,7 @@ pub fn pack(mut out: std.bytes.Bytes, e: Event) {
         .Quit => (KIND_QUIT, 0),
         .Sleep => (KIND_SLEEP, 0),
         .Wake => (KIND_WAKE, 0),
+        .Still { on } => (KIND_STILL, if on { 1 } else { 0 }),
     }
     out.push_u32_le(kind)
     if e is .Raise { note } {
@@ -293,6 +295,7 @@ pub fn unpack(b: [u8]) -> Option<Event> {
         KIND_QUIT => .Some(.Quit),
         KIND_SLEEP => .Some(.Sleep),
         KIND_WAKE => .Some(.Wake),
+        KIND_STILL => .Some(.Still { on: v != 0 }),
         _ => .None,
     }
 }

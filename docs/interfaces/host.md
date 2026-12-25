@@ -60,6 +60,7 @@ edit since applied to it, so places of one turn mean what the window meant.
 - Playlists go by id. When `Playlists` comes, the open page, the way back, the search results and the source follow their playlist to
   its new row, also from the made-up id to the real one (`was`).
 - After `SignOut` everything is ignored until core's door is shut: it is about the listener who left.
+- Another server or name at the door after a session ran out sends `SignOut` before `SignIn`: nothing of the old one stays.
 
 ## Media panels
 

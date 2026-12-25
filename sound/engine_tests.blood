@@ -635,3 +635,20 @@ test "songs loaded over a full ring are heard and told of at once, and never sta
         })
     }
 }
+
+test "a device that gets a larger buffer is given the last frames again" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        let c = Core.new(1024)
+        let bell: std.sync.Channel<u8> = std.sync.Channel.new(1)
+        let d = Device.new(120)
+        // Nothing was written yet: it only opens.
+        assert d.grow(c, .Null, 44100, bell, 0) && d.buffer_ms == 240 && d.sent == 0
+        let frames = d.period
+        for i in 0..frames * 8 { d.block[i] = (i % 251).to_u8() }
+        d.run = frames
+        assert d.grow(c, .Null, 44100, bell, frames) && d.buffer_ms == 480
+        assert d.sent == frames && d.run == frames && d.block.len() > frames * 8
+        for i in 0..frames * 8 { assert d.block[i] == (i % 251).to_u8() }
+        std.sync.Channel.release(move bell)
+    }
+}

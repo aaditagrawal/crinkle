@@ -187,6 +187,9 @@ pub fn Feed.is_over(f: Feed) -> bool {
     f.reel.with_mutex({ mut r => r.closed || r.fault is .Some(_) || r.has_all() })
 }
 
+/// Bytes that came and that the engine has not read yet: how long it can do without more. It holds decoded music besides.
+pub fn Feed.unread(f: Feed) -> u64 { f.reel.with_mutex({ mut r => r.end.saturating_sub(r.cursor) }) }
+
 /// The file's full length, once the response says it.
 pub fn Feed.size(f: Feed, order: Order, total: u64) {
     f.reel.with_mutex({ mut r =>

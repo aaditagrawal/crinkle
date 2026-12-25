@@ -13,6 +13,8 @@ priv struct Shelves {
     lists: Vec<PlaylistFile> = []
     /// The library file is not what is in memory.
     dirty: bool = false
+    /// The queue and what is owed to the server wait on the disk for songs to find them in.
+    rest: bool = false
 }
 
 fn Core.keep_library(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Clock } {
@@ -36,8 +38,10 @@ fn Core.keep_library(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Rand
             .Forget => {
                 c.change_key(.None)
                 let _ = try c.home.forget_session()
+                c.settle_disk()
                 c.swap_vault(.None)
                 c.swap_songs(.None)
+                let _ = c.taste_jobs.try_send(.Forget)
                 sh = Shelves {}
             }
             .Sync { turn } => {
@@ -55,6 +59,11 @@ priv fn Core.swap_vault(c: Core, move v: Option<Vault>) needs { std.sys.Fs } {
         old
     }
     if move old is .Some(o) { o.close() }
+}
+
+/// Waits until what the disk was given for this account is written, so that nothing of it is lost or lands with another one.
+priv fn Core.settle_disk(c: Core) {
+    if c.disk_jobs.try_send(.Settle) is .Ok(_) { let _ = c.settled.recv_timeout(3_000_000_000) }
 }
 
 priv fn Core.swap_songs(c: Core, move s: Option<Shared<Catalog>>) {
@@ -81,6 +90,7 @@ priv fn Core.open_saved(c: Core, mut sh: Shelves) needs { std.sys.Fs, std.sys.Ra
 
 /// Library and queue from the disk.
 priv fn Core.show_saved(c: Core, mut sh: Shelves) needs { std.sys.Fs, std.sys.Clock } {
+    sh.rest = true
     let path = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].library.clone() } else { "" } })
     if path.is_empty() { return }
     if move load_library(path) is .Some(got) {
@@ -89,9 +99,16 @@ priv fn Core.show_saved(c: Core, mut sh: Shelves) needs { std.sys.Fs, std.sys.Cl
         sh.mark = mark
         sh.lists = lists
         c.shelve(sh, move songs, 0)
+        c.show_rest(mut sh)
     }
+}
+
+/// The queue and what is owed to the server, as soon as there are songs. The library file may be missing when they are not.
+priv fn Core.show_rest(c: Core, mut sh: Shelves) needs { std.sys.Fs } {
+    if !sh.rest || !(c.songs.with_mutex({ mut held => if held is .Some(all) { all.with({ s => s.len() > 0 }) } else { false } })) { return }
+    sh.rest = false
     let owed = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { store.load_promises(v[0].account) } else { store.Promises {} } })
-    if !owed.is_empty() && c.songs.with_mutex({ mut s => s is .Some(_) }) { c.hear(c.read_promises(owed)) }
+    if !owed.is_empty() { c.hear(c.read_promises(owed)) }
     let kept = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].queue.load() } else { Option.None } })
     if kept is .Some(q) { c.show_queue(q.songs, q.index.to_u64(), q.position_ms, q.source, q.shuffled, q.repeat) }
 }
@@ -121,11 +138,24 @@ priv fn Core.enter(c: Core, mut sh: Shelves, move s: nav.Session, turn: u64) nee
     let same = before == "${s.server()}\n${s.user()}"
     if !same {
         sh = Shelves {}
+        c.settle_disk()
+        c.hear(.Stranger)
+        if !before.is_empty() {
+            // Nobody signed out, so the songs of the one before are still here.
+            c.shelve(sh, Catalog {}, 0)
+            c.swap_songs(.None)
+            let _ = c.taste_jobs.try_send(.Forget)
+        }
         c.open_vault(s)
     }
     c.change_key(.Some(move s))
     c.hear(.SignedIn { turn })
-    if !same { c.show_saved(mut sh) }
+    if !same {
+        let plays: Vec<store.Play> = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].outbox.waiting().to_vec() } else { [] } })
+        c.note(.Opened { signed: true, volume: c.settings.volume, muted: c.settings.muted, plays })
+        c.show_saved(mut sh)
+    }
+    let _ = c.watch_jobs.try_send(1)
 }
 
 /// Puts a library in place and tells everyone.
@@ -178,6 +208,7 @@ priv fn Core.sync(c: Core, mut sh: Shelves, turn: u64) -> bool needs { http.Clie
     if move all is .Some(s) {
         c.save_shelves(sh, s)
         c.shelve(sh, move s, turn)
+        c.show_rest(mut sh)
     }
     done
 }
@@ -219,7 +250,10 @@ priv fn Core.load_all(c: Core, mut sh: Shelves, turn: u64) -> bool needs { http.
         if move got is .Ok(have) {
             let (songs, session) = move have
             let early: Option<Beside> = sent.try_recv().ok()
-            if early is .None { c.shelve(sh, songs.clone(), turn) }
+            if early is .None {
+                c.shelve(sh, songs.clone(), turn)
+                c.show_rest(mut sh)
+            }
             c.renewed(session)
             let b = if move early is .Some(b) { move b } else { (try sent.recv()).ok() ?? Beside {} }
             if b.mark is .Some(m) { sh.mark = m }
@@ -228,6 +262,7 @@ priv fn Core.load_all(c: Core, mut sh: Shelves, turn: u64) -> bool needs { http.
                 ok = true
             }
             c.shelve(sh, songs.clone(), turn)
+            c.show_rest(mut sh)
             c.save_shelves(sh, songs)
         }
         beside.join_ok()
@@ -312,6 +347,8 @@ priv fn playlist_ids(s: nav.Session, id: str) -> Result<Vec<str>, nav.Error> nee
 fn Core.watch_server(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Random } {
     loop {
         if (try c.watch_jobs.recv()).is_err() { return }
+        // Before the session is read: a word that comes later may be about the next one.
+        while c.watch_jobs.try_recv() is .Ok(_) {}
         let (session, stop) = c.key.with_mutex { mut k => (k.session.clone(), k.stop.share()) }
         if session is .Some(s) {
             let _ = try stop.run({ => try nav.watch(s, { change =>
@@ -323,6 +360,5 @@ fn Core.watch_server(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Rand
             }) })
         }
         stop.drop()
-        while c.watch_jobs.try_recv() is .Ok(_) {}
     }
 }

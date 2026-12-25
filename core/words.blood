@@ -259,6 +259,8 @@ pub enum News {
     /// The answer to `Open`. `plays` are the ones still to send: their tickets are 1 to `plays`.
     Opened { signed: bool, volume: f32, muted: bool, plays: u64 }
     SignedIn { turn: u64 }
+    /// Somebody else than before signs in: nothing that is still here is theirs. Comes before `SignedIn`.
+    Stranger
     SignInFailed { turn: u64, why: SignInFault }
     /// The session is not good any more.
     SignedOut

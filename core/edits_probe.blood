@@ -190,6 +190,8 @@ priv fn edit_all(c: core.Core, mut s: Seen, url: str, places: store.Places) need
     check(mut s, n == 1, "a lost answer does not make a playlist twice")
 
     fault(url, "fault?kind=error&n=50&path=updatePlaylist")
+    // Long enough to be seen.
+    fault(url, "fault?kind=latency&ms=60&path=updatePlaylist")
     c.send(.AddToPlaylist { list: id.clone(), songs: [12] })
     let up = wait(c, mut s, 1000, { s => songs_of(s, id) == [7, 9, 11, 12] })
     let down = wait(c, mut s, 5000, { s => songs_of(s, id) == [7, 9, 11] })

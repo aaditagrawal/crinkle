@@ -421,6 +421,63 @@ test "a star taken back while it was on its way is taken back at the server too,
     assert !other.starred[4] && !other.m.stars[4]
 }
 
+test "five outages do not take a star away" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    s.m.obey(.Star { song: 3, on: true }, s.now)
+    for _ in 0..7 {
+        let _ = s.m.take()
+        s.m.hear(.Lost(.Unreachable), s.now)
+        s.m.hear(.Starred { song: 3, on: true, answer: .Later }, s.now)
+        s.m.hear(.Reached, s.now)
+        assert s.m.stars[3]
+    }
+    pass(mut s, mut t, 5000)
+    assert s.starred[3] && s.m.stars[3]
+}
+
+test "what waits when the session ends goes out after the next sign in" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    s.weather.lose_request = 100
+    s.m.hear(.Lost(.Offline), s.now)
+    say(mut s, mut t, .NewPlaylist { name: "Fog", songs: [1, 2] })
+    say(mut s, mut t, .Star { song: 3, on: true })
+    s.m.hear(.SignedOut, s.now)
+    // Longer than all tries of a star take.
+    pass(mut s, mut t, 120_000)
+    assert s.promised.len() == 1 && s.promised_stars == [(3, true)]
+    s.weather.lose_request = 0
+    say(mut s, mut t, .SignIn { server: "", user: "", password: "" })
+    pass(mut s, mut t, 5000)
+    assert s.lists.len() == 1 && s.lists[0].songs == [1, 2] && s.starred[3]
+}
+
+test "a sign out keeps what was done in the last second" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    s.m.hear(.Lost(.Offline), s.now)
+    say(mut s, mut t, .Star { song: 3, on: true })
+    say(mut s, mut t, .NewPlaylist { name: "Fog", songs: [1, 2] })
+    say(mut s, mut t, .SignOut)
+    assert s.promised.len() == 1 && s.promised_stars == [(3, true)]
+    assert s.m.stars.is_empty() && s.m.lists.shown.is_empty()
+}
+
+test "somebody else after a session that ended finds nothing of the one before" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    say(mut s, mut t, .Play { songs: row(0, 10), at: 0, source: "" })
+    pass(mut s, mut t, 1000)
+    s.m.hear(.SignedOut, s.now)
+    s.m.mail.push(Mail { ticket: 999, busy: false, kept: true })
+    say(mut s, mut t, .SignIn { server: "", user: "", password: "" })
+    s.m.hear(.Stranger, s.now)
+    let sent = s.sent.len()
+    pass(mut s, mut t, 5000)
+    assert s.m.door is .Open && s.m.queue.len() == 0 && !s.m.queue.can_undo() && s.sent.len() == sent
+}
+
 test "a queue the server did not take is offered again, but not for ever" {
     let t = std.tape.zeros()
     let s = ready_sim(60, calm(), mut t)
@@ -703,6 +760,39 @@ test "any commands with songs of a second" (seed: u64) {
 test "any commands in a storm" (seed: u64) {
     let t = std.tape.fresh(seed + 2000)
     assert live(mut t, Weather { fail_song: 60, lose_request: 80, slow_ms: 20_000, refuse_seek: 100 })
+}
+
+/// Until somebody is signed in again, whatever the weather.
+priv fn sign_in_again(mut s: Sim, mut t: std.Tape) {
+    for _ in 0..50 {
+        if s.m.door is .Open { return }
+        s.m.obey(.SignIn { server: "", user: "", password: "" }, s.now)
+        pass(mut s, mut t, 25_000)
+    }
+}
+
+test "any commands while the session ends again and again" (seed: u64) {
+    let t = std.tape.fresh(seed + 4000)
+    let s = ready_sim(40, Weather { fail_song: 10, lose_request: 25, slow_ms: 2000, refuse_seek: 10 }, mut t)
+    for _ in 0..40 {
+        let c = any_command(mut t, s)
+        assert obeyed(mut s, mut t, c)
+        let wait = t.pick(6000)
+        pass(mut s, mut t, wait)
+        if t.pick(6) == 0 {
+            s.m.hear(.SignedOut, s.now)
+            let away = t.pick(90_000)
+            pass(mut s, mut t, away)
+            sign_in_again(mut s, mut t)
+        }
+    }
+    s.weather = Weather {}
+    sign_in_again(mut s, mut t)
+    pass(mut s, mut t, 400_000)
+    assert s.sent.len() == s.kept.len()
+    for i in 0..s.starred.len() { assert s.starred[i] == s.m.stars[i] }
+    assert s.m.lists.pending() == 0 && s.m.lists.shown.len() == s.lists.len()
+    for p in s.m.lists.shown { for q in s.lists { if q.id == p.id { assert q.songs == p.songs } } }
 }
 
 test "a place is written only for the list the disk has" {

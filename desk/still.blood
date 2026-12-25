@@ -1,0 +1,50 @@
+/// Whether the user wants less motion: two settings of the desktop, read through the portal and followed as they change.
+namespace desk
+
+priv const SETTINGS: str = "org.freedesktop.portal.Settings"
+/// The space and the key of each: GNOME's switch for animations, and the one every desktop is to share.
+priv const SPACES: [str; 2] = ["org.gnome.desktop.interface", "org.freedesktop.appearance"]
+priv const KEYS: [str; 2] = ["enable-animations", "reduced-motion"]
+
+@derive(Copy)
+struct Still {
+    /// The serials of the two questions.
+    priv calls: [u32; 2] = [NO_CALL; 2]
+    priv says: [bool; 2] = [false; 2]
+}
+
+/// The rule for signals about setting `i`.
+fn still_rule(i: u64) -> str {
+    "type='signal',sender='$PORTAL',path='$PORTAL_PATH',interface='$SETTINGS',member='SettingChanged',arg0='${SPACES[i]}',arg1='${KEYS[i]}'"
+}
+
+/// Writes the question about setting `i` into `m`.
+fn Still.ask(mut a: Still, i: u64, serial: u32, mut m: std.bytes.Bytes) {
+    begin(mut m, CALL, serial, "ss", dest: PORTAL, path: PORTAL_PATH, interface: SETTINGS, member: "Read")
+    put_str(mut m, SPACES[i])
+    put_str(mut m, KEYS[i])
+    a.calls[i] = serial
+}
+
+/// Takes an answer or a signal. The new wish, when it is another one than before.
+fn Still.hear(mut a: Still, buf: [u8], h: Head) -> Option<bool> fails { Bad } {
+    let r = h.reader()
+    let was = a.says[0] || a.says[1]
+    let which: Option<u64> = .None
+    if h.kind == SIGNAL {
+        if !h.interface.is(buf, SETTINGS) || !h.member.is(buf, "SettingChanged") || !h.signature.is(buf, "ssv") { return .None }
+        let space = r.str(buf)?
+        let key = r.str(buf)?
+        for i in 0u64..2 { if space.is(buf, SPACES[i]) && key.is(buf, KEYS[i]) { which = .Some(i) } }
+    } else if h.kind == RETURN && h.signature.is(buf, "v") {
+        for i in 0u64..2 { if h.reply_serial == a.calls[i] { which = .Some(i) } }
+    }
+    let .Some(i) = which else { return .None }
+    // The answer to a question is a variant in a variant.
+    let sig = r.signature(buf)?
+    if sig.is(buf, "v") { sig = r.signature(buf)? }
+    if i == 0 && sig.is(buf, "b") { a.says[0] = !r.flag(buf)? }
+    if i == 1 && sig.is(buf, "u") { a.says[1] = r.u32(buf)? == 1 }
+    let now = a.says[0] || a.says[1]
+    if now == was { .None } else { .Some(now) }
+}

@@ -182,6 +182,18 @@ test "the playing song is found in the field, and again after the library change
     assert r.s.field.seat is .None
 }
 
+test "a library that outgrew the field is drawn over it until the new one is made" {
+    let r = in_use(.Home)
+    let _ = r.s.light_up()
+    r.s.field.all.image = ui.ImageId { raw: 7 }
+    for _ in 0u64..20_000 { r.s.lib.joined.push(0) }
+    r.s.field.turn += 1
+    let job = r.s.field_job()
+    assert job is .Some(_) && r.s.field.seat is .Some(_)
+    r.w.invalidate()
+    r.frame()
+}
+
 test "shuffle sends one wave, which is over within half a second, and none with reduced motion" {
     let r = in_use(.Home)
     r.w.prefer(.Full)
@@ -254,4 +266,26 @@ test "the playing lamp has the cover's own colour, alone on nothing" {
     assert q.w == 42 && q.h == 56 && q.pixels[(21 * 42 + 7) * 4 + 3] == 255
     let plain = playing_lamp(image.Image { w: 1, h: 1, pixels: [90, 90, 90, 255] }, 14)?
     assert plain.pixels[mid] == 255 && plain.pixels[mid + 1] == 255 && plain.pixels[mid + 2] == 255
+}
+
+test "in a wide window few songs stand further apart, and 3,400 at 1280 and 1600 where they always stood" {
+    // The centre at 2560 and 3840, with and without the right column.
+    for w in [1984.0f32, 2328.0, 3264.0, 3608.0] {
+        for scale in [1.0f32, 2.0] {
+            let before: u32 = 0
+            for n in [9000u64, 3400, 1200, 700] {
+                let l = lattice_of(n, w, scale)
+                assert l.share == 1 && l.pitch >= before && l.pitch.to_f32() <= 29.0 * scale
+                // Most of the lamps are lit, but for a library that is too small for any size of lamp.
+                assert n < 700 || l.lamps() < n * 2
+                before = l.pitch
+            }
+            assert lattice_of(300, w, scale).pitch.to_f32() >= 24.0 * scale
+        }
+    }
+    for (w, scale, pitch) in [(704.0f32, 1.0f32, 6u32), (704.0, 2.0, 13), (1024.0, 1.0, 8), (1024.0, 2.0, 16)] {
+        let l = lattice_of(3400, w, scale)
+        assert l.pitch == pitch
+    }
+    assert lattice_of(300, 704.0, 1.0).pitch == 12
 }

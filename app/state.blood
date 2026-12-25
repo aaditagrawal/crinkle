@@ -244,6 +244,8 @@ pub struct State {
     /// Something is pressed or shows that it has the keyboard, so the pressable areas carry their frames.
     pub framing: bool = false
     pub rail_scroll: f32 = 0.0
+    /// Changes when the rail must jump instead of glide: the field of a new name is needed at once.
+    pub rail_jump: u64 = 0
     /// The name of the playlist just made, until it takes its place in the rail and is brought into view.
     pub made: str = ""
     /// How far Up next is scrolled, which holds while the song at `next_at` plays.
@@ -390,7 +392,7 @@ priv fn fill_sheet(s: State, g: Grid, mut out: Sheet) {
             add_songs(mut out, .Page, s.rows.len())
         }
         .Search => {
-            if s.searched && s.found.is_empty() && !s.query.trim().is_empty() { out.add(.Note, 96.0, 1) }
+            if s.searched && s.lib.known && s.found.is_empty() && !s.query.trim().is_empty() { out.add(.Note, 96.0, 1) }
             if !s.found.artists.is_empty() {
                 out.add(.Label { text: .Artists }, ROW_H, 1)
                 out.add(.Artists { from: .Found }, RAIL_ROW_H, std.num.min<u64>(s.found.artists.len(), 4))

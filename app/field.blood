@@ -4,8 +4,11 @@
 /// A worker makes the picture once per library; only the lamp of the playing song, a cover's colour, lies over it.
 namespace app
 
-/// The widest and the closest the lamps stand, in points. What needs more room than that shares lamps.
+/// The widest and the closest the lamps stand, in points. What needs more room than that shares lamps. A field wider
+/// than 960 lets them stand further apart, or a small library would leave most of it unlit.
 priv const PITCH_MOST: f32 = 12.0
+priv const PITCH_WIDE: f32 = 29.0
+priv const PITCHES_ACROSS: f32 = 80.0
 priv const PITCH_LEAST: f32 = 5.0
 /// Rings at a time none of them is lit.
 pub const NO_RING: u64 = 4
@@ -44,7 +47,8 @@ pub struct Lattice {
 /// The lattice for `n` songs: lamps as far apart as they can stand with one for each song.
 pub fn Lattice.of(n: u64, w: u32, h: u32, scale: f32) -> Lattice {
     let least = std.num.max<u32>(std.f32.round(PITCH_LEAST * scale).to_u32(), 4)
-    let pitch = std.num.max<u32>(std.f32.round(PITCH_MOST * scale).to_u32(), least)
+    let most = std.num.clamp<f32>(w.to_f32() / scale / PITCHES_ACROSS, PITCH_MOST, PITCH_WIDE)
+    let pitch = std.num.max<u32>(std.f32.round(most * scale).to_u32(), least)
     let l = Lattice.at(w, h, scale, pitch)
     while pitch > least && l.lamps() < n {
         pitch -= 1
@@ -74,6 +78,9 @@ pub fn Lattice.place(l: Lattice, i: u64) -> (u64, u64) {
     let full = (l.cols - l.cut) * l.rows
     if i < full || l.short == 0 { (i / l.rows, i % l.rows) } else { (l.cols - l.cut + (i - full) / l.short, (i - full) % l.short) }
 }
+
+/// Whether `n` songs find a lamp here. A library that has just grown may not, until its own field is made.
+pub fn Lattice.holds(l: Lattice, n: u64) -> bool { (n + l.share - 1) / l.share <= l.lamps() }
 
 /// The lamp of song `i` of `n`. The newest has the last one; what a small library leaves over stays dark at the left.
 pub fn Lattice.lamp_of(l: Lattice, i: u64, n: u64) -> u64 {
@@ -423,7 +430,7 @@ pub fn field(mut v: ui.View<Msg>, s: State, w: f32) {
         let size = ui.Size { w: l.w.to_f32() / l.scale, h: l.h.to_f32() / l.scale }
         layer(mut v, "all", size, f.all.image, 1.0, g, l.scale)
         if on > 0.0 { layer(mut v, "lit", size, f.lit.image, on, g, l.scale) }
-        if f.seat is .Some(i) && s.song() is .Some(song) && i < s.lib.joined.len() {
+        if f.seat is .Some(i) && s.song() is .Some(song) && i < s.lib.joined.len() && l.holds(s.lib.joined.len()) {
             let (at_col, at_row) = l.place(l.lamp_of(i, s.lib.joined.len()))
             let (col, row) = l.beside_words(at_col, at_row)
             let px = glow_name(l, col, row)

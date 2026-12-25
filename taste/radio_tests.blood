@@ -149,3 +149,9 @@ test "what usually plays at this hour" {
     w.bar(1, true)
     assert !holds(w.usual(now, 10), 1)
 }
+
+test "rows the library doesn't have are no reason to stop" {
+    let w = World.new(four_worlds(), Now { ms: JUNE })
+    let next = w.radio(Session { queue: [310, 9000], skipped: [5000] }, 30, 7)
+    assert next.len() == 30
+}

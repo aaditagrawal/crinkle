@@ -74,7 +74,7 @@ pub fn fixture_library(n: u64) -> Library {
         let cover = lib.songs[songs[0].to_u64()].cover
         lib.playlists.push(Playlist { id: "", name: LISTS[k].clone(), cover, songs: move songs })
     }
-    for k in 0..std.num.min<u64>(albums, 8) {
+    for k in 0..std.num.min<u64>(albums, 12) {
         lib.recent.push(((k * 5 + 1) % albums).to_u32())
         lib.newest.push((albums - 1 - k).to_u32())
     }

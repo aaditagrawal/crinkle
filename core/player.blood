@@ -230,7 +230,15 @@ priv fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock
             }
             r.mind.obey(move cmd, now)
         }
-        .Hear(news) => if !(news is .Failed { token, why: .Unplayable }) || !c.mend(mut r, token) { r.mind.hear(move news, now) }
+        .Hear(news) => {
+            if news is .Stranger {
+                // Rows of songs mean others now.
+                r.near.clear()
+                r.plays.clear()
+                r.looked = false
+            }
+            if !(news is .Failed { token, why: .Unplayable }) || !c.mend(mut r, token) { r.mind.hear(move news, now) }
+        }
         .Wrote(news) => r.mind.hear(move news, now)
         .Opened { signed, volume, muted, plays } => {
             let known = plays.len()

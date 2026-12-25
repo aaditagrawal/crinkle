@@ -47,6 +47,7 @@ priv struct Pipe {
     /// The server began an answer, and a byte came at all.
     opened: bool = false
     got: bool = false
+    front: Front = Front {}
     /// How long the file is. The library's word until the server says it: the file may have changed since.
     size: u64 = 0
 }
@@ -62,6 +63,8 @@ priv enum Carried {
 
 /// The engine gets this much music before the rest goes to the disk first.
 priv const LEAD_MS: u64 = 12_000
+/// With no more than this unread the engine comes first again. It has some seconds of decoded music besides.
+priv const SPARE_MS: u64 = 1_000
 /// About what a converted song takes, at a megabit a second. It comes without a length.
 priv const FLAC_BYTES_PER_MS: u64 = 125
 
@@ -92,7 +95,7 @@ priv fn Core.keep_head(c: Core, p: Plan, size: u64, at: u64, data: [u8]) {
 }
 
 /// Answers the engine's first order from the head, if there is one. The answer is how long the file is, 0 for not known.
-priv fn Core.give_head(c: Core, p: Plan, f: sound.Feed) -> u64 {
+priv fn Core.give_head(c: Core, p: Plan, f: sound.Feed, mut front: Front) -> u64 {
     let size = if p.original { p.size } else { 0 }
     let bytes: Vec<u8> = c.heads.with_mutex { mut all =>
         let out: Vec<u8> = []
@@ -105,6 +108,7 @@ priv fn Core.give_head(c: Core, p: Plan, f: sound.Feed) -> u64 {
         out
     }
     if bytes.is_empty() { return size }
+    front.see(0, bytes)
     if f.next_within(100) is .Some(order) {
         if size != 0 { f.size(order, size) }
         if order.from < bytes.len() { let _ = f.push(order, bytes[order.from..]) }
@@ -166,8 +170,9 @@ priv fn Core.fill(c: Core, s: nav.Session, p: Plan, f: sound.Feed, stop: nav.Sto
         file.close()
         if fine { return }
     }
-    let size = c.give_head(p, f)
-    let pipe = Pipe { size }
+    let front = Front {}
+    let size = c.give_head(p, f, mut front)
+    let pipe = Pipe { size, front }
     // A file of another length than the library's is not kept.
     if p.from_ms == 0 && (!p.original || size == p.size) { if move c.claim(p, stop) is .Some(d) { hold_keep(mut pipe, move d) } }
     while !stop.is_set() && !f.is_over() {
@@ -261,38 +266,62 @@ priv fn play_file(file: store.SongFile, f: sound.Feed, stop: nav.Stop) -> bool n
     true
 }
 
-priv fn begins(head: [u8], with: str) -> bool {
-    for i in 0..with.len() { if i >= head.len() || head[i] != with.byte(i) { return false } }
-    true
+/// Finds where the music begins in a file while its bytes come in, however small the pieces are: the first one is often
+/// the few bytes that shared a packet with the head of the answer. A cover in front of the music can be as long as many
+/// seconds of it.
+struct Front {
+    /// The next block's head is here, or the music when `known`.
+    at: u64 = 0
+    known: bool = false
+    /// What came of that head.
+    held: Vec<u8> = []
 }
 
-/// Where the music begins in a file that starts with `head`, as far as that tells. A cover in front of it can be as long
-/// as many seconds of music.
-fn music_at(head: [u8]) -> u64 {
-    if head.len() < 10 { return 0 }
-    if begins(head, "ID3") {
-        let n: u64 = 0
-        for i in 6u64..10 { n = (n << 7) | (head[i] & 0x7F).to_u64() }
-        return n + 10
-    }
-    if !begins(head, "fLaC") { return 0 }
-    let at: u64 = 4
-    while at + 4 <= head.len() {
-        let last = head[at] & 0x80 != 0
-        at += 4 + ((head[at + 1].to_u64() << 16) | (head[at + 2].to_u64() << 8) | head[at + 3].to_u64())
-        if last { break }
-    }
-    at
+priv fn Front.settle(mut f: Front, at: u64) {
+    f.at = at
+    f.known = true
+    f.held.clear()
 }
+
+/// Takes in `data`, which stands at `from`.
+fn Front.see(mut f: Front, from: u64, data: [u8]) {
+    let end = from + data.len()
+    while !f.known {
+        let id3 = f.at == 0 && f.held.len() >= 3 && f.held.view_of()[0..3].eq(std.bytes.of_str("ID3"))
+        let want: u64 = if id3 { 10 } else { 4 }
+        let pos = f.at + f.held.len()
+        // The beginning was never here, so there is nothing to look for.
+        if pos < from { return f.settle(f.at) }
+        if pos >= end { return }
+        while f.held.len() < want && pos < end {
+            f.held.push(data[pos - from])
+            pos += 1
+        }
+        if f.held.len() < want { return }
+        let h = f.held.clone()
+        if f.at == 0 {
+            if h.len() == 10 { return f.settle(10 + ((h[6] & 0x7F).to_u64() << 21 | (h[7] & 0x7F).to_u64() << 14 | (h[8] & 0x7F).to_u64() << 7 | (h[9] & 0x7F).to_u64())) }
+            if h[0] == 'I' && h[1] == 'D' && h[2] == '3' { continue }
+            if !(h[0] == 'f' && h[1] == 'L' && h[2] == 'a' && h[3] == 'C') { return f.settle(0) }
+            f.at = 4
+        } else {
+            f.at += 4 + (h[1].to_u64() << 16 | h[2].to_u64() << 8 | h[3].to_u64())
+            if h[0] & 0x80 != 0 { return f.settle(f.at) }
+        }
+        f.held.clear()
+    }
+}
+
+/// How many of the bytes from `from` to `to` are music.
+fn Front.music(f: Front, from: u64, to: u64) -> u64 { if f.known { to.saturating_sub(std.num.max(from, f.at)) } else { 0 } }
 
 /// Answers one order: what the disk has first, then the server.
 priv fn Core.carry(c: Core, s: nav.Session, p: Plan, f: sound.Feed, order: sound.Order, mut pipe: Pipe) -> Result<Carried, nav.Error>
     needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Clock } {
     let at = order.from
     let told: u64 = 0
-    let lead: u64 = 0
-    // What the engine was given that is no music.
-    let front: u64 = 0
+    // The engine lives on what it was given from here on.
+    let since = at
     loop {
         let size = pipe.size
         if size != told {
@@ -305,27 +334,23 @@ priv fn Core.carry(c: Core, s: nav.Session, p: Plan, f: sound.Feed, order: sound
         }
         // Enough to play for a while: what is still missing goes to the disk ahead of the music, so the rest of the song
         // survives a bad network, its shape is known early and the next song can come.
-        let music = lead.saturating_sub(front)
-        let lead_ms = if size == 0 { music / FLAC_BYTES_PER_MS } else { music * p.ms / size }
+        let music = pipe.front.music(since, at)
+        let lead_ms = if size == 0 { music / FLAC_BYTES_PER_MS } else { music * p.ms / std.num.max(pipe.front.music(0, size), 1) }
         if lead_ms >= LEAD_MS && pipe.keep is .Some(_) {
             let until = std.sys.Clock.now() + lead_ms / 2 * 1_000_000
-            match try c.run_ahead(s, p, f, at, mut pipe, until) {
+            match try c.run_ahead(s, p, f, at, mut pipe, until, music / lead_ms * SPARE_MS) {
                 .Ok(true) => return .Ok(.Kept)
-                .Ok(false) => {
-                    lead = 0
-                    front = 0
-                }
+                .Ok(false) => since = at
                 .Err(e) => return .Err(e)
             }
         }
         let kept = pipe.read_kept(at)
         if kept.len() > 0 {
             pipe.got = true
-            if at == 0 { front = music_at(kept) }
+            pipe.front.see(at, kept)
             c.keep_head(p, size, at, kept)
             if f.push(order, kept) != .Taken { return .Ok(.Over) }
             at += kept.len()
-            lead += kept.len()
             continue
         }
         let data = match move try pipe.read_on(s, p, at) {
@@ -348,19 +373,19 @@ priv fn Core.carry(c: Core, s: nav.Session, p: Plan, f: sound.Feed, order: sound
         pipe.misses = 0
         c.reached()
         pipe.keep_bytes(at, data)
-        if at == 0 { front = music_at(data) }
+        pipe.front.see(at, data)
         c.keep_head(p, pipe.size, at, data)
         if f.push(order, data) != .Taken { return .Ok(.Over) }
         at += data.len()
-        lead += data.len()
     }
 }
 
 /// Fetches from `from` to the end onto the disk while the engine lives on what it has. True when the song is whole.
-priv fn Core.run_ahead(c: Core, s: nav.Session, p: Plan, f: sound.Feed, from: u64, mut pipe: Pipe, until: u64) -> bool
+priv fn Core.run_ahead(c: Core, s: nav.Session, p: Plan, f: sound.Feed, from: u64, mut pipe: Pipe, until: u64, least: u64) -> bool
     needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Clock } fails { nav.Error } {
     let at = from
-    while std.sys.Clock.now() < until && !f.is_over() {
+    // However the music was counted: when the engine has nearly read what it was given, it comes first again.
+    while std.sys.Clock.now() < until && f.unread() > least && !f.is_over() {
         at += pipe.ready(at)
         if p.original && at >= pipe.size {
             // A seek may have left a hole before the place it went to.

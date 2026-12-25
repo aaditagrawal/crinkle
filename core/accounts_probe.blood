@@ -1,0 +1,300 @@
+/// Who is signed in, on the real threads against two mocks: a session that ends, somebody else after it, a sign out in the middle
+/// of an edit, and a library file that is gone. What one listener did reaches their own server, once, and nobody else's.
+/// `ACC_URL` is a fresh mock with 800 songs, `ACC_OTHER` one with 60 and another seed, `ACC_DIR` a folder. `blood run core.accounts.main`
+namespace core.accounts
+
+priv struct Seen {
+    ids: Vec<str> = []
+    ms: Vec<u32> = []
+    lists: Vec<core.Playlist> = []
+    queue: Vec<core.Entry> = []
+    p: core.Player = core.Player {}
+    door: core.Door = .Opening
+    over: bool = false
+    wrong: u64 = 0
+}
+
+@derive(Copy, Eq)
+priv enum Part { Same, Emptied, Empty, Hasty, Other, Before, Cleaned }
+
+priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(nav.network()), http.Client.DecompressWith(nav.unpacking()), sound.Native,
+    } {
+        let url = std.sys.Env.var("ACC_URL") ?? ""
+        let other = std.sys.Env.var("ACC_OTHER") ?? ""
+        let dir = std.sys.Env.var("ACC_DIR") ?? ""
+        if url.is_empty() || other.is_empty() || dir.is_empty() {
+            say("set ACC_URL, ACC_OTHER and ACC_DIR")
+            return 2
+        }
+        let places = store.Places { config: "$dir/config", state: "$dir/state", cache: "$dir/cache" }
+        let wrong: u64 = 0
+        for part in [Part.Same, Part.Emptied, Part.Empty, Part.Hasty, Part.Before, Part.Cleaned, Part.Other] {
+            if part is .Cleaned { let _ = try std.sys.Fs.rename(places.cache, "${places.cache}.away") }
+            wrong += run(places, url, other, part)
+        }
+        say("RESULT $wrong wrong")
+        if wrong == 0 { 0 } else { 1 }
+    }
+}
+
+priv fn run(places: store.Places, url: str, other: str, part: Part) -> u64 needs {
+    std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Random, std.tasks.Tasks, http.Client, sound.AlsaSys, sound.QueueSys,
+} {
+    let c = core.open(core.Options { places: places.clone(), output: .Null }) catch { e => {
+        say("the player does not open: $e")
+        return 1
+    } }
+    let wrong: u64 = 0
+    scope {
+        let job = fork { c.serve() }
+        let s = Seen {}
+        match part {
+            .Same => same_again(c, mut s, url)
+            .Emptied => empty_queue(c, mut s, url)
+            .Empty => still_empty(c, mut s, url)
+            .Hasty => leave_fast(c, mut s, url)
+            .Before => before_cleaning(c, mut s, url)
+            .Cleaned => cleaned(c, mut s, url)
+            .Other => somebody_else(c, mut s, url, other)
+        }
+        fault(url, "clear")
+        c.send(.Quit)
+        if !wait(c, mut s, 3000, { s => s.over }) { blame(mut s, "it did not end") }
+        wrong = s.wrong
+        job.join_ok()
+    }
+    c.close()
+    wrong
+}
+
+priv fn blame(mut s: Seen, what: str) needs { std.sys.Stdio } {
+    s.wrong += 1
+    say("WRONG $what")
+}
+
+priv fn check(mut s: Seen, ok: bool, what: str) needs { std.sys.Stdio } { if ok { say("ok $what") } else { blame(mut s, what) } }
+
+priv fn wait(c: core.Core, mut s: Seen, most: u64, ok: (Seen) -> bool) -> bool needs { std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
+    let until = std.sys.Clock.now() + most * 1_000_000
+    loop {
+        while c.next() is .Some(e) { take_in(mut s, e) }
+        if ok(s) { return true }
+        if std.sys.Clock.now() > until { return false }
+        let _ = try std.tasks.sleep(std.time.millis(1))
+    }
+}
+
+priv fn take_in(mut s: Seen, e: core.Event) {
+    match e {
+        .Library(l) => {
+            s.ids.clear()
+            s.ms.clear()
+            for x in l.songs {
+                s.ids.push(x.id.clone())
+                s.ms.push(x.ms)
+            }
+            s.lists = l.playlists.clone()
+        }
+        .Playlists(all) => s.lists = all.clone()
+        .Queue { list, .. } => s.queue = list.clone()
+        .Music { now, .. } => s.p = now
+        .Door { door, .. } => s.door = door
+        .Over => s.over = true
+        _ => {}
+    }
+}
+
+priv fn fault(url: str, what: str) needs { http.Client } { let _ = try http.Client.execute(http.ClientRequest.get("$url/_mock/$what")) }
+
+/// How many requests of this name the server had.
+priv fn asked(url: str, what: str) -> u64 needs { http.Client } { requests(url, "/rest/$what") }
+
+priv fn requests(url: str, path: str) -> u64 needs { http.Client } {
+    let .Ok(r) = try http.Client.execute(http.ClientRequest.get("$url/_mock/log")) else { return 999 }
+    std.text.from_utf8_lossy(r.body).split("$path\"").len() - 1
+}
+
+priv fn enter(c: core.Core, mut s: Seen, url: str) -> bool needs { std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
+    let _ = wait(c, mut s, 3000, { s => s.door is .Shut | .Open })
+    if !(s.door is .Open) { c.send(.SignIn { server: url.clone(), user: "demo", password: "demo" }) }
+    let ok = wait(c, mut s, 20_000, { s => s.door is .Open && s.lists.len() > 0 })
+    // The sync after it, too.
+    let _ = wait(c, mut s, 1500, { _s => false })
+    if !ok { blame(mut s, "no library") }
+    ok
+}
+
+/// The server turns the session away, whatever is asked.
+priv fn expire(c: core.Core, mut s: Seen, url: str) needs { std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks, http.Client } {
+    fault(url, "fault?kind=error&n=40&path=/rest")
+    fault(url, "expire")
+    c.send(.Refresh)
+    if !wait(c, mut s, 5000, { s => s.door is .Shut }) { blame(mut s, "the door stays open") }
+}
+
+priv fn own_list(s: Seen) -> core.Playlist {
+    for p in s.lists { if !p.fixed && p.songs.len() > 0 { return p.clone() } }
+    core.Playlist {}
+}
+
+priv fn there(s: Seen, url: str, id: str) -> Vec<u32> needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Stdio } {
+    let out: Vec<u32> = []
+    try {
+        let me = nav.sign_in(url, "demo", "demo")?
+        let got = nav.playlist_songs(me, id)?
+        for i in 0..got.len() { for k in 0..s.ids.len() { if s.ids[k] == got.id(i) { out.push(k.to_u32()) } } }
+    } catch { e => say("no list: $e") }
+    out
+}
+
+priv fn same_again(c: core.Core, mut s: Seen, url: str) needs {
+    std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks, http.Client,
+} {
+    if !enter(c, mut s, url) { return }
+    let list = own_list(s)
+    let want = list.songs.clone()
+    want.push(13)
+    fault(url, "fault?kind=refuse&path=updatePlaylist")
+    c.send(.AddToPlaylist { list: list.id.clone(), songs: [13] })
+    let _ = wait(c, mut s, 1500, { _s => false })
+    expire(c, mut s, url)
+    let _ = wait(c, mut s, 1500, { _s => false })
+    fault(url, "clear")
+    let calls = requests(url, "/api/events")
+    if !enter(c, mut s, url) { return }
+    let _ = wait(c, mut s, 3000, { _s => false })
+    check(mut s, requests(url, "/api/events") > calls, "the server's own news are listened to again")
+    check(mut s, there(s, url, list.id) == want, "an edit that waited when the session ended is made after the next sign in")
+}
+
+priv fn empty_queue(c: core.Core, mut s: Seen, url: str) needs { std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
+    if !enter(c, mut s, url) { return }
+    c.send(.Play { songs: [40, 41], at: 0, source: "" })
+    c.send(.Pause)
+    // The server has it now.
+    let _ = wait(c, mut s, 4500, { _s => false })
+    let had = s.queue.len()
+    for e in s.queue.clone() { c.send(.Remove(e.key)) }
+    check(mut s, had >= 2 && wait(c, mut s, 2000, { s => s.queue.is_empty() }), "a queue can be emptied")
+    let _ = wait(c, mut s, 1000, { _s => false })
+}
+
+priv fn still_empty(c: core.Core, mut s: Seen, url: str) needs {
+    std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks, http.Client,
+} {
+    // Something is new at the server, so a library comes with the first sync.
+    let _ = wait(c, mut s, 3000, { s => s.ids.len() > 0 })
+    try { nav.set_star(nav.sign_in(url, "demo", "demo")?, [s.ids[50].clone()], true)? } catch { e => say("no star: $e") }
+    c.send(.Refresh)
+    let _ = wait(c, mut s, 3000, { _s => false })
+    check(mut s, s.queue.is_empty(), "and stays empty after a restart, whatever the server still has")
+}
+
+priv fn leave_fast(c: core.Core, mut s: Seen, url: str) needs {
+    std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks, http.Client,
+} {
+    if !enter(c, mut s, url) { return }
+    let list = own_list(s)
+    let want = list.songs.clone()
+    want.push(17)
+    let star = s.ids[21].clone()
+    // A song that is heard while the server takes no plays.
+    let short: u32 = 0
+    for i in 0..s.ms.len() { if s.ms[i] >= 1000 && s.ms[i] < 3000 { short = i.to_u32() } }
+    fault(url, "fault?kind=refuse&path=scrobble")
+    let plays = asked(url, "scrobble")
+    c.send(.Play { songs: [short], at: 0, source: "" })
+    let _ = wait(c, mut s, 4000, { _s => false })
+    let tried = asked(url, "scrobble")
+    fault(url, "fault?kind=refuse&path=/")
+    c.send(.Star { song: 21, on: true })
+    c.send(.AddToPlaylist { list: list.id.clone(), songs: [17] })
+    let _ = wait(c, mut s, 200, { _s => false })
+    c.send(.SignOut)
+    let _ = wait(c, mut s, 1500, { _s => false })
+    fault(url, "clear")
+    s.lists.clear()
+    if !enter(c, mut s, url) { return }
+    let _ = wait(c, mut s, 3000, { _s => false })
+    check(mut s, there(s, url, list.id) == want, "an edit of the last second before a sign out is not lost")
+    check(mut s, is_starred(url, star), "nor is a star")
+    say("   plays: $plays before, $tried while refused, ${asked(url, "scrobble")} now")
+    check(mut s, asked(url, "scrobble") > tried, "a play that waited goes out after the next sign in")
+}
+
+priv fn is_starred(url: str, id: str) -> bool needs { http.Client, std.tasks.Tasks, std.sys.Random } {
+    try {
+        let me = nav.sign_in(url, "demo", "demo")?
+        nav.load_starred(me)?.songs.contains(id)
+    } catch { _ => false }
+}
+
+priv fn before_cleaning(c: core.Core, mut s: Seen, url: str) needs {
+    std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks, http.Client,
+} {
+    if !enter(c, mut s, url) { return }
+    c.send(.Play { songs: [30, 31, 32], at: 1, source: "" })
+    c.send(.Pause)
+    fault(url, "fault?kind=refuse&path=/")
+    c.send(.Star { song: 22, on: true })
+    let _ = wait(c, mut s, 2500, { _s => false })
+}
+
+/// The folder for what can be fetched again is gone, as cleaners do, or the library in it is of another version.
+priv fn cleaned(c: core.Core, mut s: Seen, url: str) needs {
+    std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks, http.Client,
+} {
+    fault(url, "clear")
+    if !enter(c, mut s, url) { return }
+    let _ = wait(c, mut s, 2500, { _s => false })
+    let songs: Vec<u32> = []
+    for e in s.queue { songs.push(e.song) }
+    check(mut s, songs.len() >= 3 && songs[0..3] == [30, 31, 32] && s.p.song == 31, "the queue is back although the library had to be fetched")
+    check(mut s, is_starred(url, s.ids[22]), "and a star that waited has reached the server")
+}
+
+priv fn somebody_else(c: core.Core, mut s: Seen, url: str, other: str) needs {
+    std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks, http.Client,
+} {
+    if !enter(c, mut s, url) { return }
+    // Songs far down the list are skipped, one is heard, one is starred.
+    let far: Vec<u32> = []
+    for i in 700u32..712 { far.push(i) }
+    c.send(.Play { songs: far, at: 0, source: "" })
+    for _ in 0..8 {
+        let _ = wait(c, mut s, 2000, { s => s.p.moving })
+        let _ = wait(c, mut s, 60, { _s => false })
+        c.send(.Next)
+    }
+    let short: u32 = 0
+    for i in 0..s.ms.len() { if s.ms[i] >= 1000 && s.ms[i] < 3000 { short = i.to_u32() } }
+    fault(url, "fault?kind=refuse&path=scrobble")
+    fault(url, "fault?kind=refuse&path=/star")
+    c.send(.Play { songs: [short, short], at: 0, source: "" })
+    let _ = wait(c, mut s, 4000, { _s => false })
+    c.send(.Star { song: 23, on: true })
+    let _ = wait(c, mut s, 1500, { _s => false })
+    let star = s.ids[23].clone()
+    expire(c, mut s, url)
+    s.lists.clear()
+    if !enter(c, mut s, other) { return }
+    let _ = wait(c, mut s, 3000, { _s => false })
+    check(mut s, s.queue.is_empty() && s.p.song == core.NO_SONG, "somebody else does not find the queue of the one before")
+    check(mut s, s.ids.len() < 100, "nor their library: ${s.ids.len()} songs")
+    check(mut s, asked(other, "scrobble") + asked(other, "star") + asked(other, "savePlayQueueByIndex") == 0, "and nothing the one before did is told their server")
+    check(mut s, requests(other, "/api/events") > 0, "their server's own news are listened to")
+    // Thirty songs that belong together, for a taste that knows only this library.
+    c.send(.Radio(3))
+    check(mut s, wait(c, mut s, 6000, { s => s.queue.len() > 5 }), "a radio works in the smaller library")
+    c.send(.SignOut)
+    let _ = wait(c, mut s, 300, { _s => false })
+    fault(url, "clear")
+    s.lists.clear()
+    if !enter(c, mut s, url) { return }
+    let _ = wait(c, mut s, 3000, { _s => false })
+    check(mut s, is_starred(url, star), "the first listener's star waited for them")
+}

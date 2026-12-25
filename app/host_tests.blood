@@ -594,3 +594,113 @@ test "a cover the server is slow with holds up no library" {
         shop.close()
     }
 }
+
+test "what a search found follows its rows into a new library" {
+    let h = Host {}
+    let first = core_library()
+    first.albums = [core.Album { id: "x", title: "Aardvark" }, core.Album { id: "al", title: "Tide Tables", songs: [0] }]
+    first.artists = [core.Artist { id: "y", name: "Ada" }, core.Artist { id: "ar", name: "Vera Lind", albums: [1], songs: [0] }]
+    let s = State { lib: library_of(move first) }
+    do_all(mut s, [.Query("tide")])
+    let _ = told(mut h, mut s, [])
+    assert h.learns(mut s, .Found { query: "tide", found: core.Found { songs: [0], albums: [0, 1], artists: [0, 1], playlists: [0] } })
+    let next = core_library()
+    next.playlists = []
+    let _ = h.shelve(mut s, library_of(move next))
+    assert s.found.albums == [0] && s.found.artists == [0] && s.found.playlists.is_empty() && s.found.songs == [0]
+    // The new library may have more to say.
+    assert s.asks == [.Search]
+    // Rows of a library that is not here yet, or not any more.
+    assert h.learns(mut s, .Found { query: "tide", found: core.Found { songs: [0, 2], albums: [0, 1], artists: [7], playlists: [0] } })
+    assert s.found.songs == [0] && s.found.albums == [0] && s.found.artists.is_empty() && s.found.playlists.is_empty()
+}
+
+test "faces for words that waited for a library are asked for though a second library waited too" {
+    if std.os.target() is .MacOs { return }
+    let h = Host {}
+    let s = a_state()
+    s.player.song = 2
+    let seen = false
+    let _ = h.hear(mut s, .Library(core_library()), mut seen)
+    let _ = h.hear(mut s, some_words(), mut seen)
+    let _ = h.hear(mut s, .Library(core_library()), mut seen)
+    let next = h.shelve(mut s, a_library())
+    assert next is .Shelve(_)
+    assert !h.unfit.is_empty()
+}
+
+test "covers that failed while the session was over are asked for after the next sign in" {
+    let h = Host {}
+    let s = a_state()
+    let a = Art { cover: 4, px: 80, look: .Gray }
+    assert h.learns(mut s, .Door { door: .Shut, fault: .None })
+    s.covers.fail_art(a)
+    s.covers.begin_frame()
+    let _ = s.covers.get(a)
+    assert !s.covers.hungry()
+    assert h.learns(mut s, .Door { door: .Open, fault: .None })
+    let _ = s.covers.get(a)
+    assert s.covers.hungry()
+}
+
+test "somebody else at the door signs the one before out" {
+    let h = Host {}
+    let s = queued(mut h)
+    s.server = "https://music.example"
+    s.user = "vera"
+    let _ = h.learns(mut s, .Door { door: .Open, fault: .None })
+    let _ = h.learns(mut s, .Marked { song: 1, fault: .Unplayable })
+    // The session is over by itself.
+    let _ = h.learns(mut s, .Door { door: .Shut, fault: .None })
+    let same = told(mut h, mut s, [.SignIn])
+    assert same.len() == 1 && same[0] is .SignIn { .. } && s.queue.len() == 4
+    let _ = h.learns(mut s, .Door { door: .Shut, fault: .Rejected })
+    let other = told(mut h, mut s, [.User("ada"), .SignIn])
+    assert other.len() == 2 && other[0] is .SignOut
+    assert other[1] is .SignIn { user, .. } && user == "ada"
+    assert s.queue.is_empty() && s.lib.songs.is_empty() && s.player.song == NONE && s.page is .SignIn && s.signing_in
+    let _ = h.learns(mut s, .Door { door: .Open, fault: .None })
+    let _ = h.shelve(mut s, a_library())
+    assert s.lib.songs[1].fault is .Fine
+}
+
+test "skipping through songs leaves one cover to lay out and no queue of them" {
+    provide { std.sys.Host } {
+        let .Some(shop) = (move try Shop.new("nowhere")).ok() else {
+            assert false
+            return
+        }
+        let h = Host {}
+        let s = a_state()
+        for i in 0u64..6 {
+            s.lib.songs[i].cover = i.to_u32() + 1
+            s.player.song = i.to_u32()
+            h.keep_art(s, shop)
+        }
+        assert shop.waits.try_recv() is .Ok(.Lay(1))
+        assert shop.waits.try_recv() is .Err(_)
+        let _ = shop.laid.try_send((1, "first"))
+        h.keep_art(s, shop)
+        assert h.now_playing(s).art_path.is_empty()
+        assert shop.waits.try_recv() is .Ok(.Lay(6))
+        let _ = shop.laid.try_send((6, "last"))
+        h.keep_art(s, shop)
+        assert h.now_playing(s).art_path == "last"
+        assert shop.waits.try_recv() is .Err(_)
+        shop.close()
+    }
+}
+
+test "a search from before the library finds nothing false, and is asked again when it comes" {
+    let h = Host {}
+    let s = State {}
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Query("zzz"), mut cmds)
+    s.asks.clear()
+    s.answer("zzz", Found {})
+    assert sheet_of(s, s.grid()).len == 0
+    let _ = h.shelve(mut s, library_of(core_library()))
+    assert s.asks == [Ask.Search] && sheet_of(s, s.grid()).len == 0
+    s.answer("zzz", Found {})
+    assert sheet_of(s, s.grid()).len == 1
+}

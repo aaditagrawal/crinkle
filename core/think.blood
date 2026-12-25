@@ -16,6 +16,8 @@ enum TasteJob {
     Star { song: u32, on: bool }
     Bar { song: u32, barred: bool }
     Search(str)
+    /// The listener is gone, and the rows of their songs mean nothing any more.
+    Forget
 }
 
 /// A playlist, as far as taste cares.
@@ -73,6 +75,10 @@ fn Core.think(c: Core) needs { std.sys.Clock, std.sys.Net, std.sys.Random } {
                     let first = std.mem.take(mut early)
                     for j in move first { c.work_out(mut brains[0], move j) }
                 }
+            }
+            .Forget => {
+                brains.clear()
+                early.clear()
             }
             j => if brains.len() > 0 { c.work_out(mut brains[0], move j) } else { early.push(move j) }
         }
@@ -176,7 +182,7 @@ priv fn Core.work_out(c: Core, mut b: Brain, move j: TasteJob) needs { std.sys.C
     let now = wall_ms()
     if j is .Shuffle { .. } | .Search(_) { b.freshen(now) }
     match move j {
-        .Learn { .. } => {}
+        .Learn { .. } | .Forget => {}
         .Shuffle { turn, songs, after } => {
             let deal = taste.Deal { count: taste.ALL, seed: any_seed(), from: after }
             let got = b.world.shuffle(.Songs(songs.clone()), deal, [])

@@ -20,8 +20,9 @@ fn light(mut v: ui.View<Msg>, s: State, cover: u32, w: f32) {
     v.image_styled("light", ui.Size { w, h: HERO_H }, field, st)
 }
 
-/// Below this size a title takes two lines instead of shrinking on.
-const TITLE_ONE_LINE: f32 = 44.0
+/// Below this size a title takes two lines instead of shrinking on. No larger than the first of `TITLE_SIZES`, or a title
+/// that fits on one line would get the room of two and hang over the numbers it stands on.
+const TITLE_ONE_LINE: f32 = 36.0
 
 /// The air a face keeps at the left of a first letter: stems and bowls have some, crossbars and diagonals almost none.
 pub fn air(text: str) -> f32 {
@@ -180,7 +181,7 @@ pub fn home_hero(mut v: ui.View<Msg>, s: State, g: Grid) {
             v.row("foot", tall(BLOCK)) { mut v =>
                 gap(mut v, "in", 16.0)
                 v.row("facts", ui.Box { h: .Fill, align: .Center }) { mut v =>
-                    song_count(mut v, "songs", s.lib.order.len(), 13.0, SOFT, BLOCK)
+                    if s.lib.known { song_count(mut v, "songs", s.lib.order.len(), 13.0, SOFT, BLOCK) }
                 }
                 v.stack("block", ui.Box { w: .Fixed { pt: BLOCK }, h: .Fixed { pt: BLOCK }, style: tone(mut v, PAPER) }) { mut v =>
                     sign(mut v, .Shuffle, 24.0, INK, BLOCK, BLOCK)
@@ -218,7 +219,7 @@ pub fn rings(mut v: ui.View<Msg>, s: State, g: Grid, h: f32) {
                             c.ring(mid, r, 0.0, 6.2831855, 1.0, ui.canvas.StrokeStyle { width: 2.0, ink: LINE })
                             if on { c.ring(mid, r, -1.5707964, 4.712389, std.num.max<f32>(share, 0.004), ui.canvas.StrokeStyle { width: 6.0, ink: PAPER }) }
                         }
-                        line_in(mut v, "n", grouped(n), 26.0, LIGHT, if on { TEXT } else { MUTE }, side, side, .Center)
+                        if s.lib.known { line_in(mut v, "n", grouped(n), 26.0, LIGHT, if on { TEXT } else { MUTE }, side, side, .Center) }
                     }
                 }
                 drop(mut v, "gap", 8.0)

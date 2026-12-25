@@ -496,14 +496,21 @@ pub fn lines_over(mut v: ui.View<Msg>, text: str, pt: f32, face: u8, w: f32, mos
     if from < text.len() { most + 1 } else { k }
 }
 
+/// How much of `text` the line from `from` shows, and where the next one starts. The space it breaks at is not part of it,
+/// or a line that only just fits would end in dots.
+priv fn row_of(mut v: ui.View<Msg>, text: str, from: u64, pt: f32, face: u8, w: f32) -> (u64, u64) {
+    let to = break_at(mut v, text, from, pt, face, w)
+    (trimmed(text, from, to), to)
+}
+
 /// Any text over as many lines as it takes in `w`, `pitch` apart, but at most `most` of them.
 pub fn words_over(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, ink: ui.Color, w: f32, pitch: f32, most: u64) {
     v.col(key, ui.Box { w: .Fixed { pt: w } }) { mut v =>
         let from: u64 = 0
         let k: u64 = 0
         while from < text.len() && k < most {
-            let to = if k + 1 == most { text.len() } else { break_at(mut v, text, from, pt, face, w) }
-            let part: view str = text[from..to]
+            let (shown, to) = if k + 1 == most { (text.len(), text.len()) } else { row_of(mut v, text, from, pt, face, w) }
+            let part: view str = text[from..shown]
             v.stack_at("line", k, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: pitch } }) { mut v => words(mut v, "words", part, pt, face, ink, w, pitch) }
             from = to
             k += 1

@@ -75,6 +75,8 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Quit => if !s.quitting {
             s.quitting = true
+            // Half a name is no playlist: the caret that leaves with the window confirms nothing.
+            s.naming = .None
             s.asks.push(.Quit)
         }
         .Open(page) => open(mut s, page)
@@ -285,6 +287,12 @@ fn show_entry(mut s: State, place: u64) {
 
 /// Forgets whose music this was at once; the player tells the server and the disk.
 fn sign_out(mut s: State) {
+    forget_listener(mut s)
+    s.asks.push(.SignOut)
+}
+
+/// Takes everything of one listener out of the window.
+fn forget_listener(mut s: State) {
     s.leaving = false
     s.lib = Library {}
     s.player = Player { volume: s.player.volume, muted: s.player.muted }
@@ -302,7 +310,6 @@ fn sign_out(mut s: State) {
     s.rail_scroll = 0.0
     s.made = ""
     show(mut s, Visit { page: .SignIn })
-    s.asks.push(.SignOut)
 }
 
 /// Lists the open page's songs again; the host calls it after the library changed under the page.

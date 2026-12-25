@@ -87,6 +87,7 @@ The worker's loop: `next` waits for an order; request `Range: bytes=<from>-`; `s
 - `lost` makes `next` answer again at once, from the first missing byte: back off yourself.
 - The server ignored the range and sent the file from 0: `begins_at(order, 0)`, then push it all.
 - No length at all (transcode): just `done` at the end. With a known length, `done` too early counts as `lost`.
+- `Feed.unread(f) -> u64`: bytes that came and were not read yet, for a worker that fetches for others while the engine has enough.
 - An error page needs no care: it fails as `NotAudio`. For a 404 or 403 call `refuse(code)`: `Failed { Refused { code } }`.
 - Closing a feed without `done` or `refuse` leaves the song starving for ever.
 - A song starts with 0.15 s decoded beyond the output's buffer. Run dry, it goes on with 0.4 s, and with twice as much each time it
@@ -143,7 +144,8 @@ if p.phase is .Playing { ear.look(p.now) } else { ear.rest(dt) }
 - A device change of rate (44.1 to 96 kHz) reopens the device between songs; equal rates join sample to sample.
 - Pause, seek and skip fade over 12 ms. A pause is heard after the device buffer, about 120 ms. A seek or skip takes back what the
   device has not played yet, all but a fifth of the buffer, so it is heard after about 40 ms; where the device can't take frames
-  back, after the whole buffer. The buffer doubles up to 500 ms after two underruns. The device closes after 20 s of silence.
+  back, after the whole buffer. The buffer doubles up to 500 ms after two underruns; the frames written last go
+  to the new one, so none is lost. The device closes after 20 s of silence.
 - On a Mac the buffer is half of `buffer_ms`. A seek or skip fades out in the queue itself (8 ms), empties it and goes on in the
   same queue, which is heard after about 27 ms. The queue of another rate opens beside the old one, 80 to 420 ms the first time;
   up to three stay open without sound while music plays, so going back to a rate costs no more than any skip.

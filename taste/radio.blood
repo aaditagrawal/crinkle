@@ -20,11 +20,14 @@ priv const NEARNESS: f32 = 2.0
 /// What the server's word counts at most.
 priv const SERVER: f32 = 9.0
 
-/// The next `count` songs. Fewer only when the library has no more that can play.
-pub fn World.radio(w: World, s: Session, count: u64, seed: u64) -> Vec<u32> {
+/// The next `count` songs. Fewer only when the library has no more that can play. Rows it doesn't have are passed over.
+pub fn World.radio(w: World, asked: Session, count: u64, seed: u64) -> Vec<u32> {
     let lib: view Library = w.lib
     let n = lib.len()
     if count == 0 || n == 0 { return [] }
+    let s = Session { similar: asked.similar.clone() }
+    for x in asked.queue { if x.to_u64() < n { s.queue.push(x) } }
+    for x in asked.skipped { if x.to_u64() < n { s.skipped.push(x) } }
     let r = std.rand.seeded(seed ^ 0x524144494F)
     let tail: Vec<u32> = []
     for k in 0..(if s.queue.len() < 5 { s.queue.len() } else { 5 }) { tail.push(s.queue[s.queue.len() - 1 - k]) }

@@ -121,7 +121,7 @@ test "the first line stands where every line does once it is sung" {
     r.w.invalidate()
     r.frame()
     let second = r.w.rect_of(line_id(1))
-    assert before is .Some(a) && first is .Some(b) && second is .Some(c) && a.y == b.y + 50.0 && b.y == c.y
+    assert before is .Some(a) && first is .Some(b) && second is .Some(c) && a.y == b.y + 49.0 && b.y == c.y
 }
 
 test "the keyboard shows on a lyric line, and a click leaves no sign" {
@@ -200,4 +200,38 @@ test "a warm frame of now playing allocates nothing, with words and in a pause" 
     }
     let spent = std.perf.heap_allocs() - before
     assert spent == 0
+}
+
+test "a line the edge would cut goes out, and every other one stands whole" {
+    let s = fixture_state(120)
+    let r = rig_of(move s, .Playing)
+    let words_ = page_words().child("words")
+    let .Some(box_) = r.w.rect_of(words_) else { assert false; return }
+    // The rows of the text the tests measure with.
+    let pitch: f32 = 16.0 * 28.0 / 13.0
+    let cut: u64 = 0
+    for at in 0..r.s.lyrics.lines.len() {
+        r.s.player.at_ms = r.s.lyrics.lines[at].at_ms.to_u64() + 1
+        r.w.invalidate()
+        r.frame()
+        let .Some(sung) = r.w.rect_of(words_.child("lines").index(at)) else { assert false; return }
+        let whole: (u64, u64) = (0, 0)
+        r.w.invalidate()
+        let _ = r.w.step_with(r.s, mut r.sh, ui.OutlineText {}, { s, mut v =>
+            draw(s, mut v)
+            whole = whole_lines(mut v, s, at, 0, s.lyrics.lines.len(), sung.y - box_.y, 0, box_.w - 48.0, box_.h, 28.0, pitch)
+        })
+        assert whole.0 <= at && at < whole.1
+        for i in 0..r.s.lyrics.lines.len() {
+            let .Some(line) = r.w.rect_of(words_.child("lines").index(i)) else { continue }
+            let (above, below) = (line.y - box_.y, line.y + line.h - box_.y)
+            let near = i + 1 >= at && i <= at + 1
+            if i >= whole.0 && i < whole.1 { assert near || (above > 0.0 && below < box_.h) } else {
+                assert above < CLEAR || below > box_.h - CLEAR
+                if below > CLEAR && above < box_.h - CLEAR { cut += 1 }
+            }
+        }
+    }
+    // Here some are cut, so this has been put to the test.
+    assert cut > 0
 }

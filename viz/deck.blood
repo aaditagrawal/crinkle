@@ -200,6 +200,9 @@ const RESTING: f32 = 0.36
 /// True when the music is paused and the board has settled: nothing will change until it goes on.
 pub fn Deck.still(d: Deck) -> bool { d.field.dim <= RESTING }
 
+/// Whether it has moved since the song began.
+pub fn Deck.has_begun(d: Deck) -> bool { d.begun }
+
 /// Moves the design on by `dt` seconds. On a pause it stops where it is and only its light sinks. Allocates nothing.
 pub fn Deck.step(mut d: Deck, now: Frame, dt: f32) {
     let t = if dt > 0.0 { std.f32.min(dt, 1.0) } else { 0.0 }

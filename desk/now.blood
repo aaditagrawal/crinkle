@@ -57,6 +57,8 @@ pub enum Event {
     /// The machine is about to sleep: pause and save now.
     Sleep,
     Wake,
+    /// The user wants pictures that keep still, or no longer does. Said once at the start only if so.
+    Still { on: bool },
 }
 
 /// Groups of properties that change together, as bits.

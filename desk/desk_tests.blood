@@ -65,7 +65,7 @@ test "every event survives the socket" {
     let all: Vec<Event> = [
         .PlayPause, .Play, .Pause, .Stop, .Next, .Previous, .SeekTo { ms: 123_456 }, .SeekBy { ms: -5000 },
         .SetVolume { level: 0.25 }, .SetShuffle { on: true }, .SetShuffle { on: false }, .SetRepeat { mode: .Off },
-        .SetRepeat { mode: .Track }, .SetRepeat { mode: .Queue }, .Raise { note: "" }, .Raise { note: "play ü" }, .Quit, .Sleep, .Wake,
+        .SetRepeat { mode: .Track }, .SetRepeat { mode: .Queue }, .Raise { note: "" }, .Raise { note: "play ü" }, .Quit, .Sleep, .Wake, .Still { on: true }, .Still { on: false },
     ]
     for e in all {
         let b: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -260,6 +260,11 @@ priv fn Side.welcome(mut s: Side) needs { std.sys.Net, std.sys.Poll } fails { st
     let r = h.reader()
     assert r.str(name)?.is(name, "org.mpris.MediaPlayer2.chillifries")
     s.reply(name, "")?
+    // Its questions about motion, which this bus leaves open.
+    for member in ["AddMatch", "Read", "AddMatch", "Read"] {
+        let m = s.message()?
+        assert read_head(m)?.member.is(m, member)
+    }
 }
 
 priv fn Side.end(move s: Side) needs { std.sys.Net } {

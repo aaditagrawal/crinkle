@@ -345,3 +345,88 @@ test "pictures of a large board that cost too much come half as often, and all o
     p.turn_to(mut s, Wish { w: 700.0, h: 700.0, ..small_wish(true) })
     assert p.beats == 1
 }
+
+test "the last size of a window that is dragged reaches the painter" {
+    provide { std.sys.Host } {
+        let .Some(e) = (move try Easel.new()).ok() else {
+            assert false
+            return
+        }
+        let s = watching()
+        s.board.up = true
+        s.board.vast = true
+        for i in 0u64..100 {
+            s.w = 1280.0 + i.to_f32()
+            let _ = e.ask(mut s)
+        }
+        e.dress(7, viz.Cover.none())
+        let kept: Option<Cue> = .None
+        assert e.newest(Wish {}, mut kept) == s.board_wish()
+        assert kept is .Some(.Dress { .. })
+        e.close()
+    }
+}
+
+test "a window that plays without a word is asked once a second all the same" {
+    let b = Board {}
+    b.hush(true, 5_000_000_000)
+    assert b.quiet
+    b.hush(true, 5_900_000_000)
+    assert b.quiet
+    b.hush(true, 6_000_000_000)
+    assert !b.quiet
+    b.hush(true, 6_016_000_000)
+    assert b.quiet
+    b.hush(false, 6_032_000_000)
+    assert !b.quiet
+}
+
+/// The mean light of what the board shows.
+priv fn light_of(d: viz.Deck) -> f64 {
+    let sum: u64 = 0
+    let px = d.screen.pixels
+    let i: u64 = 0
+    while i + 2 < px.len() {
+        sum += px[i].to_u64() + px[i + 1].to_u64() + px[i + 2].to_u64()
+        i += 4
+    }
+    sum.to_f64() * 4.0 / (px.len().to_f64() * 3.0)
+}
+
+test "a visualiser opened while paused is one clear picture in its cover's colours, and moves when the music does" {
+    let now: u64 = 1_000_000_000
+    for kind in 0..viz.KINDS.len() {
+        let p = Painter.new()
+        let s = Slate {}
+        let w = Wish { kind, w: 320.0, h: 320.0, song: 3, cover: 5, length_ms: 60_000 }
+        p.turn_to(mut s, w)
+        assert p.is_busy() && p.paint(mut s.deck[0], false, 0.0, now) && !p.is_busy()
+        assert light_of(s.deck[0]) > 8.0
+        // The cover comes later than the board: one more picture, and that is all.
+        let .Some(file) = fixture_cover(5) else { assert false; return }
+        let .Some(made) = cloth(file) else { assert false; return }
+        p.dress(5, move made, mut s)
+        assert p.is_busy() && p.paint(mut s.deck[0], false, 0.0, now) && !p.is_busy()
+        assert light_of(s.deck[0]) > 8.0
+        // Pressed play: it stays until something sounds.
+        let on = w
+        on.playing = true
+        p.turn_to(mut s, on)
+        assert p.is_busy() && !s.deck[0].still()
+        let _ = p.paint(mut s.deck[0], true, 0.0, now + FRAME_NS)
+        assert !p.posed && p.is_busy()
+        // Paused again it settles as ever, and is not posed anew.
+        p.turn_to(mut s, w)
+        let n: u64 = 0
+        while p.is_busy() && n < 200 {
+            let _ = p.paint(mut s.deck[0], false, 0.0, now + (n + 2) * FRAME_NS)
+            n += 1
+        }
+        assert n > 5 && n < 200 && !p.posed
+        // Reduced motion from here on: a still picture in full light, not the settled one.
+        let calm = w
+        calm.calm = true
+        p.turn_to(mut s, calm)
+        assert p.paint(mut s.deck[0], false, 0.0, now + 300 * FRAME_NS) && s.deck[0].field.dim == 1.0 && !p.is_busy()
+    }
+}

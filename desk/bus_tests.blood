@@ -404,3 +404,46 @@ test "fuzz: a mad bus never traps the talk" (seed: u64) {
     }
     assert survived > 0 && !ev.is_empty()
 }
+
+/// What the portal says about one setting: the answer to `asked`, or a signal without it.
+priv fn portal_says(asked: Option<std.bytes.Bytes>, i: u64, value: u32) -> std.bytes.Bytes fails { Bad } {
+    let m: std.bytes.Bytes = std.bytes.Bytes.new()
+    if asked is .Some(q) {
+        begin(mut m, RETURN, 79, "v", reply_to: read_head(q)?.serial, dest: ":1.4")
+        put_sig(mut m, "v")
+    } else {
+        begin(mut m, SIGNAL, 80, "ssv", path: "/org/freedesktop/portal/desktop", interface: "org.freedesktop.portal.Settings", member: "SettingChanged")
+        put_str(mut m, ["org.gnome.desktop.interface", "org.freedesktop.appearance"][i])
+        put_str(mut m, ["enable-animations", "reduced-motion"][i])
+    }
+    put_sig(mut m, ["b", "u"][i])
+    put_u32(mut m, value)
+    finish(mut m)
+    m
+}
+
+test "a desktop that wants less motion is asked once and heard whenever it changes" {
+    let p = connected(.Session)?
+    let none = NowPlaying {}
+    let ev: Vec<Event> = []
+    let named: std.bytes.Bytes = std.bytes.Bytes.new()
+    begin(mut named, RETURN, 78, "u", reply_to: read_head(sent(mut p)?)?.serial)
+    put_u32(mut named, 1)
+    finish(mut named)
+    p.feed(named, none, 0, mut ev)
+    assert holds(sent(mut p)?, "enable-animations")
+    let first = sent(mut p)?
+    assert holds(sent(mut p)?, "reduced-motion")
+    let second = sent(mut p)?
+    assert p.pending().is_empty()
+    // Animations on and no wish for less: nothing to say.
+    p.feed(portal_says(.Some(first), 0, 1)?, none, 0, mut ev)
+    p.feed(portal_says(.Some(second), 1, 0)?, none, 0, mut ev)
+    assert ev.is_empty()
+    p.feed(portal_says(.None, 0, 0)?, none, 0, mut ev)
+    p.feed(portal_says(.None, 1, 1)?, none, 0, mut ev)
+    p.feed(portal_says(.None, 0, 1)?, none, 0, mut ev)
+    assert ev == [.Still { on: true }]
+    p.feed(portal_says(.None, 1, 0)?, none, 0, mut ev)
+    assert ev == [.Still { on: true }, .Still { on: false }] && p.step() is .Up
+}

@@ -50,6 +50,7 @@ pub struct Peer {
     /// The bus name of the one program whose sleep signals count.
     priv logind: str = ""
     priv awake: Awake = Awake {}
+    priv still: Still = Still {}
 }
 
 /// A conversation that starts by saying we are user `uid`.
@@ -203,14 +204,14 @@ priv fn Peer.take(mut p: Peer, buf: [u8], h: Head, n: NowPlaying, at_us: i64, mu
             answer(mut p.msg, serial, buf, h, p.who, n, at_us, mut events)
             send(mut p)
         },
-        RETURN | ERROR => p.settle(buf, h)?,
-        SIGNAL => if p.role is .System { p.heard(buf, h, mut events)? },
+        RETURN | ERROR => p.settle(buf, h, mut events)?,
+        SIGNAL => if p.role is .System { p.heard(buf, h, mut events)? } else { p.stand_still(buf, h, mut events)? },
         _ => (),
     }
 }
 
 /// The answer to one of our own calls.
-priv fn Peer.settle(mut p: Peer, buf: [u8], h: Head) fails { Bad } {
+priv fn Peer.settle(mut p: Peer, buf: [u8], h: Head, mut events: Vec<Event>) fails { Bad } {
     let ok = h.kind == RETURN
     let r = h.reader()
     if h.reply_serial == p.hello_call {
@@ -231,13 +232,26 @@ priv fn Peer.settle(mut p: Peer, buf: [u8], h: Head) fails { Bad } {
         if ok && h.signature.is(buf, "u") && r.u32(buf)? == NAME_TAKEN {
             // Another player goes by our name: the specification's way to live beside it.
             ask_name(mut p, "org.mpris.MediaPlayer2.${p.who.entry}.instance${p.pid}")
+            return
+        }
+        // The name is settled. The rules first, so that no change falls between.
+        for i in 0u64..2 {
+            ask_bus(mut p, "AddMatch", [still_rule(i)], NO_REPLY)
+            let serial = next_serial(mut p)
+            p.still.ask(i, serial, mut p.msg)
+            send(mut p)
         }
     } else if h.reply_serial == p.owner_call {
         if ok && h.signature.is(buf, "s") { p.logind = r.str(buf)?.text(buf) }
     } else if p.role is .Session {
         let serial = next_serial(mut p)
         if p.awake.hear(buf, h, p.who.name, serial, mut p.msg)? { send(mut p) }
+        p.stand_still(buf, h, mut events)?
     }
+}
+
+priv fn Peer.stand_still(mut p: Peer, buf: [u8], h: Head, mut events: Vec<Event>) fails { Bad } {
+    if p.still.hear(buf, h)? is .Some(on) { events.push(.Still { on }) }
 }
 
 priv fn Peer.heard(mut p: Peer, buf: [u8], h: Head, mut events: Vec<Event>) fails { Bad } {

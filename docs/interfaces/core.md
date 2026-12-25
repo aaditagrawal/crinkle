@@ -43,6 +43,7 @@ NewPlaylist AddToPlaylist RemoveFromPlaylist Covers Search Remember Refresh Slee
 - `Insert { songs, to }`: before the entry at place `to`, never before the current song. One step to undo, like every edit.
 - Stars and playlist edits the server has not taken within a second go to the disk and are sent by the next run; each happens once. A new
   playlist waits for the first sync of a run, and is told from the ones that were there before it was first sent; those ids are kept with it.
+  They wait for their own listener: through a sign out, a session that ends by itself, and somebody else at the same machine.
 - `Repeat(bool)`: the current song again and again, without a gap; `Player.repeat` says so. It ends by itself when another song is started by
   hand (Next, a click, Radio) and survives a restart.
 - `NewPlaylist { name, songs }`, `AddToPlaylist { list, songs }`, `RemoveFromPlaylist { list, at, song }`: `list` is `Playlist.id`, `at` and `song` as the
@@ -96,7 +97,8 @@ music waits and goes on by itself. Not there or not allowed marks at once, unrea
 Bytes that can't be decoded are thrown away and fetched once more before the song is marked. The place is never written for a list that is not on the disk yet.
 
 A song from the server is given to the engine 12 s ahead before the rest of the file goes to the disk first. A cover inside the file is not
-counted as music (`music_at`).
+counted as music, however small the pieces are in which it comes (`Front`), and the engine comes first again as soon as it has less than
+a second left unread (`sound.Feed.unread`).
 
 Without a network the library, covers, search and every song that is wholly on the disk go on as before; a song that is not waits, with
 `Trouble(.Offline)`. After a seek or a change of song the place may be corrected once by less than 0.1 s when the sound itself begins.
@@ -115,7 +117,7 @@ also at another sample rate: the engine opens the output at the new rate beside 
 `soak.blood` runs all of it against `mock` with a random listener and random faults and keeps books of its own of queue, plays, stars and places; `trial.blood`
 asks one question of `docs/ACCEPTANCE.md` at a time; `soak.sh` runs many side by side. Build with `blood build --release core.soak.main -o SOAK` (the entry in
 `package.blood` has to name it) and `mock.main`, then `SOAK=… MOCK=… core/soak.sh OUT a:cut+slow+html:1 b:@plays:7`. `SOAK_LIVES=5` kills it with -9 that often first.
-`SOAK_URL` is a mock's: never point it at a real server, it plays, stars and signs in for real.
+`accounts_probe.blood` asks who gets what when sessions end and listeners change, on two mocks. `SOAK_URL` is a mock's: never point it at a real server, it plays, stars and signs in for real.
 
 `Player.format` is the original file: `codec.name()` is `FLAC`, `WAV`, `MP3`, `AAC`, `VORBIS`, `OPUS` or empty; `bits` is 0 for the lossy ones, whose
 line is the name alone.

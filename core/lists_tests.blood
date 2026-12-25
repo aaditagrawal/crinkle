@@ -163,3 +163,14 @@ test "an edit whose answer was lost comes back with what the list held before it
     assert next.send() is .Some(.EditList { ticket, before, .. }) && ticket == 7 && before is .Some(held) && held == [1, 2, 3, 2]
     assert next.promises()[0] == kept[0]
 }
+
+test "what a list held before an edit is what it held when the edit first went out" {
+    let facts = some_facts()
+    let l = some_lists()
+    assert l.add(1, "a", [7], facts) && l.send() is .Some(_)
+    // It arrived and the answer is lost. The library that comes next has it already, and then the app ends.
+    l.renew([Playlist { id: "a", name: "Ash", songs: [1, 2, 3, 2, 7] }], 3, facts)
+    l.hold(1)
+    let kept = l.promises()
+    assert kept.len() == 1 && kept[0].sent && kept[0].before == [1, 2, 3, 2]
+}

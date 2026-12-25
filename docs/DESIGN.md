@@ -41,9 +41,9 @@ Keyboard = a 2 pt frame in paper, or on a paper block one in ink that lies 4 pt 
   The title is never wider than 640, so in a wide window the album stands close to its song.
   An album's own table has no covers, and an artist only under a song that isn't by the album's.
 - **Right, 344**: *Up next*, five rows, then **Lyrics** filling everything below it, about two thirds of the column.
-  Lyrics are large (22/30), current line paper, others mute, glides to keep the current line at one third.
+  Lyrics are large (22/29), current line paper, others mute, glides to keep the current line at one third.
   A line changes its tone while it glides; past four lines (a seek) the words are at the new place at once. The page ends
-  the words in a fade of about two lines, with no line cut in two over the one being sung.
+  the words in a fade of about two lines, and a line its edge would cut in two goes out as it glides there.
   Five seconds or more with nothing sung, in the song or before its first line: a row of 4 pt squares, one for each second,
   that turn paper as they pass. The keyboard on a line is a 2 pt paper bar at the column's left edge.
   Click a line to seek. Unsynced: plain scroll. None: the column gives its room to Up next.
@@ -64,12 +64,13 @@ playlist, search results, now playing (full window: cover in colour, lyrics, bar
 
 **Now playing** stands on one left edge, 24 from the cover: the letters of the title begin where the artist and the words do.
 The title is 48 on one line. One that would have to shrink by more than a quarter takes two lines of 36, or three of 28. Artist
-20, words 28/38. Where the words have 900 or more: title 72 (54, 40), artist 24, words 40/52.
+20, words 28/37. Where the words have 900 or more: title 72 (54, 40), artist 24, words 40/52.
 
 **The field** behind Shuffle all is the whole library on an old display: one lamp for a song, in the order they joined, the
 oldest at the left, column by column. Unplayed is an unlit lamp, new a pilot light, played a glow, starred a large one, and the
 last ones heard burn white. The playing song is the only colour. Resting on a ring lights its songs alone. Shuffle sends one
-wave out of its block, under half a second. Songs share a lamp only when they no longer fit 5 pt apart. Nothing lies under the
+wave out of its block, under half a second. Songs share a lamp only when they no longer fit 5 pt apart, and in
+a wide window few songs have large lamps, up to 29 pt apart. Nothing lies under the
 block, and the light sinks under the words. Collections keep the light of their cover: their songs are listed right below it.
 
 ## Opinionated playback
@@ -86,7 +87,7 @@ Grids of dots that feel like old hardware remembered well: fluorescent hi-fi dis
 phosphor that lingers. Original designs, drawn by our own maths. No copies of known visualisers, skins or characters.
 They live in now playing (key V, or a click on the cover, steps through them) and as a small one in place of the lyrics when a song has none.
 Grayscale like everything else; the dots may take the colours of the playing cover, because colour means playing.
-They follow what is heard, not what is decoded. On pause the dots settle and then nothing is drawn. Reduced motion shows a still field.
+They follow what is heard, not what is decoded. On pause the dots settle and then nothing is drawn. One that is opened while paused is a single clear picture. Reduced motion shows a still field.
 Few and excellent: ship only those that still look good after ten minutes.
 
 ## Doing things to songs

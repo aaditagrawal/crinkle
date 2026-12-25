@@ -110,7 +110,10 @@ fn top_bar(mut v: ui.View<Msg>, s: State, g: Grid) {
             }
             tabs(mut v, s)
             gap(mut v, "gap", 16.0)
-            line(mut v, "trouble", if g.compact { why } else { "" }, 13.0, MEDIUM, TEXT, TOP_H)
+            // At the far end of the row, or it would read as a fifth tab.
+            let far = v.style(ui.Style { font: ui.Font.aligned(13.0, MEDIUM, .Right), color: .Some(TEXT), text_trim: .Cap })
+            v.text_box("trouble", if g.compact { why } else { "" }, .Fill, .Fixed { pt: TOP_H }, far)
+            gap(mut v, "far", 16.0)
             find(mut v, s, g)
         }
         hairline(mut v, "under", .Bottom)

@@ -1,14 +1,49 @@
 namespace core
 
-test "a cover in front of the music is not counted as music" {
-    // A FLAC file: 34 bytes that say what it is, then a picture of 700000 bytes, the last block.
-    let head: Vec<u8> = [0x66, 0x4C, 0x61, 0x43, 0, 0, 0, 34]
-    for _ in 0..34 { head.push(1) }
-    for b in [0x86u8, 0x0A, 0xAE, 0x60, 0, 0] { head.push(b) }
-    assert music_at(head) == 4 + 4 + 34 + 4 + 700_000
+/// `file` in pieces of `size` bytes, the first one `first` long.
+priv fn in_pieces(file: [u8], first: u64, size: u64) -> Front {
+    let f = Front {}
+    let at: u64 = 0
+    while at < file.len() {
+        let n = std.num.min(if at == 0 { first } else { size }, file.len() - at)
+        f.see(at, file[at..at + n])
+        at += n
+    }
+    f
+}
+
+test "a cover in front of the music is not counted as music, however small the pieces are" {
+    // A FLAC file: 34 bytes that say what it is, 265 bytes of tags, a picture of 700000 bytes as the last block, music.
+    let file: Vec<u8> = [0x66, 0x4C, 0x61, 0x43, 0, 0, 0, 34]
+    for _ in 0..34 { file.push(1) }
+    for b in [0x04u8, 0, 0x01, 0x09] { file.push(b) }
+    for _ in 0..265 { file.push(2) }
+    for b in [0x86u8, 0x0A, 0xAE, 0x60] { file.push(b) }
+    let begins = file.len() + 700_000
+    for _ in 0..720_000 { file.push(3) }
+    // 247 bytes were the first piece of a real server's answer: the picture's head was not in it.
+    for how in [(247u64, 1369u64), (1, 1), (32_768, 32_768), (313, 5), (file.len(), 1)] {
+        let f = in_pieces(file, how.0, how.1)
+        assert f.known && f.at == begins
+        assert f.music(0, file.len()) == 20_000
+        assert f.music(0, begins - 5) == 0
+        assert f.music(begins + 100, begins + 300) == 200
+    }
+    let early = in_pieces(file[0..100_000], 247, 1369)
+    assert early.known && early.at == begins && early.music(0, 100_000) == 0
+    assert !in_pieces(file[0..247], 247, 1).known
+}
+
+test "where the music begins in other files" {
     // An MP3 file: a tag whose length has seven bits in each byte.
-    assert music_at([0x49, 0x44, 0x33, 4, 0, 0, 0, 0x2A, 0x5C, 0x60]) == 10 + (0x2A << 14) + (0x5C << 7) + 0x60
-    // Anything else is taken for music from its first byte.
-    assert music_at([0xFF, 0xFB, 0x90, 0, 0, 0, 0, 0, 0, 0, 0]) == 0
-    assert music_at([]) == 0
+    let tag: Vec<u8> = [0x49, 0x44, 0x33, 4, 0, 0, 0, 0x2A, 0x5C, 0x60, 9, 9]
+    for n in [1u64, 3, 4, 7, 12] { assert in_pieces(tag, n, n).at == 10 + (0x2A << 14) + (0x5C << 7) + 0x60 }
+    // Anything else is taken for music from its first byte, and so is a file seen from its middle on.
+    assert in_pieces([0xFF, 0xFB, 0x90, 0, 0, 0, 0, 0, 0, 0, 0], 2, 2).music(0, 11) == 11
+    let late = Front {}
+    late.see(5000, [1, 2, 3, 4, 5])
+    assert late.music(5000, 5005) == 5
+    let none = Front {}
+    none.see(0, [])
+    assert none.music(0, 0) == 0
 }

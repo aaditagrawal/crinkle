@@ -88,6 +88,8 @@ pub struct Mind {
     /// How many commands were carried out.
     pub obeyed: u64 = 0
 
+    /// The settings of the last run are here.
+    priv opened: bool = false
     priv now: Now = Now {}
     priv facts: Vec<Fact> = []
     priv serial: u64 = 0
@@ -153,6 +155,8 @@ pub struct Mind {
     /// There are some on the disk.
     priv vows_there: bool = false
     priv promise_at: u64 = 0
+    /// What a listener who signed out had not been able to tell the server, until it is written.
+    priv parting: Option<(Vec<(u32, bool)>, Vec<Promise>)> = .None
     priv seen_rev: u64 = 0
     /// The disk was told that a song repeats.
     priv seen_repeat: bool = false
@@ -660,12 +664,25 @@ priv fn loudness(mut m: Mind) {
 }
 
 priv fn sign_out(mut m: Mind) {
+    // Those of this listener stay on the disk for their next sign in.
+    if m.vows != m.vows_kept && (m.vows_there || owes_edits(m)) {
+        m.parting = .Some(m.promises())
+        m.owed.promises += 1
+        m.work.push(.SavePromises)
+    }
+    put_away(mut m)
+    m.door = .Shut
+    m.knock = 0
+    m.work.push(.Forget)
+}
+
+/// Nothing of the listener is left here.
+priv fn put_away(mut m: Mind) {
     m.queue.replace([], 0, "", false, 0)
     m.queue = Queue { serial: m.queue.serial, rev: m.queue.rev }
     stop(mut m)
     forget_answers(mut m)
-    m.door = .Shut
-    m.knock = 0
+    m.refused = NO_SONG
     m.sync_turn = 0
     m.unsynced = 0
     m.sync_again = false
@@ -681,7 +698,6 @@ priv fn sign_out(mut m: Mind) {
     m.repeat = 0
     m.seen_repeat = false
     m.list_at = 0
-    // Those of this listener stay on the disk for their next sign in.
     m.vows_kept = m.vows
     m.vows_there = false
     m.promise_at = 0
@@ -695,7 +711,6 @@ priv fn sign_out(mut m: Mind) {
     m.mail_at = 0
     m.star_at = 0
     m.seen_rev = m.queue.rev
-    m.work.push(.Forget)
 }
 
 priv fn quit(mut m: Mind) {
@@ -788,7 +803,8 @@ priv fn star_answer(mut m: Mind, song: u32, on: bool, answer: Answer) {
                 }
                 .Later => {
                     w.sure = false
-                    w.tries += 1
+                    // While nobody can be told, that says nothing about the star.
+                    if m.trouble is .None && m.door is .Open { w.tries += 1 }
                     if w.tries >= 5 { undo = true }
                 }
                 .Never => undo = w.want == on
@@ -831,16 +847,22 @@ priv fn send_lists(mut m: Mind) {
 
 /// The stars and the edits of playlists the server has not taken.
 pub fn Mind.promises(m: Mind) -> (Vec<(u32, bool)>, Vec<Promise>) {
+    if m.parting is .Some(p) { return p.clone() }
     let stars: Vec<(u32, bool)> = []
     for w in m.wishes { if w.is_open() { stars.push((w.song, w.want)) } }
     (stars, m.lists.promises())
 }
 
+/// There is a star or an edit the server has not taken.
+priv fn owes_edits(m: Mind) -> bool {
+    for w in m.wishes { if w.is_open() { return true } }
+    m.lists.pending() > 0
+}
+
 /// What the server does not take within a second goes to the disk, and is gone from there once it did.
 priv fn keep_promises(mut m: Mind) {
     if m.vows == m.vows_kept { return }
-    let open = m.lists.pending() > 0
-    for w in m.wishes { if w.is_open() { open = true } }
+    let open = owes_edits(m)
     if !open && !m.vows_there {
         m.vows_kept = m.vows
         m.promise_at = 0
@@ -920,10 +942,14 @@ pub fn Mind.hear(mut m: Mind, move n: News, now: Now) {
     soak(mut m, now)
     match move n {
         .Opened { signed, volume, muted, plays } => {
-            m.volume = if volume.is_nan() { 1.0 } else { std.num.clamp<f32>(volume, 0.0, 1.0) }
-            m.muted = muted
-            m.work.push(.Volume { level: if muted { 0.0 } else { m.volume } })
-            if m.door is .Opening { m.door = if signed { .Open } else { .Shut } }
+            // After a sign in it tells only of the plays.
+            if !m.opened {
+                m.opened = true
+                m.volume = if volume.is_nan() { 1.0 } else { std.num.clamp<f32>(volume, 0.0, 1.0) }
+                m.muted = muted
+                m.work.push(.Volume { level: if muted { 0.0 } else { m.volume } })
+                if m.door is .Opening { m.door = if signed { .Open } else { .Shut } }
+            }
             m.serial = std.num.max(m.serial, plays)
             for i in 1..plays + 1 { m.mail.push(Mail { ticket: i, busy: false, kept: true }) }
             if signed {
@@ -935,8 +961,14 @@ pub fn Mind.hear(mut m: Mind, move n: News, now: Now) {
             m.knock = 0
             m.door = .Open
             m.trouble = .None
+            m.parting = .None
+            // What waited when the session ended.
+            m.mail_at = m.now.ms
+            m.star_at = m.now.ms
+            m.list_at = m.now.ms
             sync(mut m)
         }
+        .Stranger => put_away(mut m)
         .SignInFailed { turn, why } => if turn == m.knock {
             m.knock = 0
             m.door = .Shut
@@ -950,7 +982,6 @@ pub fn Mind.hear(mut m: Mind, move n: News, now: Now) {
             m.at_ms = ms
             m.since = m.now.ms
             m.door = .Shut
-            m.lists.give_up(m.facts)
             m.sync_turn = 0
             m.sync_at = 0
             m.probe_at = 0
@@ -1070,8 +1101,8 @@ pub fn Mind.hear(mut m: Mind, move n: News, now: Now) {
         .Listed { ticket, answer, list } => {
             let stamp = turn(mut m)
             m.vows += 1
-            if answer is .Later && !(m.trouble is .None) {
-                // It goes on when the server is back.
+            if answer is .Later && (!(m.trouble is .None) || !(m.door is .Open)) {
+                // It goes on when the server is back, or the listener.
                 m.lists.hold(ticket)
                 settle(mut m)
                 return
@@ -1212,7 +1243,7 @@ priv fn settle(mut m: Mind) {
     if m.moving && m.place_at == 0 { m.place_at = m.now.ms + PLACE_EVERY_MS }
     flush(mut m)
     if due(m, m.mail_at) { send_mail(mut m) }
-    if due(m, m.star_at) { if m.trouble is .None { send_stars(mut m) } else { m.star_at = 0 } }
+    if due(m, m.star_at) { if m.trouble is .None && m.door is .Open { send_stars(mut m) } else { m.star_at = 0 } }
     if due(m, m.list_at) { send_lists(mut m) }
     keep_promises(mut m)
     if due(m, m.probe_at) {

@@ -92,6 +92,8 @@ pub fn Ring.at(r: Ring) -> u64 {
 
 /// Everything the library pages show, held by index: a page is a list of `u32`.
 pub struct Library {
+    /// It has been filled. Until then nobody knows how many songs there are, and no number says 0.
+    pub known: bool = false
     pub songs: Vec<Song> = []
     /// The Songs page: the rows of `songs` in the order to show, without those the server dropped.
     pub order: Vec<u32> = []
@@ -111,6 +113,7 @@ pub struct Library {
 /// Makes the spoken names, and lists every song when `order` is still empty. Call it once after filling or
 /// changing `songs`.
 pub fn Library.seal(mut l: Library) {
+    l.known = true
     for song in mut l.songs { song.spoken = "Play ${song.title} by ${song.artist}" }
     if l.order.is_empty() { for i in 0..l.songs.len() { l.order.push(i.to_u32()) } }
 }

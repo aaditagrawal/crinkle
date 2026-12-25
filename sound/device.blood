@@ -316,6 +316,26 @@ priv fn Device.write(mut d: Device, c: Core, bell: std.sync.Channel<u8>, frames:
     }
 }
 
+/// Opens the device anew with twice the buffer, right after it ran dry. All it held then are the `frames` frames written
+/// last, which still stand in `block`: the new one gets them, so nothing of the song is lost on the way.
+fn Device.grow(mut d: Device, c: Core, output: Output, rate: u32, bell: std.sync.Channel<u8>, frames: u64) -> bool needs { AlsaSys, QueueSys } {
+    d.buffer_ms = std.num.min(d.buffer_ms * 2, MOST_BUFFER_MS)
+    // The period grows too, and a block of another size begins empty.
+    let last = d.block.clone()
+    let run = std.num.min(d.run, frames)
+    d.close()
+    if !d.open(c, output, rate) { return false }
+    let again = std.num.min(frames, d.period)
+    if again == 0 { return true }
+    d.block.copy_from_slice(0, last, 0, again * 8)
+    if !d.write(c, bell, again) {
+        d.close()
+        return false
+    }
+    d.run = run
+    true
+}
+
 /// Frames handed over but not heard, silence included.
 priv fn Device.delay(d: Device) -> u64 needs { AlsaSys, QueueSys } {
     match d.line {
@@ -505,8 +525,7 @@ fn run_output(c: Core, output: Output, buffer_ms: u64, bell: std.sync.Channel<u8
                 d.note(c)
                 if c.xruns.load(.Relaxed) >= d.xruns + 2 && d.buffer_ms < MOST_BUFFER_MS {
                     // The machine is busier than this buffer can take.
-                    d.buffer_ms = std.num.min(d.buffer_ms * 2, MOST_BUFFER_MS)
-                    d.close()
+                    if d.grow(c, output, p.rate, bell, frames) { p.reserve = d.buffer }
                 }
             }
             .Quiet => {

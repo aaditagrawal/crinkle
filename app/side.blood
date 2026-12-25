@@ -21,7 +21,7 @@ pub fn side(mut v: ui.View<Msg>, s: State, g: Grid) {
             if words && !reaching {
                 lyrics_head(mut v, s, ahead > 0)
                 left -= HEAD_H
-                if open { lyrics(mut v, s, g.side, left, 22.0, 30.0, 16.0) }
+                if open { lyrics(mut v, s, g.side, left, 22.0, 29.0, 16.0) }
             }
             // A song without words leaves the place to the visualiser.
             let slot = s.slot_height(g)
@@ -243,9 +243,10 @@ fn timed_lines(mut v: ui.View<Msg>, s: State, w: f32, h: f32, pt: f32, pitch: f3
     let move_ = way_to(s, anchor, held)
     let first = if anchor > up { anchor - up } else { 0 }
     let end = std.num.min<u64>(anchor + down, count)
+    let whole = if held { (first, end) } else { whole_lines(mut v, s, anchor, first, end, top, opening, w - pad * 2.0, h, pt, pitch) }
     v.stack("words", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: clipped(mut v) }) { mut v =>
         v.list("lines", ui.Box.fill(), ui.ListAt { first, end, anchor, top, sticky: .None, count }) { mut v =>
-            for i in first..end { timed_line(mut v, s, i, now, if i == 0 { opening } else { 0 }, move_, w, pt, pitch, pad) }
+            for i in first..end { timed_line(mut v, s, i, now, i >= whole.0 && i < whole.1, if i == 0 { opening } else { 0 }, move_, w, pt, pitch, pad) }
         }
         sink(mut v, "in", .Top, pitch * 1.5, FOCUS_X + FRAME_W)
         sink(mut v, "out", .Bottom, pitch * 2.0, FOCUS_X + FRAME_W)
@@ -258,27 +259,65 @@ fn timed_lines(mut v: ui.View<Msg>, s: State, w: f32, h: f32, pt: f32, pitch: f3
     }
 }
 
+/// How far from the edge a row of the words has to end. Nearer, the fade leaves its letters without their feet.
+const CLEAR: f32 = 18.0
+
+/// The lines of `first..end` that show whole once the words rest. One that the edge would cut goes out as it glides
+/// there, for a strip of letters reads as dirt. The two beside the one being sung stay if a row of them shows.
+fn whole_lines(mut v: ui.View<Msg>, s: State, anchor: u64, first: u64, end: u64, top: f32, opening: u64, w: f32, h: f32, pt: f32, pitch: f32) -> (u64, u64) {
+    let air_ = BETWEEN * 0.5
+    let from = anchor
+    let y = top
+    while from > first {
+        let tall_ = line_height(mut v, s, from - 1, opening, w, pt, pitch)
+        let seen = if from == anchor { y - air_ - pitch } else { y - tall_ + air_ }
+        if seen < CLEAR { break }
+        from -= 1
+        y -= tall_
+    }
+    let to = std.num.min<u64>(anchor + 1, end)
+    y = top + line_height(mut v, s, anchor, opening, w, pt, pitch)
+    while to < end {
+        let tall_ = line_height(mut v, s, to, opening, w, pt, pitch)
+        let seen = if to == anchor + 1 { y + air_ + pitch } else { y + tall_ - air_ }
+        if seen > h - CLEAR { break }
+        y += tall_
+        to += 1
+    }
+    (from, to)
+}
+
+/// How tall a line of the words is, with its air and the dots before the first one.
+fn line_height(mut v: ui.View<Msg>, s: State, i: u64, opening: u64, w: f32, pt: f32, pitch: f32) -> f32 {
+    let text = s.lyrics.lines[i].text
+    let rows: u64 = if words_width(mut v, text, pt, MEDIUM) <= w { 1 } else { lines_over(mut v, text, pt, MEDIUM, w, 24) }
+    let dots = if i == 0 && opening > 0 { pitch + BETWEEN } else { 0.0 }
+    rows.to_f32() * pitch + BETWEEN + dots
+}
+
 /// Where the bar of the keyboard stands: just inside the line between the columns.
 const FOCUS_X: f32 = 1.0
 
-fn timed_line(mut v: ui.View<Msg>, s: State, i: u64, now: Option<u64>, opening: u64, move_: ui.Transition, w: f32, pt: f32, pitch: f32, pad: f32) {
+fn timed_line(mut v: ui.View<Msg>, s: State, i: u64, now: Option<u64>, whole: bool, opening: u64, move_: ui.Transition, w: f32, pt: f32, pitch: f32, pad: f32) {
     let line = s.lyrics.lines[i]
     let current = now == Option<u64>.Some(i)
     let anchor = now.unwrap_or(0)
     let glide = v.style(ui.Style { animate: true, transition: move_ })
     v.stack_ix(i, ui.Box { style: glide }) { mut v =>
         let over = v.hover_within(v.scope_id())
+        // Hidden is still there: the pointer or the keyboard on it brings it out.
+        let mute = if whole || s.lyric_focus == Option<u64>.Some(i) { share_of(MUTE) } else { 0.0 }
         v.col("in", ui.Box { pad: ui.Insets.xy(pad, BETWEEN * 0.5) }) { mut v =>
             if opening > 0 {
                 let on = now is .None
-                v.col("before", ui.Box { style: lit(mut v, if on { 1.0 } else { share_of(MUTE) }, move_) }) { mut v =>
+                v.col("before", ui.Box { style: lit(mut v, if on { 1.0 } else { mute }, move_) }) { mut v =>
                     rest(mut v, "dots", opening, if on { .Some(s.shown_ms() / 1000) } else { .None }, pitch)
                 }
                 drop(mut v, "then", BETWEEN)
             }
             let ahead = now is .None || i > anchor
             // Dots that wait are mute one by one, so nothing changes when their turn comes.
-            let share = if current || (ahead && line.text.is_empty()) { 1.0 } else if over { share_of(SOFT) } else { share_of(MUTE) }
+            let share = if current || (ahead && line.text.is_empty() && mute > 0.0) { 1.0 } else if over { share_of(SOFT) } else { mute }
             v.col("words", ui.Box { style: lit(mut v, share, move_) }) { mut v =>
                 if line.text.is_empty() {
                     rest(mut v, "rest", s.lyrics.rest_after(i), if current { .Some(s.shown_ms() / 1000 - line.at_ms.to_u64() / 1000) } else if ahead { .Some(0) } else { .None }, pitch)

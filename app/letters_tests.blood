@@ -165,3 +165,23 @@ test "Japanese, Chinese and Korean are cut between letters and end in Geist's ow
         }
     }
 }
+
+test "a line of several never ends in dots for the space it breaks at" {
+    let text = "Hollow Machinery for a Northern Shoreline"
+    let r = Rig { w: ui.Scene.open<Msg>(256, 800.0, 100.0), sh: ui.Window.headless(ui.tokens.Theme.Dark), s: State { query: text.clone(), w: 700.0 }, now: 0 }
+    let rows: u64 = 0
+    let good = true
+    let _ = r.w.step_with(r.s, mut r.sh, ui.OutlineText {}, { s, mut v =>
+        for w in 90u64..400 {
+            let from: u64 = 0
+            while from < s.query.len() {
+                let (shown, next) = row_of(mut v, s.query, from, 15.0, REGULAR, w.to_f32())
+                let part: view str = s.query[from..shown]
+                good = good && words_width(mut v, part, 15.0, REGULAR) <= w.to_f32() && next > from
+                from = next
+                rows += 1
+            }
+        }
+    })
+    assert good && rows > 600
+}

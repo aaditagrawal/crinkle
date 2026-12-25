@@ -17,7 +17,7 @@ pub fn command_of(e: desk.Event) -> Option<Command> {
         .Wake => .Some(.Wake)
         // Going round the queue has no meaning here: the music never ends.
         .SetRepeat { mode } => .Some(.Repeat(mode is .Track))
-        .Raise { .. } | .Quit => .None
+        .Raise { .. } | .Quit | .Still { .. } => .None
     }
 }
 
