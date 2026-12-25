@@ -20,7 +20,7 @@ They are instruments: a faint graticule, figures and units in dots, one bright t
 ## Calls
 
 ```blood
-pub enum Kind { Spectrum, Scope }                                            pub const KINDS: [Kind; 2]
+pub enum Kind { Spectrum, Scope, Phase, Network }                            pub const KINDS: [Kind; 4]
 Kind.name(k) -> str                                                          // for settings; the app shows no names
 
 Ear.open(rate: u32, channels: u64 = 2) -> Ear fails { Deaf }                 // 8 to 768 kHz, 1 or 2 channels
