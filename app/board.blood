@@ -426,10 +426,10 @@ pub fn State.board_place(s: State) -> (f32, f32) {
     let g = s.grid()
     match s.page {
         .SignIn => (0.0, 0.0)
-        .Playing => if s.player.song == NONE { (0.0, 0.0) } else if !s.board.up { if s.lacks_words() { words_place(s, g) } else { (0.0, 0.0) } } else if s.board.vast { (g.w, g.h) } else { (art_side(g), art_side(g)) }
+        .Playing => if s.player.song == NONE { (0.0, 0.0) } else if s.is_vast() { (g.w, g.h) } else if s.lacks_words() { words_place(s, g) } else if s.board.up { (art_side(g), art_side(g)) } else { (0.0, 0.0) }
         _ => {
             let h = s.slot_height(g)
-            if h < 96.0 { (0.0, 0.0) } else { (g.side, h) }
+            if h < 96.0 { (0.0, 0.0) } else { (g.side - SLOT_PAD * 2.0, h - SLOT_PAD * 2.0) }
         }
     }
 }
@@ -455,7 +455,8 @@ fn State.step_board(mut s: State) {
     let n = viz.KINDS.len()
     if !(s.page is .Playing) { s.board.kind = (s.board.kind + 1) % n } else if !s.board.up {
         s.board.up = true
-        s.board.kind = 0
+        // Without words a board is on the page already, and this is the one after it.
+        s.board.kind = if s.lacks_words() { (s.board.kind + 1) % n } else { 0 }
     } else if s.board.kind + 1 < n { s.board.kind += 1 } else {
         s.board.up = false
         s.board.vast = false
