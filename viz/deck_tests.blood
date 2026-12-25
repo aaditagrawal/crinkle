@@ -489,17 +489,20 @@ test "the land: what sounds rises on the horizon, comes closer and hides what is
     for _ in 0..30 { t.step(now, 1.0 / 60.0, mut f) }
     for b in 0..BANDS { now.level[b] = 0.9 }
     for _ in 0..12 { t.step(now, 1.0 / 60.0, mut f) }
+    let middle = t.wide / 2
     let row = t.head
-    let mid = row * t.wide + t.wide / 2
     for b in 0..BANDS { now.level[b] = 0.0 }
-    // It is on the horizon until the next row begins there.
+    // It is on the horizon until the next row begins there. The highest one is the hill.
     while t.head == row { t.step(now, 1.0 / 60.0, mut f) }
+    let top: u64 = 0
+    for r in 0..t.deep { if t.land[r * t.wide + middle] > t.land[top * t.wide + middle] { top = r } }
+    let mid = top * t.wide + middle
     let up = t.land[mid]
     assert up > 0.4
     let y = f.y[mid]
     for _ in 0..90 { t.step(now, 1.0 / 60.0, mut f) }
     // The hill has kept its height, is nearer, and larger. The flat land behind it is dark.
     assert t.land[mid] == up && f.y[mid] > y + 2.0
-    let behind = (row + t.deep - 2) % t.deep * t.wide + t.wide / 2
+    let behind = (top + t.deep - 5) % t.deep * t.wide + middle
     assert f.light[mid] > 0.4 && f.light[behind] < 0.05
 }
