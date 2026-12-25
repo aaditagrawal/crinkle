@@ -24,6 +24,10 @@ pub struct Tide {
     tall: Vec<f32>
     /// The light at the two sides goes out.
     rim: Vec<f32>
+    /// The graticule: columns at 100 Hz, 1 kHz and 10 kHz, and a row for every second.
+    rule: Vec<f32>
+    second: Vec<f32>
+    clock: f32
     /// The highest that was drawn so far, per cell across, from the front to the back.
     ridge: Vec<f32>
     /// The spectrum of the left and of the right ear.
@@ -39,8 +43,14 @@ pub fn Tide.open(cols: u64, rows: u64) -> Tide {
     let deep = std.num.clamp(rows * 2 / 3, 5, MOST_ROLL)
     let wide = std.num.clamp(cols * rows / deep, 8, MOST_WIDE)
     let side = [2.0 * (c.to_f32() + 0.5) / wide.to_f32() - 1.0 for c in 0..wide]
+    let note = [std.f32.pow(std.f32.abs(s), 0.85) * 0.94 for s in side]
+    let rule = plane(wide, 0.0)
+    for hz in [100.0f32, 1000.0, 10000.0] {
+        let x = std.f32.ln(hz / 32.0) / std.f32.ln(500.0)
+        for c in 1..wide { if (note[c] - x) * (note[c - 1] - x) < 0.0 { rule[c] = 0.12 } }
+    }
     Tide {
-        wide, deep, land: plane(wide * deep, 0.0), head: 0, part: 0.0, note: [std.f32.pow(std.f32.abs(s), 0.85) * 0.94 for s in side]
+        rule: move rule, second: plane(deep, 0.0), clock: 0.0, wide, deep, land: plane(wide * deep, 0.0), head: 0, part: 0.0, note: move note
         tall: [1.0 - ramp(0.72, 1.0, std.f32.abs(s)) for s in side], rim: [1.0 - 0.75 * ramp(0.80, 1.0, std.f32.abs(s)) for s in side], side: move side, ridge: plane(cols + 1, 0.0), left: plane(BANDS, 0.0), right: plane(BANDS, 0.0), raw: plane(BANDS, 0.0), low: 1000.0, runs: 100.0, force: 0.0
     }
 }
@@ -52,6 +62,7 @@ pub fn Tide.dress(t: Tide, c: Cover, mut f: Field) {
 
 pub fn Tide.step(mut t: Tide, now: Frame, dt: f32, mut f: Field) {
     t.runs += dt
+    t.clock += dt
     if now.low.age < t.low + 0.5 * dt {
         t.runs = 0.0
         t.force = now.low.force
@@ -62,6 +73,11 @@ pub fn Tide.step(mut t: Tide, now: Frame, dt: f32, mut f: Field) {
     while t.part >= 1.0 {
         t.part -= 1.0
         t.head = (t.head + t.deep - 1) % t.deep
+        t.second[t.head] = 0.0
+        if t.clock >= 1.0 {
+            t.clock = std.f32.fract(t.clock)
+            t.second[t.head] = 0.12
+        }
         for c in 0..t.wide { t.land[t.head * t.wide + c] = t.land[(t.head + 1) % t.deep * t.wide + c] }
     }
     // The row on the horizon is what sounds now. It keeps what was loudest in its time.
@@ -134,7 +150,7 @@ priv fn Tide.draw(mut t: Tide, now: Frame, mut f: Field) {
             let beside = 0.5 * (t.land[from + (if c >= 5 { c - 5 } else { 0 })] + t.land[from + std.num.min(c + 5, t.wide - 1)])
             let crest = ramp(0.03, 0.50, up) * (0.30 + 0.70 * ramp(-0.06, 0.10, up - beside))
             let v = 0.25 + 0.05 * q + crest * (0.52 + 0.14 * young) + (0.16 + 0.40 * crest) * wave + 0.24 * std.f32.exp(-q * 4.0) * beat
-            v = std.f32.min(1.0, v) * fog * seen * t.rim[c]
+            v = std.f32.min(1.0, v + std.f32.max(t.rule[c], t.second[row])) * fog * seen * t.rim[c]
             f.light[i] = v
             f.size[i] = std.f32.min(3.9, gap * (0.30 + 0.62 * v) * (1.15 - 0.45 * q))
             f.hue[i] = glow_at(0.08 + 1.10 * crest + 0.25 * wave)
