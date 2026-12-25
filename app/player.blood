@@ -72,8 +72,8 @@ fn player_cover(mut v: ui.View<Msg>, s: State, d: Deck) {
         if v.hover_within(v.scope_id()) {
             v.stack("open", ui.Box.fill()) { mut v =>
                 v.decorative()
-                bed_round(mut v, INK.with_alpha(0.6), ART_R)
-                sign(mut v, .Open, 20.0, PAPER, DECK_COVER, DECK_COVER)
+                bed_round(mut v, BOARD.with_alpha(0.6), ART_R)
+                sign(mut v, .Open, 20.0, CHALK, DECK_COVER, DECK_COVER)
             }
         }
         act_round(mut v, "Open now playing", .Still, ART_R, .Open(.Playing))

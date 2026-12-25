@@ -232,8 +232,8 @@ priv fn cover_in(mut v: ui.View<Msg>, s: State, key: str, id: u32, w: f32, h: f3
         let image = s.covers.get(Art { cover: id, px: art_px(side, s.scale), look: .Colour })
         if !image.is_none() { v.image_styled("colour", ui.Size { w: side, h: side }, image, v.style(ui.Style { radius: r })) }
         if lit && side < 100.0 {
-            v.rect("dim", ui.Box { style: tone(mut v, INK.with_alpha(0.72)), h: .Fill })
-            playing_sign(mut v, "plays", w, h, s.player.playing, PAPER)
+            v.rect("dim", ui.Box { style: tone(mut v, BOARD.with_alpha(0.72)), h: .Fill })
+            playing_sign(mut v, "plays", w, h, s.player.playing, CHALK)
         }
     }
 }

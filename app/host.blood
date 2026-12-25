@@ -53,6 +53,8 @@ pub struct Host {
     priv across: f32 = 0.0
     priv down: f32 = 0.0
     priv kept_scale: u32 = 0
+    /// The colours the player last heard of.
+    priv kept_palette: Palette = Palette {}
     /// The visualiser it was chosen last, as the player last heard it.
     priv noted: str = ""
     /// The cover media panels show, and the file it lies in once there is one.
@@ -908,19 +910,25 @@ pub fn Host.send(mut h: Host, mut s: State, c: core.Core) {
     for one in move out { c.send(move one) }
 }
 
-/// Tells the player the window's size when it changed, so that the next start opens it the same.
+/// Tells the player the window's size and colours when they changed, so that the next start opens it the same.
 priv fn Host.keep_size(mut h: Host, s: State, c: core.Core) {
+    if move h.new_look(s) is .Some(look) { c.send(.Remember(move look)) }
+}
+
+/// How the window looks now, when that is news for the player.
+fn Host.new_look(mut h: Host, s: State) -> Option<core.Look> {
     let (w, tall) = (s.w.to_u32(), s.h.to_u32())
     let note = s.board.note()
-    if (w == h.w && tall == h.h && note == h.noted && s.chosen_scale == h.kept_scale) || w == 0 || tall == 0 { return }
+    if (w == h.w && tall == h.h && note == h.noted && s.chosen_scale == h.kept_scale && s.worn() == h.kept_palette) || w == 0 || tall == 0 { return .None }
     let first = h.w == 0
     h.w = w
     h.h = tall
     h.noted = note.clone()
     h.kept_scale = s.chosen_scale
-    if first { return }
+    h.kept_palette = s.worn()
+    if first { return .None }
     h.sent += 1
-    c.send(.Remember(core.Look { width: w, height: tall, page: note, scale: s.chosen_scale }))
+    .Some(core.Look { width: w, height: tall, page: note, scale: s.chosen_scale, theme: s.worn().text() })
 }
 
 /// Gives the window a size in points and tells its own view of it. On Linux nothing else does: on Wayland a program that

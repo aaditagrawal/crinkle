@@ -77,6 +77,8 @@ pub struct Settings {
     pub page: str = ""
     /// The interface's scale in thousandths, or 0 for the desktop's.
     pub scale: u32 = 0
+    /// The colours of the window, in the app's own spelling.
+    pub theme: str = ""
     /// How many bytes of songs to keep on this disk.
     pub song_bytes: u64 = 4_294_967_296
 }
@@ -93,6 +95,7 @@ pub fn Home.save_settings(h: Home, s: Settings) needs { std.sys.Fs } fails { std
     b.push_u64_le(s.song_bytes)
     put_text(mut b, s.page)
     b.push_u32_le(s.scale)
+    put_text(mut b, s.theme)
     write_frame(settings_path(h), mut b, .Settings, SETTINGS_VERSION)?
 }
 
@@ -118,5 +121,7 @@ priv fn parse_settings(file: [u8]) -> Settings fails { Damaged } {
         page: get_text(mut r)?
         // Files from before there was a scale end here.
         scale: if r.is_empty() { 0 } else { get_u32(mut r)? }
+        // And those from before there were colours, here.
+        theme: if r.is_empty() { "" } else { get_text(mut r)? }
     }
 }

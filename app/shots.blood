@@ -1,8 +1,8 @@
 /// Every page at four sizes, drawn off screen at two pixels to the point: `blood build app.shots.main`, then
-/// `shots FOLDER [PAGE,PAGE] [WIDTH]`. It is how the look is checked, and it opens no window.
+/// `shots FOLDER [PAGE,PAGE] [WIDTH] [PALETTE]`, the last as `paper+sea+tint`. It is how the look is checked, and it opens no window.
 namespace app.shots
 
-const PAGES: [str; 105] = [
+const PAGES: [str; 108] = [
     "alone", "deep", "deep-home",
     "rail-bottom", "no-lib", "err-address", "err-rejected", "err-offline", "err-secure", "sign-empty", "signing", "folded", "folded-playing", "huge", "huge-playing", "huge-songs", "long-playing", "offline", "unsynced", "ended", "typing-search", "hov-cover", "hov-bars", "hov-tab", "hov-album", "hov-ring", "hov-rail", "hov-hero", "hov-lyric", "hov-star", "hov-time", "hov-next-link", "hov-volume", "foc-1", "foc-3", "foc-8", "foc-14", "foc-25", "foc-40", "foc-album", "foc-artists", "bottom", "short-list", "world-search",
     "two-lines", "three-lines", "three-beside", "hour", "hour-playing", "plain", "plain-side", "rest", "opening", "line-focus",
@@ -11,6 +11,7 @@ const PAGES: [str; 105] = [
     "paused", "keys", "trouble", "unsaved", "bare", "scrolled",
     "board-0", "board-1", "board-2", "board-3", "board-4", "board-5", "board-6", "board-7", "vast", "vast-tide", "slot", "beside", "beside-up",
     "over-row", "over-next", "sorted", "to-next", "to-list", "to-new", "sorting-next", "naming", "leaving", "repeat",
+    "wardrobe", "wardrobe-keys", "wardrobe-fresh",
     "world", "world-albums", "world-album", "world-artists", "world-playing",
 ]
 
@@ -29,7 +30,7 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
     s.lib.order = move order
     if name.starts_with("world") { app.fixture_world(mut s) }
     if name == "empty-list" { s.lib.playlists[1].songs = [] }
-    if name == "fresh" || name == "to-fresh" {
+    if name == "fresh" || name == "to-fresh" || name == "wardrobe-fresh" {
         // Nothing has played yet.
         s.player = app.Player { volume: 0.72 }
         s.queue = []
@@ -179,6 +180,7 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         }
         _ => {}
     }
+    s.dressing = name.starts_with("wardrobe")
     let _ = app.pretend(mut s)
     if name.starts_with("board-") || name.starts_with("vast") {
         s.board.up = true
@@ -198,6 +200,7 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
 /// Moves the pointer to where page `name` wants it.
 fn point(name: str, s: app.State, scene: ui.Scene<app.Msg>) -> Vec<ui.Input> {
     if name == "focus" { return [.Key { key: .Tab }] }
+    if name == "wardrobe-keys" { return [.Key { key: .Down }, .Key { key: .Right }, .Key { key: .Right }] }
     let plus = if app.Grid.of(s.w, s.h).compact { app.rail_row_id(s.lib.playlists.len()) } else { app.rail_plus_id() }
     let g = app.Grid.of(s.w, s.h)
     let at: Option<(f32, f32)> = match name {
@@ -273,12 +276,13 @@ pub fn main() -> u8 {
     provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, desk.Host } {
         let args = std.os.args()
         if args.is_empty() {
-            std.sys.Stdio.eprintln("shots FOLDER [PAGE,PAGE] [WIDTH]")
+            std.sys.Stdio.eprintln("shots FOLDER [PAGE,PAGE] [WIDTH] [PALETTE]")
             return 2
         }
         let only = if args.len() > 1 { args[1].clone() } else { "" }
         let width: u64 = if args.len() > 2 { std.text.parse_u64(args[2]) ?? 0 } else { 0 }
-        try { run(args[0], only, width)?; 0u8 } catch {
+        let worn = app.Palette.parse(if args.len() > 3 { args[3].clone() } else { "" })
+        try { run(args[0], only, width, worn)?; 0u8 } catch {
             e => {
                 std.sys.Stdio.eprintln("${e}")
                 1u8
@@ -287,7 +291,7 @@ pub fn main() -> u8 {
     }
 }
 
-fn run(folder: str, only: str, width: u64) needs { ui.WindowHost, desk.FontSys, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+fn run(folder: str, only: str, width: u64, worn: app.Palette) needs { ui.WindowHost, desk.FontSys, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let jobs: std.sync.Channel<app.Art> = std.sync.Channel.new<app.Art>(0)
     defer std.sync.Channel.release(move jobs)
     let done: std.sync.Channel<app.Painted> = std.sync.Channel.new<app.Painted>(0)
@@ -303,6 +307,7 @@ fn run(folder: str, only: str, width: u64) needs { ui.WindowHost, desk.FontSys, 
             for page in PAGES {
                 if !only.is_empty() && !only.split(",").contains(page) { continue }
                 let s = posed(page, w, h)
+                s.wear(worn)
                 shoot(mut s, page, "${folder}/${page}-${w.to_u64()}.png", jobs, done, bell)
             }
         }

@@ -29,7 +29,7 @@ pub fn side(mut v: ui.View<Msg>, s: State, g: Grid) {
             // A song without words leaves the place to the visualiser.
             let slot = s.slot_height(g)
             if slot > 0.0 && !reaching {
-                let look = v.style(ui.Style { pad: ui.Insets.xy(SLOT_PAD, SLOT_PAD), ..panel_look(INK, g.panel_r()) })
+                let look = v.style(ui.Style { pad: ui.Insets.xy(SLOT_PAD, SLOT_PAD), ..panel_look(BOARD, g.panel_r()) })
                 v.stack("slot", ui.Box { h: .Fixed { pt: slot }, style: look }) { mut v => board(mut v, s, g.side - SLOT_PAD * 2.0, slot - SLOT_PAD * 2.0) }
             }
         }
@@ -135,7 +135,7 @@ fn next_row(mut v: ui.View<Msg>, s: State, g: Grid, place: u64) {
             gap(mut v, "edge", left)
             v.stack("art", fixed(NEXT_COVER, NEXT_COVER)) { mut v =>
                 cover(mut v, s, "cover", song.cover, NEXT_COVER, false)
-                if faulty { sign(mut v, .Muted, 16.0, PAPER, NEXT_COVER, NEXT_COVER) }
+                if faulty { sign(mut v, .Muted, 16.0, CHALK, NEXT_COVER, NEXT_COVER) }
             }
             gap(mut v, "gap", 12.0)
             v.col("names", ui.Box { w: .Fixed { pt: w }, h: .Hug, style: clipped(mut v) }) { mut v =>

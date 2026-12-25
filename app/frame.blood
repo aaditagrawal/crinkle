@@ -13,8 +13,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             .Playing => now_playing(mut v, s, g)
             _ => browse(mut v, s, g)
         }
+        if s.dressing && !(s.page is .SignIn) { wardrobe(mut v, s, g) }
     }
     keys(mut v, s, g)
+    s.dye(mut v)
 }
 
 fn browse(mut v: ui.View<Msg>, s: State, g: Grid) {
@@ -53,6 +55,10 @@ fn keys(mut v: ui.View<Msg>, s: State, g: Grid) {
     // With something in the hand only quitting and letting go make sense.
     if s.carried() is .Some(_) { return }
     v.key(char_key("f"), cmd, .Find)
+    if s.dressing {
+        wardrobe_keys(mut v)
+        return
+    }
     v.key(.Right, cmd, .Next)
     v.key(.Left, cmd, .Previous)
     v.key(.Up, cmd, .VolumeBy(VOLUME_STEP))
@@ -91,6 +97,7 @@ fn keys(mut v: ui.View<Msg>, s: State, g: Grid) {
     if s.page is .Playing || s.slot_height(s.grid()) > 0.0 { same_place(mut v, 'v', plain) { .NextBoard } }
     same_place(mut v, 'm', plain) { .Mute }
     same_place(mut v, 'o', plain) { .Repeat }
+    same_place(mut v, 't', plain) { .Wardrobe }
     hand_keys(mut v, s, g)
 }
 
@@ -114,6 +121,8 @@ fn top_bar(mut v: ui.View<Msg>, s: State, g: Grid) {
             let far = v.style(ui.Style { font: ui.Font.aligned(13.0, MEDIUM, .Right), color: .Some(TEXT), text_trim: .Cap })
             v.text_box("trouble", if g.compact { why } else { "" }, .Fill, .Fixed { pt: TOP_H }, far)
             gap(mut v, "far", 16.0)
+            wardrobe_button(mut v, s)
+            gap(mut v, "by", GUT)
             find(mut v, s, g)
         }
     }

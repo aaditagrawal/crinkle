@@ -18,6 +18,8 @@ pub struct Look {
     pub page: str = ""
     /// The interface's scale in thousandths, or 0 for the desktop's.
     pub scale: u32 = 0
+    /// The colours of the window, in the app's own spelling.
+    pub theme: str = ""
 }
 
 priv struct Near {
@@ -224,7 +226,7 @@ priv fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock
                 .SignIn { server, user, password } => r.login = Login { server: server.clone(), user: user.clone(), password: password.clone() }
                 .Search(q) => { let _ = c.taste_jobs.try_send(.Search(q.clone())) }
                 .Remember(look) => {
-                    r.look = .Some(Look { width: look.width, height: look.height, maximized: look.maximized, page: look.page.clone(), scale: look.scale })
+                    r.look = .Some(Look { width: look.width, height: look.height, maximized: look.maximized, page: look.page.clone(), scale: look.scale, theme: look.theme.clone() })
                 }
                 _ => {}
             }

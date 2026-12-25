@@ -79,6 +79,8 @@ pub struct Covers {
     /// The fill each cover gives, and the cover whose fill was used last.
     tints: Map<u32, ui.Color>
     tinted: Atomic<u64>
+    /// The palette in use, which the pictures of light follow.
+    pub worn: Palette = Palette {}
 }
 
 /// What a picture takes on the graphics card: rows of whole tiles, 128 bytes by 32 lines, as Intel's cards lay them out.
@@ -93,7 +95,8 @@ pub fn Covers.new() -> Covers {
 /// The picture for `a` if it is on the GPU. If not, it is noted as wanted and the slot stays empty this frame.
 pub fn Covers.get(c: Covers, a: Art) -> ui.ImageId {
     if a.cover == 0 || a.px == 0 { return ui.ImageId.none() }
-    let key = a.pack()
+    let .Some(a_) = c.worn.lit(a) else { return ui.ImageId.none() }
+    let key = a_.pack()
     match c.index.get_view(key) {
         .Some(at) => {
             let held: [Held] = c.held.view_of()

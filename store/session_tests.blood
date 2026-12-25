@@ -82,11 +82,26 @@ test "settings come back, and defaults when there are none" {
         let h = mem_home()?
         let first = h.load_settings()
         assert first.volume == 1.0 && first.width == 1280 && first.song_bytes == 4_294_967_296
-        let s = Settings { volume: 0.5, muted: true, width: 1500, height: 900, page: "albums", song_bytes: 7, scale: 1250 }
+        let s = Settings { volume: 0.5, muted: true, width: 1500, height: 900, page: "albums", song_bytes: 7, scale: 1250, theme: "paper+sea+off" }
         h.save_settings(s)?
         assert h.load_settings() == s
         std.sys.Fs.write("/config/settings", [1, 2, 3])?
         assert h.load_settings() == Settings {}
+    }
+}
+
+test "settings from before there were colours still load" {
+    provide { std.sys.MemFs } {
+        let h = mem_home()?
+        let s = Settings { volume: 0.5, width: 1500, page: "albums", scale: 1250 }
+        h.save_settings(s)?
+        let file = std.sys.Fs.read("/config/settings")?
+        // An empty text at the end is only its length.
+        let b = std.bytes.Bytes.new()
+        b.push_bytes(file[..file.len() - 4])
+        seal_frame(mut b, .Settings, SETTINGS_VERSION)
+        std.sys.Fs.write("/config/settings", std.bytes.Bytes.into_vec(move b))?
+        assert h.load_settings() == s
     }
 }
 

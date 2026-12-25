@@ -1,0 +1,97 @@
+/// The tile that chooses the colours: its keys and clicks, what they change, and what is left of it after a restart.
+namespace app
+
+priv const T_KEY: ui.KeyIn = .Char { ch: 116 }
+
+test "each part of the palette changes on its own" {
+    let r = in_use(.Home)
+    r.key(T_KEY)
+    assert r.s.dressing && r.s.worn() == Palette {}
+    r.click_on(swatch_id(1, 5))
+    assert r.s.worn() == Palette { tint: .Sea } && r.s.dressing
+    r.click_on(swatch_id(0, 2))
+    assert r.s.worn() == Palette { base: .Paper, tint: .Sea } && r.s.dressing
+    r.click_on(swatch_id(2, 2))
+    assert r.s.worn() == Palette { base: .Paper, tint: .Sea, glow: .Off } && r.s.dressing
+    r.click_on(swatch_id(1, 0))
+    assert r.s.worn() == Palette { base: .Paper, glow: .Off }
+}
+
+test "the tile opens by key and button, and closes with T, Escape and a click beside it" {
+    let button = body_id().child("top").child("in").child("colours").child("act")
+    for page in PAGES {
+        let r = in_use(page)
+        r.key(T_KEY)
+        assert r.s.dressing
+        r.key(T_KEY)
+        assert !r.s.dressing
+        r.key(T_KEY)
+        r.key(.Escape)
+        assert !r.s.dressing && r.s.page == page
+        r.key(T_KEY)
+        r.click(30.0, r.s.h - 30.0)
+        assert !r.s.dressing && r.s.page == page
+        if !(page is .Playing) {
+            r.click_on(button)
+            assert r.s.dressing
+            r.click_on(button)
+            assert !r.s.dressing
+        }
+    }
+}
+
+test "every swatch is reached by arrows, and Enter puts it on" {
+    let r = in_use(.Songs)
+    r.key(T_KEY)
+    assert r.w.focused() == swatch_id(0, 0)
+    r.key(.Down)
+    for _ in 0u64..9 { r.key(.Right) }
+    assert r.w.focused() == swatch_id(1, 6)
+    r.key(.Enter)
+    assert r.s.worn() == Palette { tint: .Iris } && r.s.dressing
+    r.key(.Down)
+    r.key(.Enter)
+    assert r.w.focused() == swatch_id(2, 2) && r.s.worn() == Palette { tint: .Iris, glow: .Off }
+    r.key(.Up)
+    r.key(.Up)
+    r.key(.Left)
+    assert r.w.focused() == swatch_id(0, 1)
+    r.key(.Tab)
+    assert r.w.focused() == swatch_id(0, 2)
+    r.cmd("q")
+    assert r.s.quitting
+}
+
+test "T is a letter while a field has the caret" {
+    let r = in_use(.Home)
+    r.key(.Char { ch: 47 })
+    r.type_in("t")
+    assert r.s.query == "t" && !r.s.dressing
+    let door = Rig.new(State { page: .SignIn })
+    door.key(T_KEY)
+    assert !door.s.dressing
+    // Asking for the search leaves the tile.
+    let on_ = in_use(.Home)
+    on_.key(T_KEY)
+    on_.cmd("f")
+    assert !on_.s.dressing && on_.s.typing
+}
+
+test "the colours survive a restart" {
+    let h = Host {}
+    let s = fixture_state(40)
+    // The first size is only what the window opened with.
+    assert h.new_look(s) is .None && h.new_look(s) is .None
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Wear(Palette { base: .Graphite, tint: .Leaf, glow: .Tint }), mut cmds)
+    let .Some(look) = move h.new_look(s) else { assert false; return }
+    assert look.theme == "graphite+leaf+tint" && Palette.parse(look.theme) == s.worn()
+    assert h.new_look(s) is .None
+}
+
+test "text nobody knows falls back part by part" {
+    assert Palette.parse("") == Palette {} && Palette.parse("neon") == Palette {}
+    assert Palette.parse("neon+sea+off") == Palette { tint: .Sea, glow: .Off }
+    assert Palette.parse("paper+mud+tint") == Palette { base: .Paper, glow: .Tint }
+    assert Palette.parse("paper+sun+42") == Palette { base: .Paper, tint: .Sun } && Palette.parse("graphite") == Palette { base: .Graphite }
+}

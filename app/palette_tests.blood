@@ -1,0 +1,63 @@
+/// Every palette reads, comes back from the settings, and dyes what the views declare.
+namespace app
+
+test "text reads on its ground on every base" {
+    for b in BASES {
+        let p = Palette { base: b }
+        for r in [Role.Mute, .Soft, .Text, .Paper] { for on in [Role.Ground, .Panel] { assert contrast(p.role(r), p.role(on)) >= 4.5 } }
+        for r in [Role.Soft, .Text, .Paper] { assert contrast(p.role(r), p.role(.Raised)) >= 4.5 }
+        for r in [Role.Ink, .MuteOnPaper] { for on in [Role.Paper, .Pale, .PaleTile] { assert contrast(p.role(r), p.role(on)) >= 4.5 } }
+    }
+}
+
+test "the ink of an accent reads, whatever the accent" {
+    for t in TINTS {
+        for b in BASES {
+            let fill = Palette { base: b }.swatch(t, .None)
+            assert contrast(fill, ink_on(fill)) >= 4.5
+        }
+    }
+    for r in 0u64..18 { for g in 0u64..18 { for b in 0u64..18 {
+        let fill = as_fill(ui.Color.srgb((r * 15).to_u8(), (g * 15).to_u8(), (b * 15).to_u8(), 1.0))
+        assert contrast(fill, ink_on(fill)) >= 4.5
+    } } }
+}
+
+test "a palette is read back, and what is unknown takes its default on its own" {
+    for b in BASES { for t in TINTS { for g in GLOWS {
+        let p = Palette { base: b, tint: t, glow: g }
+        assert Palette.parse(p.text()) == p
+        assert shade_of((p.lit(Art { cover: 1, px: FIELD_W, look: .Field }) ?? Art { cover: 1, px: 0, look: .Field }).px).0 == (if g is .Off { Base.Black } else { b })
+    } } }
+    assert Palette.parse("") == Palette {}
+    assert Palette.parse("paper") == Palette { base: .Paper }
+    assert Palette.parse("mud+sea+off") == Palette { tint: .Sea, glow: .Off }
+}
+
+test "a dye changes the constants of the theme and nothing else" {
+    let p = Palette { base: .Paper }
+    assert p.dyed(PANEL) == p.role(.Panel) && p.dyed(PAPER) == p.role(.Paper) && p.dyed(INK) == p.role(.Ink) && p.dyed(TEXT) == p.role(.Text)
+    assert p.dyed(MUTE) == p.role(.Mute) && p.dyed(SOFT) == p.role(.Soft) && p.dyed(HOVER) == p.role(.Hover) && p.dyed(RIM_LIGHT) == p.role(.RimLight)
+    assert p.dyed(CHALK) == CHALK && p.dyed(BOARD) == BOARD && p.dyed(CHALK_BED) == CHALK_BED
+    for t in TINTS { if t.colour() is .Some(c) { assert p.dyed(c) == c } }
+    // Twice is once.
+    for b in BASES { for c in [GROUND, PANEL, RAISED, LINE, MUTE, MUTE_ON_PAPER, SOFT, TEXT, PAPER, PALE] {
+        let q = Palette { base: b }
+        assert q.dyed(q.dyed(c)) == q.dyed(c)
+    } }
+}
+
+test "the light on paper is light, ends in the panel, and reads" {
+    let p = Palette { base: .Paper }
+    for (r, g, b) in [(20u8, 20u8, 220u8), (230, 30, 20), (10, 10, 10), (250, 250, 250), (30, 180, 60)] {
+        let px: Vec<u8> = []
+        for _ in 0u64..4096 { px.push(r); px.push(g); px.push(b); px.push(255) }
+        let art = p.lit(Art { cover: 1, px: FIELD_W, look: .Field }) ?? Art { cover: 1, px: 0, look: .Field }
+        let made = (try light_field(image.Image { w: 64, h: 64, pixels: move px }, .Field, art.px)).ok()
+        let .Some(m) = move made else { assert false; continue }
+        let top = ui.Color.srgb(m.pixels[0], m.pixels[1], m.pixels[2], 1.0)
+        assert contrast(top, p.role(.Soft)) >= 4.5
+        let end = m.pixels.len() - 4
+        assert m.pixels[end] >= 249 && m.pixels[end + 2] >= 251
+    }
+}

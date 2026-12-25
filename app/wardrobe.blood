@@ -1,0 +1,179 @@
+/// The colours of the window, chosen from a small tile: three rows of round swatches, one for each part of a [[Palette]].
+/// A click changes the whole window at once, and the tile stays.
+namespace app
+
+/// A swatch with its ring, and the disc of colour in it.
+const SWATCH: f32 = 44.0
+const DISC: f32 = 34.0
+const SWATCH_GAP: f32 = 4.0
+const WARDROBE_PAD: f32 = 16.0
+const ROW_AIR: f32 = 8.0
+const WARDROBE_W: f32 = SWATCH * 7.0 + SWATCH_GAP * 6.0 + WARDROBE_PAD * 2.0
+const WARDROBE_H: f32 = SWATCH * 3.0 + ROW_AIR * 2.0 + WARDROBE_PAD * 2.0
+
+/// The row of swatches `row`, from the top: how many it has.
+fn swatches(row: u64) -> u64 { if row == 1 { 7 } else { 3 } }
+
+/// The palette `p` with the part of `row` taken from its swatch `cell`.
+fn Palette.with_part(p: Palette, row: u64, cell: u64) -> Palette {
+    match row {
+        0 => Palette { base: BASES[cell], ..p }
+        1 => Palette { tint: TINTS[cell], ..p }
+        _ => Palette { glow: GLOWS[cell], ..p }
+    }
+}
+
+/// What a swatch is called aloud. Nothing of it is written.
+const SPOKEN: [[str; 7]; 3] = [
+    ["Black", "Graphite", "Paper", "", "", "", ""],
+    ["Colour of the cover", "No colour", "Ember", "Sun", "Leaf", "Sea", "Iris"],
+    ["Light of the cover", "Light of the colour", "No light", "", "", "", ""],
+]
+
+pub fn wardrobe_id() -> ui.Id { root_id().child("wardrobe") }
+
+/// The button of a swatch.
+pub fn swatch_id(row: u64, cell: u64) -> ui.Id {
+    wardrobe_id().child("at").child("edge").child("tile").index(row).index(cell).child("act")
+}
+
+fn chosen_cell(p: Palette, row: u64) -> u64 {
+    for i in 0..swatches(row) { if p.with_part(row, i) == p { return i } }
+    0
+}
+
+/// Opens the tile with the keyboard on the base in use, or closes it.
+fn open_wardrobe(mut s: State, open: bool, mut cmds: ui.Cmds<Msg>) {
+    if open && (s.page is .SignIn || s.carried() is .Some(_)) { return }
+    s.dressing = open
+    s.typing = false
+    if open { focus_on(mut s, swatch_id(0, chosen_cell(s.worn(), 0)), true, mut cmds) } else {
+        s.wish = ui.Id.none()
+        cmds.focus(ui.Id.none())
+    }
+}
+
+/// Moves the keyboard from the swatch it is on, or from the base in use.
+fn reach(mut s: State, rows: i64, cells: i64, mut cmds: ui.Cmds<Msg>) {
+    let (row, cell) = (0u64, chosen_cell(s.worn(), 0))
+    for r in 0u64..3 { for c in 0..swatches(r) { if swatch_id(r, c) == s.focus { row = r; cell = c } } }
+    let to = std.num.clamp<i64>(row.to_i64() + rows, 0, 2).to_u64()
+    let at = std.num.clamp<i64>(cell.to_i64() + cells, 0, swatches(to).to_i64() - 1).to_u64()
+    s.focus = swatch_id(to, at)
+    focus_on(mut s, s.focus, false, mut cmds)
+}
+
+/// The keys while the tile is open. Escape and Ctrl+Q are bound before them.
+fn wardrobe_keys(mut v: ui.View<Msg>) {
+    let plain = ui.Mods {}
+    v.key(.Up, plain, .Reach { rows: -1, cells: 0 })
+    v.key(.Down, plain, .Reach { rows: 1, cells: 0 })
+    v.key(.Left, plain, .Reach { rows: 0, cells: -1 })
+    v.key(.Right, plain, .Reach { rows: 0, cells: 1 })
+    v.key(.Space, plain, .Toggle)
+    same_place(mut v, 't', plain) { .Wardrobe }
+}
+
+/// Opens the tile: a disc, half of it full.
+pub fn wardrobe_button(mut v: ui.View<Msg>, s: State) {
+    let ink = if s.dressing { INK } else { SOFT }
+    v.stack("colours", fixed(BAR_PILL, BAR_PILL)) { mut v =>
+        bed_round(mut v, if s.dressing { PAPER } else { PANEL }, BAR_PILL * 0.5)
+        v.canvas_static("sign", ui.Size { w: BAR_PILL, h: BAR_PILL }) { mut c =>
+            let at = ui.canvas.Pt.new(BAR_PILL * 0.5, BAR_PILL * 0.5)
+            c.arc(at, 7.5, 0.0, TURN, ui.canvas.StrokeStyle { width: 1.5, ink })
+            // Half a disc is a thick half ring that reaches its middle.
+            c.arc(at, 3.5, TURN * 0.25, TURN * 0.75, ui.canvas.StrokeStyle { width: 7.0, ink })
+        }
+        act_round(mut v, "Colours", if s.dressing { .Paper } else { .Dark }, BAR_PILL * 0.5, .Wardrobe)
+    }
+}
+
+/// The tile, under its button and in line with the edge of the centre. Everything around it closes it.
+pub fn wardrobe(mut v: ui.View<Msg>, s: State, g: Grid) {
+    let r = g.panel_r()
+    v.stack("wardrobe", ui.Box.fill()) { mut v =>
+        let clear = ui.Color.clear()
+        let shut = v.style(ui.Style { font: ui.Font.sized(0.0, REGULAR), pad: ui.Insets.zero(), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear) })
+        v.button_box("away", "Close colours", .Fill, .Fill, shut, .Wardrobe)
+        let left = std.f32.floor(g.side_x() - GUT * 2.0 - WARDROBE_W)
+        v.col("at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left, top: TOP_H - GUT, right: 0.0, bottom: 0.0 } }) { mut v =>
+            // The gap between tiles goes all the way round it.
+            v.stack("edge", ui.Box { style: round_tone(mut v, GROUND, r + GUT), pad: ui.Insets.xy(GUT, GUT), ..fixed(WARDROBE_W + GUT * 2.0, WARDROBE_H + GUT * 2.0) }) { mut v =>
+                let look = v.style(panel_look(RAISED, r))
+                v.col("tile", ui.Box { h: .Fill, gap: ROW_AIR, style: look, pad: ui.Insets.xy(WARDROBE_PAD, WARDROBE_PAD) }) { mut v =>
+                    for row in 0u64..3 {
+                        v.row_ix(row, ui.Box { h: .Fixed { pt: SWATCH }, gap: SWATCH_GAP }) { mut v =>
+                            for cell in 0..swatches(row) { swatch(mut v, s, row, cell) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn swatch(mut v: ui.View<Msg>, s: State, row: u64, cell: u64) {
+    let to = s.worn().with_part(row, cell)
+    let on = to == s.worn()
+    v.stack_ix(cell, fixed(SWATCH, SWATCH)) { mut v =>
+        // The keyboard is a light behind the swatch, for the ring says which one is on.
+        let here = s.focus == v.scope_id().child("act")
+        if here || v.is_hovered(v.scope_id().child("act")) { bed_round(mut v, TEXT.with_alpha(if here { 0.14 } else { 0.03 }), if here { ROW_R } else { SWATCH * 0.5 }) }
+        let edge = (SWATCH - DISC) * 0.5
+        v.stack("in", ui.Box { pad: ui.Insets.xy(edge, edge), ..ui.Box.fill() }) { mut v =>
+            v.decorative()
+            swatch_disc(mut v, s, to, row)
+        }
+        if on {
+            v.stack("ring", ui.Box { h: .Fill, style: v.style(ui.Style { radius: SWATCH * 0.5, border_w: 2.0, border: .Some(PAPER) }) }) { mut v => v.decorative() }
+        }
+        act_round(mut v, SPOKEN[row][cell], .Cursor, SWATCH * 0.5, .Wear(to))
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    }
+}
+
+/// The disc of a swatch: what the part of `row` looks like in the palette `p`.
+fn swatch_disc(mut v: ui.View<Msg>, s: State, p: Palette, row: u64) {
+    let (body, tile, _) = p.base.swatch()
+    body = kept(body)
+    tile = kept(tile)
+    let r = DISC * 0.5
+    // While nothing plays, the cover heard last stands for all of them.
+    let cover: u32 = if s.song() is .Some(song) { song.cover } else if s.lib.recent.is_empty() { 0 } else { s.lib.albums[s.lib.recent[0].to_u64()].cover }
+    let own = kept(p.swatch(p.tint, s.covers.tint(cover)))
+    match row {
+        0 => split(mut v, body, tile)
+        1 => if p.tint is .Cover && cover != 0 { cover_round(mut v, s, "cover", cover, DISC, r, false) } else {
+            v.rect("tone", ui.Box { h: .Fill, style: round_tone(mut v, own, r) })
+        }
+        _ => {
+            // A page as its tile is lit: from the top, and dark at the foot.
+            v.rect("tone", ui.Box { h: .Fill, style: round_tone(mut v, tile, r) })
+            let light = match p.glow {
+                .Off => return
+                _ => own
+            }
+            if p.glow is .Cover && cover != 0 { cover_round(mut v, s, "cover", cover, DISC, r, false) }
+            let from = if p.glow is .Cover && cover != 0 { tile.with_alpha(0.0) } else { light }
+            v.rect("light", ui.Box { h: .Fill, style: v.style(ui.Style { radius: r, gradient: .Some(ui.Gradient { from, to: tile, vertical: true }) }) })
+        }
+    }
+    v.stack("rim", ui.Box { h: .Fill, style: v.style(ui.Style { radius: r, border_w: 1.0, border: .Some(TEXT.with_alpha(0.06)) }) }) { mut v => v.decorative() }
+}
+
+/// A disc of two halves: the body of the window, and a tile on it.
+fn split(mut v: ui.View<Msg>, body: ui.Color, tile: ui.Color) {
+    v.canvas_static("halves", ui.Size { w: DISC, h: DISC }) { mut c =>
+        let at = ui.canvas.Pt.new(DISC * 0.5, DISC * 0.5)
+        let look = ui.canvas.StrokeStyle { width: DISC * 0.5, ink: body }
+        c.arc(at, DISC * 0.25, TURN * 0.25, TURN * 0.75, look)
+        c.arc(at, DISC * 0.25, -TURN * 0.25, TURN * 0.25, ui.canvas.StrokeStyle { ink: tile, ..look })
+    }
+}
+
+/// A colour that stays what it is on every base: [[State.dye]] knows the tones of the black one by their numbers, and a
+/// hair beside them it lets one be.
+fn kept(c: ui.Color) -> ui.Color { ui.Color { r: hair_off(c.r), g: hair_off(c.g), b: hair_off(c.b), a: c.a } }
+
+fn hair_off(x: f32) -> f32 { if x < 0.01 { x + 0.0004 } else if x < 0.1 { x + 0.001 } else { x - 0.004 } }

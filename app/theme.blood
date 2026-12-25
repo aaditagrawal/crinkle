@@ -1,14 +1,16 @@
 /// The look in one place: tones, faces, sizes and the grid. No other file names a colour or a font slot.
 namespace app
 
-pub const INK: ui.Color = ui.Color.srgb(0, 0, 0, 1.0)
+/// As black, but one step off `GROUND`, so that `State.dye` tells them apart. These are the tones of the black base;
+/// `palette.blood` has the others.
+pub const INK: ui.Color = ui.Color.srgb(2, 2, 2, 1.0)
 pub const GROUND: ui.Color = ui.Color.srgb(0, 0, 0, 1.0)
 pub const PANEL: ui.Color = ui.Color.srgb(22, 22, 22, 1.0)
 pub const RAISED: ui.Color = ui.Color.srgb(38, 38, 38, 1.0)
 pub const LINE: ui.Color = ui.Color.srgb(52, 52, 52, 1.0)
 pub const MUTE: ui.Color = ui.Color.srgb(130, 130, 130, 1.0)
 /// `MUTE` on paper, where the lighter one is too faint to read.
-pub const MUTE_ON_PAPER: ui.Color = ui.Color.srgb(110, 110, 110, 1.0)
+pub const MUTE_ON_PAPER: ui.Color = ui.Color.srgb(106, 106, 106, 1.0)
 pub const SOFT: ui.Color = ui.Color.srgb(163, 163, 163, 1.0)
 pub const TEXT: ui.Color = ui.Color.srgb(242, 242, 242, 1.0)
 pub const PAPER: ui.Color = ui.Color.srgb(255, 255, 255, 1.0)
