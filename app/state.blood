@@ -359,6 +359,9 @@ pub const CARD_TOP: f32 = 8.0
 /// A row of cards: the air over it, a cover in its card, the names under it.
 pub fn card_row_height(c: Cells) -> f32 { CARD_TOP + c.side() - CARD_PAD + CAPTION_H }
 
+/// The same for artists, who have one name under their picture.
+pub fn face_row_height(c: Cells) -> f32 { card_row_height(c) - 18.0 }
+
 /// A heading over covers, with the air over it; and what a tile of Home has under its covers.
 pub const LABEL_H: f32 = 52.0
 pub const SHELF_FOOT: f32 = 12.0
@@ -387,7 +390,7 @@ priv fn fill_sheet(s: State, g: Grid, mut out: Sheet) {
             out.add(.Albums { from: .Newest }, card_row_height(grid) + SHELF_FOOT + GUT, show_new)
         }
         .Albums => out.add(.Albums { from: .Library }, card_row_height(grid), grid.rows(s.lib.albums.len()))
-        .Artists => out.add(.Artists { from: .Library }, NAME_ROW_H, s.lib.artists.len())
+        .Artists => out.add(.Artists { from: .Library }, face_row_height(grid), grid.rows(s.lib.artists.len()))
         .Songs => add_songs(mut out, .Library, s.lib.order.len())
         .Album { .. } | .Playlist { .. } | .Ring { .. } => {
             out.add(.Hero, hero_height(g), 1)
@@ -407,14 +410,14 @@ priv fn fill_sheet(s: State, g: Grid, mut out: Sheet) {
             if s.searched && s.lib.known && s.found.is_empty() && !s.query.trim().is_empty() { out.add(.Note, 96.0, 1) }
             if !s.found.artists.is_empty() {
                 out.add(.Label { text: .Artists }, first_label(out, LABEL_H), 1)
-                out.add(.Artists { from: .Found }, NAME_ROW_H, std.num.min<u64>(s.found.artists.len(), 4))
+                out.add(.Artists { from: .Found }, face_row_height(grid), std.num.min<u64>(grid.rows(s.found.artists.len()), 1))
             }
             if !s.found.albums.is_empty() {
                 out.add(.Label { text: .Albums }, first_label(out, LABEL_H), 1)
                 out.add(.Albums { from: .Found }, card_row_height(grid), std.num.min<u64>(grid.rows(s.found.albums.len()), 1))
             }
             if !s.found.playlists.is_empty() {
-                out.add(.Label { text: .Playlists }, first_label(out, LABEL_H), 1)
+                out.add(.Label { text: .Playlists }, first_label(out, LABEL_H + 10.0), 1)
                 out.add(.Playlists, NAME_ROW_H, s.found.playlists.len())
             }
             if !s.found.songs.is_empty() {
@@ -434,16 +437,14 @@ priv fn add_songs(mut out: Sheet, from: Source, n: u64) {
 
 pub fn ring_height(g: Grid) -> f32 { if g.compact { 116.0 } else { 148.0 } }
 
-/// Cells in one row of the band at `spot`: album covers stand side by side, everything else is one to a row.
+priv fn cells_in(c: Cells, row: u64, n: u64) -> u64 { if row * c.n >= n { 0 } else { std.num.min<u64>(c.n, n - row * c.n) } }
+
+/// Cells in one row of the band at `spot`: covers stand side by side, everything else is one to a row.
 pub fn row_cells(s: State, g: Grid, sh: Sheet, spot: Spot) -> u64 {
     if sh.len == 0 { return 0 }
     match sh.runs[spot.run].band {
-        .Albums { from } => {
-            let c = s.cells(g)
-            let first = spot.ix * c.n
-            let n = s.album_count(from)
-            if first >= n { 0 } else { std.num.min<u64>(c.n, n - first) }
-        }
+        .Albums { from } => cells_in(s.cells(g), spot.ix, s.album_count(from))
+        .Artists { from } => cells_in(s.cells(g), spot.ix, s.artist_count(from))
         _ => 1
     }
 }
