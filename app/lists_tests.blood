@@ -22,10 +22,10 @@ test "a click on the title, or F2, puts the caret there; Enter keeps the name an
         r.s.h = h
         r.say(.Wake)
         let was = r.s.lib.playlists[1].name.clone()
-        r.click_on(hero_words_id().child("top").child("own").child("act"))
+        r.click_on(title_button_id())
         assert r.s.renaming is .Some(now) && now == was && r.s.typing && r.w.focused() == title_id()
         // All of it is marked, so typing begins anew. Letters are a name now, and not keys.
-        assert !rest_focus(mut r.w, mut r.s) || true
+        let _ = rest_focus(mut r.w, mut r.s)
         r.frame()
         r.type_in("low moss")
         assert r.s.renaming is .Some(now) && now == "low moss" && !r.s.player.muted && r.s.asks.is_empty()
@@ -184,4 +184,39 @@ test "the queue is kept as a playlist whose name is typed in the rail" {
     r.type_in("evening")
     r.key(.Enter)
     assert asked(mut r.s) == [Ask.NewList { name: "evening", songs: all }]
+}
+
+test "the player hears each of these by the playlist's id, and what it refuses is as it was" {
+    let h = Host {}
+    let s = State { lib: fixture_state(60).lib }
+    s.lib.playlists.clear()
+    let lists: Vec<core.Playlist> = [core.Playlist { id: "a", name: "Ash", songs: [1, 2, 3] }, core.Playlist { id: "b", name: "Birch", songs: [4, 5] }]
+    let seen = false
+    let _ = h.hear(mut s, .Playlists(lists.clone()), mut seen)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Open(.Playlist { ix: 0 }), mut cmds)
+    let out: Vec<core.Command> = []
+    on(mut s, .NudgeRow { at: 0, down: true }, mut cmds)
+    on(mut s, .BeginName, mut cmds)
+    on(mut s, .NameTo("Zinc"), mut cmds)
+    on(mut s, .Submit, mut cmds)
+    on(mut s, .KeepName, mut cmds)
+    h.obey(mut s, mut out)
+    assert out.len() == 2 && out[0] is .MoveInPlaylist { list: "a", from: 0, to: 1, song: 1 } && out[1] is .RenamePlaylist { list: "a", name: "Zinc" }
+    assert s.rows == [2, 1, 3]
+    // Its row moves with its name, and the page stays on it.
+    let _ = h.hear(mut s, .Playlists([lists[1].clone(), core.Playlist { id: "a", name: "Zinc", songs: [2, 1, 3] }]), mut seen)
+    assert s.page == Page.Playlist { ix: 1 }
+    // The server wants neither.
+    let _ = h.hear(mut s, .Playlists(lists.clone()), mut seen)
+    assert s.page == Page.Playlist { ix: 0 } && s.lib.playlists[0].name == "Ash" && s.rows == [1, 2, 3]
+    out.clear()
+    on(mut s, .DeleteList, mut cmds)
+    on(mut s, .DeleteList, mut cmds)
+    on(mut s, .Undo, mut cmds)
+    h.obey(mut s, mut out)
+    assert out.len() == 2 && out[0] is .DeletePlaylist("a") && out[1] is .RestorePlaylist { list: "a", name: "Ash", .. }
+    assert s.lib.playlists.len() == 1
+    let _ = h.hear(mut s, .Playlists(lists.clone()), mut seen)
+    assert s.lib.playlists.len() == 2 && s.lib.playlists[0].songs == [1, 2, 3]
 }

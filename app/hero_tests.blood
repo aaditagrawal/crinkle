@@ -67,7 +67,7 @@ test "a long title comes down in steps, and never takes more room than its lines
         let cmds = ui.Cmds.new<Msg>()
         on(mut s, .Open(.Playlist { ix: 1 }), mut cmds)
         let r = Rig.new(move s)
-        let .Some(text) = r.w.rect_of(row_id(0).child("hero").child("sides").child("in").child("top").child("title").child("text")) else { assert false; return }
+        let .Some(text) = r.w.rect_of(row_id(0).child("hero").child("sides").child("in").child("top").child("own").child("in").child("title").child("text")) else { assert false; return }
         assert text.h <= sleeve_side(r.s.grid()) - FOOT_H
         if !seen.contains(text.h) { seen.push(text.h) }
         last = text.h
@@ -83,7 +83,7 @@ test "a title that fits on one line has the room of one, and stands on the numbe
     let cmds = ui.Cmds.new<Msg>()
     on(mut s, .Open(.Playlist { ix: 1 }), mut cmds)
     let r = Rig.new(move s)
-    let .Some(text) = r.w.rect_of(row_id(0).child("hero").child("sides").child("in").child("top").child("title").child("text")) else { assert false; return }
+    let .Some(text) = r.w.rect_of(row_id(0).child("hero").child("sides").child("in").child("top").child("own").child("in").child("title").child("text")) else { assert false; return }
     // One line of 44 points or more, and never the room of two.
     assert text.h >= 55.0 && text.h <= 90.0
 }

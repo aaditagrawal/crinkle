@@ -2,8 +2,9 @@
 /// `shots FOLDER [PAGE,PAGE] [WIDTH] [PALETTE]`, the last as `paper+sea+tint`. It is how the look is checked, and it opens no window.
 namespace app.shots
 
-const PAGES: [str; 116] = [
+const PAGES: [str; 117] = [
     "albums-genre", "albums-open", "albums-keys", "artist-end",
+const PAGES: [str; 117] = [
     "alone", "deep", "deep-home",
     "rail-bottom", "no-lib", "err-address", "err-rejected", "err-offline", "err-secure", "sign-empty", "signing", "folded", "folded-playing", "huge", "huge-playing", "huge-songs", "long-playing", "offline", "unsynced", "ended", "typing-search", "hov-cover", "hov-bars", "hov-tab", "hov-album", "hov-ring", "hov-rail", "hov-hero", "hov-lyric", "hov-star", "hov-time", "hov-next-link", "hov-volume", "foc-1", "foc-3", "foc-8", "foc-14", "foc-25", "foc-40", "foc-album", "foc-artists", "bottom", "short-list", "world-search",
     "two-lines", "three-lines", "three-beside", "hour", "hour-playing", "plain", "plain-side", "rest", "opening", "line-focus",
@@ -14,7 +15,7 @@ const PAGES: [str; 116] = [
     "over-row", "over-next", "sorted", "to-next", "to-list", "to-new", "sorting-next", "naming", "leaving", "repeat",
     "wardrobe", "wardrobe-keys", "wardrobe-fresh",
     "world", "world-albums", "world-album", "world-artists", "world-playing",
-    "list-name", "list-bin", "list-order", "next-tools",
+    "list-name", "list-bin", "list-order", "next-tools", "list-title",
 ]
 
 /// The moods of the crew on the sign in page.
@@ -108,7 +109,7 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         "artist" | "artist-end" => .Some(.Open(.Artist { ix: 1 }))
         "playlist" | "empty-list" | "keys" | "paused" | "over-row" => .Some(.Open(.Playlist { ix: 1 }))
         "over-next" | "to-next" | "to-list" | "to-fresh" => .Some(.Open(.Songs))
-        "sorted" | "list-name" | "list-bin" | "list-order" => .Some(.Open(.Playlist { ix: 1 }))
+        "sorted" | "list-name" | "list-bin" | "list-order" | "list-title" => .Some(.Open(.Playlist { ix: 1 }))
         "to-new" => .Some(.Open(.Album { ix: 1 }))
         "ring" => .Some(.Open(.Ring { ring: .Starred }))
         "search" => .Some(.Query("sl"))
@@ -270,6 +271,7 @@ fn point(name: str, s: app.State, scene: ui.Scene<app.Msg>) -> Vec<ui.Input> {
         "to-fresh" => (app.cell_id(3, 0), app.next_id(0))
         "sorting-next" => (app.next_id(s.at + 3), app.next_id(s.at + 6))
         "next-tools" => (app.save_next_id(), ui.Id.none())
+        "list-title" => (app.title_button_id(), ui.Id.none())
         "list-order" => (app.cell_id(3, 0), app.row_id(6))
         "to-list" => (app.cell_id(3, 0), app.rail_row_id(3))
         "to-new" => (app.cell_id(2, 0), plus)
