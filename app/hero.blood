@@ -66,21 +66,21 @@ const TITLE_SIZES: [f32; 4] = [44.0, 36.0, 28.0, 24.0]
 
 /// How a title is set: its size, the lines it takes and what one of them takes.
 @derive(Copy)
-struct TitleSetting { pt: f32, lines: u64, pitch: f32 }
+struct TitleSet { pt: f32, lines: u64, pitch: f32 }
 
-fn TitleSetting.h(s: TitleSetting) -> f32 { s.pitch * s.lines.to_f32() }
+fn TitleSet.h(s: TitleSet) -> f32 { s.pitch * s.lines.to_f32() }
 
 /// One line at up to `most`, else more of them, no taller than `room` as long as two lines will do.
-fn set_title(mut v: ui.View<Msg>, text: str, w: f32, most: f32, room: f32) -> TitleSetting {
+fn set_title(mut v: ui.View<Msg>, text: str, w: f32, most: f32, room: f32) -> TitleSet {
     let one = fit_title(mut v, text, w, most, LIGHT)
-    if one >= std.num.min<f32>(TITLE_ONE_LINE, most) { return TitleSetting { pt: one, lines: 1, pitch: std.f32.ceil(one * 1.25) } }
+    if one >= std.num.min<f32>(TITLE_ONE_LINE, most) { return TitleSet { pt: one, lines: 1, pitch: std.f32.ceil(one * 1.25) } }
     let full = words_width(mut v, text, TITLE_SIZES[0], LIGHT)
     for pt in TITLE_SIZES {
         let pitch = std.f32.round(pt * 4.0 / 3.0)
-        if full * pt / TITLE_SIZES[0] <= w * 1.8 && pitch * 2.0 <= room { return TitleSetting { pt, lines: 2, pitch } }
+        if full * pt / TITLE_SIZES[0] <= w * 1.8 && pitch * 2.0 <= room { return TitleSet { pt, lines: 2, pitch } }
     }
     let least = TITLE_SIZES[TITLE_SIZES.len() - 1]
-    TitleSetting { pt: least, lines: 3, pitch: std.f32.round(least * 4.0 / 3.0) }
+    TitleSet { pt: least, lines: 3, pitch: std.f32.round(least * 4.0 / 3.0) }
 }
 
 /// The column of words begins this much before the margin, for the air a large first letter brings along.
@@ -88,7 +88,7 @@ const LEAD: f32 = 4.0
 const LED: ui.Insets = ui.Insets { left: LEAD, top: 0.0, right: 0.0, bottom: 0.0 }
 
 /// The page's name, large and light. Its first letter, not the air beside it, stands on the margin.
-fn title(mut v: ui.View<Msg>, text: str, w: f32, set: TitleSetting) {
+fn title(mut v: ui.View<Msg>, text: str, w: f32, set: TitleSet) {
     let bearing = std.f32.round(set.pt * air(text))
     v.col("title", ui.Box { pad: ui.Insets { left: std.num.max<f32>(LEAD - bearing, 0.0), top: 0.0, right: 0.0, bottom: 0.0 }, ..fixed(w + LEAD, set.h()) }) { mut v =>
         if set.lines == 1 { words(mut v, "text", text, set.pt, LIGHT, PAPER, w, set.pitch) } else if whole_face(text, LIGHT) == Option<u8>.Some(LIGHT) {

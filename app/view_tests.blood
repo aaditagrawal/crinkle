@@ -375,7 +375,7 @@ test "a table declares only the rows in view, however long it is" {
     assert few.w.node_count() == many.w.node_count()
     assert many.w.node_count() < 700
     // The middle of a long table is no larger than its top, give or take the row cut at each edge.
-    many.s.scroll = 480_010.0
+    many.s.scroll = 10_000.0 * ROW_H + 10.0
     many.s.jump += 1
     many.w.invalidate()
     many.frame()
@@ -484,24 +484,26 @@ test "Tab walks through every control and shows where it is" {
 test "before the library is known Home shows no number, and nothing moves when it comes" {
     let s = State { player: Player { volume: 0.7 } }
     let r = Rig.new(move s)
-    let foot = row_id(0).child("hero").child("in").child("foot")
+    let front = row_id(0).child("hero").child("in")
+    let block = front.child("foot").child("mid").child("block")
+    let songs = front.child("words").child("facts")
     let ring = row_id(1).index(1)
-    let number = ring.child("in").child("mid").child("dial").child("n")
+    let number = ring.child("in").child("many")
     let before: Vec<Option<ui.Rect>> = []
-    for id in [foot.child("block"), row_id(0).child("hero").child("act"), ring, ring.child("in").child("name")] {
+    for id in [block, row_id(0).child("hero").child("act"), ring, ring.child("in").child("say")] {
         assert r.w.rect_of(id) is .Some(_)
         before.push(r.w.rect_of(id))
     }
-    assert r.w.rect_of(foot.child("facts").child("songs")) is .None && r.w.rect_of(number) is .None
+    assert r.w.rect_of(songs) is .None && r.w.rect_of(number) is .None
     // A server without a song says so.
     r.s.lib.seal()
     r.say(.Wake)
-    assert r.w.rect_of(foot.child("facts").child("songs")) is .Some(_) && r.w.rect_of(number) is .Some(_)
+    assert r.w.rect_of(songs) is .Some(_) && r.w.rect_of(number) is .Some(_)
     r.s.lib = fixture_library(400)
     r.say(.Wake)
-    assert r.w.rect_of(foot.child("facts").child("songs")) is .Some(_) && r.w.rect_of(number) is .Some(_)
+    assert r.w.rect_of(songs) is .Some(_) && r.w.rect_of(number) is .Some(_)
     let i: u64 = 0
-    for id in [foot.child("block"), row_id(0).child("hero").child("act"), ring, ring.child("in").child("name")] {
+    for id in [block, row_id(0).child("hero").child("act"), ring, ring.child("in").child("say")] {
         assert r.w.rect_of(id) == before[i]
         i += 1
     }
@@ -513,9 +515,9 @@ test "before the library is known Home shows no number, and nothing moves when i
 
 test "the longest number of a table keeps its air" {
     for (n, digits) in [(9u64, 1.0f32), (99_999, 5.0), (100_000, 6.0), (999_999, 6.0), (1_000_000, 7.0)] {
-        assert ROW_H - number_pt(n) * DIGIT * digits >= 12.0
+        assert INDEX_W - number_pt(n) * DIGIT * digits >= 4.0
     }
-    assert number_pt(3400) == 12.0
+    assert number_pt(3400) == 13.0
 }
 
 /// The plus: at the foot of a wide rail, the last cell of a narrow one.

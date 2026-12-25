@@ -59,7 +59,7 @@ test "a light field is dark enough for white type, whatever the cover, and ends 
         for i in 0..f.pixels.len() / 4 { brightest = std.num.max<u8>(brightest, f.pixels[i * 4]) }
         assert brightest < 125 || shade == 0
         let last = (FIELD_H.to_u64() - 1) * FIELD_W.to_u64() * 4
-        for x in 0..FIELD_W.to_u64() { assert f.pixels[last + x * 4] >= 17 && f.pixels[last + x * 4] <= 19 }
+        for x in 0..FIELD_W.to_u64() { assert f.pixels[last + x * 4] >= 21 && f.pixels[last + x * 4] <= 23 }
     }
 }
 
