@@ -185,3 +185,28 @@ test "a line of several never ends in dots for the space it breaks at" {
     })
     assert good && rows > 600
 }
+
+test "only a word wider than the line is parted, between letters that stand by themselves" {
+    let r = Rig { w: ui.Scene.open<Msg>(256, 800.0, 100.0), sh: ui.Window.headless(ui.tokens.Theme.Dark), s: State {}, now: 0 }
+    let good = true
+    let _ = r.w.step_with(r.s, mut r.sh, ui.OutlineText {}, { _, mut v =>
+        for text in ["Hintergrundgeräuschkulissen", "Die Hintergrundgeräuschkulissen", "Тихоокеанскими", "종이배와등대종이배"] {
+            for w in 40u64..300 {
+                let from: u64 = 0
+                while from < text.len() {
+                    let (shown, next) = row_of(mut v, text, from, 15.0, REGULAR, w.to_f32())
+                    let part: view str = text[from..shown]
+                    good = good && next > from && text.is_char_boundary(next) && words_width(mut v, part, 15.0, REGULAR) <= w.to_f32()
+                    from = next
+                }
+            }
+        }
+        // The short word keeps its line to itself: the long one starts the next.
+        good = good && row_of(mut v, "Die Hintergrundgeräuschkulissen", 0, 15.0, REGULAR, 90.0) == (3, 4)
+        good = good && !holds_words(mut v, "Die Hintergrundgeräuschkulissen", 15.0, REGULAR, 90.0) && holds_words(mut v, "Die Hintergrund", 15.0, REGULAR, 120.0)
+        // Joined and stacked letters stay whole, and a letter keeps its marks. A line too narrow for a letter has one.
+        for text in ["والمستقبليات", "अंतर्राष्ट्रीयकरण", "ประวัติศาสตร์"] { good = good && row_of(mut v, text, 0, 15.0, REGULAR, 30.0) == (text.len(), text.len()) }
+        good = good && row_of(mut v, "e\u{301}e\u{301}", 0, 15.0, REGULAR, 1.0).1 == 3 && row_of(mut v, "ab", 0, 15.0, REGULAR, 1.0).1 == 1
+    })
+    assert good
+}

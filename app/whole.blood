@@ -159,13 +159,15 @@ fn Names.of(mut v: ui.View<Msg>, title: str, w: f32, room: f32, share: f32) -> N
         let pitch = std.f32.round(pt * 1.14)
         if words_width(mut v, title, pt, SEMIBOLD) <= w { return Names { pt, pitch, rows: 1, h: pitch + air_ + by_h, by, by_h } }
     }
-    for k in [1.0f32, 0.84, 0.7, 0.6] {
-        let pt = std.num.max<f32>(std.f32.round(most * k), 20.0)
+    let sizes: [f32; 4] = [1.0f32, 0.84, 0.7, 0.6]
+    for i in 0..sizes.len() { sizes[i] = std.num.max<f32>(std.f32.round(most * sizes[i]), 20.0) }
+    ask_words(mut v, title, sizes, SEMIBOLD)
+    for pt in sizes {
         let pitch = std.f32.round(pt * 1.14)
         let fit = std.num.max<u64>(std.num.min<u64>(((room - by_h - air_) / pitch).to_u64(), 3), 1)
         let n = lines_over(mut v, title, pt, SEMIBOLD, w, 3)
         out = Names { pt, pitch, rows: std.num.min<u64>(n, fit), h: std.num.min<u64>(n, fit).to_f32() * pitch + air_ + by_h, by, by_h }
-        if n <= fit { return out }
+        if n <= fit && holds_words(mut v, title, pt, SEMIBOLD, w) { return out }
     }
     out
 }

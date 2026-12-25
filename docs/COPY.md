@@ -95,7 +95,7 @@ This list is closed. Show one line at the failure. Clear it on recovery. Never d
 | `Library unavailable` | Library fetch failed after retries with no usable snapshot. In the library area. |
 | `Song unavailable` | The file is missing or access was denied. On the failed row. |
 | `Can't play song` | Streaming or decoding failed for this song after retries. On the failed row. |
-| `Audio output unavailable` | The device cannot play audio. In the player bar in place of the format. |
+| `No audio output` | The device cannot play audio. In the player bar in place of the format. |
 | `Can't save changes` | A local write failed and a user change would be lost. Beside the affected control. |
 | Genre over the albums, order beside it | The visible label, selected when chosen; the chosen order with `ascending` or `descending`. |
 | `+{count}` and `–` behind the genres | `More genres`, `Fewer genres` |

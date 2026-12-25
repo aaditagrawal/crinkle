@@ -195,7 +195,8 @@ Ctrl/Cmd letters with it.
 
 Draw every name with `words`, `words_button` or `words_over` (`letters.blood`), and measure it with `words_width`. A line the window's family can write
 is one plain run. Any other is cut into pieces by script, each in its own face, on one baseline, with one ellipsis; words in Arabic and
-Hebrew stand from right to left. A text field is one run in one face, so give it `field_face(text, weight)`: the face that says most of the text.
+Hebrew stand from right to left. Over several lines a word is parted only when it is wider than one; before that happens a
+title is set smaller (`holds_words`, `lines_over`). Ask for all sizes at once with `ask_words`. A text field is one run in one face, so give it `field_face(text, weight)`: the face that says most of the text.
 A field with emoji among Latin letters therefore writes the letters in the emoji's face too.
 
 ## Traps

@@ -417,7 +417,8 @@ pub fn whole_face(text: str, face: u8, t: Type) -> Option<u8> {
     .Some(p.face)
 }
 
-/// The end of the line that starts at `from` and fits in `w`. Breaks at spaces, and anywhere between Chinese characters.
+/// The end of the line that starts at `from` and fits in `w`. Breaks at spaces, anywhere between Chinese characters, and
+/// in a word only when it is wider than the whole line.
 priv fn break_at(mut v: ui.View<Msg>, text: str, from: u64, pt: f32, face: u8, w: f32) -> u64 {
     let x: f32 = 0.0
     let i = from
@@ -449,10 +450,64 @@ priv fn break_at(mut v: ui.View<Msg>, text: str, from: u64, pt: f32, face: u8, w
         let word: view str = text[i..j]
         x += words_width(mut v, word, pt, face)
         if x > w && good > from { return good }
+        if x > w {
+            let cut = split_at(mut v, text, i, j, pt, face, w)
+            if cut < j { return cut }
+        }
         i = j
         good = j
     }
     text.len()
+}
+
+/// Letters that stand by themselves, so that a word may go on in the next line after any of them. Not so where they join,
+/// stack or lean on each other, as in Arabic, Hindi and Thai.
+priv fn stands(c: u32) -> bool { (c < 0x590 || (c >= 0x1e00 && c < 0x2040) || (c >= 0xac00 && c < 0xd7a4)) && !clings(c) }
+
+/// How much of the word `from..to`, which is wider than a line, goes into `w`: one letter at least, or all of it if it
+/// can't be parted.
+priv fn split_at(mut v: ui.View<Msg>, text: str, from: u64, to: u64, pt: f32, face: u8, w: f32) -> u64 {
+    let good = to
+    let head = std.text.decode_char(text, from)
+    // Whether the letter before may end a line. Its marks don't change that.
+    let ends = stands(head.c)
+    let at = from + head.len
+    while at < to {
+        let d = std.text.decode_char(text, at)
+        if ends && stands(d.c) {
+            let part: view str = text[from..at]
+            if good < to && words_width(mut v, part, pt, face) > w { break }
+            good = at
+        }
+        if !clings(d.c) { ends = stands(d.c) }
+        at += d.len
+    }
+    good
+}
+
+/// Whether every word of `text` has room in a line of `w`, so that none is parted.
+pub fn holds_words(mut v: ui.View<Msg>, text: str, pt: f32, face: u8, w: f32) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        let j = i
+        while j < text.len() {
+            let d = std.text.decode_char(text, j)
+            if d.c == ' ' || is_wide(d.c) { break }
+            j += d.len
+        }
+        if j > i {
+            let word: view str = text[i..j]
+            if words_width(mut v, word, pt, face) > w { return false }
+            i = j
+        } else { i += std.text.decode_char(text, i).len }
+    }
+    true
+}
+
+/// Asks for the widths of the words of `text` at every size that may be tried, all at once. The window answers only a few
+/// rounds of questions a frame, and sizes tried one after the other would take a round each.
+pub fn ask_words(mut v: ui.View<Msg>, text: str, sizes: [f32], face: u8) {
+    for pt in sizes { let _ = holds_words(mut v, text, pt, face, 1.0e6) }
 }
 
 /// Kana and Chinese characters, which are as wide as they are tall and may start any line.
@@ -491,8 +546,6 @@ pub fn words_over(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, i
     }
 }
 
-/// Where the row of `text` that starts at `from` ends when it is set in `face`, and where the next one begins. Rows broken
-/// for the heavier of two faces hold the lighter one too, and nothing moves when one takes the place of the other.
 /// The width at which `text` breaks into rows of about one length, in no more of them than `w` needs. No last word
 /// stands by itself then.
 pub fn even_width(mut v: ui.View<Msg>, text: str, pt: f32, face: u8, w: f32) -> f32 {
@@ -503,9 +556,11 @@ pub fn even_width(mut v: ui.View<Msg>, text: str, pt: f32, face: u8, w: f32) -> 
     for k in [1.03f32, 1.1, 1.2, 1.32] {
         let narrow = std.f32.ceil(full / n.to_f32() * k)
         if narrow >= w { return w }
-        if lines_over(mut v, text, pt, face, narrow, n) <= n { return narrow }
+        if lines_over(mut v, text, pt, face, narrow, n) <= n && holds_words(mut v, text, pt, face, narrow) { return narrow }
     }
     w
 }
 
+/// Where the row of `text` that starts at `from` ends when it is set in `face`, and where the next one begins. Rows broken
+/// for the heavier of two faces hold the lighter one too, and nothing moves when one takes the place of the other.
 pub fn row_in(mut v: ui.View<Msg>, text: str, from: u64, pt: f32, face: u8, w: f32) -> (u64, u64) { row_of(mut v, text, from, pt, face, w) }
