@@ -292,9 +292,15 @@ class Feishin(App):
         self.play_row(0)
         time.sleep(4)
         self.toggle()
-        self.play_row(1)
         ask = "[...document.querySelectorAll('[role=dialog] button')].find(e=>/^confirm$/i.test(e.textContent.trim()))"
-        wait_for("the question about the queue", lambda: self.js(f"!!({ask})"), 5)
+        for left in (2, 1, 0):  # when the first song was slow to come there is no queue yet, and nothing to ask about
+            self.play_row(1)
+            try:
+                wait_for("the question about the queue", lambda: self.js(f"!!({ask})"), 5)
+                break
+            except RuntimeError:
+                if not left:
+                    raise
         time.sleep(0.4)
         self.click(*self._box("document.querySelector('[role=dialog] input[type=checkbox]')"))
         time.sleep(0.2)
