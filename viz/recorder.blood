@@ -1,0 +1,263 @@
+/// Recorder. Paper runs to the left under a row of pens: the treble, the voice, the bass, and below them, hatched, all
+/// of it together. Heights are decibels, the figures are against the loudest moment of the song. Three small pens at the foot tick
+/// with the strikes.
+namespace viz
+
+const LANES: u64 = 4
+/// What the pens listen to, from the top to the bottom, in hertz.
+const HEARS: [(f32, f32, str); 4] = [(3000.0, 6000.0, "3k-6k"), (200.0, 3000.0, "200-3k"), (30.0, 200.0, "30-200"), (20.0, 6000.0, "20-6k")]
+/// Decibels a lane shows at least. Every pen sets its own range by what it heard in the last seconds.
+const RANGE: f32 = 14.0
+
+/// What lies in one column of the paper beside the traces.
+@derive(Copy)
+priv struct Paper {
+    /// Force of a strike, high, middle and low.
+    hits: [f32; 3] = [0.0, 0.0, 0.0]
+    /// A fifth of a second begins here, and which second, and one more, or 0.
+    ruled: bool = false
+    second: u32 = 0
+}
+
+pub struct Recorder {
+    wide: u64
+    named: bool
+    /// First row and height of every lane, 0 when there is no room for it.
+    top: [u64; 4]
+    high: [u64; 4]
+    /// The first of the rows for the strikes and how far apart they are; 0 without room for them.
+    ticks: u64
+    lens: Lens
+    strikes: Strikes
+    /// Heights of the traces, lane after lane, each twice side by side, so that the paper lies in one piece.
+    past: Vec<f32>
+    paper: Vec<Paper>
+    count: u64
+    due: f32
+    pen: [f32; 4]
+    most: [f32; 4]
+    level: [f32; 4]
+    /// The highest since the figures were written last: they tell of the strike that was just seen.
+    loudest: [f32; 4]
+    /// The range of every pen.
+    low: [f32; 4]
+    peak: [f32; 4]
+    next: Paper
+    fifth: u32
+    said: f32
+    fade: Vec<f32>
+}
+
+pub fn Recorder.open(cols: u64, rows: u64) -> Recorder {
+    let named = cols >= 120 && rows >= 60
+    let wide = cols - (if named { 31 } else if cols >= 30 { 3 } else { 1 })
+    let foot: u64 = if named { 22 } else if rows >= 40 { 11 } else { 0 }
+    let gap: u64 = if rows >= 100 { 4 } else { 2 }
+    let room = rows - foot
+    let top: [u64; 4] = [0; 4]
+    let high: [u64; 4] = [0; 4]
+    if room < 32 {
+        high[3] = room
+    } else {
+        let small = (room - 3 * gap) / 5
+        for i in 0..3 {
+            top[i] = i * (small + gap)
+            high[i] = small
+        }
+        top[3] = 3 * (small + gap)
+        high[3] = room - top[3]
+    }
+    Recorder {
+        wide, named, top, high, ticks: if foot > 0 { room + 2 } else { 0 }, lens: Lens.new(), strikes: Strikes {}, past: plane(LANES * wide * 2, 0.0)
+        paper: Vec.filled(wide * 2, Paper {}), count: 0, due: 0.0, pen: [0.0; 4], most: [0.0; 4], level: [-60.0; 4], loudest: [-60.0; 4], low: [-30.0; 4], peak: [-10.0; 4]
+        next: Paper {}, fifth: 0, said: 0.0
+        fade: [0.52 + 0.48 * (x + 1).to_f32() / wide.to_f32() for x in 0..wide]
+    }
+}
+
+pub fn Recorder.dress(s: Recorder, c: Cover, mut f: Field) {
+    f.dip([c.inks[0], Ink {}, c.inks[1]])
+    f.glow = true
+}
+
+pub fn Recorder.step(mut s: Recorder, now: Frame, dt: f32, mut f: Field) {
+    let hit = s.strikes.fresh(now, dt)
+    s.next.hits[0] = std.f32.max(s.next.hits[0], hit.2)
+    s.next.hits[1] = std.f32.max(s.next.hits[1], hit.1)
+    s.next.hits[2] = std.f32.max(s.next.hits[2], hit.0)
+    let fifth = (now.at * 5.0).to_u32()
+    if fifth != s.fifth {
+        s.next.ruled = true
+        if fifth / 5 != s.fifth / 5 { s.next.second = fifth / 5 + 1 }
+        s.fifth = fifth
+    }
+    s.lens.see(now)
+    for i in 0..LANES {
+        s.level[i] = s.lens.decibels(HEARS[i].0, HEARS[i].1)
+        s.loudest[i] = std.f32.max(s.loudest[i], s.level[i])
+        let v = std.f32.max(-52.0, s.level[i])
+        s.peak[i] = s.peak[i] + (v - s.peak[i]) * toward(dt, if v > s.peak[i] { 0.08 } else { 9.0 })
+        s.low[i] = std.f32.min(s.peak[i] - RANGE, s.low[i] + (v - s.low[i]) * toward(dt, if v < s.low[i] { 0.3 } else { 5.0 }))
+        let want = if s.level[i] < -52.0 { 0.0 } else { unit(0.06 + 0.86 * (v - s.low[i]) / (s.peak[i] - s.low[i])) }
+        s.pen[i] = s.pen[i] + (want - s.pen[i]) * toward(dt, if want > s.pen[i] { 0.008 } else { 0.030 })
+        s.most[i] = std.f32.max(s.most[i], s.pen[i])
+    }
+    s.due += dt
+    let turned = false
+    while s.due >= COLUMN {
+        s.due -= COLUMN
+        let x = s.count % s.wide
+        for i in 0..LANES {
+            s.past[i * 2 * s.wide + x] = s.most[i]
+            s.past[i * 2 * s.wide + x + s.wide] = s.most[i]
+            s.most[i] = s.pen[i]
+        }
+        s.paper[x] = s.next
+        s.paper[x + s.wide] = s.next
+        s.next = Paper {}
+        s.count += 1
+        turned = true
+    }
+    if turned { s.draw(mut f) }
+    s.tell(dt, mut f)
+}
+
+@overflow(wrap)
+priv fn Recorder.draw(mut s: Recorder, mut f: Field) {
+    let from = s.count % s.wide
+    for i in 0..LANES {
+        let h = s.high[i]
+        if h == 0 { continue }
+        let main = i == 3
+        let hue: u32 = if main { 1 } else if i == 1 { 0 } else { 2 }
+        let line = i * 2 * s.wide + from
+        let reach = (h - 1).to_f32()
+        let was = (reach * (1.0 - s.past[line]) + 0.5).to_u64()
+        for x in 0..s.wide {
+            let y = (reach * (1.0 - s.past[line + x]) + 0.5).to_u64()
+            let a = std.num.min(y, was)
+            let b = std.num.max(y, was)
+            was = y
+            let p = s.paper[from + x]
+            let fade = s.fade[x]
+            for j in 0..h {
+                let at = (s.top[i] + j) * f.cols + x
+                if j >= a && j <= b || main && j == b + 1 {
+                    f.set(at, if j == y { 0.96 } else { 0.76 }, (if j == y { 1.0 } else { 0.78 }) * fade)
+                    f.hue[at] = hue
+                } else if main && j > b && (s.count + x + j) % 4 == 0 {
+                    f.set(at, 0.64, (0.80 - 0.50 * (j - b).to_f32() / reach) * fade)
+                    f.hue[at] = 0
+                } else if p.hits[2] > 0.45 && j % 2 == 0 {
+                    // A strong low strike rules the paper from the top to the foot.
+                    f.set(at, 0.40, 0.42 * fade)
+                    f.hue[at] = 0
+                } else if (h - 1 - j) % 6 == 0 && (s.count + x) % 2 == 0 || p.ruled && (h - 1 - j) % 2 == 0 {
+                    f.set(at, 0.34, if p.second > 0 { 0.34 } else { 0.19 })
+                    f.hue[at] = 1
+                } else {
+                    f.set(at, 0.0, 0.0)
+                }
+            }
+        }
+    }
+    if s.ticks == 0 { return }
+    f.clear(0, s.ticks, s.wide, f.rows - s.ticks)
+    for x in 0..s.wide {
+        let p = s.paper[from + x]
+        for i in 0..3 {
+            let at = (s.ticks + 3 * i + 1) * f.cols + x
+            f.hue[at] = if i == 2 { 1 } else if i == 1 { 0 } else { 2 }
+            if p.hits[i] > 0.0 {
+                let light = (0.50 + 0.50 * p.hits[i]) * s.fade[x]
+                f.set(at, 0.95, light)
+                f.set(at - f.cols, 0.95, light)
+                f.hue[at - f.cols] = f.hue[at]
+            } else if (s.count + x) % 2 == 0 { f.set(at, 0.30, 0.15) }
+        }
+        if !s.named || p.second == 0 { continue }
+        let t = (p.second - 1).to_u64()
+        let y = s.ticks + 10
+        f.set(y * f.cols + x, 0.5, 0.40)
+        f.hue[y * f.cols + x] = 1
+        if t % 2 == 0 && x + 16 < s.wide {
+            f.set((y + 1) * f.cols + x, 0.5, 0.40)
+            f.hue[(y + 1) * f.cols + x] = 1
+            clock(mut f, x, y + 3, t, s.wide)
+        }
+    }
+}
+
+/// The pens, and what they write in figures.
+priv fn Recorder.tell(mut s: Recorder, dt: f32, mut f: Field) {
+    s.said -= dt
+    let speak = s.said <= 0.0
+    if speak { s.said = 0.2 }
+    for i in 0..LANES {
+        let h = s.high[i]
+        if h == 0 { continue }
+        let y = ((h - 1).to_f32() * (1.0 - s.pen[i]) + 0.5).to_u64()
+        for j in 0..h {
+            let at = (s.top[i] + j) * f.cols + s.wide
+            let on = j == y
+            f.set(at, if on { 1.0 } else { 0.36 }, if on { 1.0 } else { 0.22 })
+            f.hue[at] = 1
+            if s.wide + 1 < f.cols { f.set(at + 1, if on { 1.0 } else { 0.0 }, if on { 0.9 } else { 0.0 }) }
+        }
+        if !s.named { continue }
+        f.clear(0, s.top[i], wide_of(HEARS[i].2) + 4, LINE)
+        let _ = f.write(2, s.top[i] + 1, HEARS[i].2, 0.58, 0.48, 1)
+        if speak {
+            let said = s.loudest[i]
+            s.loudest[i] = s.level[i]
+            let row = s.top[i] + (h - FIGURE) / 2
+            // All of it in large figures.
+            if i == 3 && h > 30 {
+                let y = s.top[i] + 2
+                f.clear(s.wide + 4, y, 26, 18)
+                let _ = f.number(s.wide + 4, y, std.f32.round(said).to_i64(), 3, 0.80, 0.95, 1)
+                f.double(s.wide + 4, y, 12, FIGURE)
+                let _ = f.write(s.wide + 20, y + 13, "dB", 0.58, 0.48, 1)
+                continue
+            }
+            f.clear(s.wide + 4, row, 20, FIGURE)
+            let end = f.number(s.wide + 4, row, std.f32.round(said).to_i64(), 3, 0.62, 0.85, 1)
+            let _ = f.write(end + 1, row, "dB", 0.58, 0.48, 1)
+        }
+    }
+}
+
+test "the pens write what they hear, in true decibels" {
+    let f = Field.new(200, 100, .Disc)
+    let r = Recorder.open(200, 100)
+    let now = Frame.new()
+    // A second of a low tone at full level, then the same 12 dB softer.
+    for i in 0..60 {
+        let high: f32 = if i < 30 { 0.3 } else { 0.0754 }
+        for k in 0..WAVE {
+            now.wave_l[k] = high * std.f32.sin(std.f32.TAU * 100.0 * k.to_f32() / 12000.0)
+            now.wave_r[k] = now.wave_l[k]
+        }
+        now.at = 0.034 * i.to_f32()
+        r.step(now, 0.034, mut f)
+        if i == 29 { assert std.f32.abs(r.level[2]) < 0.5 && std.f32.abs(r.level[3]) < 0.5 && r.level[1] < -20.0 }
+    }
+    assert std.f32.abs(r.level[2] + 12.0) < 0.5
+    // The trace of the bass came down.
+    let line = 2 * 2 * r.wide + r.count % r.wide
+    assert r.past[line + r.wide - 40] > r.past[line + r.wide - 1] + 0.3
+}
+
+test "a low strike has its mark" {
+    let f = Field.new(86, 120, .Disc)
+    let r = Recorder.open(86, 120)
+    let now = Frame.new()
+    for i in 0..8 {
+        now.at = 0.034 * i.to_f32()
+        now.low = Hit { age: if i < 4 { 100.0 + now.at } else { 0.034 * (i - 4).to_f32() }, force: 0.9 }
+        r.step(now, 0.034, mut f)
+    }
+    let marks: u64 = 0
+    for x in 0..r.wide { if f.light[(r.ticks + 7) * 86 + x] > 0.6 { marks += 1 } }
+    assert marks == 1
+}

@@ -12,6 +12,8 @@ From another package write every name in full: `viz.Deck.open(..)`, `viz.KINDS`.
 | `Scope` | An oscilloscope with a slow phosphor: the bass alone is a hatched swell in the cover's colour, the whole sound a thin white line riding on it, over milliseconds. A kick heaves both, a voice is the fine writing. | song, one colour of the cover |
 
 They are instruments: a faint graticule, figures and units in dots, one bright trace, and every figure is true.
+| `Waterfall` | A spectrogram: time to the left, 40 Hz to 14 kHz upwards, brightness and size are level; the spectrum of this instant stands at the right edge with its peaks. | song |
+| `Recorder` | A strip chart: treble, voice, bass and all of it (hatched) in decibels, each with a pen and its figure, and the strikes of three ranges on the paper's edge. | song |
 
 ## Calls
 
@@ -101,6 +103,14 @@ Milliseconds per frame on the i5-10300H laptop, in colour, on a machine that was
 |---|---|---|---|
 | Spectrum | 0.02 + 0.02 | 0.09 + 0.11 | 0.08 + 0.21 |
 | Scope | 0.04 + 0.05 | 0.13 + 0.14 | 0.15 + 0.26 |
+| Waterfall | 0.05 + 0.07 | 0.09 + 0.11 | 0.13 + 0.13 |
+| Recorder | 0.02 + 0.05 | 0.05 + 0.11 | 0.08 + 0.16 |
+## Instruments
+- `figures.blood`: `Field.write`, `Field.number`, `Field.mark`, `wide_of`, `Field.double`, `Field.clear`: figures and units, three by five dots.
+- `lens.blood`: `Lens.see(now)` takes the spectrum of the frame's waveform, 11.7 Hz a line up to 6 kHz; `decibels(from, to)` are against
+  the loudest 400 ms of the song, `strongest()` is the loudest tone in hertz. `Strikes.fresh` tells new strikes also to boards that skip frames.
+- Under 120 columns or 60 rows the figures are dropped. The Recorder's pens set their own range, at least 14 dB; its figures are true.
+- Both write a column every 33 ms; the paper runs on in silence and stops with a pause. `Frame.wave_rate` is the pace of the waveform.
 
 Nothing is allocated between `start` and the next `start` (tested). Uploading the pixels is not in here.
 To look: `blood build viz.sheet.main -o sheet`, then `./sheet OUT` (`--time`, `--flash`, `--pose`, `--try rock 2`, `--strip 56 scope`).

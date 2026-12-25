@@ -38,6 +38,8 @@ pub struct Frame {
     pub db: Vec<f32>
     /// The band that has been the loudest lately, in the same dB. It takes seconds to change.
     pub top: f32 = -40.0
+    /// Points of the waveform in a second.
+    pub wave_rate: f32 = 12000.0
     pub low: Hit = Hit {}
     pub mid: Hit = Hit {}
     pub high: Hit = Hit {}
