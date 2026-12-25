@@ -1,0 +1,43 @@
+/// The fill made from a cover, and the ink on it.
+namespace app
+
+fn sheet_of_ink(r: u8, g: u8, b: u8) -> Vec<u8> {
+    let px: Vec<u8> = []
+    for _ in 0u64..16 { px.push(r); px.push(g); px.push(b); px.push(255) }
+    px
+}
+
+test "text reads on the fill of every colour" {
+    for r in 0u64..12 { for g in 0u64..12 { for b in 0u64..12 {
+        let px = sheet_of_ink((r * 23).to_u8(), (g * 23).to_u8(), (b * 23).to_u8())
+        let fill = tint_of(px.view_of())
+        assert contrast(fill, ink_on(fill)) >= 4.5
+        assert fill.r >= 0.0 && fill.g >= 0.0 && fill.b >= 0.0 && fill.r <= 1.001 && fill.g <= 1.001 && fill.b <= 1.001
+    } } }
+}
+
+test "a gray cover gives a pale tile, a red one a red tile" {
+    let gray_ = sheet_of_ink(120, 120, 122)
+    assert tint_of(gray_.view_of()) == PALE_TILE
+    let red = sheet_of_ink(200, 40, 30)
+    let fill = tint_of(red.view_of())
+    assert fill.r > fill.g * 3.0 && fill.r > fill.b * 3.0 && ink_on(fill) == PAPER
+    let sun = sheet_of_ink(250, 210, 60)
+    assert ink_on(tint_of(sun.view_of())) == INK
+}
+
+test "a song's colour stays until the next one is known" {
+    let s = fixture_state(120)
+    assert s.accent() == PANEL && s.on_accent() == TEXT
+    let red = sheet_of_ink(200, 40, 30)
+    let id = s.lib.songs[s.player.song.to_u64()].cover
+    s.covers.learn_tint(Art { cover: id, px: TINT_PX, look: .Colour }, red.view_of())
+    let fill = s.accent()
+    assert fill.r > fill.g
+    let k: u64 = 0
+    while s.lib.songs[k].cover == id { k += 1 }
+    s.player.song = k.to_u32()
+    assert s.accent() == fill
+    s.player.song = NONE
+    assert s.accent() == PANEL
+}
