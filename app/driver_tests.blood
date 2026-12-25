@@ -21,3 +21,29 @@ test "the library is read from the driver's description" {
     assert library_in("{\"ICD\": {}}") == ""
     assert library_in("not json") == ""
 }
+
+test "memory is given back after work, not while the window rests" {
+    let s: u64 = 1_000_000_000
+    let t = Tidy {}
+    let now = 100 * s
+    // Sixty quick turns are work.
+    let said = 0
+    for _ in 0u64..60 {
+        if t.due(now, now + 16_000_000) { said += 1 }
+        now += 16_000_000
+    }
+    assert said == 1
+    // Right after it more work has to wait, and then it is due once.
+    for _ in 0u64..600 {
+        if t.due(now, now + 16_000_000) { said += 1 }
+        now += 16_000_000
+    }
+    assert said == 1
+    now += 30 * s
+    assert t.due(now - 30 * s, now)
+    // Rest: every turn sleeps for two seconds, for an hour.
+    for _ in 0u64..1800 {
+        assert !t.due(now, now + 2 * s)
+        now += 2 * s
+    }
+}

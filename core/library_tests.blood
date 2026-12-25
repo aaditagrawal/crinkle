@@ -104,6 +104,17 @@ test "the library is in order, and every song is in one ring" {
     assert covers.list[l.albums[1].cover.to_u64()].id == "al-low" && l.songs[0].cover == l.songs[1].cover
 }
 
+test "songs stand in the order they joined, albums together, and those heard last come first" {
+    let covers = CoverNames.new()
+    let bay = BAY.replace("\"suffix\"", "\"played\":\"2025-04-01T10:00:00Z\",\"suffix\"")
+    let ash = ASH.replace("\"suffix\"", "\"played\":\"2025-04-02T10:00:00Z\",\"suffix\"")
+    let l = build_library((Catalog {}).renew(sent("$ash,$bay,$COVE,$DUNE")?), [], mut covers, JUNE)
+    // Dune is years older. The Bay is before Ash on their album, though Ash was sent first.
+    assert l.joined == [3, 1, 0, 2] && l.heard == [0, 1]
+    let left = build_library(first_catalog()?.renew(sent("$BAY,$COVE,$DUNE")?), [], mut covers, JUNE)
+    assert left.joined == [3, 1, 2] && left.heard.is_empty()
+}
+
 test "a song that left is on no list but keeps its row and its cover" {
     let covers = CoverNames.new()
     let songs = first_catalog()?

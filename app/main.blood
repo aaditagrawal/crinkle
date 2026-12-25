@@ -72,6 +72,8 @@ priv fn play(driver: Option<str>) -> u8
     defer shop.close()
     let leaving: std.sync.Channel<u8> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move leaving)
+    let holes: std.sync.Channel<u8> = std.sync.Channel.new(0)
+    defer std.sync.Channel.release(move holes)
     let done: u8 = 0
     scope {
         // What the window needs on its way up, on threads of their own while its thread talks to the desktop.
@@ -83,7 +85,8 @@ priv fn play(driver: Option<str>) -> u8
         let second = fork { shop.help(c, bell) }
         let painter = fork { shop.easel.paint(c.tap()) }
         let guard = fork { leave_in_time(leaving) }
-        if !attend(c, d, shop, bell, leaving, driver is .Some(_), line) { done = failed("no window can be opened here") }
+        let tidier = fork { give_back(holes) }
+        if !attend(c, d, shop, bell, leaving, holes, driver is .Some(_), line) { done = failed("no window can be opened here") }
         shop.jobs.close()
         shop.easel.stop()
         d.stop()
@@ -96,6 +99,8 @@ priv fn play(driver: Option<str>) -> u8
         painter.join_ok()
         leaving.close()
         guard.join_ok()
+        holes.close()
+        tidier.join_ok()
     }
     done
 }
@@ -107,7 +112,7 @@ priv fn leave_in_time(leaving: std.sync.Channel<u8>) needs { std.tasks.Tasks, st
 }
 
 /// The window, from the first frame to the last write. False when there is no screen to open it on.
-priv fn attend(c: core.Core, d: desk.Desk, shop: Shop, bell: Bell, leaving: std.sync.Channel<u8>, chosen: bool, line: Timeline) -> bool
+priv fn attend(c: core.Core, d: desk.Desk, shop: Shop, bell: Bell, leaving: std.sync.Channel<u8>, holes: std.sync.Channel<u8>, chosen: bool, line: Timeline) -> bool
     needs { ui.WindowHost, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks, std.sys.Random, desk.Panel, desk.Sys, EnvSys, KeySys, std.sys.Env, std.sys.Unix, std.sys.Poll } {
     let s = State {}
     let h = Host {}
@@ -146,13 +151,19 @@ priv fn attend(c: core.Core, d: desk.Desk, shop: Shop, bell: Bell, leaving: std.
         c.send(.Quit)
         return false
     }
+    desk.hide_on_close()
     h.first_scale(mut s, mut r)
     line.mark("window")
     h.settle_in(mut s, c, shop, SETTLE_MS)
     line.mark("settled")
     let told = false
     let drawn: u64 = 0
+    let tidy = Tidy {}
+    let began = std.perf.now_ns()
     while h.turn(mut r, mut s, c, d, shop, bell) {
+        let now = std.perf.now_ns()
+        if tidy.due(began, now) { let _ = holes.try_send(1) }
+        began = now
         if drawn < 8 && s.covers.frames() > drawn {
             drawn = s.covers.frames()
             line.mark("turn-$drawn")

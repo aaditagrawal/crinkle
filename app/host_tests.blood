@@ -355,6 +355,8 @@ test "a star moves its song to the ring it belongs in" {
 }
 
 test "scripts are asked for once" {
+    // On a Mac the system finds the faces, and nothing is asked for.
+    if std.os.target() is .MacOs { return }
     let seen = Scripts {}
     seen.see("Tide")
     assert seen.is_empty()
@@ -367,6 +369,8 @@ test "scripts are asked for once" {
 }
 
 test "lyrics in a new script send for its face" {
+    // On a Mac the system finds the faces, and nothing is asked for.
+    if std.os.target() is .MacOs { return }
     let h = Host {}
     let s = a_state()
     s.player.song = 2

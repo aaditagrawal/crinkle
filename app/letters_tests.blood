@@ -124,6 +124,8 @@ test "a field takes the one face that says most of what is typed" {
 }
 
 test "what is typed asks for its scripts" {
+    // On a Mac the system finds the faces, and nothing is asked for.
+    if std.os.target() is .MacOs { return }
     let s = State { query: "한강", user: "נמל" }
     let all = s.typed_scripts()
     assert all.has(.Hangul) && all.has(.Hebrew) && !all.has(.Thai)
@@ -152,6 +154,8 @@ priv fn one_line(s: State, mut v: ui.View<Msg>) {
 }
 
 test "Japanese, Chinese and Korean are cut between letters and end in Geist's own ellipsis" {
+    // On a Mac the system cuts the line.
+    if std.os.target() is .MacOs { return }
     for text in ["夜の港から朝の灯台まで", "雨后的灯塔雨后的灯塔", "종이배와 등대 종이배와 등대", "B 夜の港から朝の灯台まで"] {
         assert cut_to(text, 600.0) is .None
         for w in [52.0f32, 57.0, 63.5, 68.0] {

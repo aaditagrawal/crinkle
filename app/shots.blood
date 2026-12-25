@@ -102,6 +102,7 @@ fn point(name: str, s: app.State, scene: ui.Scene<app.Msg>) -> Vec<ui.Input> {
     let .Some(a) = scene.rect_of(from) else { return [] }
     let (ax, ay) = (a.x + std.num.min<f32>(a.w * 0.5, 200.0), a.y + a.h * 0.5)
     if name == "naming" { return [.Move { x: ax, y: ay }, .Down { x: ax, y: ay }, .Up { x: ax, y: ay }] }
+    if to.is_none() { return [.Move { x: ax, y: ay }] }
     // In a low window the row to land on is only laid out once the held song has opened the list: three rows down.
     let b = scene.rect_of(to) ?? ui.Rect { y: a.y + a.h * 3.0, ..a }
     [.Move { x: ax, y: ay }, .Down { x: ax, y: ay }, .Move { x: b.x + b.w * 0.6, y: b.y + b.h * 0.55 }]
@@ -216,6 +217,8 @@ fn shoot(mut s: app.State, page: str, path: str, jobs: std.sync.Channel<app.Art>
         if !pointed && calm > 4 {
             pointed = true
             calm = 0
+            // What the pointer sets moving comes to rest by the clock, however fast the frames are.
+            began = std.perf.now_ns()
             if r.find_slot(.Main) is .Some(ix) { if move r.take_slot(ix) is .Some(slot) {
                 let moves = point(page, s, slot.session.scene)
                 for one in moves {

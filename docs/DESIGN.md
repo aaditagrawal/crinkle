@@ -40,10 +40,18 @@ Selected = paper box with ink text (inverted block). Hover = raised. Playing row
 - **Player, 88 full width**: colour cover 88 flush to the corner · title, artist · star · previous, play, next ·
   the **bars** · elapsed and length in mono · format as it is received (`FLAC 24/96`) · volume.
   *Bars*: the real waveform of this song as thin vertical ticks: played paper, buffered mute, rest line. Click or drag to seek.
+  Its loudest part fills the height and half of the bars stand above the middle, whatever the master; louder is never lower.
+  While the song still comes in the scale holds, and settles once it is all there.
 
 ## Pages
 Home (Shuffle all, four rings, Recently played, Recently added), Albums grid, Artists list, Songs table, album, artist,
 playlist, search results, now playing (full window: cover in colour, lyrics, bars), sign in (server, name, password, one button).
+
+**The field** behind Shuffle all is the whole library on an old display: one lamp for a song, in the order they joined, the
+oldest at the left, column by column. Unplayed is an unlit lamp, new a pilot light, played a glow, starred a large one, and the
+last ones heard burn white. The playing song is the only colour. Resting on a ring lights its songs alone. Shuffle sends one
+wave out of its block, under half a second. Songs share a lamp only when they no longer fit 5 pt apart. Nothing lies under the
+block, and the light sinks under the words. Collections keep the light of their cover: their songs are listed right below it.
 
 ## Opinionated playback
 - Always the original file. Lossless, at its own sample rate, no resampling when the device allows it. No quality menu.

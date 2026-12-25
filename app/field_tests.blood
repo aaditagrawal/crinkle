@@ -1,0 +1,224 @@
+/// The field behind Home's title: where the lamps stand, what their light says, and when a picture is made.
+namespace app
+
+priv const SIZES_PT: [f32; 5] = [560.0, 608.0, 704.0, 1303.0, 2400.0]
+
+priv fn lattice_of(n: u64, w: f32, scale: f32) -> Lattice { Lattice.of(n, std.f32.floor(w * scale).to_u32(), std.f32.floor(HERO_H * scale).to_u32(), scale) }
+
+test "every song has a lamp, at any size of library and window, and none lies under the shuffle block" {
+    for n in [1u64, 12, 300, 3400, 20_000, 100_000] {
+        for w in SIZES_PT {
+            for scale in [1.0f32, 1.25, 1.5, 2.0] {
+                let l = lattice_of(n, w, scale)
+                let first = l.lamp_of(0, n)
+                assert l.lamp_of(n - 1, n) == l.lamps() - 1 && first < l.lamps()
+                assert l.share * l.lamps() >= n && (l.share == 1 || (l.share - 1) * l.lamps() < n)
+                assert l.pitch >= (5.0 * scale).to_u32()
+                // Every place is taken once, and the last lamp of a column is followed by the first of the next.
+                let before: u64 = 0
+                for i in 0..l.lamps() {
+                    let (c, r) = l.place(i)
+                    assert c < l.cols && r < l.rows && (i == 0 || c * l.rows + r > before)
+                    before = c * l.rows + r
+                    let right = l.left + (c + 1).to_u32() * l.pitch
+                    let low = l.top + (r + 1).to_u32() * l.pitch
+                    assert right <= l.w && low <= l.h
+                    assert right.to_f32() <= l.w.to_f32() - BLOCK * scale || low.to_f32() <= l.h.to_f32() - BLOCK * scale
+                }
+            }
+        }
+    }
+}
+
+test "songs have a lamp each as long as lamps can stand close enough" {
+    assert lattice_of(3400, 704.0, 2.0).share == 1 && lattice_of(100_000, 704.0, 2.0).share > 1
+    // No room is left for lamps one pixel further apart.
+    let l = lattice_of(3400, 704.0, 2.0)
+    assert l.pitch < 24 && Lattice.at(l.w, l.h, 2.0, l.pitch + 1).lamps() < 3400
+    assert lattice_of(0, 704.0, 1.0).pitch == 12
+}
+
+/// The lightest pixel of the lamp of song `i`, and how many pixels of it are lighter than the ground.
+priv fn seen(m: FieldMade, i: u64, n: u64) -> (u8, u64) {
+    let l = m.lattice
+    let (c, r) = l.place(l.lamp_of(i, n))
+    let top: u8 = 0
+    let size: u64 = 0
+    for y in 0..l.pitch.to_u64() {
+        for x in 0..l.pitch.to_u64() {
+            let at = ((l.top.to_u64() + r * l.pitch.to_u64() + y) * l.w.to_u64() + l.left.to_u64() + c * l.pitch.to_u64() + x) * 4
+            let b = m.picture.pixels[at]
+            assert b == m.picture.pixels[at + 1] && b == m.picture.pixels[at + 2] && m.picture.pixels[at + 3] == 255
+            top = std.num.max<u8>(top, b)
+            if b > 10 { size += 1 }
+        }
+    }
+    (top, size)
+}
+
+/// A library of `n` songs, unheard but for five in the middle: a starred one, a played one, a new one, one unheard and
+/// one played just now.
+priv fn five(ring: u64) -> FieldMade {
+    let marks: Vec<u8> = Vec.filled<u8>(1000, 192)
+    let some: [u8; 5] = [0, 64, 128, 192, 64 + 63]
+    for i in 0u64..5 { marks[900 + i] = some[i] }
+    FieldJob { of: FieldWish { w: 1408, h: 464, scale: 2.0, ring }, marks }.light()
+}
+
+test "a starred lamp outshines a played one, what was just heard outshines all, and unheard songs are still there" {
+    let m = five(NO_RING)
+    assert m.lattice.w == 1408 && m.picture.w == 1408 && m.picture.h == 464 && m.picture.pixels.len() == 1408 * 464 * 4
+    let (star, star_size) = seen(m, 900, 1000)
+    let (played, played_size) = seen(m, 901, 1000)
+    let (new, new_size) = seen(m, 902, 1000)
+    let (unheard, _) = seen(m, 903, 1000)
+    let (hot, _) = seen(m, 904, 1000)
+    assert hot == 255 && star > played && played > unheard && new > unheard && unheard > 20 && unheard < 50
+    assert star_size > played_size && played_size > new_size
+}
+
+test "a ring lights its own songs and puts the others out" {
+    for ring in 0u64..4 {
+        let m = five(ring)
+        let all = five(NO_RING)
+        let (out, _) = seen(all, 903, 1000)
+        for k in 0u64..4 {
+            let (light, _) = seen(m, 900 + k, 1000)
+            if k == ring { assert light > 150 } else { assert light <= out }
+        }
+    }
+}
+
+test "the field is dim under the words and an empty library shows its lamps unlit" {
+    let marks: Vec<u8> = Vec.filled<u8>(3400, 63)
+    let m = FieldJob { of: FieldWish { w: 1408, h: 464, scale: 2.0 }, marks }.light()
+    let under: u8 = 0
+    for y in 200u64..464 { for x in 0u64..700 { under = std.num.max<u8>(under, m.picture.pixels[(y * 1408 + x) * 4]) } }
+    // White type on it keeps a contrast of more than 7 to 1, even where every song was just heard.
+    assert under < 84 && under > 40
+    let none = FieldJob { of: FieldWish { w: 1408, h: 464, scale: 2.0 }, marks: [] }.light()
+    let most: u8 = 0
+    for i in 0..none.picture.pixels.len() / 4 { most = std.num.max<u8>(most, none.picture.pixels[i * 4]) }
+    assert most > 18 && most < 50
+}
+
+test "songs that share a lamp show the one that was just heard" {
+    let marks: Vec<u8> = Vec.filled<u8>(100_000, 192)
+    marks[99_000] = 63
+    let m = FieldJob { of: FieldWish { w: 1408, h: 464, scale: 2.0 }, marks }.light()
+    let (hot, _) = seen(m, 99_000, 100_000)
+    let (cold, _) = seen(m, 98_000, 100_000)
+    assert hot > 200 && cold < 50
+}
+
+/// Does what the host and its worker do, without a graphics card.
+priv fn State.light_up(mut s: State) -> u64 {
+    let n: u64 = 0
+    while move s.field_job() is .Some(job) {
+        s.field.take(job.light(), ui.ImageId.none())
+        n += 1
+        if n > 10 { return n }
+    }
+    n
+}
+
+test "the picture is made once, and again only for another library, size or ring" {
+    let r = in_use(.Home)
+    assert r.s.light_up() == 1 && r.s.light_up() == 0
+    // One at a time, whatever happens meanwhile.
+    r.s.w = 1300.0
+    let first = r.s.field_job()
+    r.s.w = 1400.0
+    assert r.s.field_job() is .None
+    if move first is .Some(job) { r.s.field.take(job.light(), ui.ImageId.none()) }
+    assert r.s.light_up() == 1
+    r.s.field.turn += 1
+    assert r.s.light_up() == 1
+    let _ = asked(mut r.s)
+    r.say(.Open(.Albums))
+    r.s.field.turn += 1
+    assert r.s.light_up() == 0
+}
+
+test "the pointer or the keyboard on a ring lights its songs, and leaving it brings the field back" {
+    let r = in_use(.Home)
+    let _ = r.s.light_up()
+    r.point_at(cell_id(1, 0))
+    assert r.s.lit_ring() == 0 && r.s.light_up() == 1 && r.s.field.shows_ring(0)
+    r.point_at(cell_id(1, 3))
+    assert r.s.lit_ring() == 3 && !r.s.field.shows_ring(3) && r.s.light_up() == 1 && r.s.field.shows_ring(3)
+    r.carry(400.0, 700.0)
+    assert r.s.lit_ring() == NO_RING && r.s.light_up() == 0
+    // The page scrolls under the pointer as it does everywhere.
+    let before = r.s.scroll
+    r.point_at(cell_id(1, 0))
+    r.send(.Wheel { x: 400.0, y: 400.0, dy: 40.0 })
+    r.frame()
+    assert r.s.scroll == before + 40.0
+    r.carry(400.0, 790.0)
+    for _ in 0u64..60 { if r.s.lit_ring() == NO_RING { r.key(.Tab) } }
+    assert r.s.lit_ring() == 0
+    r.key(.Tab)
+    assert r.s.lit_ring() == 1
+    // A page that opens under the pointer leaves no ring lit behind it.
+    r.point_at(cell_id(1, 2))
+    r.say(.Open(.Albums))
+    let _ = r.s.light_up()
+    r.s.page = .Home
+    assert r.s.lit_ring() == NO_RING
+}
+
+test "the playing song is found in the field, and again after the library changed" {
+    let r = in_use(.Home)
+    let _ = r.s.light_up()
+    let song = r.s.player.song
+    assert r.s.field.seat == .Some(song.to_u64())
+    r.s.lib.joined.reverse()
+    r.s.field.turn += 1
+    let _ = r.s.light_up()
+    assert r.s.field.seat == .Some(r.s.lib.joined.len() - 1 - song.to_u64())
+    r.s.player.song = NONE
+    let _ = r.s.light_up()
+    assert r.s.field.seat is .None
+}
+
+test "shuffle sends one wave, which is over within half a second, and none with reduced motion" {
+    let r = in_use(.Home)
+    r.w.prefer(.Full)
+    r.frame()
+    let _ = r.s.light_up()
+    r.s.field.all.image = ui.ImageId { raw: 7 }
+    r.w.invalidate()
+    r.frame()
+    let wave = row_id(0).child("hero").child("field").child("wave")
+    assert r.w.rect_of(wave) is .None && !r.w.wants_frame()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut r.s, .ShuffleAll, mut cmds)
+    r.w.invalidate()
+    let began = r.now
+    let last: u64 = 0
+    for _ in 0u64..60 {
+        r.now += 16_000_000
+        r.send(.Tick { now_ns: r.now })
+        let _ = r.w.step_with(r.s, mut r.sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+        if r.w.rect_of(wave) is .Some(_) { last = r.now - began }
+    }
+    assert last > 100_000_000 && last < 500_000_000
+    assert r.w.rect_of(wave) is .None && !r.w.wants_frame()
+}
+
+test "the playing lamp has the cover's own colour, alone on nothing" {
+    let file = a_file(300, 300)
+    let made = (try prepare(file.view_of(), 14, .Lamp)).ok()
+    let .Some(p) = move made else { assert false; return }
+    assert p.w == 70 && p.h == 70
+    let mid: u64 = (35 * 70 + 35) * 4
+    assert p.pixels[mid] > 240 && p.pixels[mid + 1] < 110 && p.pixels[mid + 2] < 120 && p.pixels[mid + 3] == 255
+    assert p.pixels[3] == 0
+    // At the edge of the field what would hang over it is cut off, and the lamp stays where it is.
+    let cut = (try prepare(file.view_of(), 14 | (2 << 8) | (1 << 10), .Lamp)).ok()
+    let .Some(q) = move cut else { assert false; return }
+    assert q.w == 42 && q.h == 56 && q.pixels[(21 * 42 + 7) * 4 + 3] == 255
+    let plain = playing_lamp(image.Image { w: 1, h: 1, pixels: [90, 90, 90, 255] }, 14)?
+    assert plain.pixels[mid] == 255 && plain.pixels[mid + 1] == 255 && plain.pixels[mid + 2] == 255
+}

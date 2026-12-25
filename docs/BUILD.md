@@ -64,6 +64,8 @@ Blood reads C headers only from the system or from the compiler's own prefix, an
 from outside the project. `ui` uses inline assembly to name the libraries it links. So the script writes a small `cc`
 into the store that turns that part off, names the libraries itself, and keeps every path of this machine out of the program.
 
+The C files in `app` (named in `app/package.blood`) are built by Blood on Linux only and need no headers beyond the C library's.
+
 `app.main` built from this script was started on clean Ubuntu 24.04 and Fedora 45 images, from another folder and with no toolchain:
 it draws the sign-in page in its own faces.
 

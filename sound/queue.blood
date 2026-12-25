@@ -136,7 +136,8 @@ fn queue_wake() needs { QueueSys } { let _ = device_pace(48000) }
 
 fn queue_open(rate: u32, buffer_ms: u64) -> Option<Queue> needs { QueueSys } {
     if !(std.os.target() is .MacOs) { return .None }
-    let period = rate.to_u64() * buffer_ms / 1000 / QUEUE_BUFFERS
+    // Half of what Linux needs: this thread is woken in time also on a busy Mac, and a pause is heard sooner.
+    let period = rate.to_u64() * buffer_ms / 2000 / QUEUE_BUFFERS
     let .Some(semaphore) = QueueSys.semaphore(0) else { return .None }
     let slot: Option<std.ffi.Ptr<u8>> = .None
     let format = StreamFormat {
@@ -238,7 +239,7 @@ fn Queue.cut(mut q: Queue) -> bool needs { QueueSys } {
 }
 
 /// Takes every buffer back.
-priv fn Queue.empty(mut q: Queue) needs { QueueSys } {
+fn Queue.empty(mut q: Queue) needs { QueueSys } {
     if !(std.os.target() is .MacOs) { return }
     let _ = QueueSys.reset(q.queue)
     // Every buffer comes back now, and says so.
@@ -273,15 +274,8 @@ fn Queue.start(mut q: Queue) -> bool needs { QueueSys } {
     true
 }
 
-/// Stops and forgets whatever it still holds, ready to start again.
-fn Queue.still(mut q: Queue) needs { QueueSys } {
-    if !(std.os.target() is .MacOs) { return }
-    q.rest()
-    q.empty()
-}
-
 fn Queue.rest(mut q: Queue) needs { QueueSys } {
-    if !(std.os.target() is .MacOs) { return }
+    if !(std.os.target() is .MacOs) || !q.started { return }
     let _ = QueueSys.pause(q.queue)
     q.stood = q.clock()
     q.started = false

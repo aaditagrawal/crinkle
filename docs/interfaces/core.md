@@ -51,7 +51,7 @@ NewPlaylist AddToPlaylist RemoveFromPlaylist Covers Search Remember Refresh Slee
 - `Covers([CoverAsk { cover, size }])`: the whole wish list, most urgent first, sent again whenever what is visible changes. What is not in the new
   list and has not begun is forgotten. Four at a time. Each asked-for cover ends as one `Event.Cover`.
 - `Search(text)`: of several waiting only the last is answered. An answer names its query.
-- `Remember(Look { width, height, maximized, page })`: saved with the settings, also at quit.
+- `Remember(Look { width, height, maximized, page, scale })`: saved with the settings, also at quit.
 - Media keys and sleep: `command_of(e: desk.Event) -> Option<Command>` (`core/desk.blood`); `.None` for `Raise` and `Quit`, which are the window's.
   `now_playing(l: Library, p: Player, now_ms, shuffled, art = "") -> desk.NowPlaying` fills what `Desk.publish` takes.
 
@@ -88,6 +88,11 @@ command never wins over a newer one. A song that fails is marked and passed over
 song or 4 minutes of real listening, and is on the disk before it is sent. Losing the output pauses. Quit ends within 1.5 s: it waits for the disk, and for the
 server only that long.
 
+A song is given up only for a fault of its own. When a request fails, the server is asked something harmless too: if that fails as well (a page of a
+proxy, 5xx, a redirect, a refusal of everything), it is the server, so nothing is marked, no play or star is thrown away, `Trouble` says so and the
+music waits and goes on by itself. Not there or not allowed marks at once, unreadable bytes after three tries, no answer at all after eight (about 20 s).
+Bytes that can't be decoded are thrown away and fetched once more before the song is marked. The place is never written for a list that is not on the disk yet.
+
 Without a network the library, covers, search and every song that is wholly on the disk go on as before; a song that is not waits, with
 `Trouble(.Offline)`. After a seek or a change of song the place may be corrected once by less than 0.1 s when the sound itself begins.
 
@@ -100,6 +105,11 @@ also at another sample rate: the engine opens the output at the new rate beside 
 `mind.blood` decides and does nothing else: no clock, disk, network or thread. `player.blood` runs it on one thread and hands its `Work` to the others:
 `shelf.blood` (sign in, sync, watching), `hands.blood` (disk, reports, stars, plays, lyrics, covers, waveforms), `feed.blood` (song bytes), `ear.blood` (engine),
 `think.blood` (taste). `sim_tests.blood` is a server, disk and engine made of simulated time for the tests of `mind`.
+
+`soak.blood` runs all of it against `mock` with a random listener and random faults and keeps books of its own of queue, plays, stars and places; `trial.blood`
+asks one question of `docs/ACCEPTANCE.md` at a time; `soak.sh` runs many side by side. Build with `blood build --release core.soak.main -o SOAK` (the entry in
+`package.blood` has to name it) and `mock.main`, then `SOAK=… MOCK=… core/soak.sh OUT a:cut+slow+html:1 b:@plays:7`. `SOAK_LIVES=5` kills it with -9 that often first.
+`SOAK_URL` is a mock's: never point it at a real server, it plays, stars and signs in for real.
 
 `Player.format` is the original file: `codec.name()` is `FLAC`, `WAV`, `MP3`, `AAC`, `VORBIS`, `OPUS` or empty; `bits` is 0 for the lossy ones, whose
 line is the name alone.

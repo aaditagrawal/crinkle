@@ -13,7 +13,7 @@ pub const NO_RING: u64 = 4
 priv const GLASS: f32 = 0.30
 priv const GLASS_LIGHT: f32 = 0.02
 /// What is left of the light under the words, for lit and for unlit lamps.
-priv const DIM_LIT: f32 = 0.09
+priv const DIM_LIT: f32 = 0.07
 priv const DIM_GLASS: f32 = 0.5
 /// The light of the ground the lamps stand on: `GROUND`, linear.
 priv const FLOOR: f32 = 0.003035
@@ -54,7 +54,7 @@ pub fn Lattice.of(n: u64, w: u32, h: u32, scale: f32) -> Lattice {
     l
 }
 
-priv fn Lattice.at(w: u32, h: u32, scale: f32, pitch: u32) -> Lattice {
+fn Lattice.at(w: u32, h: u32, scale: f32, pitch: u32) -> Lattice {
     let cols = w / pitch
     let rows = h / pitch
     let left = (w - cols * pitch) / 2
@@ -120,7 +120,7 @@ pub struct FieldMade {
 
 /// One picture on the GPU.
 @derive(Copy)
-priv struct Pane {
+struct Pane {
     image: ui.ImageId = ui.ImageId.none()
     of: FieldWish = FieldWish {}
     lattice: Lattice = Lattice { w: 0, h: 0, scale: 1.0, pitch: 1, cols: 0, rows: 0, left: 0, top: 0, cut: 0, short: 0, share: 1 }
@@ -133,7 +133,7 @@ pub struct Field {
     priv lit: Pane = Pane {}
     /// A worker is at it. The next picture is asked for when this one has come, so resizing never piles them up.
     priv busy: bool = false
-    /// The ring under the pointer.
+    /// The ring the pointer or the keyboard rests on.
     pub ring: u64 = NO_RING
     /// Counts what changed in the library, so that the picture is made again.
     pub turn: u64 = 0
@@ -145,11 +145,9 @@ pub struct Field {
     priv seat: Option<u64> = .None
 }
 
-/// The ring whose songs the field shows alone: the one under the pointer, or the one the keyboard rests on.
+/// The ring whose songs the field shows alone.
 pub fn State.lit_ring(s: State) -> u64 {
-    if !(s.page is .Home) { return NO_RING }
-    if s.field.ring < NO_RING { return s.field.ring }
-    if s.keys && s.cursor == Option<u64>.Some(1) && s.cell < NO_RING { s.cell } else { NO_RING }
+    if s.page is .Home { s.field.ring } else { NO_RING }
 }
 
 /// The picture the window wants for `ring`; one of width 0 is none.
@@ -162,6 +160,8 @@ priv fn State.field_wish(s: State, ring: u64) -> FieldWish {
 /// to `hang_field`.
 pub fn State.field_job(mut s: State) -> Option<FieldJob> {
     s.find_seat()
+    // A page that is left takes its rings along, and they say nothing any more.
+    if !(s.page is .Home) { s.field.ring = NO_RING }
     if s.field.busy { return .None }
     let of = s.field_wish(NO_RING)
     if of.w == 0 { return .None }
@@ -198,11 +198,14 @@ priv fn State.find_seat(mut s: State) {
 
 /// Puts a new picture on the GPU in place of the one before.
 pub fn State.hang_field(mut s: State, mut w: ui.Window, made: FieldMade) needs { ui.WindowHost } {
-    s.field.busy = false
     let old = if made.of.ring == NO_RING { s.field.all.image } else { s.field.lit.image }
-    let image = w.replace_image(old, made.picture.pixels.view_of(), made.picture.w.to_u64(), made.picture.h.to_u64())
+    s.field.take(made, w.replace_image(old, made.picture.pixels.view_of(), made.picture.w.to_u64(), made.picture.h.to_u64()))
+}
+
+fn Field.take(mut f: Field, made: FieldMade, image: ui.ImageId) {
+    f.busy = false
     let pane = Pane { image, of: made.of, lattice: made.lattice }
-    if made.of.ring == NO_RING { s.field.all = pane } else { s.field.lit = pane }
+    if made.of.ring == NO_RING { f.all = pane } else { f.lit = pane }
 }
 
 // ---- the worker's side ----
@@ -376,8 +379,7 @@ priv fn lead_colour(small: image.Image) -> (u8, u8, u8) {
 /// The field, `w` points wide, behind everything else in Home's hero.
 pub fn field(mut v: ui.View<Msg>, s: State, w: f32) {
     let f = s.field
-    let lit = f.lit.of.ring < NO_RING && f.lit.of.ring == s.lit_ring() && FieldWish { ring: NO_RING, ..f.lit.of } == f.all.of
-    let on = v.spring("ring", if lit { 1.0 } else { 0.0 }, SLIDE)
+    let on = v.spring("ring", if f.shows_ring(s.lit_ring()) { 1.0 } else { 0.0 }, SLIDE)
     let wave = v.spring("wave", f.waves.to_f32(), WAVE)
     if f.all.image.is_none() { return }
     let l = f.all.lattice
@@ -406,6 +408,11 @@ pub fn field(mut v: ui.View<Msg>, s: State, w: f32) {
         }
         if wave < f.waves.to_f32() { ripple(mut v, l, w, 1.0 + wave - f.waves.to_f32()) }
     }
+}
+
+/// Whether the picture for this ring is here and of the library as it is.
+fn Field.shows_ring(f: Field, ring: u64) -> bool {
+    ring < NO_RING && f.lit.of.ring == ring && FieldWish { ring: NO_RING, ..f.lit.of } == f.all.of
 }
 
 /// What is missing from `at` points to the next whole pixel.
@@ -437,13 +444,15 @@ priv fn ripple(mut v: ui.View<Msg>, l: Lattice, w: f32, gone: f32) {
     }
 }
 
-/// Lights a ring's songs in the field while the pointer is on what was just drawn.
+/// Lights a ring's songs in the field while the pointer or the keyboard is on the button that was just drawn.
 pub fn lights_ring(mut v: ui.View<Msg>, s: State, ring: u64) {
     let lit = s.field.ring
     v.on_input() { move e =>
         match e.kind {
-            .Move if lit != ring => .Send(.Ring(ring))
-            .Leave if lit == ring => .Send(.Ring(NO_RING))
+            .Move | .Focus if lit != ring => .Send(.Ring(ring))
+            .Leave | .Blur if lit == ring => .Send(.Ring(NO_RING))
+            // The toolkit asks only the nearest listener about the wheel.
+            .Wheel { dy, .. } => .Send(.Scroll(dy))
             _ => .Pass
         }
     }

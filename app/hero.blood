@@ -190,11 +190,13 @@ pub fn rings(mut v: ui.View<Msg>, s: State, g: Grid, h: f32) {
             if k > 0 { hairline(mut v, "side", .Left) }
             hairline(mut v, "over", .Top)
             hairline(mut v, "under", .Bottom)
-            if on { act(mut v, ring.name(), .Dark, .Open(.Ring { ring })) } else {
+            if on {
+                act(mut v, ring.name(), .Dark, .Open(.Ring { ring }))
+                lights_ring(mut v, s, k)
+            } else {
                 v.rect("act", ui.Box { h: .Fill })
                 v.describe(ui.DISABLED, ring.name())
             }
         }
-        if n > 0 { lights_ring(mut v, s, k) }
     }
 }

@@ -26,6 +26,8 @@ Package {
             "NSWorkspaceWillSleepNotification", "NSWorkspaceDidWakeNotification", "objc_autorelease", "objc_retain",
             "objc_release", "objc_setAssociatedObject", "objc_getAssociatedObject",
             "NSProcessInfo", "processInfo", "beginActivityWithOptions:reason:", "endActivity:", "write", "memcpy", "_Block_copy",
+            "NSApp", "sel_registerName", "windows", "mainMenu", "count", "objectAtIndex:", "standardWindowButton:", "itemArray",
+            "submenu", "action", "setAction:", "setTarget:",
         ]
         linux: Link { libs: ["fontconfig"] }
         macos: Link { frameworks: ["Foundation", "AppKit", "MediaPlayer", "CoreText"] }

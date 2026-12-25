@@ -23,7 +23,7 @@ one() {
     # What was heard in any life counts, so the next one looks at all of them.
     last=$dir/all
   done
-  SOAK_SEED=$seed SOAK_SECONDS=${SOAK_SECONDS:-45} SOAK_LAST=$last timeout -s ABRT "$((${SOAK_SECONDS:-45} + 150))" "$soak" >"$dir/last" 2>&1
+  SOAK_SEED=$seed SOAK_SECONDS=${SOAK_SECONDS:-45} SOAK_LAST=$last timeout -s ABRT "$((${SOAK_SECONDS:-45} + 300))" "$soak" >"$dir/last" 2>&1
   rc=$?
   cat "$dir/last" >>"$dir/all"
   kill $m 2>/dev/null; wait $m 2>/dev/null

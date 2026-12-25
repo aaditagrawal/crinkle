@@ -5,9 +5,14 @@
 namespace desk
 
 /// An Objective-C object nobody here owns.
-@derive(Copy)
+@derive(Copy, Eq)
 @repr(transparent)
 pub struct Obj { priv raw: u64 }
+
+/// The name of a method.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct Sel { priv raw: u64 }
 
 @target(os: "macos")
 pub extern service MediaSys {
@@ -101,6 +106,31 @@ pub extern service MediaSys {
     @objc("endActivity:")
     fn end_activity(p: Obj, activity: Obj)
 
+    /// The variable that holds the application once there is one.
+    @c_symbol("NSApp")
+    fn application() -> std.ffi.Ptr<Obj>
+    fn selector(name: std.ffi.CStr) -> Sel = "sel_registerName"
+    @objc("windows")
+    fn windows(app: Obj) -> Obj
+    @objc("mainMenu")
+    fn main_menu(app: Obj) -> Option<Obj>
+    @objc("count")
+    fn count(list: Obj) -> u64
+    @objc("objectAtIndex:")
+    fn at(list: Obj, i: u64) -> Obj
+    @objc("standardWindowButton:")
+    fn window_button(w: Obj, which: u64) -> Option<Obj>
+    @objc("itemArray")
+    fn items(menu: Obj) -> Obj
+    @objc("submenu")
+    fn submenu(item: Obj) -> Option<Obj>
+    @objc("action")
+    fn action(control: Obj) -> Sel
+    @objc("setAction:")
+    fn set_action(control: Obj, what: Sel)
+    @objc("setTarget:")
+    fn set_target(control: Obj, whom: Option<Obj>)
+
     @objc_class("NSWorkspace")
     fn workspaces() -> objc.ObjcClass
     @objc("sharedWorkspace")
@@ -142,7 +172,7 @@ pub extern service MediaSys {
     /// Writes the 16 bytes of one event into the desk's own socket pair.
     fn write(fd: i32, bytes: [u8]) -> i64 = "write"
     /// Copies the object a constant of Apple's names out of the variable that holds it.
-    fn load(mut to: Obj, from: std.ffi.Ptr<Obj>, size: u64) = "memcpy"
+    fn load(mut to: Option<Obj>, from: std.ffi.Ptr<Obj>, size: u64) = "memcpy"
 }
 
 /// The observers of sleep and waking, kept to take them back.
@@ -161,6 +191,8 @@ pub service Panel {
     fn end(w: Watch)
     /// Gives one font file to this program alone.
     fn load_font(path: str) -> bool
+    /// Makes closing the window hide the program. See [[hide_on_close]].
+    fn hide_on_close()
 }
 
 pub layer Panel.Live: Panel needs { MediaSys, objc.BlockRuntime, objc.AutoreleasePool } {
@@ -173,6 +205,7 @@ pub layer Panel.Live: Panel needs { MediaSys, objc.BlockRuntime, objc.Autoreleas
     }
     fn end(w: Watch) { if std.os.target() is .MacOs { mac_end(w) } }
     fn load_font(path: str) -> bool { std.os.target() is .MacOs && mac_load_font(path) }
+    fn hide_on_close() { if std.os.target() is .MacOs { mac_hide_on_close() } }
 }
 
 /// Everything from here that `main` has to provide, next to `std.sys.Host` and
@@ -266,8 +299,14 @@ priv fn mac_end(w: Watch) needs { MediaSys, objc.AutoreleasePool } {
 
 /// The string behind one of Apple's constants.
 priv fn mac_name(constant: std.ffi.Ptr<Obj>) -> Obj needs { MediaSys } {
-    let o = Obj { raw: 0 }
-    MediaSys.load(mut o, constant, 8)
+    // Apple's constants are never empty.
+    mac_held(constant) ?? Obj { raw: 0 }
+}
+
+/// What one of Apple's variables holds.
+priv fn mac_held(variable: std.ffi.Ptr<Obj>) -> Option<Obj> needs { MediaSys } {
+    let o: Option<Obj> = .None
+    MediaSys.load(mut o, variable, 8)
     o
 }
 
@@ -354,6 +393,39 @@ priv fn mac_publish(n: NowPlaying, bits: u32) needs { MediaSys, objc.BlockRuntim
         MediaSys.set_info(center, .Some(d))
         MediaSys.set_state(center, match n.status { .Playing => STATE_PLAYING, .Paused => STATE_PAUSED, .Stopped => STATE_STOPPED })
     }
+}
+
+/// On a Mac, lets the red button and Cmd+W hide the program, as Cmd+H does: the music goes on, and a click in the Dock
+/// brings the window back. Every other request to end is then a request to quit, which `ui` tells the program the same way
+/// as a closed window. Call it on the window's thread once the window is open; elsewhere it does nothing.
+pub fn hide_on_close() needs { Panel } { Panel.hide_on_close() }
+
+priv fn mac_hide_on_close() needs { MediaSys, objc.AutoreleasePool } {
+    // Without a screen there is no application either.
+    let .Some(app) = mac_held(MediaSys.application()) else { return }
+    objc.with_autorelease_pool() {
+        let windows = MediaSys.windows(app)
+        for i in 0..MediaSys.count(windows) {
+            // `NSWindowCloseButton`.
+            if MediaSys.window_button(MediaSys.at(windows, i), 0) is .Some(b) { mac_let_hide(b, app) }
+        }
+        let .Some(bar) = MediaSys.main_menu(app) else { return }
+        let close = MediaSys.selector(c"performClose:")
+        let tops = MediaSys.items(bar)
+        for i in 0..MediaSys.count(tops) {
+            let .Some(menu) = MediaSys.submenu(MediaSys.at(tops, i)) else { continue }
+            let items = MediaSys.items(menu)
+            for k in 0..MediaSys.count(items) {
+                let item = MediaSys.at(items, k)
+                if MediaSys.action(item) == close { mac_let_hide(item, app) }
+            }
+        }
+    }
+}
+
+priv fn mac_let_hide(control: Obj, app: Obj) needs { MediaSys } {
+    MediaSys.set_target(control, .Some(app))
+    MediaSys.set_action(control, MediaSys.selector(c"hide:"))
 }
 
 /// Gives one font file to this program alone.

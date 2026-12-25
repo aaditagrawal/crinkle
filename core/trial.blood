@@ -283,7 +283,7 @@ priv fn cut_songs(c: core.Core, mut d: Day) needs { std.sys.Stdio, std.sys.Clock
     let some: Vec<Piece> = []
     for p in pieces(d) { if p.original && p.ms > 14_000 && p.size > 600_000 && p.size < 6_000_000 { some.push(p.clone()) } }
     let i: u64 = 0
-    for away in [1000u64, 5000, 12_000] {
+    for away in [1000u64, 5000, 30_000] {
         for part in [1u64, 50, 99] {
             let p = some[i].clone()
             i += 1
@@ -297,9 +297,11 @@ priv fn cut_songs(c: core.Core, mut d: Day) needs { std.sys.Stdio, std.sys.Clock
             let _ = tend_until(c, mut d, 1000 + p.ms.to_u64() * part / 300, { _d => false })
             let entry = d.p.entry
             let still = d.now
+            // For that long it is the network, not the song.
+            if away > 10_000 { control(d.url, "fault?kind=refuse") }
             let _ = tend_until(c, mut d, away, { _d => false })
             get_well(mut d)
-            while d.p.entry == entry && d.now < still + (p.ms.to_u64() + 30_000) * MS { tend(c, mut d) }
+            while d.p.entry == entry && d.now < still + (away + p.ms.to_u64() + 30_000) * MS { tend(c, mut d) }
             let lost = (d.now - d.asked_at) / MS
             let wait = lost.saturating_sub(p.ms.to_u64())
             say("CUT $part% away $away ms: song of ${p.ms} ms left after $lost, silence $wait ms, heard ${d.last_heard}")

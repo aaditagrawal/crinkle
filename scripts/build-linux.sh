@@ -73,7 +73,7 @@ for a in "$@"; do
 done
 if [ -n "$link" ]; then
   # The graphics library goes into the program: one file to start, and what `ui` never calls is left out.
-  exec "$CLANG" -L"$WGPU/static" -L"$LIBS" -Wl,--gc-sections,-O1,--build-id=none,-s "${args[@]}" \
+  exec "$CLANG" -L"$WGPU/static" -L"$LIBS" -Wl,--gc-sections,-O1,--build-id=none,-s "${args[@]}" "$here/old-libm.o" \
     -lwgpu_native -lwayland-client -lxkbcommon -lxcb -lxcb-randr -lharfbuzz -lfontconfig -lfreetype -lm -ldl -lpthread
 fi
 # `ui` names its libraries with inline assembly, which Blood refuses in a package from outside. They are named above instead.
@@ -84,6 +84,17 @@ case " $* " in *" -c "*) if [ -f "$object" ]; then exec "$OBJCOPY" --redefine-sy
 WRAPPER
 } > "$cc/bin/cc"
 chmod +x "$cc/bin/cc"
+
+# glibc gave these new versions lately, and a program built here would ask for the newest. Every x86-64 glibc has the old
+# ones, which compute the same.
+{
+  for f in fmod:2 hypot:2 cosh:1 sinh:1 fmodf:2 atan2f:2 acosf:1 asinf:1 coshf:1 sinhf:1; do
+    n=${f%:*} t=double; case $n in *f) t=float ;; esac
+    if [ "${f#*:}" = 2 ]; then p="$t a, $t b" c="a, b"; else p="$t a" c=a; fi
+    echo "__asm__(\".symver old_$n,$n@GLIBC_2.2.5\"); $t old_$n($p); __attribute__((visibility(\"hidden\"))) $t $n($p) { return old_$n($c); }"
+  done
+} > "$cc/old-libm.c"
+"$cc/bin/cc" -O2 -fPIC -fno-builtin -c "$cc/old-libm.c" -o "$cc/old-libm.o"
 
 # The new tree grows beside the old one and replaces it only when it is whole.
 work=$(mktemp -d "$OUT/.linux.XXXXXX")
@@ -106,6 +117,11 @@ dyn=$(objdump -p "$tree/bin/chillifries")
 if grep -E 'R(UN)?PATH' <<<"$dyn"; then die "the binary looks for libraries in a folder of its own"; fi
 if grep -q 'NEEDED.*wgpu' <<<"$dyn"; then die "the binary asks for a wgpu library"; fi
 glibc=$(objdump -T "$tree/bin/chillifries" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+
+if [ "$(printf '%s\n' GLIBC_2.39 "$glibc" | sort -V | tail -1)" != GLIBC_2.39 ]; then
+  echo "build-linux: this program needs ${glibc/_/ } and will not start on Ubuntu 24.04; see old-libm.c in scripts/build-linux.sh:" >&2
+  objdump -T "$tree/bin/chillifries" | grep -F "($glibc)" >&2
+fi
 
 rm -rf "$OUT/chillifries-linux"
 mv "$tree" "$OUT/chillifries-linux"

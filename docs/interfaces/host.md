@@ -22,6 +22,8 @@ thread never decodes, reads a file or waits for a lock held during I/O.
 - **Start.** `Host.settle_in` waits at most 300 ms for the saved session and library, so the first frame shows them.
 - **Raise.** A second launch or a media panel brings the window forward. The toolkit has no call for that, and on Linux mapping a mapped
   window does nothing, so a window that is not in front is unmapped and mapped again: X11 and GNOME on Wayland both activate it.
+- **Visualiser.** `Host.keep_board` runs `Easel.ask` and `Easel.show` once a turn; the painter is a fork of its own beside the helpers.
+  Its bell is watched apart from the one for news, so a picture wakes the window and draws nothing else.
 - **Quit.** `.Quit` goes to core; the loop ends with `.Over`. After 1.9 s the program ends anyway.
 
 ## Environment
@@ -34,6 +36,16 @@ thread never decodes, reads a file or waits for a lock held during I/O.
 `app/host_faces.blood`. While a library is made ready the helper notes its scripts and asks `desk.system_face` for the ones not seen
 before; the window installs each face in the slots of `foreign_face(script, 0..2)` before it draws that library. Lyrics do the same.
 Cutting lines into pieces is `letters.blood`'s.
+
+What is typed into a field asks for its faces the same way (`Host.fit_typed`).
+
+## Scale of the interface
+
+Wayland tells `ui` the screen's scale. On X11 `ui` always says 1, so `x11_scale()` asks the server itself before the window opens: `Xft.dpi`,
+else the pixels and millimetres of the monitor. `Host.first_scale` gives it to the window, less where the window would not fit the screen.
+`Host.rescale` follows `State.zoom()` each turn, and the choice is saved with the window's size. After `set_logical_size` it posts the new
+size to the window: on Wayland nothing else tells our side of it. Each step makes a new swapchain, during which X11 shows black for 40 to
+120 ms.
 
 ## Edits
 

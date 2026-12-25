@@ -1,0 +1,24 @@
+/// The Mac's side against the system itself, without a window and without a song in the panel.
+namespace desk
+
+/// Whether this process holds the wish to stay awake.
+priv fn is_held() -> bool needs { MediaSys } { MediaSys.tied(MediaSys.this_process(MediaSys.processes()), ACTIVITY) is .Some(_) }
+
+@target(os: "macos")
+test "music keeps the Mac awake and a pause lets it sleep" {
+    provide { MediaSys, objc.BlockSys, objc.DarwinBlockRuntime, objc.Runtime, objc.DarwinAutoreleasePool, Panel.Live } {
+        let playing = NowPlaying { status: .Playing }
+        assert !is_held()
+        Panel.show(playing, STATUS)
+        assert is_held()
+        // Said twice is said once, and a new title changes nothing.
+        Panel.show(playing, STATUS)
+        Panel.show(playing, META)
+        assert is_held()
+        Panel.show(NowPlaying { status: .Paused }, STATUS)
+        assert !is_held()
+        Panel.show(playing, STATUS)
+        Panel.show(NowPlaying { status: .Stopped }, STATUS)
+        assert !is_held()
+    }
+}

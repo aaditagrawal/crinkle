@@ -128,7 +128,8 @@ class Stage:
         return int((self.group / "cpu.stat").read_text().split()[1]) / 1e6
 
     def memory(self):
-        """PSS in MB of the whole app, swapped out pages included, and what the GPU driver holds for it beyond that."""
+        """PSS in MB of the whole app, swapped out pages included, and what it has from the GPU driver beyond that:
+        what was allocated, because the resident part drops to nothing when a full machine moves it out."""
         n, gpu = 0, {}
         for p in self.pids():
             try:
@@ -142,7 +143,7 @@ class Stage:
                 except OSError:
                     continue  # a file closed meanwhile must not cost the ones after it
                 if "drm-client-id" in got:
-                    gpu[got.get("drm-pdev"), got["drm-client-id"]] = sum(int(v.split()[0]) for k, v in got.items() if k.startswith("drm-resident-"))
+                    gpu[got.get("drm-pdev"), got["drm-client-id"]] = sum(int(v.split()[0]) for k, v in got.items() if k.startswith("drm-total-"))
         return {"pss_mb": round(n / 1024, 1), "gpu_mb": round(sum(gpu.values()) / 1024, 1), "processes": len(self.pids())}
 
     def stop_app(self):

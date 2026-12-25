@@ -73,3 +73,51 @@ test "a cover that is no picture fails and does not trap" {
     assert (try prepare(a_file(1, 1).view_of(), 40, .Gray)).ok() is .Some(_)
     assert (try prepare(a_file(400, 1).view_of(), 40, .Field)).ok() is .Some(_)
 }
+
+/// 512 slices: a quiet start, then loud with a break, and a short silence at the end.
+priv fn a_loud_song() -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0u64..512 { out.push(if i < 40 { 60 } else if i >= 500 { 0 } else if i > 250 && i < 290 { 95 } else { (130 + i * 7 % 12).to_u8() }) }
+    out
+}
+
+test "bars fill the height with the song's own loudest part, and quiet parts stand clearly lower" {
+    let peaks = a_loud_song()
+    for n in [90u64, 180, 400, 700] {
+        let levels = bar_levels(peaks, n)
+        let shape = Shaping.of(levels)
+        let top: f32 = 0.0
+        let high: u64 = 0
+        for v in levels {
+            top = std.num.max<f32>(top, shape.height(v))
+            if shape.height(v) >= 0.499 { high += 1 }
+        }
+        assert levels.len() == n && top > 0.999 && high * 2 >= n * 9 / 10
+        // The break stood at two thirds of the loud part before, and stands under half of it now.
+        assert shape.height(levels[n * 270 / 512]) < 0.5 * shape.height(levels[n * 200 / 512])
+    }
+}
+
+test "a louder bar is never lower, whatever the song" {
+    for k in 1u64..40 {
+        let peaks: Vec<u8> = []
+        for i in 0u64..512 { peaks.push(((i * k * 31 + i * i) % (6 * k + 5)).to_u8()) }
+        let shape = Shaping.of(bar_levels(peaks, 180))
+        let before: f32 = 0.0
+        for v in 0u64..256 {
+            let h = shape.height(v.to_f32() / 255.0)
+            assert h >= before && h <= 1.0
+            before = h
+        }
+    }
+    assert Shaping.of([0.0, 0.0]) == UNSHAPED && UNSHAPED.height(0.0) == 0.0
+}
+
+test "the shape holds while slices still come in, and is fitted once they are all there" {
+    let whole = a_loud_song()
+    let some: Vec<u8> = Vec.filled<u8>(512, 0)
+    for i in 0u64..400 { some[i] = whole[i] }
+    assert !is_whole(some, 700) && is_whole(some, 1000) && !is_whole([], 1000)
+    whole[511] = 3
+    assert is_whole(whole, 100)
+}

@@ -43,7 +43,7 @@ struct Device {
     queues: Vec<Queue>
     /// The one `parting` stands for.
     left: Vec<Queue>
-    /// Those of other rates, silent: starting one again takes a fifth of the time a new one does.
+    /// Those of other rates, silent but running as long as music plays: starting one takes a tenth of a second or two.
     parked: Vec<Queue>
     line: Line = .Shut
     rate: u32 = 0
@@ -141,7 +141,7 @@ priv fn Device.leave_parked(mut d: Device) needs { QueueSys } {
 priv fn Device.park(mut d: Device) needs { AlsaSys, QueueSys } {
     if d.parked.len() >= MOST_PARKED && d.parked.try_remove(0) is .Some(oldest) { oldest.close() }
     if d.queues.try_pop() is .Some(q) {
-        q.still()
+        q.empty()
         d.parked.push(move q)
     }
 }
@@ -329,8 +329,7 @@ priv fn Device.delay(d: Device) -> u64 needs { AlsaSys, QueueSys } {
 priv fn Device.is_running(d: Device) -> bool needs { AlsaSys, QueueSys } {
     match d.line {
         .Alsa(a) => a.is_running()
-        // Its first frames wait for the device's next look.
-        .Queue => d.queues[0].is_moving() && d.queues[0].delay() <= d.sent
+        .Queue => d.queues[0].is_moving()
         .Null { running, .. } => running
         _ => false
     }
@@ -361,7 +360,10 @@ priv fn Device.finish(mut d: Device, c: Core, bell: std.sync.Channel<u8>) -> boo
 priv fn Device.rest(mut d: Device) needs { AlsaSys, QueueSys } {
     match d.line {
         .Alsa(a) => a.rest()
-        .Queue => d.queues[0].rest()
+        .Queue => {
+            d.queues[0].rest()
+            for i in 0..d.parked.len() { d.parked[i].rest() }
+        }
         .Null { .. } => { d.line = .Null { began_ns: 0, sent: 0, running: false } }
         _ => {}
     }
@@ -380,7 +382,9 @@ priv fn Device.lag(d: Device) -> (u64, bool) needs { AlsaSys, QueueSys } {
 priv fn Device.note(d: Device, c: Core) needs { AlsaSys, QueueSys } {
     let (lag, moving) = d.lag()
     let rate = if moving && d.is_running() { d.rate.to_u64() } else { 0 }
-    c.mark(Mark { taken: c.tail.value.load(.Relaxed), lag, at_ns: std.perf.now_ns(), rate })
+    // More delay than was handed over: the first of it is heard that much later, and not before.
+    let early = if rate == 0 { 0 } else { d.delay().saturating_sub(d.sent) * 1_000_000_000 / rate }
+    c.mark(Mark { taken: c.tail.value.load(.Relaxed), lag, at_ns: std.perf.now_ns() + early, rate })
     c.out_allocs.store(std.perf.heap_allocs(), .Relaxed)
 }
 

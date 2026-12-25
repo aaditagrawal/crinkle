@@ -397,7 +397,7 @@ priv fn pieces(mut v: ui.View<Msg>, text: str, pt: f32, face: u8, ink: ui.Color,
             let one = s.slips[order[k]]
             // The space between two neighbours is the one before the later of them.
             let later = if k == 0 { 0 } else { std.num.max<u64>(order[k], order[k - 1]) }
-            if k > 0 && s.slips[later].p.apart { v.row_at("gap", k, fixed(gap_w, 1.0)) { mut v => {} } }
+            if k > 0 && s.slips[later].p.apart { v.row_at("gap", k, fixed(gap_w, 1.0)) { _ => {} } }
             v.row_at("run", k, ui.Box { w: .Fixed { pt: one.w }, h: .Fixed { pt: less } }) { mut v =>
                 let part: view str = text[one.p.from..one.p.to]
                 // A hair wider than measured, so that rounding never costs the last letter.

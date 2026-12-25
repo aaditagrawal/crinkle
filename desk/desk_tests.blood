@@ -10,6 +10,7 @@ priv layer NoPanel: Panel {
     fn show(_n: NowPlaying, _bits: u32) {}
     fn end(_w: Watch) {}
     fn load_font(_path: str) -> bool { false }
+    fn hide_on_close() {}
 }
 
 /// A folder with a short name: a socket's path has room for 107 bytes, and the test runner's own

@@ -12,14 +12,14 @@ blood build app.bench.main --release  ./bench                              frame
 blood build app.demo.main             ./demo                               the invented library in a real window
 ```
 
-`shots` pages: home albums artists songs album artist playlist ring search nothing playing sign-in paused keys trouble
-bare scrolled, `board-0` to `board-5` vast slot, and with a pointer in them: over-row over-next to-next to-list to-new
+`shots` pages: home lit albums artists songs album artist playlist ring search nothing playing sign-in paused keys trouble
+bare scrolled, `board-0` to `board-5` vast vast-quiet slot beside beside-up, and with a pointer in them: over-row over-next to-next to-list to-new
 sorting-next naming sorted leaving repeat. Widths: 1280 (x800), 1600 (x1000), 960 (x600).
 
 ## What the host fills
 
 ```blood
-pub struct Library { songs, order: Vec<u32>, albums, artists, playlists, rings: Vec<Vec<u32>>, recent, newest }
+pub struct Library { songs, order: Vec<u32>, albums, artists, playlists, rings: Vec<Vec<u32>>, recent, newest, joined, heard }
 pub fn Library.seal(mut l: Library)          // once after filling: spoken names, and `order` if it is empty
 pub struct Player { song, refused: u32, playing, at_ms, since_ns, length_ms, buffered, peaks: Vec<u8>, codec, bits, rate, volume, muted, no_output }
 pub struct Lyrics { synced: bool, lines: Vec<Line> }        // Line { at_ms: u32, text }
@@ -32,12 +32,17 @@ pub const NONE: u32                                          // "no such row"; t
 
 - Everything is a row number (`u32`) into `Library`. `rings` is indexed by `Ring.at`. A cover is any `u32` but 0.
 - `order` is the Songs page and what Shuffle all shuffles. Leave it empty before `seal` to list all of `songs`.
+- `joined` (every song there is, the oldest first) and `heard` (by last play, the latest first, some hundred) make the field on
+  Home. Raise `s.field.turn` when a star, a play or the library changed.
 - `at_ms` and `since_ns` are the position and the clock (`std.perf.now_ns`) of the last report. The window works out the
   position itself, so do not send a stream of positions.
-- `buffered` is in thousandths of the song. `peaks` may have any length; empty draws flat ticks.
+- `buffered` is in thousandths of the song. `peaks` may have any length; empty draws flat ticks. Missing slices are 0; the bars
+  are scaled to the song once its last slices are there or `buffered` is full.
 - `refused` is a song asked for by name that could not play. Its fault then stands in place of the artist.
 
 ```blood
+pub fn State.field_job(mut s: State) -> Option<FieldJob>        // once a turn; give it to a worker, `job.light()` takes 4 to 35 ms
+pub fn State.hang_field(mut s: State, mut w: ui.Window, made: FieldMade)   // its answer, on the window's thread; draw again
 pub fn State.refresh(mut s: State)                              // after `lib` changed under the open page
 pub fn State.answer(mut s: State, query: str, move found: Found) // reply to Ask.Search; an old query is dropped
 pub fn State.grid(s: State) -> Grid;  pub fn State.song(s: State) -> Option<view Song>
@@ -97,6 +102,30 @@ A view asks `s.covers.get(Art { cover, px, look })` while drawing. A miss draws 
 true means draw again. At most 12 covers are in work, so fast scrolling leaves no backlog. The GPU holds at most 224
 covers and 64 MB; the longest unseen goes first, never one on screen. A failed cover is not asked for again until `retry`.
 
+## The visualiser (`board.blood`)
+
+`V` or a click steps cover, `viz.KINDS` in order, cover; `F` gives the board the window; the choice is saved as the `page` of
+`core.Look` (`cover:NAME`, `board:NAME`). `State.board_place` says where it stands: the cover's square, the whole window, under
+Up next, or under title and artist in now playing; the last two only for a song known to have no words (`board.wordless`).
+There the cover moves to that place while the board has the square.
+
+```blood
+pub fn Easel.new() -> Easel;  Easel.stop(e);  Easel.close(move e)
+pub fn Easel.paint(e: Easel, move ears: sound.Tap)              // give it a thread; sleeps while there is nothing to paint
+pub fn Easel.ask(e: Easel, mut s: State) -> Option<u32>         // each turn: what to paint now; a cover whose colours it lacks
+pub fn Easel.dress(e: Easel, cover: u32, move made: viz.Cover)  // those colours, from `cloth(file)` on a worker
+pub fn Easel.show(e: Easel, mut s: State, mut slot) -> bool     // each turn: hangs up a new picture; true means draw anew
+```
+
+- One picture is under way at a time. The painter paints, rings a bell of its own, and waits until the window says that the
+  screen took it. A window nobody sees never says so. Paused, calm (one still pose) or without a board nobody waits for a timer.
+  X11 does not tell a minimised window apart, so `board_linux.c` listens for it. A window merely covered under X11 goes on.
+- A new picture replaces the image in the last frame and flushes it: nothing is declared, laid out or shaped.
+- It is drawn for the moment it will be seen: `SEEN_AFTER_S` and half the time it stays. A click track in the null output is seen
+  within 20 ms of when it is heard, at both paces; the test is in `board_tests.blood`.
+- Pace: every refresh, at most 60 a second. When a second of pictures costs all threads more than 5 % (up to 250,000 square points)
+  or 10 % of a core, every second refresh, until eight seconds in a row were cheap (`Painter.pay`).
+
 ## Threads
 
 `State`, `draw`, `on` and `serve_covers` belong to the UI thread. `paint` and `prepare` belong to workers. Between them
@@ -116,6 +145,8 @@ Release build, 1280 by 800, on a laptop with other builds running (load 5 on 8 t
 
 Since then every row can be taken along and its names are links: 650 nodes and still no allocation. At a load of 20 the
 table's frame build has a median of 0.94 ms at 3,400 songs and 1.25 ms at 100,000. Not measured again on a quiet machine.
+A table of names in many scripts costs about half as much again as a plain one (0.82 ms beside 0.54 ms at a load of 16; under more load
+1.4 to 1.9 beside 1.0 to 1.2) and allocates nothing either.
 
 By the clock a whole off-screen turn takes 9.8 ms; what it waits for beyond its own 1.5 ms has not been traced.
 One cover from a 640 px JPEG on one worker: 2 ms for a row, 5 ms for the album grid, 6 ms for a light field.
@@ -124,13 +155,33 @@ One cover from a 640 px JPEG on one worker: 2 ms for a row, 5 ms for the album g
 
 Ctrl/Cmd+Q is declared first and works on every page and while a field has the focus. Ctrl/Cmd: F search, Left and Right
 previous and next, Up and Down volume. Plain: Space, arrows, Page Up and Down, Home, End, Enter, Escape, Backspace, 1 to 4
-for the tabs, `/` search, `l` lyrics, `s` shuffle the page, `r` radio, `f` star, `m` mute, `o` repeat. On a song: `n` next,
+for the tabs, `/` search, `l` lyrics, `s` shuffle the page, `r` radio, `f` star, `m` mute, `o` repeat, `v` next visualiser; over a visualiser `f` is the whole window. On a song: `n` next,
 Shift `n` last, `a` its album, Delete out of the playlist or Up next, Alt Up and Down in Up next. Ctrl/Cmd+Z takes the last
 edit of the queue back. Plain letters go to the field
 while one has the focus. Now playing: Left and Right move 5 seconds, Up and Down the volume.
+Ctrl/Cmd `+`, `-` and `0`: a larger, a smaller and the desktop's own interface, also while signing in.
+
+A letter goes by what the layout says, and by the key's place where the layout is not Latin (Russian, Greek, Hebrew, Arabic, Thai, Hindi).
+On Linux `keys_linux.c` puts itself before the two xkbcommon calls with which `ui` reads a key, so all of `ui`'s own chords, Ctrl+Q first
+among them, follow too. What is typed into a field stays as the layout has it: the host says each turn whether one has the caret
+(`tell_typing`). Elsewhere `same_place(mut v, letter, mods) { msg }` binds the letter and its neighbours in those layouts. Bind plain and
+Ctrl/Cmd letters with it.
+
+## Scale
+
+`State.zoom()` is the interface's scale in thousandths: `chosen_scale`, or `desk_scale` while that is 0. `.Rescale(1 | -1 | 0)` steps through
+`SCALES` (750 to 1600) and never up to where the window would be smaller than `MIN_W` by `MIN_H`. The window keeps its size on the screen.
+
+## Text in any script
+
+Draw every name with `words`, `words_button` or `words_over` (`letters.blood`), and measure it with `words_width`. A line Geist can write
+is one plain run. Any other is cut into pieces by script, each in its own face, on one baseline, with one ellipsis; words in Arabic and
+Hebrew stand from right to left. A text field is one run in one face, so give it `field_face(text, weight)`: the face that says most of the text.
+A field with emoji among Latin letters therefore writes the letters in the emoji's face too.
 
 ## Traps
 
+- `ui` paints selected text in a field on a blue of its own that no theme reaches, and on X11 it knows no input method; on Wayland it does.
 - The toolkit asks only the nearest listener (`on_input`) about the wheel, whatever it answers. A row that listens for
   its focus has to pass the wheel on by itself.
 - What the pointer pressed loses the keyboard again (`rest_focus`), or the next key would draw a frame around it.

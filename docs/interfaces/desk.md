@@ -72,6 +72,18 @@ pub enum Event {
 }
 ```
 
+Closing the window on a Mac:
+
+```blood
+pub fn hide_on_close() needs { Panel }   // once, after the window opened: the red button and Cmd+W hide the program as Cmd+H does
+```
+
+`ui` reports a closed window and Cmd+Q as one and the same event, so closing must never reach it. What still does (Cmd+Q,
+Quit in the menu and in the Dock, logging out) is a wish to quit. On Linux the call does nothing.
+
+While `status` is `Playing` the machine does not idle to sleep, though its screen may: a portal wish on Linux, an
+`NSProcessInfo` activity on the Mac, which `pmset -g assertions` shows as "Playing music". Paused or stopped takes it back.
+
 Fonts:
 
 ```blood

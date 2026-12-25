@@ -51,6 +51,7 @@ pub fn x11_scale() -> Option<u32> needs { std.sys.Env, std.sys.Fs, std.sys.Unix,
 }
 
 /// The server said something else than X11, or nothing for too long.
+@derive(Copy)
 priv struct Silent {}
 
 /// `:1`, `:1.0` and `unix:1` are on this machine. Anything else is somewhere else.
@@ -189,7 +190,7 @@ priv fn dpi_in(text: [u8]) -> Option<u32> {
     let s = std.text.from_utf8_slice(text) catch { Malformed { .. } => return .None }
     for l in s.lines() {
         if !l.starts_with("Xft.dpi:") { continue }
-        let dpi = std.num.parse_f64(l[8..].trim()) catch { _ => return .None }
+        let .Some(dpi) = (try std.num.parse_f64(l[8..].trim())).ok() else { return .None }
         return if dpi >= 48.0 && dpi <= 960.0 { .Some(dpi.to_u32()) } else { .None }
     }
     .None

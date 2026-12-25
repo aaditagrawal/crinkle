@@ -164,7 +164,7 @@ def memory(app, o):
         tour(app, album)
         time.sleep(8)
         m = app.stage.memory()
-        for k, v in {"after_start_pss_mb": at_start["pss_mb"], "pss_mb": m["pss_mb"], "gpu_mb": m["gpu_mb"], "processes": m["processes"]}.items():
+        for k, v in {"after_start_pss_mb": at_start["pss_mb"], "pss_mb": m["pss_mb"], "gpu_mb": m["gpu_mb"], "pss_and_gpu_mb": round(m["pss_mb"] + m["gpu_mb"], 1), "processes": m["processes"]}.items():
             got.setdefault(k, []).append(v)
         app.stage.stop_app()
     return got, note

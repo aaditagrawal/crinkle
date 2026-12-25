@@ -65,7 +65,7 @@ pub enum Msg {
     PlayPage
     ShufflePage
     ShuffleAll
-    /// The pointer rests on this ring, or on none.
+    /// The pointer or the keyboard rests on this ring, or on none.
     Ring(u64)
     Toggle
     Next
