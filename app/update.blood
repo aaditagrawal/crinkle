@@ -60,7 +60,6 @@ fn moved(s: State, before: Grid, g: Grid, old: Sheet, new: Sheet, at: Spot, cell
 }
 
 fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
-    if !(msg is .Beat(_) | .Wake | .Window(_) | .Settle) { s.board.stir_ns = s.now_ns }
     if msg is .Server(_) | .User(_) | .Password(_) { s.crew.over = true } else if msg is .SignIn { s.crew.over = false }
     match move msg {
         .Wake => {}
