@@ -69,7 +69,7 @@ pub enum Event {
     SetShuffle { on: bool }, SetRepeat { mode: Repeat }
     Raise { note: str }                             // a second launch, or the media panel (note "")
     Quit, Sleep, Wake
-    Still { on: bool }                              // less motion wanted, or no longer; at the start only if so. Linux only so far
+    Still { on: bool }                              // less motion wanted, or no longer; at the start only if so. The same wish may come twice on a Mac
 }
 ```
 

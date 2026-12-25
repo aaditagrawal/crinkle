@@ -22,3 +22,42 @@ test "music keeps the Mac awake and a pause lets it sleep" {
         assert !is_held()
     }
 }
+
+@target(os: "macos")
+extern service NoticeSys {
+    @objc("postNotificationName:object:")
+    fn post(c: Obj, name: Obj, object: Option<Obj>)
+}
+
+/// Every event that waits in `fd`.
+priv fn waiting(fd: std.os.Fd) -> Vec<Event> needs { std.sys.Net } {
+    let all: Vec<Event> = []
+    let b = std.bytes.Bytes.with_capacity(EVENT_HEAD)
+    while filled(fd, mut b, EVENT_HEAD) {
+        if unpack(b) is .Some(e) { all.push(move e) }
+        b.clear()
+    }
+    all
+}
+
+/// The notice is said by this process to itself: no setting of the Mac is touched.
+@target(os: "macos")
+test "less motion is asked for at the start and followed until the end" {
+    provide {
+        std.sys.Host, MediaSys, NoticeSys, objc.BlockSys, objc.DarwinBlockRuntime, objc.Runtime, objc.DarwinAutoreleasePool
+    } {
+        let (inbox, outbox) = std.sys.Unix.pair_nonblocking()?
+        defer { std.sys.Net.close_quiet(move inbox) }
+        defer { std.sys.Net.close_quiet(move outbox) }
+        let space = MediaSys.shared_workspace(MediaSys.workspaces())
+        let on = MediaSys.wants_still(space)
+        let w = mac_follow(outbox.borrow().raw_fd())
+        let first = waiting(inbox)
+        if on { assert first == [.Still { on: true }] } else { assert first.is_empty() }
+        NoticeSys.post(MediaSys.notices(space), mac_name(MediaSys.display_changed()), .None)
+        assert waiting(inbox) == [.Still { on }]
+        mac_unfollow(w)
+        NoticeSys.post(MediaSys.notices(space), mac_name(MediaSys.display_changed()), .None)
+        assert waiting(inbox).is_empty()
+    }
+}

@@ -28,14 +28,14 @@ The C that is left in the shipped program is inside Blood's `ui` package, unchan
 `wayland_stubs.c`; the same file holds wgpu-native, which is Rust. macOS: `linux/wayland_stubs.c` and the Objective-C `mac/shell_mac.m`, `metal_mac.m`, `a11y_mac.m`.
 `scripts/build-linux.sh` adds ten jumps in assembler that pick the old versions of ten functions of libm.
 
-## Polish still owed
-- Taken since 05:41, leave alone: player faults and seek speed (lane `truth`: `core/`, `app/host.blood`), graphics memory and heap growth (lane `graphics`:
-  `app/covers*`).
-- Now playing for a song without lyrics leaves the right half empty: the visualiser belongs there, under the title.
-- An empty playlist shows a blank dark tile: draw a quiet sign (the note, in the line tone) so it does not look like a cover that failed.
-- Visualisers were only judged on made-up music. Watch each with at least three real songs, one of them quiet and acoustic: a quiet
-  passage must still show something worth looking at (lift the floor, not the peaks).
-- One underrun was seen on a real device with the new quick skips: prove it gone, or make the skip a little slower.
+## Known limits
+- `https` is Blood's own TLS, which nobody has audited independently.
+- `ui` on Linux: no input method on X11, only left click and the vertical wheel, selected text in a fixed blue, black for 40 to 120 ms when
+  the size of everything is changed on X11, and the whole window is drawn again for each picture of a visualiser.
+- A covered window on X11 goes on drawing its visualiser; a minimised one stops.
+- If the server holds a new playlist back for a long time and the app is quit and started meanwhile, the playlist can be made more than once.
+- The first song at a rate the Mac has not played yet starts after 80 to 420 ms.
+- `blood lint` can't take `app`, `core` and `desk` as a whole: it refuses 7 definitions of the external `objc` package.
 
 ## Threads
 UI thread draws and runs `on`, never blocks, never decodes, never touches the network. Workers get jobs by channel and answer by

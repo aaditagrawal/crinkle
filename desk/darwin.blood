@@ -141,6 +141,8 @@ pub extern service MediaSys {
     fn observe(c: Obj, name: Obj, object: Option<Obj>, queue: Option<Obj>, handler: objc.ObjcBlock<fn(Obj) -> ()>) -> Obj
     @objc("removeObserver:")
     fn unobserve(c: Obj, observer: Obj)
+    @objc("accessibilityDisplayShouldReduceMotion")
+    fn wants_still(w: Obj) -> bool
     @objc_block("repeatable")
     fn notice_handler(f: (Obj) -> ()) -> objc.ObjcBlock<fn(Obj) -> ()>
 
@@ -168,6 +170,8 @@ pub extern service MediaSys {
     fn will_sleep() -> std.ffi.Ptr<Obj>
     @c_symbol("NSWorkspaceDidWakeNotification")
     fn did_wake() -> std.ffi.Ptr<Obj>
+    @c_symbol("NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification")
+    fn display_changed() -> std.ffi.Ptr<Obj>
 
     /// Writes the 16 bytes of one event into the desk's own socket pair.
     fn write(fd: i32, bytes: [u8]) -> i64 = "write"
@@ -175,17 +179,18 @@ pub extern service MediaSys {
     fn load(mut to: Option<Obj>, from: std.ffi.Ptr<Obj>, size: u64) = "memcpy"
 }
 
-/// The observers of sleep and waking, kept to take them back.
+/// The observers of sleep, waking and the display's options, kept to take them back.
 @derive(Copy)
 pub struct Watch {
     priv sleep: Obj
     priv wake: Obj
+    priv still: Obj
 }
 
 /// The system's own media panel. Only the Mac has one that programs fill in by calling it; on
 /// Linux the bus does this work and every call here does nothing.
 pub service Panel {
-    /// Asks for media keys and sleep, which arrive as events in `fd`.
+    /// Asks for media keys, sleep and the wish for less motion, which arrive as events in `fd`.
     fn start(fd: i32) -> Option<Watch>
     fn show(n: NowPlaying, bits: u32)
     fn end(w: Watch)
@@ -248,7 +253,7 @@ priv fn mac_listen(command: Obj, fd: i32, kind: u32) needs { MediaSys, objc.Bloc
     objc.block_release(move b)
 }
 
-/// Asks for media keys and sleep; events go into `fd`.
+/// Asks for media keys and everything of [[mac_follow]]; events go into `fd`.
 priv fn mac_start(fd: i32) -> Watch needs { MediaSys, objc.BlockRuntime, objc.AutoreleasePool } {
     objc.with_autorelease_pool() {
         let c = MediaSys.shared_commands(MediaSys.command_centers())
@@ -264,15 +269,32 @@ priv fn mac_start(fd: i32) -> Watch needs { MediaSys, objc.BlockRuntime, objc.Au
         }
         let _ = MediaSys.add_target(MediaSys.position_command(c), seek)
         objc.block_release(move seek)
-        let notices = MediaSys.notices(MediaSys.shared_workspace(MediaSys.workspaces()))
+        mac_follow(fd)
+    }
+}
+
+/// Follows sleep, waking and the wish for less motion; events go into `fd`.
+priv fn mac_follow(fd: i32) -> Watch needs { MediaSys, objc.BlockRuntime, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        let space = MediaSys.shared_workspace(MediaSys.workspaces())
+        let notices = MediaSys.notices(space)
         let sleep = MediaSys.notice_handler() { _note => { let _ = mac_press(fd, KIND_SLEEP, 0) } }
         let wake = MediaSys.notice_handler() { _note => { let _ = mac_press(fd, KIND_WAKE, 0) } }
+        // Said for every option of the display, contrast too, so the same wish may come twice.
+        let still = MediaSys.notice_handler() { _note =>
+            let on = MediaSys.wants_still(MediaSys.shared_workspace(MediaSys.workspaces()))
+            let _ = mac_press(fd, KIND_STILL, if on { 1 } else { 0 })
+        }
         let w = Watch {
             sleep: MediaSys.retain(MediaSys.observe(notices, mac_name(MediaSys.will_sleep()), .None, .None, sleep))
             wake: MediaSys.retain(MediaSys.observe(notices, mac_name(MediaSys.did_wake()), .None, .None, wake))
+            still: MediaSys.retain(MediaSys.observe(notices, mac_name(MediaSys.display_changed()), .None, .None, still))
         }
         objc.block_release(move sleep)
         objc.block_release(move wake)
+        objc.block_release(move still)
+        // Asked once we listen, so no change falls in between.
+        if MediaSys.wants_still(space) { let _ = mac_press(fd, KIND_STILL, 1) }
         w
     }
 }
@@ -285,15 +307,20 @@ priv fn mac_end(w: Watch) needs { MediaSys, objc.AutoreleasePool } {
             MediaSys.toggle_command(c), MediaSys.play_command(c), MediaSys.pause_command(c), MediaSys.stop_command(c),
             MediaSys.next_command(c), MediaSys.previous_command(c), MediaSys.position_command(c),
         ] { MediaSys.remove_target(command, .None) }
-        let notices = MediaSys.notices(MediaSys.shared_workspace(MediaSys.workspaces()))
-        MediaSys.unobserve(notices, w.sleep)
-        MediaSys.unobserve(notices, w.wake)
-        MediaSys.release(w.sleep)
-        MediaSys.release(w.wake)
+        mac_unfollow(w)
         mac_stay_awake(false)
         let info = MediaSys.default_center(MediaSys.info_centers())
         MediaSys.set_info(info, .None)
         MediaSys.set_state(info, STATE_STOPPED)
+    }
+}
+
+/// Ends what [[mac_follow]] began.
+priv fn mac_unfollow(w: Watch) needs { MediaSys } {
+    let notices = MediaSys.notices(MediaSys.shared_workspace(MediaSys.workspaces()))
+    for o in [w.sleep, w.wake, w.still] {
+        MediaSys.unobserve(notices, o)
+        MediaSys.release(o)
     }
 }
 
