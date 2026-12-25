@@ -20,6 +20,7 @@ fn State.own_songs(s: State, from: Source) -> [u32] {
     match from {
         .Found => s.found.songs.view_of()
         .Library => s.lib.order.view_of()
+        .Tops => s.tops.view_of()
         _ => s.rows.view_of()
     }
 }

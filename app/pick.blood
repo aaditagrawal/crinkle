@@ -1,0 +1,313 @@
+/// What stands over the album grid: the genres to choose from, and the order. The rows of pills are worked out from the
+/// words alone, so the sheet knows how many there are before anything is drawn.
+namespace app
+
+/// A genre, and the albums that have it, by their rows. The library lists the largest first.
+pub struct Genre {
+    pub name: str = ""
+    pub albums: Vec<u32> = []
+}
+
+@derive(Copy, Eq, Show)
+pub enum AlbumOrder { Name, Artist, Year, Added, Plays }
+
+pub const ALBUM_ORDERS: [AlbumOrder; 5] = [.Name, .Artist, .Year, .Added, .Plays]
+
+pub fn AlbumOrder.text(o: AlbumOrder) -> str {
+    match o {
+        .Name => "Name"
+        .Artist => "Artist"
+        .Year => "Year"
+        .Added => "Added"
+        .Plays => "Plays"
+    }
+}
+
+/// Whether the order begins with the most: the newest year, the last that was added, the most plays.
+priv fn AlbumOrder.falls(o: AlbumOrder) -> bool { o is .Year | .Added | .Plays }
+
+/// What was chosen on the Albums page. It holds until the program ends or the listener leaves.
+pub struct Pick {
+    /// A genre by name, for its place changes with the library. Empty is all.
+    pub genre: str = ""
+    pub by: AlbumOrder = .Name
+    /// The other way round than the order goes by itself.
+    pub turned: bool = false
+    /// All genres show, and not only one line of them.
+    pub open: bool = false
+    /// The albums to show, unless they are all of them by name.
+    pub list: Vec<u32> = []
+}
+
+pub fn Pick.is_plain(p: Pick) -> bool { p.genre.is_empty() && p.by is .Name && !p.turned }
+
+/// Whether the order shows the most first now.
+pub fn Pick.is_falling(p: Pick) -> bool { p.by.falls() != p.turned }
+
+/// The place of the chosen genre among those of the library.
+fn State.genre_at(s: State) -> Option<u64> {
+    if s.pick.genre.is_empty() { return .None }
+    for i in 0..s.lib.genres.len() { if s.lib.genres[i].name == s.pick.genre { return .Some(i) } }
+    .None
+}
+
+/// Chooses genre `i`, or all music again when it was the chosen one.
+fn pick_genre(mut s: State, i: u32) {
+    if i.to_u64() >= s.lib.genres.len() { return }
+    let name = s.lib.genres[i.to_u64()].name.clone()
+    s.pick.genre = if s.pick.genre == name { "" } else { move name }
+    pick_changed(mut s)
+}
+
+/// Orders the albums, or turns them round when they are in this order already.
+fn pick_order(mut s: State, by: AlbumOrder) {
+    s.pick.turned = s.pick.by == by && !s.pick.turned
+    s.pick.by = by
+    pick_changed(mut s)
+}
+
+fn unfold_genres(mut s: State) {
+    s.pick.open = !s.pick.open
+    s.cursor = .None
+    settle_scroll(mut s)
+}
+
+priv fn pick_changed(mut s: State) {
+    lay_albums(mut s)
+    s.cursor = .None
+    s.jump += 1
+    settle_scroll(mut s)
+}
+
+/// Lists the albums as they were asked for. Needed again whenever the library changed.
+fn lay_albums(mut s: State) {
+    s.pick.list.clear()
+    let at = s.genre_at()
+    // The genre went with its last album.
+    if at is .None && s.lib.known { s.pick.genre.clear() }
+    if s.pick.is_plain() { return }
+    let own: Vec<u32> = match at {
+        .Some(g) => s.lib.genres[g].albums.clone()
+        .None => {
+            let all: Vec<u32> = Vec.with_capacity(s.lib.albums.len())
+            for i in 0..s.lib.albums.len() { all.push(i.to_u32()) }
+            all
+        }
+    }
+    let most: u64 = 4294967295
+    let down = s.pick.is_falling()
+    let keys: Vec<u64> = Vec.with_capacity(own.len())
+    for i in own {
+        let a = s.lib.albums[i.to_u64()]
+        let first: u64 = match s.pick.by {
+            .Name => i.to_u64()
+            .Artist => a.artist_ix.to_u64()
+            .Year => a.year.to_u64()
+            .Added => if a.added > 0 { (a.added / 1000).to_u64() } else { 0 }
+            .Plays => {
+                let n: u64 = 0
+                for song in a.songs { n += s.lib.songs[song.to_u64()].plays.to_u64() }
+                n
+            }
+        }
+        let cut = std.num.min<u64>(first, most)
+        // What nobody knows stands last either way.
+        let unknown = if s.pick.by is .Artist { cut == most } else { (s.pick.by is .Year | .Added) && cut == 0 }
+        // Albums alike in this stand by name.
+        keys.push(((if unknown { most } else if down { most - cut } else { cut }) << 32) | i.to_u64())
+    }
+    keys.sort()
+    for k in keys { s.pick.list.push((k & most).to_u32()) }
+}
+
+// ---- where the pills stand ----
+
+/// A line of pills with the air under it, and the air over the first.
+pub const PICK_H: f32 = 44.0
+pub const PICK_TOP: f32 = 20.0
+const PICK_PILL: f32 = 36.0
+const PICK_GAP: f32 = 6.0
+/// From the end of a pill to its word.
+const PICK_AIR: f32 = 14.0
+/// The longest name gets no more than this.
+const PICK_MOST: f32 = 220.0
+/// The pill behind the last genre, which shows how many more there are or folds them again.
+const MORE_W: f32 = 56.0
+/// The triangle beside the chosen order, with its air.
+const WAY_W: f32 = 11.0
+/// With less room than this beside the orders the genres get a line of their own.
+const GENRES_LEAST: f32 = 280.0
+
+/// How far each printable ASCII letter of Geist Medium goes on, in thousandths of its size, from the space on.
+const ADVANCE: [u16; 95] = [
+    243, 228, 361, 515, 643, 810, 649, 186, 290, 290, 427, 562, 213, 418, 213, 494, 673, 406, 630, 625, 629, 641, 604, 531, 624, 606, 302, 302, 546, 544, 546, 570
+    925, 689, 688, 713, 701, 609, 595, 713, 716, 280, 607, 656, 583, 890, 745, 751, 657, 745, 680, 654, 568, 694, 688, 968, 633, 594, 561, 361, 470, 361, 438, 558
+    258, 565, 608, 563, 608, 576, 412, 607, 591, 256, 284, 609, 282, 885, 591, 588, 608, 608, 394, 537, 410, 586, 560, 829, 607, 553, 552, 395, 274, 395, 523
+]
+
+/// The room of a word at 14 points, without asking the window. Letters of other scripts get plenty.
+fn word_room(text: str) -> f32 {
+    let w: u64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        w += if b >= 32 && b < 127 { ADVANCE[(b - 32).to_u64()].to_u64() } else if b >= 224 { 1050 } else if b >= 192 { 680 } else { 0 }
+    }
+    std.f32.ceil(w.to_f32() * 0.014 + 0.5)
+}
+
+fn genre_width(name: str) -> f32 { std.num.min<f32>(word_room(name) + PICK_AIR * 2.0, PICK_MOST) }
+
+fn order_width(o: AlbumOrder, on: bool) -> f32 { word_room(o.text()) + 24.0 + (if on { WAY_W } else { 0.0 }) }
+
+/// The width of the orders, which stand in one pill together.
+fn orders_width(s: State) -> f32 {
+    let w = PICK_EDGE * 2.0
+    for o in ALBUM_ORDERS { w += order_width(o, o == s.pick.by) }
+    w
+}
+
+/// How far the chosen order's pill stays inside the pill of all five.
+const PICK_EDGE: f32 = 4.0
+
+/// Where the lines of genres go: the room of the first and of the others, and how many lines stand over them.
+@derive(Copy)
+struct Lanes { first: f32, full: f32, over: u64 }
+
+fn State.lanes(s: State, g: Grid) -> Lanes {
+    let full = g.centre - g.margin() * 2.0
+    let beside = full - orders_width(s) - 24.0
+    if beside >= GENRES_LEAST { Lanes { first: beside, full, over: 0 } } else { Lanes { first: full, full, over: 1 } }
+}
+
+/// One line of genres: the chosen one first when it would not be seen otherwise, then those from `from` to `end`, then
+/// how many more there are, if any. `fold`: the last pill puts the others away again.
+@derive(Copy, Eq, Show)
+struct Chips { front: Option<u64> = .None, from: u64 = 0, end: u64 = 0, more: u64 = 0, fold: bool = false }
+
+/// The first genre after `from` that has no room in `room` any more.
+priv fn State.fit(s: State, from: u64, room: f32) -> u64 {
+    let x: f32 = 0.0
+    let i = from
+    while i < s.lib.genres.len() {
+        x += genre_width(s.lib.genres[i].name) + PICK_GAP
+        if x - PICK_GAP > room { break }
+        i += 1
+    }
+    // A name longer than the line still gets one.
+    if i == from && i < s.lib.genres.len() { i + 1 } else { i }
+}
+
+/// Line `row` of the genres, counted from the first of them, and how many lines there are. Past the end it is empty.
+fn State.chips(s: State, g: Grid, row: u64) -> (Chips, u64) {
+    let n = s.lib.genres.len()
+    let l = s.lanes(g)
+    if n == 0 { return (Chips {}, 0) }
+    if s.fit(0, l.first) >= n { return (if row == 0 { Chips { end: n } } else { Chips {} }, 1) }
+    if !s.pick.open {
+        if row > 0 { return (Chips {}, 1) }
+        let room = l.first - MORE_W - PICK_GAP
+        let end = s.fit(0, room)
+        let front: Option<u64> = .None
+        if s.genre_at() is .Some(at) && at >= end {
+            front = .Some(at)
+            end = s.fit(0, room - genre_width(s.lib.genres[at].name) - PICK_GAP)
+        }
+        return (Chips { front, end, more: n - end - (if front is .Some(_) { 1 } else { 0 }) }, 1)
+    }
+    let out = Chips {}
+    let rows: u64 = 0
+    let from: u64 = 0
+    while from < n {
+        let room = if rows == 0 { l.first } else { l.full }
+        let end = s.fit(from, room)
+        // The last line keeps room for the pill that folds them.
+        let fold = end >= n && (s.fit(from, room - MORE_W - PICK_GAP) >= n || end == from + 1)
+        if end >= n && !fold { end = s.fit(from, room - MORE_W - PICK_GAP) }
+        if rows == row { out = Chips { from, end, fold } }
+        rows += 1
+        from = end
+    }
+    (out, rows)
+}
+
+/// How many lines stand over the grid.
+pub fn State.pick_rows(s: State, g: Grid) -> u64 {
+    let (_, lines) = s.chips(g, 0)
+    std.num.max<u64>(s.lanes(g).over + lines, 1)
+}
+
+// ---- drawing ----
+
+fn pick_row(mut v: ui.View<Msg>, s: State, g: Grid, row: u64) {
+    let l = s.lanes(g)
+    v.stack_ix(0, tall(PICK_PILL)) { mut v =>
+        if row >= l.over {
+            let (c, _) = s.chips(g, row - l.over)
+            v.row("genres", ui.Box { h: .Fill, gap: PICK_GAP, pad: ui.Insets { left: g.margin(), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                if c.front is .Some(i) { genre_pill(mut v, s, i) }
+                for i in c.from..c.end { genre_pill(mut v, s, i) }
+                if c.more > 0 { more_pill(mut v, "+${c.more}", "More genres") }
+                if c.fold { more_pill(mut v, "–", "Fewer genres") }
+            }
+        }
+        if row == 0 {
+            v.row("orders", ui.Box.fill()) { mut v =>
+                if l.over == 0 { v.spacer("to", .Fill, .Fill) } else { gap(mut v, "margin", g.margin()) }
+                orders(mut v, s)
+                if l.over == 0 { gap(mut v, "far", g.margin()) }
+            }
+        }
+    }
+}
+
+priv fn genre_pill(mut v: ui.View<Msg>, s: State, i: u64) {
+    let name = s.lib.genres[i].name
+    let on = name == s.pick.genre
+    let w = genre_width(name)
+    let ink = if on { INK } else { TEXT }
+    v.stack_ix(i, fixed(w, PICK_PILL)) { mut v =>
+        bed_round(mut v, if on { PAPER } else { RAISED }, PICK_PILL * 0.5)
+        v.row("in", ui.Box.fill()) { mut v =>
+            v.decorative()
+            gap(mut v, "air", PICK_AIR)
+            words(mut v, "text", name, 14.0, MEDIUM, ink, w - PICK_AIR * 2.0 + 1.0, PICK_PILL)
+        }
+        act_round(mut v, name, if on { .Paper } else { .Dark }, PICK_PILL * 0.5, .PickGenre(i.to_u32()))
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    }
+}
+
+priv fn more_pill(mut v: ui.View<Msg>, text: str, name: str) {
+    v.stack("more", fixed(MORE_W, PICK_PILL)) { mut v =>
+        bed_round(mut v, RAISED, PICK_PILL * 0.5)
+        line_in(mut v, "text", text, 14.0, MEDIUM, SOFT, MORE_W, PICK_PILL, .Center)
+        act_round(mut v, name, .Dark, PICK_PILL * 0.5, .UnfoldGenres)
+    }
+}
+
+/// The five orders in one pill, the chosen one a paper pill in it with a triangle that points the way.
+priv fn orders(mut v: ui.View<Msg>, s: State) {
+    let h = PICK_PILL - PICK_EDGE * 2.0
+    let look = v.style(ui.Style { bg: .Some(RAISED), radius: PICK_PILL * 0.5, pad: ui.Insets.xy(PICK_EDGE, PICK_EDGE) })
+    v.row("group", ui.Box { style: look, ..fixed(orders_width(s), PICK_PILL) }) { mut v =>
+        for i in 0..ALBUM_ORDERS.len() {
+            let o = ALBUM_ORDERS[i]
+            let on = o == s.pick.by
+            v.stack_ix(i, fixed(order_width(o, on), h)) { mut v =>
+                let over = v.hover_within(v.scope_id())
+                if on { bed_round(mut v, PAPER, h * 0.5) }
+                v.row("in", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                    v.decorative()
+                    gap(mut v, "air", 12.0)
+                    line_in(mut v, "text", o.text(), 14.0, MEDIUM, if on { INK } else if over { PAPER } else { SOFT }, word_room(o.text()), h, .Left)
+                    if on {
+                        gap(mut v, "gap", 5.0)
+                        app.icon(mut v, "way", if s.pick.is_falling() { .Falling } else { .Rising }, 5.0, INK, ui.StyleId.none())
+                    }
+                }
+                act_round(mut v, o.text(), .Still, h * 0.5, .OrderAlbums(o))
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, if !on { "" } else if s.pick.is_falling() { "descending" } else { "ascending" })
+            }
+        }
+    }
+}

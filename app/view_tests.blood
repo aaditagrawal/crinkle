@@ -197,7 +197,7 @@ test "arrows cross the album grid, and Enter opens the album" {
     r.key(.Down)
     r.key(.Right)
     r.key(.Right)
-    assert r.w.focused() == cell_id(0, 2)
+    assert r.w.focused() == cell_id(album_line(r.s, 0), 2)
     r.key(.Enter)
     assert r.s.page == Page.Album { ix: 2 }
     r.key(.Backspace)
@@ -249,7 +249,7 @@ test "the column comes for what is held, and nothing on the page moves under the
     for page in [Page.Albums, .Songs] {
         let r = untouched(page)
         let side = body_id().child("mid").child("side")
-        let one = cell_id(if page is .Albums { 0 } else { 3 }, 0)
+        let one = cell_id(if page is .Albums { album_line(r.s, 0) } else { 3 }, 0)
         let .Some(before) = r.w.rect_of(one) else { assert false; return }
         r.pull(one, 640.0, 300.0)
         let .Some(there) = r.w.rect_of(side) else { assert false; return }
@@ -268,7 +268,7 @@ test "a page of covers keeps its place, and the keyboard its cover, when the col
         let many = r.s.cells(r.s.grid()).n
         for _ in 0u64..4 { r.key(.Down) }
         r.key(.Right)
-        let item = (r.s.cursor ?? 0) * many + r.s.cell
+        let item = ((r.s.cursor ?? 0) - album_line(r.s, 0)) * many + r.s.cell
         let first = sheet_of(r.s, r.s.grid()).seek(r.s.scroll + 1.0).ix * many
         assert r.s.scroll > 0.0
         r.s.keys = by_key
@@ -283,7 +283,7 @@ test "a page of covers keeps its place, and the keyboard its cover, when the col
             r.frame()
         }
         let n = r.s.cells(r.s.grid()).n
-        assert n < many && (r.s.cursor ?? 0) * n + r.s.cell == item
+        assert n < many && ((r.s.cursor ?? 0) - album_line(r.s, 0)) * n + r.s.cell == item
         if by_key {
             let here = cell_id(r.s.cursor ?? 0, r.s.cell)
             let .Some(at) = r.w.rect_of(here) else { assert false; return }

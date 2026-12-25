@@ -87,6 +87,8 @@ pub enum Command {
     RestorePlaylist { list: str, name: str, songs: Vec<u32> }
     /// Moves the song at place `from`, as the window shows the playlist, so that it stands at `to`.
     MoveInPlaylist { list: str, from: u64, to: u64, song: u32 }
+    /// Asks the server for the best known songs of this artist and who is like them: `Event.Kin`, if it answers.
+    Kin { artist: str, name: str }
 }
 
 @derive(Copy, Eq, Hash, Show)

@@ -20,11 +20,11 @@ No other headings, hints, captions, tooltips, banners, confirmations or status m
 | Home | `Shuffle all` over the count of all songs, with crossed arrows in a round button. The four sets, then `Recently played` and `Recently added` over album covers with titles and artists. Omit empty shelves. |
 | The four sets | `Starred`, `Played`, `New`, `Unplayed`, each over its number. The number stands alone, without `songs`. Nothing above them. |
 | Open set | Its label as the title of the page, then the song table. |
-| Albums | Cover, album title and artist. Nothing above the grid. |
+| Albums | Genres as pills, written as the library has them, the largest first. When they need more than one line, `+{count}` behind the last one that fits, and `–` behind all of them. The orders `Name`, `Artist`, `Year`, `Added`, `Plays` in one pill, with a triangle beside the chosen one. Then cover, album title and artist. |
 | Artists | Cover and artist name. Nothing above the grid. |
 | Songs | Song table only. |
 | Album | Top of the page and song table. Use track numbers for the index. |
-| Artist | Top of the page, then `Albums` and `Songs` over their respective groups. Omit empty groups. |
+| Artist | Top of the page, then `Top songs`, `Albums`, `Songs` and `Similar artists` over their respective groups. Omit empty groups. |
 | Playlist | Top of the page and song table. Use playlist order for the index. |
 | Search | Query stays in the field. `Artists`, `Albums`, `Songs`, `Playlists` only above groups with matches. Use rail entries for playlists. Show `No results` only for a completed search with no matches. |
 | Now playing | Cover, title, artist, lyrics and the player bar controls and values, repeat at every width. Show each once. A long title takes up to three lines. Icon only for return. |
@@ -92,6 +92,8 @@ This list is closed. Show one line at the failure. Clear it on recovery. Never d
 | `Can't play song` | Streaming or decoding failed for this song after retries. On the failed row. |
 | `Audio output unavailable` | The device cannot play audio. In the player bar in place of the format. |
 | `Can't save changes` | A local write failed and a user change would be lost. Beside the affected control. |
+| Genre over the albums, order beside it | The visible label, selected when chosen; the chosen order with `ascending` or `descending`. |
+| `+{count}` and `–` behind the genres | `More genres`, `Fewer genres` |
 
 Show nothing for an empty collection, missing art or lyrics, a cleared query, loading, buffering or a successful action.
 Disabled controls, cover slots, the waveform and the changed selection already show these states.

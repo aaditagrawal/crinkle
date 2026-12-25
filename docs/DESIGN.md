@@ -59,6 +59,15 @@ Keyboard = a 2 pt frame in paper, or on a pale block one in ink inside it. A nam
 Home (Shuffle all, four rings, Recently played, Recently added), Albums grid, Artists list, Songs table, album, artist,
 playlist, search results, now playing (full window: cover in colour, lyrics, bars), sign in (server, name, password, one button).
 
+**Albums** has a line of pills over the covers: the genres of the library, the largest first, and at its right end the order.
+A genre filters the grid at once and again lets it go; the last pill unfolds the rest. An order chosen again turns round. What is
+chosen holds while the app runs. All of it comes from the library here, nothing is asked. Arrows go straight to the covers, Tab
+reaches the pills. Where both don't fit side by side the orders get a line of their own.
+
+**An artist** opens at once with five top songs, those heard most here. The server is asked once for each artist while the app
+runs; the songs it names take the first places, and artists like this one that are in the library stand at the end. A late
+answer never moves a page that was already scrolled.
+
 **Now playing** is two large tiles. Left the cover, with title and artist under it, in the light of the cover. Right the
 words, as large as the window allows, on the colour of the music; where the server knows the time of every word, each fills
 as it is sung, and otherwise the line lights as a whole. A song without words has a visualiser there.

@@ -1,0 +1,21 @@
+namespace core
+
+priv fn song(id: str, album: str, genres: str, created: str) -> str {
+    r#"{"id":"@i","title":"@i","album":"@a","albumId":"al-@a","artist":"Ana","artistId":"ar","duration":9,"created":"@cT00:00:00Z","suffix":"flac","genres":[@g]}"#
+        .replace("@i", id).replace("@a", album).replace("@c", created).replace("@g", genres)
+}
+
+test "genres name their albums once, the largest first, whatever their capitals" {
+    let folk = r#"{"name":"Folk"}"#
+    let low = r#"{"name":"folk"},{"name":"Dub"}"#
+    let all = "${song("a", "Low", folk, "2025-01-01")},${song("b", "Low", folk, "2025-03-01")},${song("c", "High", low, "2025-02-01")},${song("d", "Mid", "", "2025-02-01")}"
+    let covers = CoverNames.new()
+    let l = build_library((Catalog {}).renew(sent(all)?), [], mut covers, 1_748_736_000_000)
+    // High, Low, Mid.
+    assert l.genres.len() == 2 && l.genres[0].name.len() == 4 && l.genres[0].albums == [0, 1] && l.genres[1].name == "Dub" && l.genres[1].albums == [0]
+    // An album joined with its last song.
+    assert l.albums[1].title == "Low" && l.albums[1].added > l.albums[0].added && l.albums[0].added > 0
+    // A genre goes with its last song.
+    let left = build_library((Catalog {}).renew(sent(all)?).renew(sent(song("a", "Low", folk, "2025-01-01"))?), [], mut covers, 1_748_736_000_000)
+    assert left.genres.len() == 1 && left.genres[0].albums == [0]
+}

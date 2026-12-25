@@ -167,6 +167,7 @@ pub fn Host.obey(mut h: Host, mut s: State, mut out: Vec<core.Command>) {
                 if h.list.len() > s.at + 1 { h.list.truncate(s.at + 1) }
                 out.push(.ClearNext)
             }
+            .Kin { artist, name } => out.push(.Kin { artist: move artist, name: move name })
         }
     }
     h.sent += out.len() - before
@@ -267,7 +268,7 @@ priv fn Library.source_row(l: Library, id: str) -> u32 {
 
 /// The player's library as the window draws it. Texts and lists are moved, never copied; run it on a worker.
 pub fn library_of(move from: core.Library) -> Library {
-    let core.Library { songs, albums, artists, playlists, rings, recent, newest, order, joined, heard } = move from
+    let core.Library { songs, albums, artists, playlists, rings, recent, newest, order, joined, heard, genres } = move from
     let l = Library { songs: Vec.with_capacity(songs.len()), albums: Vec.with_capacity(albums.len()), artists: Vec.with_capacity(artists.len()) }
     for one in move songs {
         let core.Song { id, title, artist, album, album_ix, artist_ix, cover, track, ms, plays, starred, gone, .. } = move one
@@ -277,14 +278,18 @@ pub fn library_of(move from: core.Library) -> Library {
         })
     }
     for one in move albums {
-        let core.Album { id, title, artist, artist_ix, year, cover, songs } = move one
-        l.albums.push(Album { id: move id, title: move title, artist: move artist, artist_ix, year, cover, songs: move songs })
+        let core.Album { id, title, artist, artist_ix, year, cover, songs, added } = move one
+        l.albums.push(Album { id: move id, title: move title, artist: move artist, artist_ix, year, cover, songs: move songs, added })
     }
     for one in move artists {
         let core.Artist { id, name, cover, albums, songs } = move one
         l.artists.push(Artist { id: move id, name: move name, cover, albums: move albums, songs: move songs })
     }
     for one in move playlists { l.playlists.push(playlist_of(move one)) }
+    for one in move genres {
+        let core.Genre { name, albums } = move one
+        l.genres.push(Genre { name: move name, albums: move albums })
+    }
     l.rings = move rings
     l.recent = move recent
     l.newest = move newest
@@ -625,6 +630,7 @@ priv fn Host.accept(mut h: Host, mut s: State, move e: core.Event) -> bool {
             true
         }
         .Library(_) | .Cover { .. } | .Obeyed(_) => false
+        .Kin { artist, songs, like } => s.learn_kin(Kin { id: move artist, songs: move songs, like: move like })
     }
 }
 

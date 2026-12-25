@@ -102,7 +102,7 @@ fn band_row(mut v: ui.View<Msg>, s: State, g: Grid, sh: Sheet, at: Spot, run: Ru
         .Rings => rings(mut v, s, g, ring_height(g))
         .Label { text } => {
             // Cards bring air over their covers, rows of names do not.
-            let below: f32 = if text is .Playlists { 10.0 } else { 0.0 }
+            let below: f32 = if text is .Playlists | .TopSongs { 10.0 } else { 0.0 }
             // On Home the heading brings the tile it stands on, which reaches down to the end of its covers. The list
             // keeps one row over the first in view, so the tile is there as long as any of it is seen.
             if s.page is .Home { v.stack("tiled", ui.Box.fill()) { mut v =>
@@ -121,6 +121,7 @@ fn band_row(mut v: ui.View<Msg>, s: State, g: Grid, sh: Sheet, at: Spot, run: Ru
             name_row(mut v, s, g, at, p.name, p.cover, .Open(.Playlist { ix: i }))
         }
         .Space => {}
+        .Pick => pick_row(mut v, s, g, at.ix)
         .Note => {
             gap(mut v, "in", g.margin())
             line(mut v, "text", if s.trouble is .NoLibrary { s.trouble.line() } else { "No results" }, 28.0, LIGHT, TEXT, run.h)

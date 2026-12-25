@@ -117,6 +117,7 @@ pub fn Core.serve(c: Core) needs {
         let cover1 = fork { c.fetch_covers() }
         let cover2 = fork { c.fetch_covers() }
         let cover3 = fork { c.fetch_covers() }
+        let kin = fork { c.find_kin() }
         c.run_mind(move deck)
         // Everything the mind owed is written. What still runs is of no use to anyone now.
         c.closing.with({ a => a.store(1, .Release) })
@@ -130,6 +131,7 @@ pub fn Core.serve(c: Core) needs {
         std.sync.Channel.close(c.watch_jobs)
         std.sync.Channel.close(c.feed_jobs)
         std.sync.Channel.close(c.cover_bell)
+        std.sync.Channel.close(c.kin_jobs)
         engine.join_ok()
         ear.join_ok()
         library.join_ok()
@@ -147,6 +149,7 @@ pub fn Core.serve(c: Core) needs {
         cover1.join_ok()
         cover2.join_ok()
         cover3.join_ok()
+        kin.join_ok()
     }
     c.post.tell(.Over)
 }
@@ -225,6 +228,7 @@ priv fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock
             match cmd {
                 .SignIn { server, user, password } => r.login = Login { server: server.clone(), user: user.clone(), password: password.clone() }
                 .Search(q) => { let _ = c.taste_jobs.try_send(.Search(q.clone())) }
+                .Kin { artist, name } => { let _ = c.kin_jobs.try_send(KinJob { artist: artist.clone(), name: name.clone() }) }
                 .Remember(look) => {
                     r.look = .Some(Look { width: look.width, height: look.height, maximized: look.maximized, page: look.page.clone(), scale: look.scale, theme: look.theme.clone() })
                 }

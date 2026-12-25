@@ -669,6 +669,7 @@ pub fn Mind.obey(mut m: Mind, move c: Command, now: Now) {
             let ticket = turn(mut m)
             if m.door is .Open && m.lists.reorder(ticket, list, from, to, song, m.facts) { edited(mut m) }
         }
+        .Kin { .. } => {}
     }
     settle(mut m)
 }

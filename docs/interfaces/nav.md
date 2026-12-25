@@ -62,6 +62,7 @@ album_shelf(s, shelf: Shelf, count, offset = 0) -> Vec<Album>  net     // Newest
 search(s, query, songs = 50, albums = 20, artists = 20) -> Found  net  // Found { songs, albums, artists }
 similar_songs(s, id, count) -> Songs  net    similar_artists_songs(s, artist_id, count) -> Songs  net
 top_songs(s, artist_id, artist, count = 20) -> Songs  net
+similar_artists(s, id, count = 20) -> Vec<str>  net   // ids, only artists in the library
 random_songs(s, count, genre = "", from_year = 0, to_year = 0) -> Songs  net
 load_lyrics(s, song) -> Lyrics  net          Lyrics.line_at(l, ms: i64) -> Option<u64>   // Lyrics { timed, language, lines: [Line { at, text }] }
 load_cover(s, id, size) -> Vec<u8>  net      // WebP, JPEG or PNG bytes

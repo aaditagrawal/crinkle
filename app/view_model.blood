@@ -47,6 +47,8 @@ pub struct Album {
     pub year: u32 = 0
     pub cover: u32 = 0
     pub songs: Vec<u32> = []
+    /// When its last song joined the library, in Unix ms, or 0.
+    pub added: i64 = 0
 }
 
 pub struct Artist {
@@ -108,6 +110,8 @@ pub struct Library {
     /// Songs that are there, in the order they joined the library, and those heard last, the latest first.
     pub joined: Vec<u32> = []
     pub heard: Vec<u32> = []
+    /// The genre with the most albums first.
+    pub genres: Vec<Genre> = []
 }
 
 /// Makes the spoken names, and lists every song when `order` is still empty. Call it once after filling or

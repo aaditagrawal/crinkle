@@ -250,11 +250,12 @@ test "arrows cross a grid of albums cell by cell, over the ends of its rows" {
     let n = s.cells(s.grid()).n
     assert n > 1
     tell(mut s, .Step { rows: 1, cells: 0 })
-    assert s.cursor == Option<u64>.Some(0) && s.cell == 0
+    let top = album_line(s, 0)
+    assert s.cursor == Option<u64>.Some(top) && s.cell == 0
     for _ in 0..n { tell(mut s, .Step { rows: 0, cells: 1 }) }
-    assert s.cursor == Option<u64>.Some(1) && s.cell == 0
+    assert s.cursor == Option<u64>.Some(top + 1) && s.cell == 0
     tell(mut s, .Step { rows: 0, cells: -1 })
-    assert s.cursor == Option<u64>.Some(0) && s.cell == n - 1
+    assert s.cursor == Option<u64>.Some(top) && s.cell == n - 1
     // The last row may be short: the cursor stays on an album that exists.
     tell(mut s, .Edge { end: true })
     let sh = sheet_of(s, s.grid())

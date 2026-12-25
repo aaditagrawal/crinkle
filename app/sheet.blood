@@ -21,14 +21,16 @@ pub enum Band {
     Space
     /// `No results`, or why the library is missing.
     Note
+    /// The genres and the orders of the album grid.
+    Pick
 }
 
 /// Which list of the state a band's rows come from.
 @derive(Copy, Eq, Show)
-pub enum Source { Page, Library, Recent, Newest, Found, OfArtist }
+pub enum Source { Page, Library, Recent, Newest, Found, OfArtist, Tops, Similar }
 
 @derive(Copy, Eq, Show)
-pub enum Word { RecentlyPlayed, RecentlyAdded, Artists, Albums, Songs, Playlists }
+pub enum Word { RecentlyPlayed, RecentlyAdded, Artists, Albums, Songs, Playlists, TopSongs, Similar }
 
 pub fn Word.text(w: Word) -> str {
     match w {
@@ -38,6 +40,8 @@ pub fn Word.text(w: Word) -> str {
         .Albums => "Albums"
         .Songs => "Songs"
         .Playlists => "Playlists"
+        .TopSongs => "Top songs"
+        .Similar => "Similar artists"
     }
 }
 
