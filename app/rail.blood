@@ -46,7 +46,15 @@ fn rail_row(mut v: ui.View<Msg>, s: State, g: Grid, i: u64, taking: bool) {
         v.row("in", ui.Box { h: .Fill, align: .Center }) { mut v =>
             v.decorative()
             gap(mut v, "in", rail_inset(g))
-            cover(mut v, s, "cover", p.cover, 40.0, lit)
+            if p.songs.is_empty() {
+                // Nothing in it yet, which is not the same as a cover that didn't come.
+                v.stack("cover", fixed(40.0, 40.0)) { mut v =>
+                    bed(mut v, RAISED)
+                    sign(mut v, .Note, 16.0, MUTE, 40.0, 40.0)
+                }
+            } else {
+                cover(mut v, s, "cover", p.cover, 40.0, lit)
+            }
             if !g.compact {
                 gap(mut v, "gap", 12.0)
                 let w = g.rail - 84.0
