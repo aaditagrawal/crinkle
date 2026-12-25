@@ -429,7 +429,7 @@ pub fn State.board_place(s: State) -> (f32, f32) {
         .Playing => if s.player.song == NONE { (0.0, 0.0) } else if !s.board.up { if s.lacks_words() { words_place(s, g) } else { (0.0, 0.0) } } else if s.board.vast { (g.w, g.h) } else { (art_side(g), art_side(g)) }
         _ => {
             let h = s.slot_height(g)
-            if h < 96.0 { (0.0, 0.0) } else { (g.side, h) }
+            if h < 96.0 { (0.0, 0.0) } else { (g.side - SLOT_PAD * 2.0, h - SLOT_PAD * 2.0) }
         }
     }
 }

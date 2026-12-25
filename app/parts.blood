@@ -291,6 +291,19 @@ pub fn sink_into(mut v: ui.View<Msg>, key: str, edge: Edge, h: f32, inset: f32, 
     }
 }
 
+/// Lets the rows of a list on a tile end softly where it goes on. `at`: how far down the stack the list ends, for `.Bottom`.
+pub fn soft_edge(mut v: ui.View<Msg>, key: str, edge: Edge, at: f32) {
+    let h: f32 = 20.0
+    let clear = PANEL.with_alpha(0.0)
+    let (from, to) = if edge == .Top { (PANEL, clear) } else { (clear, PANEL) }
+    let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from, to, vertical: true }) })
+    v.col(key, ui.Box.fill()) { mut v =>
+        v.decorative()
+        if edge == .Bottom { drop(mut v, "above", at - h) }
+        v.rect("fade", ui.Box { style: st, h: .Fixed { pt: h } })
+    }
+}
+
 /// Makes the control just declared something the hand can take along. A press that goes nowhere is still the click `tap`.
 pub fn takes(mut v: ui.View<Msg>, load: Load, tap: Tap) {
     v.on_drag() { e =>
