@@ -15,7 +15,7 @@ pub fn centre(mut v: ui.View<Msg>, s: State, g: Grid) {
     let sh = sheet_of(s, g)
     let most = sh.most(g.body)
     // A column that comes for what is carried lies over the right of the page, so nothing on it moves under the hand.
-    let seen = if g.bare && s.carried() is .Some(_) { g.centre - g.side } else { g.centre }
+    let seen = if g.bare && s.carried() is .Some(_) { g.centre - g.side - GUT } else { g.centre }
     // Home is a stack of tiles on the black body, every other page one tile.
     let stacked = s.page is .Home && !(s.trouble is .NoLibrary)
     let look = v.style(if stacked { ui.Style { radius: g.panel_r(), clip_children: true } } else { panel_look(PANEL, g.panel_r()) })
@@ -218,7 +218,7 @@ fn way(mut v: ui.View<Msg>, down: bool) { app.icon(mut v, "way", if down { .Fall
 const DIGIT: f32 = 0.66
 
 /// The size of the row numbers in a table of `n` songs: from 100,000 on smaller, so that the longest keeps its air.
-fn number_pt(n: u64) -> f32 { if n < 10_000 { 13.0 } else if n < 100_000 { 11.0 } else if n < 1_000_000 { 9.0 } else { 8.0 } }
+fn number_pt(n: u64) -> f32 { if n < 10_000 { 13.0 } else if n < 100_000 { 10.5 } else if n < 1_000_000 { 9.0 } else { 7.5 } }
 
 fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
     let i = s.song_at(from, at.ix)
