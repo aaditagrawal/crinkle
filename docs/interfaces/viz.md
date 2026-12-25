@@ -14,13 +14,15 @@ From another package write every name in full: `viz.Deck.open(..)`, `viz.KINDS`.
 | `Rooms` | A floor plan with a room for every range of the sound, as large as its share, hatched as thick as it is loud; a new part of the song is a new plan. | song |
 | `Recall` | The song is one groove that winds inwards; when the music repeats itself, a light runs through the old part of the groove in step with it. | song |
 | `Strata` | A core drilled out of the song: every chord a slab, the present on top, the past pressed together below, every strike a bright seam that sinks. | song |
+| `Waterfall` | A spectrogram: time to the left, 40 Hz to 14 kHz upwards, brightness and size are level; the spectrum of this instant stands at the right edge with its peaks. | song |
+| `Recorder` | A strip chart: treble, voice, bass and all of it (hatched) in decibels, each with a pen and its figure, and the strikes of three ranges on the paper's edge. | song |
 
-Calm: Relief, Overstrike, Recall, Strata. Lively: Sheets, Rooms.
+Calm: Relief, Overstrike, Recall, Strata. Lively: Sheets, Rooms, Recorder. Waterfall is as calm as the song.
 
 ## Calls
 
 ```blood
-pub enum Kind { Relief, Sheets, Overstrike, Rooms, Recall, Strata }          pub const KINDS: [Kind; 6]
+pub enum Kind { Relief, Sheets, Overstrike, Rooms, Recall, Strata, Waterfall, Recorder }          pub const KINDS: [Kind; 8]
 Kind.name(k) -> str                                                          // for settings; the app shows no names
 
 Ear.open(rate: u32, channels: u64 = 2) -> Ear fails { Deaf }                 // 8 to 768 kHz, 1 or 2 channels
@@ -109,6 +111,16 @@ Milliseconds per frame on the i5-10300H laptop, in colour, on a machine that was
 | Rooms | 0.01 + 0.02 | 0.01 + 0.06 | 0.07 + 0.25 |
 | Recall | 0.01 + 0.03 | 0.04 + 0.09 | 0.06 + 0.19 |
 | Strata | 0.01 + 0.01 | 0.02 + 0.03 | 0.03 + 0.08 |
+| Waterfall | 0.05 + 0.07 | 0.09 + 0.11 | 0.13 + 0.13 |
+| Recorder | 0.02 + 0.05 | 0.05 + 0.11 | 0.08 + 0.16 |
+
+## Instruments
+
+- `figures.blood`: `Field.write`, `Field.number`, `Field.mark`, `wide_of`, `Field.double`, `Field.clear`: figures and units, three by five dots.
+- `lens.blood`: `Lens.see(now)` takes the spectrum of the frame's waveform, 11.7 Hz a line up to 6 kHz; `decibels(from, to)` are against
+  the loudest 400 ms of the song, `strongest()` is the loudest tone in hertz. `Strikes.fresh` tells new strikes also to boards that skip frames.
+- Under 120 columns or 60 rows the figures are dropped. The Recorder's pens set their own range, at least 14 dB; its figures are true.
+- Both write a column every 33 ms; the paper runs on in silence and stops with a pause. `Frame.wave_rate` is the pace of the waveform.
 
 Nothing is allocated between `start` and the next `start` (tested). Uploading the pixels is not in here.
 To look: `blood build viz.sheet.main -o sheet`, then `./sheet OUT` (`--time`, `--flash`, `--pose`, `--try rock 2`, `--strip 56 rooms`).

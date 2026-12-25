@@ -271,3 +271,31 @@ priv fn Waterfall.draw_live(mut s: Waterfall, now: Frame, dt: f32, mut f: Field)
     if s.tone > 0.0 { let _ = f.number(f.cols - 27, y, (s.tone + 0.5).to_i64(), 4, 0.62, 0.85, 1) }
     let _ = f.write(f.cols - 9, y, "Hz", 0.58, 0.48, 1)
 }
+
+test "a tone lies on the row of its frequency and wanders to the left" {
+    let f = Field.new(200, 100, .Disc)
+    let w = Waterfall.open(200, 100)
+    let now = Frame.new()
+    for b in 0..BANDS { now.level[b] = std.f32.exp(-std.f32.abs(b.to_f32() - 63.0 * std.f32.ln(1000.0 / 32.0) / std.f32.ln(500.0)) * 0.5) }
+    for i in 0..WAVE {
+        now.wave_l[i] = 0.3 * std.f32.sin(std.f32.TAU * 1000.0 * i.to_f32() / 12000.0)
+        now.wave_r[i] = now.wave_l[i]
+    }
+    for i in 0..10 {
+        now.at = 0.034 * i.to_f32()
+        w.step(now, 0.034, mut f)
+    }
+    let best: u64 = 0
+    for y in 0..w.high { if f.light[y * 200 + w.wide - 1] > f.light[best * 200 + w.wide - 1] { best = y } }
+    assert best + 1 >= w.ticks[4] && best <= w.ticks[4] + 1
+    assert std.f32.abs(w.tone - 1000.0) < 3.0
+    // What sounded a moment ago stands beside it, and before that there was nothing.
+    assert f.light[best * 200 + w.wide - 9] > 0.4 && f.light[best * 200 + w.wide - 30] < 0.3
+}
+
+test "the scale is dropped where there is no room for it" {
+    let small = Waterfall.open(86, 120)
+    assert !small.named && small.wide > 60 && small.wide + small.stand < 86
+    assert Waterfall.open(266, 150).named
+    assert !Recorder.open(86, 120).named && Recorder.open(266, 150).named
+}

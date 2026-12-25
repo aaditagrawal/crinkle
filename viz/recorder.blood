@@ -226,3 +226,38 @@ priv fn Recorder.tell(mut s: Recorder, dt: f32, mut f: Field) {
         }
     }
 }
+
+test "the pens write what they hear, in true decibels" {
+    let f = Field.new(200, 100, .Disc)
+    let r = Recorder.open(200, 100)
+    let now = Frame.new()
+    // A second of a low tone at full level, then the same 12 dB softer.
+    for i in 0..60 {
+        let high: f32 = if i < 30 { 0.3 } else { 0.0754 }
+        for k in 0..WAVE {
+            now.wave_l[k] = high * std.f32.sin(std.f32.TAU * 100.0 * k.to_f32() / 12000.0)
+            now.wave_r[k] = now.wave_l[k]
+        }
+        now.at = 0.034 * i.to_f32()
+        r.step(now, 0.034, mut f)
+        if i == 29 { assert std.f32.abs(r.level[2]) < 0.5 && std.f32.abs(r.level[3]) < 0.5 && r.level[1] < -20.0 }
+    }
+    assert std.f32.abs(r.level[2] + 12.0) < 0.5
+    // The trace of the bass came down.
+    let line = 2 * 2 * r.wide + r.count % r.wide
+    assert r.past[line + r.wide - 40] > r.past[line + r.wide - 1] + 0.3
+}
+
+test "a low strike has its mark" {
+    let f = Field.new(86, 120, .Disc)
+    let r = Recorder.open(86, 120)
+    let now = Frame.new()
+    for i in 0..8 {
+        now.at = 0.034 * i.to_f32()
+        now.low = Hit { age: if i < 4 { 100.0 + now.at } else { 0.034 * (i - 4).to_f32() }, force: 0.9 }
+        r.step(now, 0.034, mut f)
+    }
+    let marks: u64 = 0
+    for x in 0..r.wide { if f.light[(r.ticks + 7) * 86 + x] > 0.6 { marks += 1 } }
+    assert marks == 1
+}

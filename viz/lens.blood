@@ -68,14 +68,17 @@ pub fn Lens.strongest(s: Lens) -> f32 {
     (best.to_f32() + std.f32.min(0.5, std.f32.max(-0.5, off))) * s.step
 }
 
+/// An older strike is no news: a board that is opened in the middle of a song hears of the last one.
+const OLD: f32 = 0.15
+
 /// Tells new strikes from old ones, also for a board that sees only every second frame.
 pub struct Strikes { low: f32 = 1000.0, mid: f32 = 1000.0, high: f32 = 1000.0 }
 
 /// The force of a new strike in the low, middle and high range, 0 when there is none.
 pub fn Strikes.fresh(mut s: Strikes, now: Frame, dt: f32) -> (f32, f32, f32) {
-    let l = if now.low.age < s.low + 0.5 * dt { now.low.force } else { 0.0 }
-    let m = if now.mid.age < s.mid + 0.5 * dt { now.mid.force } else { 0.0 }
-    let h = if now.high.age < s.high + 0.5 * dt { now.high.force } else { 0.0 }
+    let l = if now.low.age < std.f32.min(OLD, s.low + 0.5 * dt) { now.low.force } else { 0.0 }
+    let m = if now.mid.age < std.f32.min(OLD, s.mid + 0.5 * dt) { now.mid.force } else { 0.0 }
+    let h = if now.high.age < std.f32.min(OLD, s.high + 0.5 * dt) { now.high.force } else { 0.0 }
     s.low = now.low.age
     s.mid = now.mid.age
     s.high = now.high.age
