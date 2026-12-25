@@ -221,7 +221,7 @@ test "a line the edge would cut goes out, and every other one stands whole" {
         r.w.invalidate()
         let _ = r.w.step_with(r.s, mut r.sh, ui.OutlineText {}, { s, mut v =>
             draw(s, mut v)
-            whole = whole_lines(mut v, s, at, 0, s.lyrics.lines.len(), sung.y - box_.y, 0, box_.w, box_.h, set)
+            whole = whole_lines(mut v, s, at, 0, s.lyrics.lines.len(), sung.y - box_.y, s.lyrics.opening(), box_.w, box_.h, set)
         })
         assert whole.0 <= at && at < whole.1
         for i in 0..r.s.lyrics.lines.len() {
