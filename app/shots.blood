@@ -1,5 +1,5 @@
 /// Every page at four sizes, drawn off screen at two pixels to the point: `blood build app.shots.main`, then
-/// `shots FOLDER [PAGE,PAGE] [WIDTH]`. It is how the look is checked, and it opens no window.
+/// `shots FOLDER [PAGE,PAGE] [WIDTH] [PALETTE]`, the last as `paper+sea+tint`. It is how the look is checked, and it opens no window.
 namespace app.shots
 
 const PAGES: [str; 105] = [
@@ -273,12 +273,13 @@ pub fn main() -> u8 {
     provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, desk.Host } {
         let args = std.os.args()
         if args.is_empty() {
-            std.sys.Stdio.eprintln("shots FOLDER [PAGE,PAGE] [WIDTH]")
+            std.sys.Stdio.eprintln("shots FOLDER [PAGE,PAGE] [WIDTH] [PALETTE]")
             return 2
         }
         let only = if args.len() > 1 { args[1].clone() } else { "" }
         let width: u64 = if args.len() > 2 { std.text.parse_u64(args[2]) ?? 0 } else { 0 }
-        try { run(args[0], only, width)?; 0u8 } catch {
+        let worn = app.Palette.parse(if args.len() > 3 { args[3].clone() } else { "" })
+        try { run(args[0], only, width, worn)?; 0u8 } catch {
             e => {
                 std.sys.Stdio.eprintln("${e}")
                 1u8
@@ -287,7 +288,7 @@ pub fn main() -> u8 {
     }
 }
 
-fn run(folder: str, only: str, width: u64) needs { ui.WindowHost, desk.FontSys, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+fn run(folder: str, only: str, width: u64, worn: app.Palette) needs { ui.WindowHost, desk.FontSys, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let jobs: std.sync.Channel<app.Art> = std.sync.Channel.new<app.Art>(0)
     defer std.sync.Channel.release(move jobs)
     let done: std.sync.Channel<app.Painted> = std.sync.Channel.new<app.Painted>(0)
@@ -303,6 +304,7 @@ fn run(folder: str, only: str, width: u64) needs { ui.WindowHost, desk.FontSys, 
             for page in PAGES {
                 if !only.is_empty() && !only.split(",").contains(page) { continue }
                 let s = posed(page, w, h)
+                s.wear(worn)
                 shoot(mut s, page, "${folder}/${page}-${w.to_u64()}.png", jobs, done, bell)
             }
         }
