@@ -1,0 +1,101 @@
+/// The coating of a tube: where a beam has been, it goes on shining and dies away. Shared by the instruments.
+namespace viz
+
+pub struct Phosphor {
+    pub cols: u64
+    pub rows: u64
+    /// Light that lies on every dot. 1 is a good half of what can be seen.
+    pub charge: Vec<f32>
+}
+
+pub fn Phosphor.new(cols: u64, rows: u64) -> Phosphor { Phosphor { cols, rows, charge: plane(eights(cols * rows), 0.0) } }
+
+/// `dt` seconds go by, the light falls with time constant `tau`, and what is bright faster by `burn`: the line of the
+/// beam is gone at once, its afterglow stays.
+@overflow(wrap)
+pub fn Phosphor.fade(mut p: Phosphor, dt: f32, tau: f32, burn: f32) {
+    let one = std.simd.f32x8.splat(1.0)
+    let hot = std.simd.f32x8.splat(burn * dt)
+    let keep = std.simd.f32x8.splat(std.f32.exp(-dt / tau))
+    // An end to every tail, so that a dark tube is dark.
+    let less = std.simd.f32x8.splat(0.02 * dt)
+    let zero = std.simd.f32x8.splat(0.0)
+    let i: u64 = 0
+    while i < p.charge.len() {
+        let c = std.simd.f32x8.load_slice(p.charge, i)
+        std.simd.f32x8.store_slice(std.simd.f32x8.max(c * keep / (one + c * hot) - less, zero), mut p.charge, i)
+        i += 8
+    }
+}
+
+/// Light `e` falls between the four dots around a point.
+@inline
+@overflow(wrap)
+pub fn Phosphor.spot(mut p: Phosphor, x: f32, y: f32, e: f32) {
+    if !(x >= 0.0 && y >= 0.0 && x < (p.cols - 1).to_f32() && y < (p.rows - 1).to_f32()) { return }
+    let i = x.to_u64()
+    let j = y.to_u64()
+    let u = x - i.to_f32()
+    let v = y - j.to_f32()
+    let at = j * p.cols + i
+    let low = e * v
+    let top = e - low
+    p.charge[at] = p.charge[at] + top * (1.0 - u)
+    p.charge[at + 1] = p.charge[at + 1] + top * u
+    p.charge[at + p.cols] = p.charge[at + p.cols] + low * (1.0 - u)
+    p.charge[at + p.cols + 1] = p.charge[at + p.cols + 1] + low * u
+}
+
+/// The beam goes from one point to another with light `e` in all: the faster it goes, the fainter its trace.
+pub fn Phosphor.beam(mut p: Phosphor, ax: f32, ay: f32, bx: f32, by: f32, e: f32) {
+    let dx = bx - ax
+    let dy = by - ay
+    let long = std.f32.max(std.f32.abs(dx), std.f32.abs(dy))
+    if !(long < 10000.0) { return }
+    let n = std.num.clamp(long.to_u64() + 1, 1, 20)
+    let k = 1.0 / n.to_f32()
+    for i in 0..n { p.spot(ax + dx * k * i.to_f32(), ay + dy * k * i.to_f32(), e * k) }
+}
+
+/// Raises a dot to at least `v`.
+@inline
+pub fn Phosphor.lift(mut p: Phosphor, x: i64, y: i64, v: f32) {
+    if x < 0 || y < 0 || x >= p.cols.to_i64() || y >= p.rows.to_i64() { return }
+    let at = y.to_u64() * p.cols + x.to_u64()
+    if v > p.charge[at] { p.charge[at] = v }
+}
+
+/// A round spot of radius `r` with a soft edge, and a halo of light `halo` that dies out at `far`.
+pub fn Phosphor.disc(mut p: Phosphor, cx: f32, cy: f32, r: f32, v: f32, far: f32, halo: f32) {
+    let reach = std.f32.max(r + 1.0, far)
+    let x0 = std.f32.floor(cx - reach).to_i64()
+    let y0 = std.f32.floor(cy - reach).to_i64()
+    let n = (2.0 * reach + 2.0).to_i64()
+    for y in y0..y0 + n {
+        for x in x0..x0 + n {
+            let dx = x.to_f32() - cx
+            let dy = y.to_f32() - cy
+            let d = std.f32.sqrt(dx * dx + dy * dy)
+            let a = v * unit(r - d + 0.5)
+            if d < far {
+                let h = 1.0 - d / far
+                a = std.f32.max(a, halo * h * h)
+            }
+            if a > 0.0 { p.lift(x, y, a) }
+        }
+    }
+}
+
+test "a beam leaves its light and the light goes away" {
+    let p = Phosphor.new(20, 10)
+    p.beam(2.0, 2.0, 12.0, 6.0, 1.0)
+    // Off the tube nothing happens.
+    p.beam(-50.0, 3.0, -20.0, 900.0, 1.0)
+    p.beam(std.f32.NAN, 3.0, 4.0, 5.0, 1.0)
+    p.disc(19.0, 9.0, 2.0, 0.0, 0.0, 0.0)
+    let sum: f32 = 0.0
+    for c in p.charge { sum += c }
+    assert std.f32.abs(sum - 1.0) < 0.001
+    for _ in 0..200 { p.fade(0.05, 0.3, 4.0) }
+    for c in p.charge { assert c == 0.0 }
+}

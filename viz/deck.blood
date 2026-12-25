@@ -19,21 +19,25 @@ namespace viz
 pub enum Kind {
     Spectrum
     Scope
+    Phase
+    Network
 }
 
-pub const KINDS: [Kind; 2] = [.Spectrum, .Scope]
+pub const KINDS: [Kind; 4] = [.Spectrum, .Scope, .Phase, .Network]
 
 /// For settings and tools. The app shows no names.
 pub fn Kind.name(k: Kind) -> str {
     match k {
         .Spectrum => "spectrum"
         .Scope => "scope"
+        .Phase => "phase"
+        .Network => "network"
     }
 }
 
 priv fn Kind.shape(k: Kind) -> Shape {
     match k {
-        .Spectrum | .Scope => .Disc
+        .Spectrum | .Scope | .Phase | .Network => .Disc
     }
 }
 
@@ -41,6 +45,7 @@ priv fn Kind.shape(k: Kind) -> Shape {
 priv fn Kind.pitch(k: Kind, small: bool) -> u64 {
     match k {
         .Spectrum | .Scope => if small { 5 } else { 7 }
+        .Phase | .Network => if small { 5 } else { 7 }
     }
 }
 
@@ -64,6 +69,8 @@ pub struct Deck {
     // Only the one of `kind` holds something.
     spectrum: Vec<Spectrum> = []
     scope: Vec<Scope> = []
+    phase: Vec<Phase> = []
+    network: Vec<Network> = []
 }
 
 /// A board for a place `width` by `height` points large on a screen with `scale` pixels to the point.
@@ -103,6 +110,8 @@ pub fn Deck.start(mut d: Deck, seed: u64, length: f32) {
     match d.kind {
         .Spectrum => d.spectrum = [Spectrum.open(cols, rows)]
         .Scope => d.scope = [Scope.open(cols, rows)]
+        .Phase => d.phase = [Phase.open(cols, rows)]
+        .Network => d.network = [Network.open(cols, rows)]
     }
     d.redress()
 }
@@ -118,6 +127,8 @@ priv fn Deck.redress(mut d: Deck) {
     match d.kind {
         .Spectrum => d.spectrum[0].dress(d.cover, mut d.field)
         .Scope => d.scope[0].dress(d.cover, mut d.field)
+        .Phase => d.phase[0].dress(d.cover, mut d.field)
+        .Network => d.network[0].dress(d.cover, mut d.field)
     }
 }
 
@@ -160,7 +171,7 @@ pub fn Deck.pose(mut d: Deck, seed: u64) {
             let x = k.to_f32() / WAVE.to_f32()
             let v = (0.30 + 0.45 * now.low.pulse(0.22)) * std.f32.sin(14.0 * x) + 0.22 * swell * std.f32.sin(61.0 * x) * std.f32.sin(9.0 * x + 0.6) + 0.10 * std.f32.sin(150.0 * x)
             now.wave_l[k] = v
-            now.wave_r[k] = v
+            now.wave_r[k] = 0.85 * v + 0.16 * std.f32.sin(47.0 * x + now.at)
         }
         now.bass = std.f32.min(1.0, 1.3 * now.span(0, 16))
         now.middle = std.f32.min(1.0, 1.3 * now.span(16, 44))
@@ -211,6 +222,8 @@ priv fn Deck.move_on(mut d: Deck, now: Frame, dt: f32) {
     match d.kind {
         .Spectrum => d.spectrum[0].step(now, dt, mut d.field)
         .Scope => d.scope[0].step(now, dt, mut d.field)
+        .Phase => d.phase[0].step(now, dt, mut d.field)
+        .Network => d.network[0].step(now, dt, mut d.field)
     }
 }
 

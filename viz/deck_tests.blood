@@ -390,6 +390,8 @@ test "a soft passage still has something to look at" {
             .Scope => (30.0, 1500.0)
             .Waterfall => (30.0, 1500.0)
             .Recorder => (30.0, 1500.0)
+            .Phase => (30.0, 350.0)
+            .Network => (30.0, 700.0)
         }
         assert w.light * 1000.0 > least.0 && w.moved * 1000000.0 > least.1
     }
@@ -439,5 +441,62 @@ test "in silence nothing moves" {
             .Waterfall | .Recorder => 0.0120
             _ => 0.0015
         })
+        // The last seconds of the notes still run out of the picture.
+        assert w.moved < (if k == .Network { 0.0015 } else { 0.0001 })
     }
+}
+
+/// Two seconds of a tone on both sides, the right one times `side`, and what the scope says at the end.
+priv fn phase_of(side: f32) -> Deck {
+    let d = Deck.of(.Phase, 228, 128, 4, 5, 60.0)
+    let now = Frame.new()
+    now.loud = 0.8
+    now.wave_db = -3.0
+    for i in 0..WAVE {
+        now.wave_l[i] = 0.7 * std.f32.sin(i.to_f32() * 0.11)
+        now.wave_r[i] = side * now.wave_l[i]
+    }
+    for _ in 0..120 { d.step(now, 1.0 / 60.0) }
+    d
+}
+
+test "the scope tells mono, one side and a channel turned round apart" {
+    let mono = phase_of(1.0)
+    let left = phase_of(0.0)
+    let turned = phase_of(-1.0)
+    assert mono.phase[0].corr > 0.98 && turned.phase[0].corr < -0.98 && std.f32.abs(left.phase[0].corr) < 0.05
+    let c = mono.phase[0].tube.charge
+    let t = turned.phase[0].tube.charge
+    let l = left.phase[0].tube.charge
+    let mid = mono.phase[0].cy.to_u64() * 228 + mono.phase[0].cx.to_u64()
+    // Upright, lying down, and up to the left.
+    assert c[mid - 20 * 228] > 0.1 && c[mid + 20] == 0.0
+    assert t[mid + 20] > 0.1 && t[mid - 20 * 228] == 0.0
+    assert l[mid - 15 * 228 - 15] > 0.1 && l[mid - 15 * 228 + 15] == 0.0
+    // A sine with its top 3 dB below full, and nothing on the right.
+    assert std.f32.abs(left.phase[0].level[0] + 3.0) < 0.4 && left.phase[0].level[1] < -48.0
+}
+
+test "the network names a chord and ties its notes" {
+    let d = Deck.of(.Network, 228, 128, 4, 5, 60.0)
+    let now = Frame.new()
+    now.loud = 0.8
+    // A, C sharp and E, then with a C.
+    for n in [9u64, 1, 4] { now.chroma[n] = 1.0 }
+    for _ in 0..60 { d.step(now, 1.0 / 60.0) }
+    assert d.network[0].chord == 9 && d.network[0].sure > 0.9
+    assert d.network[0].tie[1 * 12 + 4] > 0.7 && d.network[0].tie[2 * 12 + 4] < 0.01
+    now.chroma[1] = 0.0
+    now.chroma[0] = 1.0
+    for _ in 0..90 { d.step(now, 1.0 / 60.0) }
+    assert d.network[0].chord == 21
+    // A kick runs over the round and is gone.
+    let calm = light_of(d.field)
+    now.low = Hit { age: 0.0, force: 1.0, fresh: true }
+    d.step(now, 1.0 / 60.0)
+    now.low.fresh = false
+    for _ in 0..8 { d.step(now, 1.0 / 60.0) }
+    assert light_of(d.field) > 1.03 * calm
+    for _ in 0..90 { d.step(now, 1.0 / 60.0) }
+    assert std.f32.abs(light_of(d.field) - calm) < 0.05 * calm
 }

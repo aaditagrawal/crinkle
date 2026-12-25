@@ -150,8 +150,8 @@ priv fn Spectrum.paper(s: Spectrum, mut f: Field) {
     while v > s.scale - REACH + 3.0 {
         let y = s.line - 1 - ((1.0 + (v - s.scale) / REACH) * tall - 0.5).to_u64()
         if y >= s.top {
-            for x in s.left..s.right { f.set(y * cols + x, 0.44, LINE) }
-            if y >= 2 { let _ = f.figure(s.left - 2, y - 2, v.to_i64(), FIGURE) }
+            for x in s.left..s.right { f.set(y * cols + x, 0.44, LINE_TONE) }
+            if y >= 2 { let _ = f.figure(s.left - 2, y - 2, v.to_i64(), FIGURE_TONE) }
         }
         v -= 12.0
     }
@@ -160,10 +160,10 @@ priv fn Spectrum.paper(s: Spectrum, mut f: Field) {
     for m in 0..MARKS.len() {
         if cols < 120 && m % 3 != 1 { continue }
         let x = s.column(MARKS[m].0)
-        for j in s.top..s.line { if j % 2 == 0 { f.set(j * cols + x, 0.34, LINE * 0.8) } }
-        f.set((s.line + 1) * cols + x, 0.5, FIGURE)
+        for j in s.top..s.line { if j % 2 == 0 { f.set(j * cols + x, 0.34, LINE_TONE * 0.8) } }
+        f.set((s.line + 1) * cols + x, 0.5, FIGURE_TONE)
         let wide = MARKS[m].1.len() * 4 - 1
-        f.signs(std.num.min(x - std.num.min(x, wide / 2), s.right - wide), y, MARKS[m].1, FIGURE)
+        f.signs(std.num.min(x - std.num.min(x, wide / 2), s.right - wide), y, MARKS[m].1, FIGURE_TONE)
     }
 }
 
@@ -186,8 +186,8 @@ priv fn Spectrum.tell(mut s: Spectrum, now: Frame, dt: f32, mut f: Field) {
 /// Two true figures that end at the column `x`.
 pub fn Field.reads(mut f: Field, x: u64, y: u64, hz: f32, db: f32) {
     if x < 52 { return }
-    f.signs(x - 7, y, "DB", FIGURE)
+    f.signs(x - 7, y, "DB", FIGURE_TONE)
     let _ = f.figure(x - 9, y, (db - 0.5).to_i64(), 0.86)
-    f.signs(x - 32, y, "HZ", FIGURE)
+    f.signs(x - 32, y, "HZ", FIGURE_TONE)
     let _ = f.figure(x - 34, y, hz.to_i64(), 0.86)
 }
