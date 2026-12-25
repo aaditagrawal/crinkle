@@ -2,6 +2,8 @@
 namespace viz
 
 const SIZES: u64 = 64
+/// How far a dot may shine: not at all, up to with full light.
+const GLOWS: u64 = 4
 /// Steps of brightness.
 const LIGHTS: f32 = 127.0
 
@@ -38,29 +40,38 @@ pub fn Screen.new(cols: u64, rows: u64, cell: u64, shape: Shape) -> Screen {
 
 const NEVER: u32 = 0xFFFFFFFF
 
-/// Every size, one RGBA pixel after another, with only the alpha set.
+/// Every glow and size, one RGBA pixel after another, with only the alpha set. The glow ends at the edge of the cell, so
+/// a dot can still be drawn without a look at its neighbours.
 priv fn stamps_of(cell: u64, shape: Shape) -> Vec<u8> {
-    let out: Vec<u8> = Vec.with_capacity(SIZES * cell * cell * 4)
+    let out: Vec<u8> = Vec.with_capacity(GLOWS * SIZES * cell * cell * 4)
     let mid = cell.to_f32() * 0.5
     // A hairline between full dots.
     let room = cell.to_f32() - std.f32.max(1.0, cell.to_f32() * 0.1)
-    for l in 0..SIZES {
-        let o = outline(shape, l.to_f32() / (SIZES - 1).to_f32())
-        let w = o.0 * room * 0.5
-        let h = o.1 * room * 0.5
-        for y in 0..cell {
-            for x in 0..cell {
-                let dx = std.f32.abs(x.to_f32() + 0.5 - mid)
-                let dy = std.f32.abs(y.to_f32() + 0.5 - mid)
-                let a: f32 = if w <= 0.0 {
-                    0.0
-                } else if o.2 {
-                    unit(w - std.f32.sqrt(dx * dx + dy * dy) + 0.5)
-                } else {
-                    unit(w - dx + 0.5) * unit(h - dy + 0.5)
+    for g in 0..GLOWS {
+        let shine = 0.62 * g.to_f32() / (GLOWS - 1).to_f32()
+        for l in 0..SIZES {
+            let o = outline(shape, l.to_f32() / (SIZES - 1).to_f32())
+            let w = o.0 * room * 0.5
+            let h = o.1 * room * 0.5
+            for y in 0..cell {
+                for x in 0..cell {
+                    let dx = std.f32.abs(x.to_f32() + 0.5 - mid)
+                    let dy = std.f32.abs(y.to_f32() + 0.5 - mid)
+                    let far = std.f32.sqrt(dx * dx + dy * dy)
+                    let a: f32 = if w <= 0.0 {
+                        0.0
+                    } else if o.2 {
+                        unit(w - far + 0.5)
+                    } else {
+                        unit(w - dx + 0.5) * unit(h - dy + 0.5)
+                    }
+                    if w > 0.0 {
+                        let fall = unit(1.0 - far / (mid * 1.25))
+                        a = std.f32.max(a, shine * fall * std.f32.sqrt(o.0))
+                    }
+                    for _ in 0..3 { out.push(0) }
+                    out.push((a * 255.0 + 0.5).to_u8())
                 }
-                for _ in 0..3 { out.push(0) }
-                out.push((a * 255.0 + 0.5).to_u8())
             }
         }
     }
@@ -132,7 +143,9 @@ pub fn Screen.paint(mut s: Screen, f: Field, whole: bool) -> bool {
                 let k = s.shown[j]
                 let light = (k & 127).to_f32() / LIGHTS
                 let c = if f.coloured { colour(f, (k >> 14).to_u64(), light) } else { byte_of(light * 0.97) * 0x010101 }
-                stamp(s.stamps, ((k >> 7) & 127).to_u64() * one, c, mut s.pixels, s.place[j].to_u64(), s.cell, s.width * 4)
+                // From half light on.
+                let shine = if f.glow && (k & 127) > 63 { ((k & 127) - 48) / 20 } else { 0 }
+                stamp(s.stamps, (shine.to_u64() * SIZES + ((k >> 7) & 127).to_u64()) * one, c, mut s.pixels, s.place[j].to_u64(), s.cell, s.width * 4)
             }
         }
         i += 8
