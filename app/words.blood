@@ -205,7 +205,7 @@ fn whole_lines(mut v: ui.View<Msg>, s: State, anchor: u64, first: u64, end: u64,
     while to < end {
         let tall_ = line_height(mut v, s, to, opening, w, t)
         let seen = if to == anchor + 1 { y + air_ + t.pitch } else { y + tall_ - air_ }
-        if seen > h - std.num.max<f32>(CLEAR, t.pitch * 0.7) { break }
+        if seen > h - std.num.max<f32>(CLEAR, t.pitch) { break }
         y += tall_
         to += 1
     }

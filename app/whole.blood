@@ -96,11 +96,12 @@ fn names(mut v: ui.View<Msg>, s: State, song: Song, n: Names, x: f32, most: f32,
         let load = Load.Song(s.player.song)
         let album: Option<Page> = if song.album_ix == NONE { .None } else { .Some(.Album { ix: song.album_ix }) }
         // The letters stand on the edge, not the air before the first of them.
-        let at = x - std.f32.floor(n.pt * bearing(song.title))
+        let at = x - std.f32.round(n.pt * bearing(song.title))
+        let by_x = x - std.f32.round(n.by * bearing(song.artist))
         if n.rows == 1 {
             name_or_link(mut v, "title", song.title, Link { x: at, most: most + x - at, h: n.pitch, pt: n.pt, face: SEMIBOLD, ink: PAPER, bright: PAPER, focus: s.focus }, load, album)
         } else { long_title(mut v, song.title, n, at, most + x - at, load, album) }
-        name_or_link(mut v, "artist", song.artist, Link { x, y: n.h - n.by_h, most, h: n.by_h, pt: n.by, face: REGULAR, ink: TEXT.with_alpha(0.62), bright: PAPER, focus: s.focus }, load, if song.artist_ix == NONE { .None } else { .Some(.Artist { ix: song.artist_ix }) })
+        name_or_link(mut v, "artist", song.artist, Link { x: by_x, y: n.h - n.by_h, most, h: n.by_h, pt: n.by, face: REGULAR, ink: TEXT.with_alpha(0.62), bright: PAPER, focus: s.focus }, load, if song.artist_ix == NONE { .None } else { .Some(.Artist { ix: song.artist_ix }) })
     }
 }
 
@@ -108,7 +109,8 @@ fn names(mut v: ui.View<Msg>, s: State, song: Song, n: Names, x: f32, most: f32,
 priv fn bearing(text: str) -> f32 {
     if text.is_empty() { return 0.0 }
     for one in b"AJTVWXYZ" { if one == text.byte(0) { return 0.02 } }
-    0.055
+    for one in b"BDEFHIKLMNPRUbhiklmnr" { if one == text.byte(0) { return 0.077 } }
+    0.05
 }
 
 /// How the title is set over the artist.
