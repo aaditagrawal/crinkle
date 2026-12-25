@@ -21,7 +21,7 @@ priv fn line_id(i: u64) -> ui.Id { page_words().child("words").child("lines").in
 
 test "the bars get the room of the repeat mark on a narrow window" {
     let wide_ = Deck.of(Grid.of(1280.0, 800.0), true)
-    assert wide_.bars == 360.0 && wide_.repeat && wide_.title == 200.0
+    assert wide_.bars == 304.0 && wide_.repeat && wide_.title == 200.0
     let narrow = Deck.of(Grid.of(960.0, 600.0), true)
     assert narrow.bars == 176.0 && !narrow.repeat
     assert Deck.of(Grid.of(960.0, 600.0), false).repeat
@@ -35,7 +35,7 @@ test "the bars get the room of the repeat mark on a narrow window" {
     // Nothing overlaps, and the row ends at the edge.
     let .Some(bars_) = r.w.rect_of(deck_id().child("bars")) else { assert false; return }
     let .Some(read) = r.w.rect_of(deck_id().child("read")) else { assert false; return }
-    assert bars_.x + bars_.w + 16.0 == read.x && read.x + read.w == 960.0
+    assert bars_.x + bars_.w + 16.0 == read.x && read.x + read.w == 960.0 - BRINK
 }
 
 test "the length of a very long song is whole, and the volume has what is left" {
@@ -51,8 +51,8 @@ test "the length of a very long song is whole, and the volume has what is left" 
         let .Some(length) = r.w.rect_of(read.child("numbers").child("times").child("length")) else { assert false; return }
         let .Some(volume_) = r.w.rect_of(read.child("volume")) else { assert false; return }
         // Both numbers are eight digits wide in the same face, ten points apart.
-        assert numbers.w > 136.0 && (length.x - numbers.x) * 2.0 - 10.0 <= numbers.w
-        assert volume_.x >= numbers.x + numbers.w + 48.0 && volume_.x + volume_.w == w - 16.0 && volume_.w >= 48.0
+        assert numbers.w > 124.0 && (length.x - numbers.x) * 2.0 - 10.0 <= numbers.w
+        assert volume_.x >= numbers.x + numbers.w + 48.0 && volume_.x + volume_.w == w - BRINK - MARGIN_SIDE - 4.0 && volume_.w >= 48.0
     }
 }
 

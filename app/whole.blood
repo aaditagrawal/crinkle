@@ -99,7 +99,7 @@ fn names(mut v: ui.View<Msg>, s: State, song: Song, n: Names, x: f32, most: f32,
         if n.rows == 1 {
             name_or_link(mut v, "title", song.title, Link { x: at, most: most + x - at, h: n.pitch, pt: n.pt, face: SEMIBOLD, ink: PAPER, bright: PAPER, focus: s.focus }, load, album)
         } else { long_title(mut v, song.title, n, at, most + x - at, load, album) }
-        name_or_link(mut v, "artist", song.artist, Link { x, y: n.h - ARTIST_H, most, h: ARTIST_H, pt: 18.0, face: REGULAR, ink: TEXT.with_alpha(0.62), bright: PAPER, focus: s.focus }, load, if song.artist_ix == NONE { .None } else { .Some(.Artist { ix: song.artist_ix }) })
+        name_or_link(mut v, "artist", song.artist, Link { x, y: n.h - ARTIST_H, most, h: ARTIST_H, pt: std.f32.round(std.num.clamp<f32>(n.pt * 0.4, 18.0, 24.0)), face: REGULAR, ink: TEXT.with_alpha(0.62), bright: PAPER, focus: s.focus }, load, if song.artist_ix == NONE { .None } else { .Some(.Artist { ix: song.artist_ix }) })
     }
 }
 

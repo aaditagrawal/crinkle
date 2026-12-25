@@ -2,6 +2,8 @@
 namespace app
 
 const NEXT_ROWS: u64 = 5
+/// The air around the visualiser in its tile.
+pub const SLOT_PAD: f32 = 12.0
 
 /// Two tiles: Up next, and under it the words, or the visualiser for a song without any.
 pub fn side(mut v: ui.View<Msg>, s: State, g: Grid) {
@@ -24,7 +26,9 @@ pub fn side(mut v: ui.View<Msg>, s: State, g: Grid) {
             // A song without words leaves the place to the visualiser.
             let slot = s.slot_height(g)
             if slot > 0.0 && !reaching {
-                panel(mut v, "slot", tall(slot), INK, g.panel_r()) { mut v => board(mut v, s, g.side, slot) }
+                // The board keeps clear of the round corners.
+                let look = v.style(ui.Style { pad: ui.Insets.xy(SLOT_PAD, SLOT_PAD), ..panel_look(INK, g.panel_r()) })
+                v.stack("slot", ui.Box { h: .Fixed { pt: slot }, style: look }) { mut v => board(mut v, s, g.side - SLOT_PAD * 2.0, slot - SLOT_PAD * 2.0) }
             }
         }
     }
@@ -39,15 +43,12 @@ fn words_tile(mut v: ui.View<Msg>, s: State, g: Grid, h: f32) {
             let (w, room) = (g.side - INSET * 2.0, h - SIDE_HEAD_H - INSET)
             v.row("low", tall(room)) { mut v =>
                 gap(mut v, "left", INSET)
-                let st = v.style(ui.Style { bg: .Some(words_fill(s)), radius: g.panel_r() - INSET, clip_children: true })
+                let st = v.style(ui.Style { bg: .Some(s.accent()), radius: g.panel_r() - INSET, clip_children: true })
                 v.stack("stage", ui.Box { w: .Fixed { pt: w }, h: .Fill, style: st }) { mut v => lyrics(mut v, s, w, room, 22.0, 29.0, INSET + 2.0) }
             }
         }
     }
 }
-
-/// What the words lie on.
-fn words_fill(s: State) -> ui.Color { s.accent() }
 
 /// `fault` stands at the other end of the row.
 fn heading(mut v: ui.View<Msg>, key: str, text: str, fault: str, w: f32) {
@@ -79,6 +80,8 @@ fn next_list(mut v: ui.View<Msg>, s: State, g: Grid, room: f32) {
                 if held is .Some(place) { next_row(mut v, s, g, place) }
             }
         }
+        if y > 0.5 { soft_edge(mut v, "cut", .Top, 0.0) }
+        if y + room < n.to_f32() * NEXT_ROW_H - 0.5 { soft_edge(mut v, "more", .Bottom, room) }
         if s.goal(g) is .Next { place } { landing(mut v, (place - base).to_f32() * NEXT_ROW_H - y, room) }
     }
     v.on_input() { move e =>

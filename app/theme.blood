@@ -60,6 +60,8 @@ pub const NEXT_ROW_H: f32 = 56.0
 pub const RAIL_W: f32 = 248.0
 pub const RAIL_COMPACT_W: f32 = 64.0
 pub const RAIL_ROW_H: f32 = 60.0
+/// The air over the first playlist.
+pub const RAIL_TOP: f32 = 8.0
 pub const SIDE_W: f32 = 360.0
 pub const SIDE_COMPACT_W: f32 = 296.0
 pub const COMPACT_BELOW: f32 = 1100.0

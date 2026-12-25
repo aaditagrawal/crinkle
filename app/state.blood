@@ -346,11 +346,26 @@ pub fn State.song_count(s: State, from: Source) -> u64 { s.songs_of(from).len() 
 
 pub fn State.song_at(s: State, from: Source, i: u64) -> u32 { s.songs_of(from)[i] }
 
-/// The cells of the album grid at this width.
-pub fn State.cells(s: State, g: Grid) -> Cells { Cells.near(g.centre, 176.0, 1) }
+/// The cells of the album grid at this width. A cell is a cover with half of the air between two covers on either side,
+/// so the first cover stands on the margin.
+pub fn State.cells(s: State, g: Grid) -> Cells { Cells.near(g.centre - g.margin() * 2.0 + CARD_PAD * 2.0, 192.0, 1) }
 
-/// Home's rings and shelves stand on the same edges: four cells, or eight on a very wide window.
-pub fn home_cells(g: Grid) -> Cells { Cells.near(g.centre, 208.0, 4) }
+/// From a card's edge to its cover, and the air over a row of cards.
+pub const CARD_PAD: f32 = 10.0
+pub const CARD_TOP: f32 = 8.0
+
+/// A row of cards: the air over it, a cover in its card, the names under it.
+pub fn card_row_height(c: Cells) -> f32 { CARD_TOP + c.side() - CARD_PAD + CAPTION_H }
+
+/// The same for artists, who have one name under their picture.
+pub fn face_row_height(c: Cells) -> f32 { card_row_height(c) - 18.0 }
+
+/// A heading over covers, with the air over it; and what a tile of Home has under its covers.
+pub const LABEL_H: f32 = 52.0
+pub const SHELF_FOOT: f32 = 12.0
+pub const NAME_ROW_H: f32 = 64.0
+/// The first line of a page that begins with rows keeps clear of the round corners of its tile.
+pub fn first_label(sh: Sheet, h: f32) -> f32 { if sh.len == 0 { h + 8.0 } else { h } }
 
 /// The bands of the open page, top to bottom.
 pub fn sheet_of(s: State, g: Grid) -> Sheet {
@@ -360,53 +375,51 @@ pub fn sheet_of(s: State, g: Grid) -> Sheet {
 }
 
 priv fn fill_sheet(s: State, g: Grid, mut out: Sheet) {
-    let shelf = home_cells(g)
     let grid = s.cells(g)
     match s.page {
         .Home => {
-            out.add(.ShuffleAll, HERO_H, 1)
-            out.add(.Rings, ring_height(g), 1)
+            out.add(.ShuffleAll, HERO_H + GUT, 1)
+            out.add(.Rings, ring_height(g) + GUT, 1)
             let show_recent: u64 = if s.lib.recent.is_empty() { 0 } else { 1 }
-            out.add(.Label { text: .RecentlyPlayed }, ROW_H, show_recent)
-            out.add(.Albums { from: .Recent }, shelf.side() + CAPTION_H, show_recent)
+            out.add(.Label { text: .RecentlyPlayed }, LABEL_H, show_recent)
+            out.add(.Albums { from: .Recent }, card_row_height(grid) + SHELF_FOOT + GUT, show_recent)
             let show_new: u64 = if s.lib.newest.is_empty() { 0 } else { 1 }
-            out.add(.Label { text: .RecentlyAdded }, ROW_H, show_new)
-            out.add(.Albums { from: .Newest }, shelf.side() + CAPTION_H, show_new)
+            out.add(.Label { text: .RecentlyAdded }, LABEL_H, show_new)
+            out.add(.Albums { from: .Newest }, card_row_height(grid) + SHELF_FOOT + GUT, show_new)
         }
-        .Albums => out.add(.Albums { from: .Library }, grid.side() + CAPTION_H, grid.rows(s.lib.albums.len()))
-        .Artists => out.add(.Artists { from: .Library }, RAIL_ROW_H, s.lib.artists.len())
+        .Albums => out.add(.Albums { from: .Library }, card_row_height(grid), grid.rows(s.lib.albums.len()))
+        .Artists => out.add(.Artists { from: .Library }, face_row_height(grid), grid.rows(s.lib.artists.len()))
         .Songs => add_songs(mut out, .Library, s.lib.order.len())
         .Album { .. } | .Playlist { .. } | .Ring { .. } => {
-            out.add(.Hero, HERO_H, 1)
+            out.add(.Hero, hero_height(g), 1)
             add_songs(mut out, .Page, s.rows.len())
         }
         .Artist { .. } => {
-            out.add(.Hero, HERO_H, 1)
+            out.add(.Hero, hero_height(g), 1)
             let n = s.albums_of(.OfArtist).len()
             if n > 0 {
-                // As tall as the table's header, so the covers start on the line beside the lyrics.
-                out.add(.Label { text: .Albums }, HEAD_H, 1)
-                out.add(.Albums { from: .OfArtist }, grid.side() + CAPTION_H, grid.rows(n))
-                out.add(.Label { text: .Songs }, ROW_H, if s.rows.is_empty() { 0 } else { 1 })
+                out.add(.Label { text: .Albums }, LABEL_H, 1)
+                out.add(.Albums { from: .OfArtist }, card_row_height(grid), grid.rows(n))
+                out.add(.Label { text: .Songs }, LABEL_H + 12.0, if s.rows.is_empty() { 0 } else { 1 })
             }
             add_songs(mut out, .Page, s.rows.len())
         }
         .Search => {
             if s.searched && s.lib.known && s.found.is_empty() && !s.query.trim().is_empty() { out.add(.Note, 96.0, 1) }
             if !s.found.artists.is_empty() {
-                out.add(.Label { text: .Artists }, ROW_H, 1)
-                out.add(.Artists { from: .Found }, RAIL_ROW_H, std.num.min<u64>(s.found.artists.len(), 4))
+                out.add(.Label { text: .Artists }, first_label(out, LABEL_H), 1)
+                out.add(.Artists { from: .Found }, face_row_height(grid), std.num.min<u64>(grid.rows(s.found.artists.len()), 1))
             }
             if !s.found.albums.is_empty() {
-                out.add(.Label { text: .Albums }, ROW_H, 1)
-                out.add(.Albums { from: .Found }, grid.side() + CAPTION_H, std.num.min<u64>(grid.rows(s.found.albums.len()), 1))
+                out.add(.Label { text: .Albums }, first_label(out, LABEL_H), 1)
+                out.add(.Albums { from: .Found }, card_row_height(grid), std.num.min<u64>(grid.rows(s.found.albums.len()), 1))
             }
             if !s.found.playlists.is_empty() {
-                out.add(.Label { text: .Playlists }, ROW_H, 1)
-                out.add(.Playlists, RAIL_ROW_H, s.found.playlists.len())
+                out.add(.Label { text: .Playlists }, first_label(out, LABEL_H + 10.0), 1)
+                out.add(.Playlists, NAME_ROW_H, s.found.playlists.len())
             }
             if !s.found.songs.is_empty() {
-                out.add(.Label { text: .Songs }, ROW_H, 1)
+                out.add(.Label { text: .Songs }, first_label(out, LABEL_H), 1)
                 add_songs(mut out, .Found, s.found.songs.len())
             }
         }
@@ -420,18 +433,16 @@ priv fn add_songs(mut out: Sheet, from: Source, n: u64) {
     out.add(.Songs { from }, ROW_H, n)
 }
 
-pub fn ring_height(g: Grid) -> f32 { if g.compact { 144.0 } else { 200.0 } }
+pub fn ring_height(g: Grid) -> f32 { if g.compact { 116.0 } else { 148.0 } }
 
-/// Cells in one row of the band at `spot`: album covers stand side by side, everything else is one to a row.
+priv fn cells_in(c: Cells, row: u64, n: u64) -> u64 { if row * c.n >= n { 0 } else { std.num.min<u64>(c.n, n - row * c.n) } }
+
+/// Cells in one row of the band at `spot`: covers stand side by side, everything else is one to a row.
 pub fn row_cells(s: State, g: Grid, sh: Sheet, spot: Spot) -> u64 {
     if sh.len == 0 { return 0 }
     match sh.runs[spot.run].band {
-        .Albums { from } => {
-            let c = if s.page is .Home { home_cells(g) } else { s.cells(g) }
-            let first = spot.ix * c.n
-            let n = s.album_count(from)
-            if first >= n { 0 } else { std.num.min<u64>(c.n, n - first) }
-        }
+        .Albums { from } => cells_in(s.cells(g), spot.ix, s.album_count(from))
+        .Artists { from } => cells_in(s.cells(g), spot.ix, s.artist_count(from))
         _ => 1
     }
 }

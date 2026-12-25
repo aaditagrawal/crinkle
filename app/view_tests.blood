@@ -233,7 +233,7 @@ test "with nothing playing the centre goes to the window's edge, and the first s
         let side = body_id().child("mid").child("side")
         assert r.s.grid().bare && r.w.rect_of(side) is .None
         let .Some(centre) = r.w.rect_of(body_id().child("mid").child("centre")) else { assert false; return }
-        assert centre.x + centre.w == r.s.w
+        assert centre.x + centre.w == r.s.w - BRINK
         let row = cell_id(4, 0)
         let .Some(before) = r.w.rect_of(row) else { assert false; return }
         r.click(before.x + 200.0, before.y + 20.0)
@@ -253,7 +253,7 @@ test "the column comes for what is held, and nothing on the page moves under the
         let .Some(before) = r.w.rect_of(one) else { assert false; return }
         r.pull(one, 640.0, 300.0)
         let .Some(there) = r.w.rect_of(side) else { assert false; return }
-        assert there.x == r.s.w - SIDE_W && r.w.rect_of(one) == Option<ui.Rect>.Some(before)
+        assert there.x == r.s.w - BRINK - SIDE_W && r.w.rect_of(one) == Option<ui.Rect>.Some(before)
         r.put_down(640.0, 300.0)
         assert r.w.rect_of(side) is .None && r.s.asks.is_empty()
         r.pull(one, r.s.w - 100.0, 300.0)
@@ -372,7 +372,8 @@ test "the password shows as dots, and only the state knows it" {
 test "a table declares only the rows in view, however long it is" {
     let few = Rig.new(State { lib: fixture_library(400), page: .Songs })
     let many = Rig.new(State { lib: fixture_library(20000), page: .Songs })
-    assert few.w.node_count() == many.w.node_count() && many.w.node_count() < 700
+    assert few.w.node_count() == many.w.node_count()
+    assert many.w.node_count() < 700
     // The middle of a long table is no larger than its top, give or take the row cut at each edge.
     many.s.scroll = 480_010.0
     many.s.jump += 1
