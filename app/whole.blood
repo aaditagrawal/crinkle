@@ -1,4 +1,4 @@
-/// The two pages that take the whole window: now playing, and sign in.
+/// The page that takes the whole window: now playing.
 namespace app
 
 /// Two tiles over the player: the cover with its names in its own light, and the words on its colour. A song without
@@ -199,71 +199,5 @@ fn vast(mut v: ui.View<Msg>, s: State, g: Grid) {
             .Move => .Send(.Stir)
             _ => .Pass
         }
-    }
-}
-
-const FORM_W: f32 = 344.0
-const FIELD_H_PT: f32 = 56.0
-
-/// The mark at the size of a poster, and four lines to fill in.
-pub fn sign_in(mut v: ui.View<Msg>, s: State, g: Grid) {
-    let left = std.f32.floor((g.w - BRINK * 2.0 - GUT) * 0.5)
-    v.row("body", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(BRINK, BRINK), gap: GUT }) { mut v =>
-        panel(mut v, "poster", ui.Box { w: .Fixed { pt: left }, h: .Fill }, PALE, g.panel_r()) { mut v =>
-            v.decorative()
-            poster(mut v, left, g.h - BRINK * 2.0)
-        }
-        let rest_ = g.w - BRINK * 2.0 - GUT - left
-        let pad = std.f32.floor((rest_ - FORM_W) * 0.5)
-        v.col("form", ui.Box { w: .Fixed { pt: rest_ }, h: .Fill, justify: .Center, pad: ui.Insets.xy(pad, 0.0), style: v.style(panel_look(PANEL, g.panel_r())) }) { mut v =>
-            let bad = s.sign_in_fault is .BadAddress || s.sign_in_fault is .Offline || s.sign_in_fault is .Unreachable || s.sign_in_fault is .Insecure
-            form_field(mut v, "server", "Server address", s.server) { move t => .Server(move t) }
-            line(mut v, "server fault", if bad { s.sign_in_fault.line() } else { "" }, 13.0, MEDIUM, TEXT, 24.0)
-            drop(mut v, "gap a", 16.0)
-            form_field(mut v, "user", "Username", s.user) { move t => .User(move t) }
-            drop(mut v, "gap b", 40.0)
-            line(mut v, "password label", "Password", 13.0, REGULAR, SOFT, 24.0)
-            field_box(mut v, "password box") { mut v =>
-                let st = field_style(mut v, s.password.value.is_empty(), REGULAR)
-                v.text_field("password", "Password", s.password.field, ui.FieldSpec { h: .Fixed { pt: FIELD_H_PT }, style: st }) { move c => .Password(move c) }
-            }
-            line(mut v, "sign in fault", if s.sign_in_fault is .Rejected { s.sign_in_fault.line() } else { "" }, 13.0, MEDIUM, TEXT, 40.0)
-            let st = v.style(ui.Style {
-                font: ui.Font.aligned(15.0, MEDIUM, .Center), text_trim: .Cap, pad: ui.Insets.zero(), radius: FIELD_H_PT * 0.5
-                bg: .Some(if s.signing_in { RAISED } else { PAPER }), hover_bg: .Some(if s.signing_in { RAISED } else { TEXT }), pressed_bg: .Some(if s.signing_in { RAISED } else { TEXT })
-                color: .Some(if s.signing_in { MUTE } else { INK })
-                border_w: FRAME_W, border: .Some(ui.Color.clear()), hover_border: .Some(ui.Color.clear()), pressed_border: .Some(MUTE)
-            })
-            v.button_box("go", "Sign in", .Fill, .Fixed { pt: FIELD_H_PT }, st, .SignIn)
-            v.describe(if s.signing_in { ui.DISABLED } else { 0 }, "")
-        }
-    }
-}
-
-/// Text in a field. The label stands over it, so the engine's own hint in an empty field is drawn in no ink.
-fn field_style(mut v: ui.View<Msg>, empty: bool, face: u8) -> ui.StyleId {
-    let clear = ui.Color.clear()
-    v.style(ui.Style {
-        font: ui.Font.sized(17.0, face), color: .Some(if empty { clear } else { PAPER }), caret_ink: .Some(PAPER)
-        bg: .Some(RAISED), hover_bg: .Some(LINE), pressed_bg: .Some(RAISED), pad: ui.Insets.xy(18.0, 17.0), radius: 14.0
-        border_w: 1.0, border: .Some(ui.Color.clear()), pressed_border: .Some(PAPER)
-    })
-}
-
-fn field_box(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) { v.col(key, tall(FIELD_H_PT), body) }
-
-fn form_field(mut v: ui.View<Msg>, key: str, label: str, value: str, send: |move str| -> Msg) {
-    line(mut v, "${key} label", label, 13.0, REGULAR, SOFT, 24.0)
-    let st = field_style(mut v, value.is_empty(), field_face(value, REGULAR))
-    v.field(key, label, value, ui.FieldSpec { h: .Fixed { pt: FIELD_H_PT }, style: st }, send)
-}
-
-/// The mark, large, at the foot of its tile.
-fn poster(mut v: ui.View<Msg>, w: f32, h: f32) {
-    let m = std.f32.round(w * 0.09)
-    let k = std.f32.floor((std.num.min<f32>(w, h) - 2.0 * m) / MARK)
-    v.col("at", ui.Box { pad: ui.Insets { left: m, top: h - m - MARK * k, right: 0.0, bottom: 0.0 } }) { mut v =>
-        // The mark leaves a step of air on its left.
-        v.canvas_static("mark", ui.Size { w: MARK * k, h: MARK * k }) { mut c => draw_mark(mut c, k, 0.0, MARK * k, INK, MUTE_ON_PAPER) }
     }
 }

@@ -1,0 +1,101 @@
+/// The sign in page: the crew on a pale tile, and beside them a greeting, three lines to fill in and one button.
+namespace app
+
+const FORM_W: f32 = 344.0
+const FIELD_H_PT: f32 = 56.0
+/// Below this height the form stands closer together.
+priv const LOW: f32 = 700.0
+
+/// The width of the crew's tile.
+pub fn crew_w(g: Grid) -> f32 { std.f32.floor((g.w - BRINK * 2.0 - GUT) * 0.56) }
+
+/// How high the greeting is set.
+priv fn hello_pt(g: Grid) -> f32 { if g.h < LOW { 48.0 } else { std.num.clamp<f32>(std.f32.round(g.h * 0.075), 60.0, 88.0) } }
+
+/// The height of everything in the form, which stands in the middle of its tile.
+priv fn form_h(g: Grid) -> f32 { hello_pt(g) * 1.15 + (if g.h < LOW { 12.0 + 388.0 } else { 40.0 + 416.0 }) }
+
+pub fn sign_in(mut v: ui.View<Msg>, s: State, g: Grid) {
+    let left = crew_w(g)
+    let high = g.h - BRINK * 2.0
+    let low = g.h < LOW
+    let gaze: Option<(f32, f32)> = if s.crew.led { .Some((s.crew.x - BRINK, s.crew.y - BRINK)) } else if s.crew.line is .Some(line) {
+        // The middle of the line that has the caret.
+        let top = (high - form_h(g)) * 0.5 + hello_pt(g) * 1.15 + (if low { 12.0 } else { 40.0 })
+        let down: f32 = match line { .Server => 52.0, .User => 168.0, .Password => 288.0 }
+        .Some((left + GUT + (g.w - left) * 0.35, top + down))
+    } else { .None }
+    v.row("body", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(BRINK, BRINK), gap: GUT }) { mut v =>
+        panel(mut v, "poster", ui.Box { w: .Fixed { pt: left }, h: .Fill }, PALE, g.panel_r()) { mut v => crew(mut v, s, left, high, gaze, 0.0) }
+        let rest_ = g.w - BRINK * 2.0 - GUT - left
+        let pad = std.f32.floor((rest_ - FORM_W) * 0.5)
+        v.col("form", ui.Box { w: .Fixed { pt: rest_ }, h: .Fill, pad: ui.Insets.xy(pad, 0.0), style: v.style(panel_look(PANEL, g.panel_r())) }) { mut v =>
+            drop(mut v, "over", g.margin())
+            mark(mut v, "mark", 2.0)
+            drop(mut v, "above", std.num.max<f32>(std.f32.round((high - form_h(g)) * 0.5) - g.margin() - 28.0, 8.0))
+            let pt = hello_pt(g)
+            line(mut v, "hello", "Hello.", pt, LIGHT, PAPER, std.f32.round(pt * 1.15))
+            drop(mut v, "under", if low { 12.0 } else { 40.0 })
+            let bad = s.sign_in_fault is .BadAddress || s.sign_in_fault is .Offline || s.sign_in_fault is .Unreachable || s.sign_in_fault is .Insecure
+            form_field(mut v, "server", "Server address", s.server) { move t => .Server(move t) }
+            follows_caret(mut v, .Server)
+            line(mut v, "server fault", if bad { s.sign_in_fault.line() } else { "" }, 13.0, MEDIUM, TEXT, 24.0)
+            drop(mut v, "gap a", if low { 8.0 } else { 16.0 })
+            form_field(mut v, "user", "Username", s.user) { move t => .User(move t) }
+            follows_caret(mut v, .User)
+            drop(mut v, "gap b", if low { 20.0 } else { 40.0 })
+            line(mut v, "password label", "Password", 13.0, REGULAR, SOFT, 24.0)
+            field_box(mut v, "password box") { mut v =>
+                let st = field_style(mut v, s.password.value.is_empty(), REGULAR)
+                v.text_field("password", "Password", s.password.field, ui.FieldSpec { h: .Fixed { pt: FIELD_H_PT }, style: st }) { move c => .Password(move c) }
+                follows_caret(mut v, .Password)
+            }
+            line(mut v, "sign in fault", if s.sign_in_fault is .Rejected { s.sign_in_fault.line() } else { "" }, 13.0, MEDIUM, TEXT, 40.0)
+            let st = v.style(ui.Style {
+                font: ui.Font.aligned(15.0, MEDIUM, .Center), text_trim: .Cap, pad: ui.Insets.zero(), radius: FIELD_H_PT * 0.5
+                bg: .Some(if s.signing_in { RAISED } else { PAPER }), hover_bg: .Some(if s.signing_in { RAISED } else { TEXT }), pressed_bg: .Some(if s.signing_in { RAISED } else { TEXT })
+                color: .Some(if s.signing_in { MUTE } else { INK })
+                border_w: FRAME_W, border: .Some(ui.Color.clear()), hover_border: .Some(ui.Color.clear()), pressed_border: .Some(MUTE)
+            })
+            v.button_box("go", "Sign in", .Fill, .Fixed { pt: FIELD_H_PT }, st, .SignIn)
+            v.describe(if s.signing_in { ui.DISABLED } else { 0 }, "")
+        }
+    }
+    // Wherever the pointer goes, their eyes go too.
+    v.on_input() { move e =>
+        match e.kind {
+            .Move => .Send(.Gaze { x: e.x, y: e.y })
+            .Leave => .Send(.GazeOff)
+            _ => .Pass
+        }
+    }
+}
+
+/// Text in a field. The label stands over it, so the engine's own hint in an empty field is drawn in no ink.
+fn field_style(mut v: ui.View<Msg>, empty: bool, face: u8) -> ui.StyleId {
+    let clear = ui.Color.clear()
+    v.style(ui.Style {
+        font: ui.Font.sized(17.0, face), color: .Some(if empty { clear } else { PAPER }), caret_ink: .Some(PAPER)
+        bg: .Some(RAISED), hover_bg: .Some(LINE), pressed_bg: .Some(RAISED), pad: ui.Insets.xy(18.0, 17.0), radius: 14.0
+        border_w: 1.0, border: .Some(ui.Color.clear()), pressed_border: .Some(PAPER)
+    })
+}
+
+fn field_box(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) { v.col(key, tall(FIELD_H_PT), body) }
+
+fn form_field(mut v: ui.View<Msg>, key: str, label: str, value: str, send: |move str| -> Msg) {
+    line(mut v, "${key} label", label, 13.0, REGULAR, SOFT, 24.0)
+    let st = field_style(mut v, value.is_empty(), field_face(value, REGULAR))
+    v.field(key, label, value, ui.FieldSpec { h: .Fixed { pt: FIELD_H_PT }, style: st }, send)
+}
+
+/// Tells the crew which line has the caret.
+fn follows_caret(mut v: ui.View<Msg>, line: FormLine) {
+    v.on_input() { move e =>
+        match e.kind {
+            .Focus => .Send(.CrewLine { line, on: true })
+            .Blur => .Send(.CrewLine { line, on: false })
+            _ => .Pass
+        }
+    }
+}

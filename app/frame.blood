@@ -13,6 +13,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             .Playing => now_playing(mut v, s, g)
             _ => browse(mut v, s, g)
         }
+        crew_off(mut v, s, g)
     }
     keys(mut v, s, g)
 }

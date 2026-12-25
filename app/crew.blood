@@ -1,0 +1,473 @@
+/// The four who wait at the sign in page: a tall fry, a crinkle cut one, a fat chilli and a small loudspeaker. They look
+/// after the pointer, lean to the line that is typed in, look away from the password, nod while the server is asked, droop
+/// when it says no, and hop off when it says yes. Everything that moves is a number on its way to a target, so `draw`
+/// works each picture out from the state alone, and once the numbers have arrived nothing is drawn.
+namespace app
+
+// Their colours are their own: they are the same in every theme, as their pale tile's ink is.
+priv const FRY: ui.Color = ui.Color.srgb(255, 194, 41, 1.0)
+priv const FRY_SIDE: ui.Color = ui.Color.srgb(240, 166, 20, 1.0)
+priv const CRISP: ui.Color = ui.Color.srgb(255, 128, 48, 1.0)
+priv const CRISP_SIDE: ui.Color = ui.Color.srgb(236, 104, 30, 1.0)
+priv const CHILLI: ui.Color = ui.Color.srgb(226, 42, 32, 1.0)
+priv const LEAF: ui.Color = ui.Color.srgb(20, 92, 60, 1.0)
+priv const SOOT: ui.Color = ui.Color.srgb(18, 18, 18, 1.0)
+priv const CONE: ui.Color = ui.Color.srgb(58, 58, 60, 1.0)
+priv const CREAM: ui.Color = ui.Color.srgb(255, 250, 240, 1.0)
+
+/// Nobody rests longer than this without a blink, and never less than the first of them.
+priv const BLINK_LEAST_MS: u64 = 3_800
+priv const BLINK_SPREAD_MS: u64 = 5_200
+/// The beat they nod to while the server is asked: 116 to the minute.
+priv const NOD_MS: u64 = 517
+/// How long a peek at the password lasts.
+priv const PEEK_MS: u64 = 850
+
+pub struct Crew {
+    /// Where the pointer is in the window, and whether it moved since a line got the caret.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub led: bool = false
+    /// The line with the caret.
+    pub line: Option<FormLine> = .None
+    /// Blinks so far, whose the last one was, and beats nodded to.
+    pub blinks: u32 = 0
+    pub who: u32 = 0
+    pub beats: u32 = 0
+    /// Somebody looks at the password after all.
+    pub peek: bool = false
+    /// When the next blink or beat is due.
+    pub due_ns: u64 = 0
+    pub beat_ns: u64 = 0
+    /// They have hopped off: the library is open.
+    pub off: bool = false
+}
+
+/// The next moment one of them moves by itself. Never with reduced motion, and never on another page.
+pub fn State.crew_wake(s: State) -> Option<u64> {
+    if !(s.page is .SignIn) || s.board.calm || s.quitting { return .None }
+    .Some(if s.signing_in { s.crew.beat_ns } else { s.crew.due_ns })
+}
+
+/// A blink, a beat or a peek is due.
+fn crew_tick(mut s: State, at: u64) {
+    let now = std.num.max<u64>(at, s.now_ns)
+    s.now_ns = now
+    if s.signing_in {
+        s.crew.beats += 1
+        s.crew.beat_ns = now + NOD_MS * 1_000_000
+        s.crew.peek = false
+        return
+    }
+    let first = s.crew.due_ns == 0
+    // No two rests are the same length; which one it is only has to look like chance.
+    let turn = (s.crew.blinks * 7 + s.crew.who * 3 + 5) % 11
+    let rest = BLINK_LEAST_MS + BLINK_SPREAD_MS * turn.to_u64() / 10
+    s.crew.due_ns = now + rest * 1_000_000
+    if first { return }
+    if s.crew.line is .Some(.Password) {
+        s.crew.peek = !s.crew.peek
+        if s.crew.peek { s.crew.due_ns = now + PEEK_MS * 1_000_000 } else { s.crew.blinks += 1 }
+        return
+    }
+    s.crew.peek = false
+    s.crew.blinks += 1
+    s.crew.who = (s.crew.who + 1 + turn % 3) % 4
+}
+
+fn crew_line(mut s: State, line: FormLine, on: bool) {
+    // The caret comes to its new line before it is said to have left the old one, or after: both end the same.
+    if !on && s.crew.line != Option<FormLine>.Some(line) { return }
+    s.crew.line = if on { .Some(line) } else { .None }
+    s.crew.peek = false
+    // A line that gets the caret draws their eyes until the pointer moves again.
+    if on { s.crew.led = false }
+}
+
+// ---- how they stand ----
+
+/// The field they are laid out on, in units: `SPAN` wide, and as tall as the tall one with some air.
+priv const SPAN: f32 = 860.0
+priv const TALL: f32 = 700.0
+
+/// One of them: where it stands, how tall it is, where its face sits, how far it leans and how it moves.
+@derive(Copy)
+struct Body {
+    x: f32
+    h: f32
+    /// The middle of the face: from the spine, and up.
+    fx: f32
+    fy: f32
+    /// Its lean to a line, how it hangs when the server says no, and how it turns from the password.
+    lean: f32
+    droop: f32
+    shy: f32
+    /// What is left of its height when it droops.
+    slump: f32
+    spring: ui.motion.Spring
+}
+
+priv const NAMES: [str; 4] = ["fry", "crinkle", "chilli", "speaker"]
+priv const FEW: [Body; 4] = [
+    Body { x: 306.0, h: 640.0, fx: -8.0, fy: 545.0, lean: 0.40, droop: -0.95, shy: -0.24, slump: 0.95, spring: ui.motion.Spring { duration: 0.62, bounce: 0.34 } },
+    Body { x: 446.0, h: 440.0, fx: 0.0, fy: 352.0, lean: 0.30, droop: 0.34, shy: -0.16, slump: 0.86, spring: ui.motion.Spring { duration: 0.48, bounce: 0.24 } },
+    Body { x: 606.0, h: 330.0, fx: 4.0, fy: 200.0, lean: 0.24, droop: -0.10, shy: -0.10, slump: 0.84, spring: ui.motion.Spring { duration: 0.74, bounce: 0.30 } },
+    Body { x: 156.0, h: 236.0, fx: 0.0, fy: 178.0, lean: 0.20, droop: 0.12, shy: -0.12, slump: 0.88, spring: ui.motion.Spring { duration: 0.40, bounce: 0.40 } },
+]
+
+/// Everything about one of them that changes, as it is in this picture.
+@derive(Copy)
+struct Pose {
+    /// How far the spine bends to the right, in radians at its top, and its height against the usual.
+    bend: f32 = 0.0
+    stretch: f32 = 1.0
+    /// Where it looks, from -1 to 1 each way, y down.
+    gx: f32 = 0.0
+    gy: f32 = 0.0
+    /// 1 smiles, -1 is sad.
+    mood: f32 = 0.4
+    /// 1 has its eyes shut.
+    shut: f32 = 0.0
+    /// 1 hides from the password.
+    hide: f32 = 0.0
+    /// The kick of a beat, 0 to 1.
+    kick: f32 = 0.0
+    /// Units off the ground.
+    up: f32 = 0.0
+}
+
+/// The tile of the crew as they stand in it: points to a unit, and where the middle of the ground is.
+@derive(Copy)
+struct Floor {
+    k: f32
+    x: f32
+    y: f32
+}
+
+fn Floor.of(w: f32, h: f32) -> Floor {
+    let k = std.num.min<f32>(w * 0.86 / SPAN, h * 0.80 / TALL)
+    Floor { k, x: std.f32.round((w - SPAN * k) * 0.5), y: h }
+}
+
+/// A body bent and stretched, and where its points come to lie.
+@derive(Copy)
+struct Limb {
+    f: Floor
+    b: Body
+    p: Pose
+}
+
+/// The point `u` to the right of the spine and `y` up along it.
+fn Limb.at(l: Limb, u: f32, y: f32) -> ui.canvas.Pt {
+    let a = l.p.bend * y / l.b.h
+    let r = l.b.h / (if std.f32.abs(l.p.bend) < 0.002 { 0.002 } else { l.p.bend })
+    let sx = if std.f32.abs(l.p.bend) < 0.002 { 0.0 } else { r * (1.0 - std.f32.cos(a)) }
+    let sy = if std.f32.abs(l.p.bend) < 0.002 { y } else { r * std.f32.sin(a) }
+    // What grows taller grows thinner.
+    let wide = u / std.f32.sqrt(l.p.stretch)
+    let x = l.b.x + sx + wide * std.f32.cos(a)
+    let up = (sy - wide * std.f32.sin(a)) * l.p.stretch + l.p.up
+    ui.canvas.Pt.new(l.f.x + x * l.f.k, l.f.y - up * l.f.k)
+}
+
+/// The flat fill between two edges, with a thin round line along them, since bare triangles have no smooth edge.
+priv fn flat(mut c: ui.canvas.Ctx, left: [ui.canvas.Pt], right: [ui.canvas.Pt], n: u64, ink: ui.Color) {
+    let edge = ui.canvas.StrokeStyle { width: 1.5, ink, caps: ui.CAP_ROUND }
+    for i in 1..n {
+        c.tri_solid(left[i - 1], right[i - 1], left[i], ink, 0)
+        c.tri_solid(left[i], right[i - 1], right[i], ink, 0)
+        c.line(left[i - 1], left[i], edge)
+        c.line(right[i - 1], right[i], edge)
+    }
+    c.line(left[0], right[0], edge)
+    c.line(left[n - 1], right[n - 1], edge)
+}
+
+priv const NOWHERE: ui.canvas.Pt = ui.canvas.Pt { x: 0.0, y: 0.0 }
+
+fn Limb.dot(l: Limb, mut c: ui.canvas.Ctx, u: f32, y: f32, r: f32, ink: ui.Color) {
+    let a = l.at(u, y)
+    c.line(a, ui.canvas.Pt.new(a.x + 0.01, a.y), ui.canvas.StrokeStyle { width: 2.0 * r * l.f.k, ink, caps: ui.CAP_ROUND })
+}
+
+fn Limb.stroke(l: Limb, mut c: ui.canvas.Ctx, a: (f32, f32), mid: (f32, f32), b: (f32, f32), w: f32, ink: ui.Color) {
+    let (ax, ay) = a
+    let (mx, my) = mid
+    let (bx, by) = b
+    c.quad_bezier(l.at(ax, ay), l.at(mx, my), l.at(bx, by), ui.canvas.StrokeStyle { width: w * l.f.k, ink, caps: ui.CAP_ROUND })
+}
+
+/// A shut eye: a lid that curves down, or up when it is glad.
+fn Limb.lid(l: Limb, mut c: ui.canvas.Ctx, u: f32, y: f32, r: f32, ink: ui.Color) {
+    l.stroke(mut c, (u - r, y), (u, y - r * 0.9), (u + r, y), 6.0, ink)
+}
+
+/// An eye of one dot, which gets flatter and wider as it shuts.
+fn Limb.bead(l: Limb, mut c: ui.canvas.Ctx, u: f32, y: f32, r: f32, shut: f32, ink: ui.Color) {
+    if shut > 0.55 { l.lid(mut c, u, y, r * 1.35, ink) } else { l.dot(mut c, u, y, r * (1.0 - shut * 0.8), ink) }
+}
+
+/// An eye with a white, whose pupil goes where it looks.
+fn Limb.eye(l: Limb, mut c: ui.canvas.Ctx, u: f32, y: f32, r: f32, shut: f32, ink: ui.Color) {
+    if shut > 0.55 {
+        l.lid(mut c, u, y, r, ink)
+        return
+    }
+    let open = r * (1.0 - shut * 0.7)
+    l.dot(mut c, u, y, open, CREAM)
+    let way = std.num.max<f32>(open - r * 0.52, 0.0) * 0.92
+    l.dot(mut c, u + l.p.gx * way, y - l.p.gy * way, std.num.min<f32>(r * 0.52, open), SOOT)
+}
+
+/// A mouth `w` wide to either side: a smile, a line, or the other way round.
+fn Limb.mouth(l: Limb, mut c: ui.canvas.Ctx, u: f32, y: f32, w: f32, deep: f32, ink: ui.Color) {
+    let d = deep * l.p.mood
+    l.stroke(mut c, (u - w, y + d * 0.4), (u, y - d), (u + w, y + d * 0.4), 6.5, ink)
+}
+
+// ---- the four ----
+
+/// The tall fry: vain, a little bored, and the first to look the other way.
+priv fn draw_fry(mut c: ui.canvas.Ctx, l: Limb) {
+    let n: u64 = 15
+    let left: [ui.canvas.Pt; 40] = [NOWHERE; 40]
+    let right: [ui.canvas.Pt; 40] = [NOWHERE; 40]
+    let far: [ui.canvas.Pt; 40] = [NOWHERE; 40]
+    for i in 0..n {
+        let t = i.to_f32() / (n - 1).to_f32()
+        // Cut at a slant.
+        left[i] = l.at(-54.0, t * (l.b.h - 26.0))
+        right[i] = l.at(34.0, t * l.b.h)
+        far[i] = l.at(58.0, t * (l.b.h - 22.0))
+    }
+    flat(mut c, right, far, n, FRY_SIDE)
+    flat(mut c, left, right, n, FRY)
+    let u = l.b.fx + l.p.gx * 15.0 - l.p.hide * 16.0
+    let y = l.b.fy - l.p.gy * 24.0 + l.p.hide * 14.0
+    l.bead(mut c, u - 18.0, y, 7.5, l.p.shut, SOOT)
+    l.bead(mut c, u + 18.0, y, 7.5, l.p.shut, SOOT)
+    // Whistles while the password is typed.
+    if l.p.hide > 0.6 { l.dot(mut c, u - 5.0, y - 34.0, 7.0, SOOT) } else { l.mouth(mut c, u, y - 32.0, 11.0, 11.0, SOOT) }
+}
+
+/// The crinkle cut one: cheerful, and shuts its eyes when told to.
+priv fn draw_crinkle(mut c: ui.canvas.Ctx, l: Limb) {
+    let n: u64 = 40
+    let left: [ui.canvas.Pt; 40] = [NOWHERE; 40]
+    let right: [ui.canvas.Pt; 40] = [NOWHERE; 40]
+    let near: [ui.canvas.Pt; 40] = [NOWHERE; 40]
+    for i in 0..n {
+        let t = i.to_f32() / (n - 1).to_f32()
+        let y = t * l.b.h
+        let wave = 8.0 * std.f32.cos(t * 6.2831855 * 6.5)
+        left[i] = l.at(-62.0 - wave, y)
+        near[i] = l.at(40.0 + wave, y + 4.0)
+        right[i] = l.at(64.0 + wave, y)
+    }
+    flat(mut c, left, near, n, CRISP)
+    // Its side is only as wide as the light falls: one stroke to a wave would be too much.
+    let side = ui.canvas.StrokeStyle { width: 24.0 * l.f.k, ink: CRISP_SIDE, caps: 0 }
+    for i in 1..n { c.line(ui.canvas.Pt.mid(near[i - 1], right[i - 1]), ui.canvas.Pt.mid(near[i], right[i]), side) }
+    let u = l.b.fx - 10.0 + l.p.gx * 17.0 - l.p.hide * 10.0
+    let y = l.b.fy - l.p.gy * 20.0
+    let shut = std.num.max<f32>(l.p.shut, l.p.hide)
+    l.bead(mut c, u - 24.0, y, 8.5, shut, SOOT)
+    l.bead(mut c, u + 24.0, y, 8.5, shut, SOOT)
+    l.mouth(mut c, u, y - 30.0, 17.0, 20.0, SOOT)
+}
+
+/// The spine of the chilli from its tip to its shoulders: x, y and half its width.
+priv const POD: [(f32, f32, f32); 9] = [
+    (236.0, 92.0, 5.0), (214.0, 62.0, 17.0), (178.0, 47.0, 31.0), (132.0, 48.0, 47.0), (84.0, 66.0, 70.0),
+    (42.0, 100.0, 94.0), (14.0, 148.0, 112.0), (2.0, 204.0, 119.0), (0.0, 256.0, 110.0),
+]
+
+/// The point and the half width at `t`, 0 at the tip and 1 at the shoulders.
+priv fn pod(t: f32) -> (f32, f32, f32) {
+    let at = std.num.clamp<f32>(t, 0.0, 0.9999) * 8.0
+    let i = at.to_u64()
+    let f = at - i.to_f32()
+    let a = POD[if i == 0 { 0 } else { i - 1 }]
+    let b = POD[i]
+    let d = POD[i + 1]
+    let e = POD[if i + 2 > 8 { 8 } else { i + 2 }]
+    (round_out(a.0, b.0, d.0, e.0, f), round_out(a.1, b.1, d.1, e.1, f), round_out(a.2, b.2, d.2, e.2, f))
+}
+
+/// A soft curve from `b` to `d` that knows its neighbours.
+priv fn round_out(a: f32, b: f32, d: f32, e: f32, f: f32) -> f32 {
+    0.5 * (2.0 * b + (d - a) * f + (2.0 * a - 5.0 * b + 4.0 * d - e) * f * f + (3.0 * b - a - 3.0 * d + e) * f * f * f)
+}
+
+/// The fat chilli: warm and curious. It pulls its cap over its eyes, and it is the one that peeks.
+priv fn draw_chilli(mut c: ui.canvas.Ctx, l: Limb) {
+    let n: u64 = 36
+    let left: [ui.canvas.Pt; 40] = [NOWHERE; 40]
+    let right: [ui.canvas.Pt; 40] = [NOWHERE; 40]
+    for i in 0u64..28 {
+        let t = i.to_f32() / 27.0
+        let (x, y, r) = pod(t)
+        let (x0, y0, _) = pod(t - 0.02)
+        let (x1, y1, _) = pod(t + 0.02)
+        let (dx, dy) = (x1 - x0, y1 - y0)
+        let long = std.num.max<f32>(std.f32.sqrt(dx * dx + dy * dy), 0.001)
+        let (nx, ny) = (dy / long, -dx / long)
+        // The belly lies on the ground.
+        left[i] = l.at(x - nx * r, std.num.max<f32>(y - ny * r, 0.0))
+        right[i] = l.at(x + nx * r, std.num.max<f32>(y + ny * r, 0.0))
+    }
+    // The shoulders close over it.
+    for i in 28u64..n {
+        let a = (i - 27).to_f32() / 8.0 * 1.5707964
+        let r = 110.0 * std.f32.cos(a)
+        let y = 256.0 + 62.0 * std.f32.sin(a)
+        left[i] = l.at(-r, y)
+        right[i] = l.at(r, y)
+    }
+    flat(mut c, left, right, n, CHILLI)
+    let u = l.b.fx + l.p.gx * 26.0
+    let y = l.b.fy - l.p.gy * 18.0
+    l.eye(mut c, u - 33.0, y, 21.0, l.p.shut, SOOT)
+    l.eye(mut c, u + 33.0, y, 21.0, l.p.shut, SOOT)
+    l.mouth(mut c, u, y - 48.0, 20.0, 22.0, SOOT)
+    draw_cap(mut c, l, l.p.hide)
+}
+
+/// The green cap with its stem. `down` pulls it over the eyes.
+priv fn draw_cap(mut c: ui.canvas.Ctx, l: Limb, down: f32) {
+    let left: [ui.canvas.Pt; 40] = [NOWHERE; 40]
+    let right: [ui.canvas.Pt; 40] = [NOWHERE; 40]
+    let brim = 276.0 - down * 104.0
+    let n: u64 = 9
+    for i in 0..n {
+        let a = i.to_f32() / 8.0 * 1.5707964
+        let r = (100.0 + down * 26.0) * std.f32.cos(a)
+        let y = brim + (326.0 - brim) * std.f32.sin(a)
+        left[i] = l.at(-r, y)
+        right[i] = l.at(r, y)
+    }
+    flat(mut c, left, right, n, LEAF)
+    // Its edge hangs down in five leaves.
+    let step = (100.0 + down * 26.0) * 0.4
+    for i in 0u64..5 { l.dot(mut c, (i.to_f32() - 2.0) * step, brim + 3.0, step * 0.5, LEAF) }
+    l.stroke(mut c, (0.0, 318.0), (0.0, 366.0), (36.0, 388.0), 25.0, LEAF)
+}
+
+/// The small loudspeaker: all nerves. Its mouth is its cone, and the beat moves it.
+priv fn draw_speaker(mut c: ui.canvas.Ctx, l: Limb) {
+    let n: u64 = 24
+    let left: [ui.canvas.Pt; 40] = [NOWHERE; 40]
+    let right: [ui.canvas.Pt; 40] = [NOWHERE; 40]
+    left[0] = l.at(-116.0, 0.0)
+    right[0] = l.at(116.0, 0.0)
+    for i in 1..n {
+        let a = (i - 1).to_f32() / (n - 2).to_f32() * 1.5707964
+        let r = 116.0 * std.f32.cos(a)
+        let y = 120.0 + 116.0 * std.f32.sin(a)
+        left[i] = l.at(-r, y)
+        right[i] = l.at(r, y)
+    }
+    flat(mut c, left, right, n, SOOT)
+    let u = l.b.fx + l.p.gx * 20.0
+    let y = l.b.fy - l.p.gy * 12.0
+    l.eye(mut c, u - 27.0, y, 19.0, l.p.shut, CREAM)
+    l.eye(mut c, u + 27.0, y, 19.0, l.p.shut, CREAM)
+    // The cone is wide open for music and small when it is sad.
+    let big = 46.0 + 5.0 * l.p.mood + 9.0 * l.p.kick
+    let (mx, my) = (l.p.gx * 9.0, 80.0 - l.p.gy * 4.0)
+    l.dot(mut c, mx, my, big, CONE)
+    l.dot(mut c, mx, my, big * 0.72, SOOT)
+    l.dot(mut c, mx, my, big * (0.30 + 0.12 * l.p.kick), CREAM)
+}
+
+// ---- what moves them ----
+
+priv const EYES: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.22, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.22, bounce: 0.0 } }
+priv const LIDS: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.26, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.26, bounce: 0.0 } }
+priv const FEEL: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.45, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.45, bounce: 0.0 } }
+priv const SHAKE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 1.1, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.05, bounce: 0.0 } }
+priv const HOP: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.95, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.05, bounce: 0.0 } }
+
+/// Up and down once on the way from one whole number to the next.
+priv fn pulse(x: f32) -> f32 { std.f32.abs(std.f32.sin((x - std.f32.floor(x)) * 3.1415927)) }
+
+/// How body `i` stands. `gaze` is what they look at, in the points of their tile; `hop` is 0 on the ground and 1 gone.
+priv fn pose(mut v: ui.View<Msg>, s: State, f: Floor, i: u64, gaze: Option<(f32, f32)>, hop: f32) -> Pose {
+    let b = FEW[i]
+    let own = ui.motion.Token { enter: b.spring, exit: b.spring }
+    let sad = !(s.sign_in_fault is .None) && !s.signing_in
+    let secret = s.crew.line is .Some(.Password) && !s.signing_in && !sad
+    // Only the chilli peeks, and the small one glances over with it.
+    let peek = s.crew.peek && i >= 2
+    let (gx, gy): (f32, f32) = if s.signing_in { (0.15, 0.1) } else if secret && !peek { (-0.95, if i == 0 { -0.7 } else { 0.35 }) } else if gaze is .Some((x, y)) {
+        let dx = x - (f.x + (b.x + b.fx) * f.k)
+        let dy = y - (f.y - b.fy * f.k)
+        let far = std.f32.sqrt(dx * dx + dy * dy) + 90.0 * f.k + 1.0
+        (dx / far, dy / far)
+    } else { (0.0, 0.0) }
+    let lean = if sad { b.droop } else if secret { if peek { b.lean * 0.3 } else { b.shy } } else {
+        match s.crew.line {
+            .Some(.Server) => b.lean * 0.8
+            .Some(.User) => b.lean
+            _ => 0.0
+        }
+    }
+    // The higher the line, the taller they stand for it.
+    let tall: f32 = if sad { b.slump } else if s.crew.line is .Some(.Server) && !s.signing_in { 1.05 } else if secret { 0.97 } else { 1.0 }
+    let blink = pulse(v.spring("blink", s.crew.blinks.to_f32(), LIDS))
+    let shake = v.spring("shake", if sad { 1.0 } else { 0.0 }, SHAKE)
+    let beat = v.spring("beat", s.crew.beats.to_f32(), ui.motion.Token { enter: ui.motion.Spring { duration: 0.34 + i.to_f32() * 0.05, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.1, bounce: 0.0 } })
+    let glad = v.spring("glad", if s.signing_in { 1.0 } else { 0.0 }, FEEL)
+    // Twice there and back, less each time.
+    let no = if sad { std.f32.sin(shake * 12.566371) * (1.0 - shake) } else { 0.0 }
+    let side: f32 = if i % 2 == 0 { 1.0 } else { -1.0 }
+    let sway = std.f32.cos(beat * 3.1415927) * glad * side
+    let kick = pulse(beat) * glad
+    let hide = v.spring("hide", if secret && !(peek && i == 2) { 1.0 } else if secret { 0.35 } else { 0.0 }, FEEL)
+    let bend = v.spring("bend", lean, own)
+    let stretch = v.spring("stretch", tall, own)
+    Pose {
+        bend: bend + no * 0.10 + sway * 0.10
+        stretch: stretch * (1.0 - kick * 0.06) * (1.0 + 0.10 * std.f32.sin(std.num.min<f32>(hop * 2.0, 1.0) * 3.1415927))
+        gx: std.num.clamp<f32>(v.spring("gx", gx, EYES) + no * 1.6, -1.2, 1.2)
+        gy: v.spring("gy", if sad { 0.55 } else { gy }, EYES)
+        mood: v.spring("mood", if sad { -1.0 } else if s.signing_in { 1.0 } else if s.crew.line is .Some(_) { 0.75 } else { 0.5 }, FEEL)
+        shut: if s.crew.who.to_u64() == i { blink } else { 0.0 }
+        hide
+        kick
+        // Each leaves a little after the other, up and then down past the edge.
+        up: { let h = std.num.max<f32>(hop * (1.0 + 0.08 * i.to_f32()) - 0.08 * i.to_f32(), 0.0); 1100.0 * h * (1.0 - 1.8 * h) }
+    }
+}
+
+/// The four in a box `w` by `h`, whose foot is the ground. `gaze` is in the points of the box.
+pub fn crew(mut v: ui.View<Msg>, s: State, w: f32, h: f32, gaze: Option<(f32, f32)>, hop: f32) {
+    let f = Floor.of(w, h)
+    v.stack("crew", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        v.decorative()
+        for i in 0u64..4 {
+            v.stack(NAMES[i], ui.Box.fill()) { mut v =>
+                let l = Limb { f, b: FEW[i], p: pose(mut v, s, f, i, gaze, hop) }
+                v.canvas_static("ink", ui.Size { w, h }) { mut c =>
+                    match i {
+                        0 => draw_fry(mut c, l)
+                        1 => draw_crinkle(mut c, l)
+                        2 => draw_chilli(mut c, l)
+                        _ => draw_speaker(mut c, l)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The hop over the library that has just opened. It lies over the page and takes no press.
+pub fn crew_off(mut v: ui.View<Msg>, s: State, g: Grid) {
+    let there = s.page is .SignIn
+    if !there && !s.crew.off { return }
+    let hop = v.spring("hop", if there { 0.0 } else { 1.0 }, HOP)
+    if there || s.board.calm || hop > 0.985 { return }
+    v.row("off", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(BRINK, BRINK) }) { mut v =>
+        crew(mut v, s, crew_w(g), g.h - BRINK * 2.0, .None, hop)
+    }
+}

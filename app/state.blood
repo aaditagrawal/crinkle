@@ -135,6 +135,11 @@ pub enum Msg {
     SignOut
     /// The question is over.
     StayIn
+    /// The pointer on the sign in page, or gone from it; the line with the caret; and the crew's own clock.
+    Gaze { x: f32, y: f32 }
+    GazeOff
+    CrewLine { line: FormLine, on: bool }
+    CrewTick(u64)
 }
 
 /// What the window asks of the rest of the program. `on` never does work itself: it leaves these in `State.asks`,
@@ -285,6 +290,7 @@ pub struct State {
     /// The host's clock when it last looked. Only for the position; never for layout.
     pub now_ns: u64 = 0
     pub quitting: bool = false
+    pub crew: Crew = Crew {}
     back: Vec<Visit> = []
 }
 
