@@ -22,6 +22,7 @@ pub struct Network {
     far: u64
     wide: u64
     row: u64
+    top: u64
     turn: f32 = -1.5707963
     note: [f32; 12]
     /// How much two notes sound together.
@@ -48,11 +49,21 @@ pub fn Network.open(cols: u64, rows: u64) -> Network {
     let r = std.f32.max(2.0, std.f32.floor(std.f32.min(w, h) * 0.5 - (if figures { 14.0 } else { 6.0 })))
     let cx = std.f32.floor(w * 0.5)
     let cy = std.f32.floor(h * 0.5)
-    let far = (cx + r).to_u64() + 26
-    let wide = if figures && far + 20 < cols { cols - far - 6 } else { 0 }
+    let far = (cx + r).to_u64() + 32
+    let wide = if figures && far + 20 < cols { cols - far - 4 } else { 0 }
     let row = std.num.max(2, ((2.0 * r) / 12.0 * 0.72).to_u64())
+    let top = cy.to_u64() - std.num.min(cy.to_u64(), 6 * row)
+    // On a tall board the past lies under the graph.
+    if !figures && h - 2.0 * r > 36.0 && r > 12.0 {
+        far = (cx - r).to_u64()
+        wide = 2 * r.to_u64() + 1
+        row = if h - 2.0 * r > 60.0 { 3 } else { 2 }
+        let free = (h - 2.0 * r).to_u64() - 12 * row
+        cy = std.f32.floor(r + free.to_f32() * 0.38)
+        top = (cy + r).to_u64() + free * 3 / 8
+    }
     Network {
-        tube: Phosphor.new(cols, rows), cx, cy, r, figures, far, wide, row, note: [0.0; 12], tie: plane(144, 0.0), triad: [0.0; 24], root: [0; 4]
+        tube: Phosphor.new(cols, rows), cx, cy, r, figures, far, wide, row, top, note: [0.0; 12], tie: plane(144, 0.0), triad: [0.0; 24], root: [0; 4]
         age: [1000.0; 4], force: [0.0; 4], past: plane(12 * std.num.max(wide, 1), 0.0)
     }
 }
@@ -65,7 +76,7 @@ pub fn Network.dress(s: Network, c: Cover, mut f: Field) {
         for x in 0..f.cols {
             let dx = x.to_f32() - s.cx
             let dy = y.to_f32() - s.cy
-            f.hue[y * f.cols + x] = if dx * dx + dy * dy < (s.r + 4.0) * (s.r + 4.0) { 1 } else if s.wide > 0 && x >= s.far { 1 } else { 0 }
+            f.hue[y * f.cols + x] = if dx * dx + dy * dy < (s.r + 4.0) * (s.r + 4.0) { 1 } else if s.wide > 0 && x >= s.far && y + 1 >= s.top { 1 } else { 0 }
         }
     }
 }
@@ -79,7 +90,7 @@ priv fn notes_of(t: u64) -> (u64, u64, u64) {
 
 pub fn Network.step(mut s: Network, now: Frame, dt: f32, mut f: Field) {
     s.weigh(now, dt)
-    s.tube.fade(dt, 0.09)
+    s.tube.fade(dt, 0.09, 0.0)
     let xs: [f32; 12] = [0.0; 12]
     let ys: [f32; 12] = [0.0; 12]
     for n in 0..12 {
@@ -107,14 +118,14 @@ pub fn Network.step(mut s: Network, now: Frame, dt: f32, mut f: Field) {
             let d = gone[k] - std.f32.sqrt((xs[n] - xs[q]) * (xs[n] - xs[q]) + (ys[n] - ys[q]) * (ys[n] - ys[q]))
             if d >= 0.0 { hit = std.f32.max(hit, std.f32.min(1.0, 1.4 * left[k] + 0.25 * s.force[k]) * std.f32.exp(-d / (0.45 * s.r))) }
         }
-        let size = std.f32.max(1.0, s.r * (0.022 + 0.082 * c + 0.035 * hit))
-        s.tube.disc(xs[n], ys[n], size, std.f32.min(1.0, 0.34 + 0.66 * c + 0.5 * hit), size * 2.1 + 1.0, 0.42 * c + 0.30 * hit)
+        let size = std.f32.max(1.1, s.r * (0.026 + 0.090 * c + 0.035 * hit))
+        s.tube.disc(xs[n], ys[n], size, std.f32.min(1.0, 0.44 + 0.56 * c + 0.5 * hit), size * 2.2 + 1.0, 0.45 * c + 0.30 * hit)
     }
     s.show(mut f)
     if s.figures { s.names(mut f, xs, ys) }
     if s.wide > 0 {
         s.roll(mut f)
-        s.speak(mut f)
+        if s.figures { s.speak(mut f) }
     }
 }
 
@@ -128,7 +139,7 @@ priv fn Network.weigh(mut s: Network, now: Frame, dt: f32) {
     let best: u64 = 0
     for n in 0..12 {
         // What stands out against the others, not what hums along.
-        let v = ramp(std.f32.min(0.45, 0.75 * mean), 1.0, now.chroma[n]) * loud
+        let v = ramp(std.f32.min(0.38, 0.62 * mean), 1.0, now.chroma[n]) * loud
         s.note[n] = s.note[n] + (v - s.note[n]) * toward(dt, if v > s.note[n] { 0.03 } else { 0.22 })
         if s.note[n] > s.note[best] { best = n }
     }
@@ -191,7 +202,7 @@ priv fn Network.face(mut s: Network, n: (u64, u64, u64), v: f32, xs: [f32; 12], 
     let cy = ys[n.2]
     let y0 = std.f32.max(0.0, std.f32.min(ay, std.f32.min(by, cy))).to_u64() + 1
     let y1 = std.num.min(std.f32.max(ay, std.f32.max(by, cy)).to_u64(), s.tube.rows - 1)
-    let tone = 0.08 + 0.30 * v
+    let tone = 0.10 + 0.38 * v
     for y in y0..std.num.max(y1 + 1, y0) {
         // Between the sides that this row crosses.
         let from: f32 = 100000.0
@@ -228,10 +239,10 @@ priv fn Network.edge(mut s: Network, a: u64, b: u64, xs: [f32; 12], ys: [f32; 12
     if n < 1 || !(steps < 400.0) { return }
     // The neighbours on the circle always hang together.
     let near = (b * 7 % 12 + 12 - a * 7 % 12) % 12
-    let calm: f32 = if near == 1 || near == 11 { 0.26 } else { 0.11 }
+    let calm: f32 = if near == 1 || near == 11 { 0.30 } else { 0.17 }
     let strong = ramp(0.16, 0.85, tie)
-    let v = calm + 0.70 * strong
-    let half = (0.55 + (0.006 * s.r + 1.0) * strong) * (steps / long * 0.0 + long / steps)
+    let v = calm + 0.52 * strong
+    let half = (0.5 + 0.034 * s.r * strong * strong) * long / steps
     let da: [f32; 4] = [0.0; 4]
     let db: [f32; 4] = [0.0; 4]
     let any = false
@@ -295,29 +306,29 @@ priv fn Network.names(s: Network, mut f: Field, xs: [f32; 12], ys: [f32; 12]) {
         let k = 1.0 + (0.135 * s.r + 4.0) / s.r
         let x = s.cx + (xs[n] - s.cx) * k
         let y = s.cy + (ys[n] - s.cy) * k
-        let wide: f32 = if RAISED[n] { 7.0 } else { 3.0 }
+        let wide: f32 = if RAISED[n] { 9.0 } else { 3.0 }
         let px = x - wide * 0.5 + 0.5
         let py = y - 2.0
         if px < 1.0 || py < 0.0 || py + 5.0 >= f.rows.to_f32() || px + wide >= f.cols.to_f32() { continue }
         let c = s.note[n]
         let at = f.mark(px.to_u64(), py.to_u64(), LETTER.byte(n), 0.52 + 0.40 * c, 0.42 + 0.55 * c, 0)
-        if RAISED[n] { let _ = f.mark(at, py.to_u64(), '#', 0.45 + 0.40 * c, 0.34 + 0.50 * c, 0) }
+        if RAISED[n] { let _ = f.sharp(at, py.to_u64(), 0.45 + 0.40 * c, 0.34 + 0.50 * c, 0) }
     }
 }
 
 /// The last seconds of every note, in the order of the scale, the lowest at the foot.
 priv fn Network.roll(s: Network, mut f: Field) {
     let high = 12 * s.row
-    let top = s.cy.to_u64() - std.num.min(s.cy.to_u64(), high / 2)
+    let top = s.top
     for n in 0..12 {
         let y = top + (11 - n) * s.row
         if y + s.row >= f.rows { continue }
         let mid = y + (s.row - 1) / 2
-        if s.row >= 6 || !RAISED[n] {
+        if s.figures && (s.row >= 6 || !RAISED[n]) {
             let at = mid - std.num.min(mid, 2)
             let c = s.note[n]
-            let q = f.mark(s.far - 11, at, LETTER.byte(n), 0.45 + 0.4 * c, 0.36 + 0.55 * c, 0)
-            if RAISED[n] { let _ = f.mark(q, at, '#', 0.40 + 0.4 * c, 0.28 + 0.5 * c, 0) }
+            let q = f.mark(s.far - 12, at, LETTER.byte(n), 0.45 + 0.4 * c, 0.36 + 0.55 * c, 0)
+            if RAISED[n] { let _ = f.sharp(q, at, 0.40 + 0.4 * c, 0.28 + 0.5 * c, 0) }
         }
         for i in 0..s.wide {
             let v = if s.head < i { 0.0 } else { s.past[n * s.wide + (s.head - i) % s.wide] }
@@ -326,7 +337,7 @@ priv fn Network.roll(s: Network, mut f: Field) {
             let h = 0.5 * (s.row - 1).to_f32() * v
             for j in 0..s.row - 1 {
                 let d = std.f32.abs(j.to_f32() - 0.5 * (s.row - 2).to_f32())
-                let a = if v > 0.03 { unit(h - d + 0.35) } else { 0.0 }
+                let a = if v > 0.03 { unit(h - d + 0.35 + (if s.row < 4 { v * 0.6 } else { 0.0 })) } else { 0.0 }
                 let c = (y + j) * f.cols + s.far + i
                 if a > 0.02 { f.set(c, 0.30 + 0.62 * a, 0.14 + (0.30 + 0.56 * v) * a * old) } else if y + j == mid { f.set(c, 0.30, 0.20) }
             }
@@ -334,11 +345,11 @@ priv fn Network.roll(s: Network, mut f: Field) {
     }
     // Seconds.
     let foot = top + high + 1
-    if foot + 9 >= f.rows { return }
+    if !s.figures || foot + 9 >= f.rows { return }
     for i in 0..s.wide {
         f.set(foot * f.cols + s.far + i, 0.34, 0.24)
         if i % 8 == 0 { for k in 1..3 { f.set((foot + k) * f.cols + s.far + i, 0.45, 0.34) } }
-        if i % 16 == 0 && i > 0 { let _ = f.mark(s.far + i - 1, foot + 4, '0' + (i / 8 % 10).to_u8(), 0.50, 0.42, 0) }
+        if i % 8 == 0 && i > 0 { let _ = f.mark(s.far + i - 1, foot + 4, '0' + (i / 8 % 10).to_u8(), 0.50, 0.42, 0) }
     }
 }
 
@@ -347,7 +358,7 @@ priv fn Network.speak(s: Network, mut f: Field) {
     let room = (s.cx - s.r).to_u64()
     let n = s.chord % 12
     let k = std.num.max(2, std.num.min(6, room / 14))
-    let wide = 3 * k + (if RAISED[n] { 4 * k } else { 0 }) + (if s.chord >= 12 { 6 * k } else { 0 })
+    let wide = 3 * k + (if RAISED[n] { 6 * k } else { 0 }) + (if s.chord >= 12 { 6 * k } else { 0 })
     if room < wide + 20 { return }
     let v = 0.12 + 0.88 * s.sure
     let x = 6 + (room - 20 - std.num.min(room - 20, 13 * k)) / 2
@@ -355,8 +366,8 @@ priv fn Network.speak(s: Network, mut f: Field) {
     large(mut f, x, y, k, figure(LETTER.byte(n)).1, 3, v)
     let at = x + 4 * k
     if RAISED[n] {
-        large(mut f, at, y, k, figure('#').1, 3, v)
-        at += 4 * k
+        large(mut f, at, y, k, SHARP, 5, v)
+        at += 6 * k
     }
     // A small m, for minor.
     if s.chord >= 12 { large(mut f, at, y, k, 0b00000_00000_11110_10101_10101, 5, v) }
@@ -366,9 +377,22 @@ priv fn Network.speak(s: Network, mut f: Field) {
     for m in [t.0, t.1, t.2] {
         let c = 0.30 + 0.70 * s.note[m]
         let e = f.mark(q, y + 5 * k + 5, LETTER.byte(m), 0.70, c, 0)
-        if RAISED[m] { let _ = f.mark(e, y + 5 * k + 5, '#', 0.60, c, 0) }
-        q += 13
+        if RAISED[m] { let _ = f.sharp(e, y + 5 * k + 5, 0.60, c, 0) }
+        q += 15
     }
+}
+
+/// The sign of a raised note, five by five: three dots are too few for it.
+const SHARP: u64 = 0b01010_11111_01010_11111_01010
+
+priv fn Field.sharp(mut f: Field, x: u64, y: u64, size: f32, light: f32, hue: u32) -> u64 {
+    for i in 0..25 {
+        if (SHARP >> (24 - i).to_u32()) & 1 == 0 || x + i % 5 >= f.cols || y + i / 5 >= f.rows { continue }
+        let at = (y + i / 5) * f.cols + x + i % 5
+        f.set(at, size, light)
+        f.hue[at] = hue
+    }
+    x + 6
 }
 
 /// A figure `k` times as large, every dot of it a block of dots.

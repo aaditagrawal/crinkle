@@ -7,6 +7,11 @@ namespace viz
 const DEEP: f32 = 48.0
 /// Pictures of the past that a second is made of.
 const PER_SECOND: f32 = 10.0
+/// The part of the waveform that is new in a picture, about its middle.
+const FROM: u64 = 136
+const TO: u64 = 376
+/// Rows of paper that the needle writes on.
+const PAPER: u64 = 24
 
 pub struct Phase {
     tube: Phosphor
@@ -36,6 +41,13 @@ pub struct Phase {
     read: f32 = 0.0
     told: f32 = 0.0
     told_db: [f32; 2]
+    /// Opens the round for soft passages; the columns tell the truth.
+    gain: f32 = 1.0
+    reach: f32 = 0.0
+    /// The way the beam goes in a picture.
+    path: f32 = 200.0
+    paper: u64
+    wrote: [f32; 24]
 }
 
 pub fn Phase.open(cols: u64, rows: u64) -> Phase {
@@ -48,11 +60,14 @@ pub fn Phase.open(cols: u64, rows: u64) -> Phase {
     let cx = std.f32.floor(w * 0.5)
     // Under the round there are the scale and its figures.
     let cy = std.f32.floor(std.f32.max(r + 1.0, (h - foot) * 0.5 + (if figures { 1.0 } else { 0.0 })))
+    // Paper under the needle, where there is room.
+    let paper = if figures { 0 } else { std.num.min((h - 2.0 * r - 10.0).to_u64(), PAPER) }
+    if paper > 5 { cy = std.f32.max(r + 1.0, std.f32.floor((h - 2.0 * r - 9.0 - paper.to_f32()) * 0.5 + r)) }
     let far = (cx + r).to_u64() + 26
     let wide = if figures && far + 14 < cols { cols - far - 3 } else { 0 }
     let s = Phase {
         tube: Phosphor.new(cols, rows), glass: plane(eights(cols * rows), 0.0), cx, cy, r, figures, far, wide, level: [-90.0, -90.0], peak: [-90.0, -90.0]
-        past: plane(2 * std.num.max(wide, 1), -90.0), head: 0, due: 0.0, told_db: [-90.0, -90.0]
+        past: plane(2 * std.num.max(wide, 1), -90.0), head: 0, due: 0.0, told_db: [-90.0, -90.0], paper, wrote: [0.0; 24]
     }
     s.print()
     s
@@ -97,7 +112,7 @@ priv fn Phase.row(s: Phase, db: f32) -> f32 { s.cy + s.r - 2.0 * s.r * unit(1.0 
 
 pub fn Phase.step(mut s: Phase, now: Frame, dt: f32, mut f: Field) {
     s.measure(now, dt)
-    s.tube.fade(dt, 0.20)
+    s.tube.fade(dt, 0.26, 13.0)
     s.trace(now, dt)
     s.show(now, mut f)
     s.scale(mut f)
@@ -115,6 +130,9 @@ priv fn Phase.measure(mut s: Phase, now: Frame, dt: f32) {
         ll += l * l
         rr += r * r
     }
+    let high = std.f32.sqrt((ll + rr) / WAVE.to_f32())
+    s.reach += (high - s.reach) * toward(dt, if high > s.reach { 0.10 } else { 1.2 })
+    s.gain = std.f32.min(7.0, std.f32.max(1.0, std.f32.sqrt(0.80 / std.f32.max(0.01, s.reach))))
     let k = toward(dt, 0.25)
     s.lr += (lr - s.lr) * k
     s.ll += (ll - s.ll) * k
@@ -134,6 +152,7 @@ priv fn Phase.measure(mut s: Phase, now: Frame, dt: f32) {
     while s.due >= 1.0 {
         s.due -= 1.0
         s.head += 1
+        s.wrote[s.head % PAPER] = s.corr
         if s.wide > 0 { for c in 0..2 { s.past[c * s.wide + s.head % s.wide] = s.level[c] } }
     }
     s.read -= dt
@@ -147,24 +166,30 @@ priv fn Phase.measure(mut s: Phase, now: Frame, dt: f32) {
 /// Where the two sides put the beam. The way out is bent, so that soft sound is seen, the direction is true.
 @inline
 priv fn Phase.point(s: Phase, l: f32, r: f32) -> (f32, f32) {
-    let x = (r - l) * 0.5
-    let y = (l + r) * 0.5
+    let x = (r - l) * 0.5 * s.gain
+    let y = (l + r) * 0.5 * s.gain
     let d = std.f32.sqrt(x * x + y * y)
     if !(d > 0.0004) { return (s.cx, s.cy) }
-    let k = std.f32.min(0.97, 0.96 * std.f32.sqrt(d) * std.f32.sqrt(std.f32.sqrt(std.f32.min(d, 1.0))) / 0.92) / d * s.r
+    let q = 1.04 * std.f32.sqrt(d * std.f32.sqrt(d))
+    // The loudest leans against the rim and never passes it.
+    let k = 0.97 * q / std.f32.sqrt(std.f32.sqrt(1.0 + q * q * q * q)) / d * s.r
     (s.cx + x * k, s.cy - y * k)
 }
 
 priv fn Phase.trace(mut s: Phase, now: Frame, dt: f32) {
     if now.loud < 0.0005 && s.level[0] < -70.0 && s.level[1] < -70.0 { return }
-    // As much light on a small round as there is on a large one, and the kick drives the beam.
-    let e = dt * 60.0 * s.r * s.r / 2500.0 * 0.13 * (0.75 + 0.9 * now.low.pulse(0.10))
-    let a = s.point(now.wave_l[0], now.wave_r[0])
-    for i in 1..WAVE {
+    // As much light on a small round as there is on a large one, less when the beam stays in one place, and the kick
+    // drives it.
+    let e = dt * 60.0 * s.r / 50.0 * 1.5 * std.f32.min(1.4, 0.10 + s.path / (9.0 * s.r)) * (0.70 + 0.9 * now.low.pulse(0.10))
+    let a = s.point(now.wave_l[FROM], now.wave_r[FROM])
+    let path: f32 = 0.0
+    for i in FROM + 1..TO {
         let b = s.point(now.wave_l[i], now.wave_r[i])
         s.tube.beam(a.0, a.1, b.0, b.1, e)
+        path += std.f32.max(std.f32.abs(b.0 - a.0), std.f32.abs(b.1 - a.1))
         a = b
     }
+    s.path += (path - s.path) * toward(dt, 0.05)
 }
 
 @overflow(wrap)
@@ -225,13 +250,30 @@ priv fn Phase.scale(s: Phase, mut f: Field) {
         f.set(y * f.cols + x, if filled { 0.70 } else { 0.40 }, if filled { 0.62 } else { 0.24 })
         // Quarters, and a longer one in the middle.
         let q = std.f32.abs(std.f32.fract((x.to_f32() - s.cx) / half * 4.0 + 8.5) - 0.5) * half / 4.0
-        if q < 0.5 { for k in 1..(if x == mid { 3 } else { 2 }) { f.set((y + k) * f.cols + x, 0.45, 0.34) } }
+        if q < 0.5 {
+            let tick: u64 = if x == mid { 3 } else { 2 }
+            for k in 1..tick { f.set((y + k) * f.cols + x, 0.45, 0.34) }
+        }
         // The needle stands between dots if it has to.
         let near = unit(1.6 - std.f32.abs(x.to_f32() - at))
         if near > 0.0 {
             for k in 0..5 {
                 let j = (y + k - 2) * f.cols + x
                 f.set(j, std.f32.max(f.size[j], near), std.f32.max(f.light[j], near))
+            }
+        }
+    }
+    // What the needle wrote runs down the paper.
+    if s.paper > 5 {
+        for i in 0..s.paper - 2 {
+            let j = y + 4 + i
+            if j >= f.rows { break }
+            let old = 1.0 - i.to_f32() / s.paper.to_f32()
+            let to = if s.head >= i { s.cx + s.wrote[(s.head - i) % PAPER] * half } else { -9.0 }
+            if i % 2 == 0 { f.set(j * f.cols + mid, 0.34, 0.20) }
+            for x in std.f32.max(0.0, to - 1.0).to_u64()..std.num.min(std.f32.max(0.0, to + 2.0).to_u64(), f.cols) {
+                let near = unit(1.3 - std.f32.abs(x.to_f32() - to)) * old
+                if near > 0.02 { f.set(j * f.cols + x, 0.34 + 0.46 * near, 0.16 + 0.66 * near) }
             }
         }
     }

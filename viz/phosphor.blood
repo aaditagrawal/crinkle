@@ -10,16 +10,20 @@ pub struct Phosphor {
 
 pub fn Phosphor.new(cols: u64, rows: u64) -> Phosphor { Phosphor { cols, rows, charge: plane(eights(cols * rows), 0.0) } }
 
-/// `dt` seconds go by, the light falls with time constant `tau`.
+/// `dt` seconds go by, the light falls with time constant `tau`, and what is bright faster by `burn`: the line of the
+/// beam is gone at once, its afterglow stays.
 @overflow(wrap)
-pub fn Phosphor.fade(mut p: Phosphor, dt: f32, tau: f32) {
+pub fn Phosphor.fade(mut p: Phosphor, dt: f32, tau: f32, burn: f32) {
+    let one = std.simd.f32x8.splat(1.0)
+    let hot = std.simd.f32x8.splat(burn * dt)
     let keep = std.simd.f32x8.splat(std.f32.exp(-dt / tau))
     // An end to every tail, so that a dark tube is dark.
     let less = std.simd.f32x8.splat(0.02 * dt)
     let zero = std.simd.f32x8.splat(0.0)
     let i: u64 = 0
     while i < p.charge.len() {
-        std.simd.f32x8.store_slice(std.simd.f32x8.max(std.simd.f32x8.load_slice(p.charge, i) * keep - less, zero), mut p.charge, i)
+        let c = std.simd.f32x8.load_slice(p.charge, i)
+        std.simd.f32x8.store_slice(std.simd.f32x8.max(c * keep / (one + c * hot) - less, zero), mut p.charge, i)
         i += 8
     }
 }
@@ -92,6 +96,6 @@ test "a beam leaves its light and the light goes away" {
     let sum: f32 = 0.0
     for c in p.charge { sum += c }
     assert std.f32.abs(sum - 1.0) < 0.001
-    for _ in 0..200 { p.fade(0.05, 0.3) }
+    for _ in 0..200 { p.fade(0.05, 0.3, 4.0) }
     for c in p.charge { assert c == 0.0 }
 }
