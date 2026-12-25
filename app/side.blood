@@ -47,7 +47,7 @@ fn words_tile(mut v: ui.View<Msg>, s: State, g: Grid, h: f32) {
 }
 
 /// What the words lie on.
-fn words_fill(s: State) -> ui.Color { PANEL }
+fn words_fill(s: State) -> ui.Color { s.accent() }
 
 /// `fault` stands at the other end of the row.
 fn heading(mut v: ui.View<Msg>, key: str, text: str, fault: str, w: f32) {

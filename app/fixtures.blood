@@ -141,11 +141,28 @@ pub fn fixture_lyrics(seconds: u64) -> Lyrics {
     let at: u64 = 9_000
     let i: u64 = 0
     while at < seconds * 1000 {
-        out.lines.push(Line { at_ms: at.to_u32(), text: LINES[i % LINES.len()].clone() })
+        let one = Line { at_ms: at.to_u32(), text: LINES[i % LINES.len()].clone() }
+        // Two of three lines have a time for every word.
+        if i % 3 != 0 { time_words(mut one) }
+        out.lines.push(move one)
         at += 3_400 + pick(i, 3_000)
         i += 1
     }
     out
+}
+
+/// Gives every word of a line its time, longer words more of it.
+fn time_words(mut l: Line) {
+    let at = l.at_ms + 120
+    let from: u64 = 0
+    for i in 0..l.text.len() + 1 {
+        if i < l.text.len() && l.text.byte(i) != 32 { continue }
+        let end = at + 90 + 55 * (i - from).to_u32()
+        l.cues.push(Sung { to: i.to_u32(), at_ms: at, end_ms: end })
+        at = end + 30
+        from = i
+    }
+    l.end_ms = at
 }
 
 /// A loudness curve with verses, choruses and an end, one value for every third of a second or so.

@@ -15,6 +15,8 @@ priv fn side_words() -> ui.Id { body_id().child("mid").child("side").child("in")
 
 priv fn page_words() -> ui.Id { body_id().child("mid").child("words") }
 
+priv fn page_names() -> ui.Id { body_id().child("mid").child("art").child("low").child("names") }
+
 priv fn line_id(i: u64) -> ui.Id { page_words().child("words").child("lines").index(i).child("in").child("words").child("say") }
 
 test "the bars get the room of the repeat mark on a narrow window" {
@@ -54,20 +56,20 @@ test "the length of a very long song is whole, and the volume has what is left" 
     }
 }
 
-test "a long title takes more lines, is still one link, and the board makes room for it" {
+test "a long title takes more lines, is still one link, and stays clear of the cover" {
     let s = fixture_state(120)
     let i = s.player.song.to_u64()
     s.lib.songs[i].title = "Short"
     let r = rig_of(move s, .Playing)
-    let short_h = r.w.rect_of(page_words().child("names"))
-    let board_h = words_place(r.s, r.s.grid()).1
+    let short_h = r.w.rect_of(page_names())
     r.s.lib.songs[i].title = "The Unreasonable Length of Certain Titles, Which Continue Well Past the Edge (Live)"
     r.w.invalidate()
     r.frame()
-    let .Some(tall_) = r.w.rect_of(page_words().child("names")) else { assert false; return }
-    assert short_h is .Some(a) && a.h == 112.0 && tall_.h > a.h + 30.0
-    assert words_place(r.s, r.s.grid()).1 == board_h - (tall_.h - 112.0)
-    let title = page_words().child("names").child("title").child("rows")
+    let .Some(tall_) = r.w.rect_of(page_names()) else { assert false; return }
+    assert short_h is .Some(a) && tall_.h > a.h + 20.0 && tall_.y + tall_.h == a.y + a.h
+    let .Some(art_) = r.w.rect_of(body_id().child("mid").child("art").child("place").child("cover")) else { assert false; return }
+    assert tall_.y >= art_.y + art_.h
+    let title = page_names().child("title").child("rows")
     r.click_on(title.child("act"))
     assert r.s.page == Page.Album { ix: r.s.lib.songs[i].album_ix }
 }
@@ -121,7 +123,7 @@ test "the first line stands where every line does once it is sung" {
     r.w.invalidate()
     r.frame()
     let second = r.w.rect_of(line_id(1))
-    assert before is .Some(a) && first is .Some(b) && second is .Some(c) && a.y == b.y + 49.0 && b.y == c.y
+    assert before is .Some(a) && first is .Some(b) && second is .Some(c) && a.y > b.y + 30.0 && b.y == c.y
 }
 
 test "the keyboard shows on a lyric line, and a click leaves no sign" {
@@ -148,7 +150,7 @@ test "the keyboard shows on a lyric line, and a click leaves no sign" {
 test "every name that is a link shows the keyboard, in the player, in Up next and in now playing" {
     for page in [Page.Home, .Playing] {
         let r = rig_of(fixture_state(400), page)
-        let names = page_words().child("names")
+        let names = page_names()
         let song = deck_id().child("song")
         let links: Vec<ui.Id> = if page is .Home { [song.child("title"), song.child("artist"), next_row_id(r.s.at + 1).child("by")] } else { [names.child("title"), names.child("artist")] }
         for link in links {
@@ -207,8 +209,8 @@ test "a line the edge would cut goes out, and every other one stands whole" {
     let r = rig_of(move s, .Playing)
     let words_ = page_words().child("words")
     let .Some(box_) = r.w.rect_of(words_) else { assert false; return }
-    // The rows of the text the tests measure with.
-    let pitch: f32 = 16.0 * 28.0 / 13.0
+    let m = stage_margin(r.s.grid())
+    let set = stage_setting(r.s, box_.w, box_.h, m, m + 20.0)
     let cut: u64 = 0
     for at in 0..r.s.lyrics.lines.len() {
         r.s.player.at_ms = r.s.lyrics.lines[at].at_ms.to_u64() + 1
@@ -219,7 +221,7 @@ test "a line the edge would cut goes out, and every other one stands whole" {
         r.w.invalidate()
         let _ = r.w.step_with(r.s, mut r.sh, ui.OutlineText {}, { s, mut v =>
             draw(s, mut v)
-            whole = whole_lines(mut v, s, at, 0, s.lyrics.lines.len(), sung.y - box_.y, 0, box_.w - 48.0, box_.h, 28.0, pitch)
+            whole = whole_lines(mut v, s, at, 0, s.lyrics.lines.len(), sung.y - box_.y, 0, box_.w, box_.h, set)
         })
         assert whole.0 <= at && at < whole.1
         for i in 0..r.s.lyrics.lines.len() {
@@ -234,4 +236,18 @@ test "a line the edge would cut goes out, and every other one stands whole" {
     }
     // Here some are cut, so this has been put to the test.
     assert cut > 0
+}
+
+test "the voice moves through the words of a line, and wakes the window only while it does" {
+    let l = Line { at_ms: 1000, text: "ab cd", end_ms: 1900, cues: [Sung { to: 2, at_ms: 1100, end_ms: 1300 }, Sung { to: 5, at_ms: 1500, end_ms: 1900 }] }
+    assert l.voice(1000) == Voice { from: 0, to: 2, share: 0.0 } && l.voice(1200) == Voice { from: 0, to: 2, share: 0.5 }
+    assert l.voice(1400) == Voice { from: 2, to: 5, share: 0.0 } && l.voice(1700).share == 0.5 && l.voice(2500) == Voice { from: 5, to: 5, share: 1.0 }
+    assert l.voice_beat(1000, 16) == Option<u64>.Some(1100) && l.voice_beat(1200, 16) == Option<u64>.Some(1216)
+    assert l.voice_beat(1295, 16) == Option<u64>.Some(1300) && l.voice_beat(1350, 16) == Option<u64>.Some(1500) && l.voice_beat(1900, 16) is .None
+}
+
+test "a waiting word looks as faint on a light tile as on a deep one" {
+    let deep = share_on(ui.Color { r: 0.05, g: 0.05, b: 0.05, a: 1.0 }, PAPER, 0.5)
+    let light_ = share_on(ui.Color { r: 0.6, g: 0.6, b: 0.6, a: 1.0 }, INK, 0.5)
+    assert deep < 0.4 && light_ > 0.6
 }

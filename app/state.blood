@@ -268,8 +268,6 @@ pub struct State {
     pub lyric_shift: f32 = 0.0
     pub lyric_hold_ms: u64 = 0
     pub lyric_focus: Option<u64> = .None
-    /// The height of title and artist in now playing as last drawn: only there is a long title measured. 0 before.
-    pub names_h: Atomic<u64> = Atomic.new(0)
     /// The song and the lyric line last drawn, and when the lines last leapt.
     pub lyric_at: Atomic<u64> = Atomic.new(0)
     pub leapt_ns: Atomic<u64> = Atomic.new(0)

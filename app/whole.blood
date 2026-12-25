@@ -1,54 +1,27 @@
 /// The two pages that take the whole window: now playing, and sign in.
 namespace app
 
-/// The cover in full colour from edge to edge, the words beside it, and the player's controls under both.
+/// Two tiles over the player: the cover with its names in its own light, and the words on its colour. A song without
+/// words has the visualiser there, and one that shows neither has the whole width for its cover.
 pub fn now_playing(mut v: ui.View<Msg>, s: State, g: Grid) {
     if s.is_vast() {
         vast(mut v, s, g)
         return
     }
-    let h = g.h - PLAYER_H
-    let side = art_side(g)
-    let w = g.w - side
+    let h = stage_h(g)
+    let alone = s.stands_alone()
+    let left = if alone { g.w - BRINK * 2.0 } else { art_tile(g) }
     v.col("body", ui.Box.fill()) { mut v =>
-        v.row("mid", tall(h)) { mut v =>
-            let id = match s.song() {
-                .Some(song) => song.cover
-                .None => 0
-            }
-            v.col("art", wide(side)) { mut v =>
-                if s.board.up { board(mut v, s, side, side) } else {
-                    board_cover(mut v, s, id, side)
-                }
-            }
-            v.col("words", ui.Box { w: .Fixed { pt: w }, h: .Fill }) { mut v =>
-                v.row("top", tall(TOP_H)) { mut v =>
-                    v.spacer("push", .Fill, .Fill)
-                    icon_button(mut v, "close", "Close now playing", TOP_H, TOP_H, Sign { icon: .Down, ink: TEXT }, .Back)
-                }
-                if s.song() is .Some(song) {
-                    let n = Names.of(mut v, song.title, w)
-                    s.names_h.store(n.h.to_u64(), .Relaxed)
-                    v.stack("names", ui.Box { h: .Fixed { pt: n.h } }) { mut v =>
-                        let load = Load.Song(s.player.song)
-                        let album: Option<Page> = if song.album_ix == NONE { .None } else { .Some(.Album { ix: song.album_ix }) }
-                        // The letters stand on the edge, not the air before the first of them.
-                        let x = NAMES_X - std.f32.floor(n.pt * air(song.title))
-                        if n.rows == 1 {
-                            name_or_link(mut v, "title", song.title, Link { x, most: w - NAMES_X - x, h: n.pitch, pt: n.pt, face: SEMIBOLD, ink: PAPER, bright: PAPER, focus: s.focus }, load, album)
-                        } else { long_title(mut v, song.title, n, x, w - NAMES_X - x, load, album) }
-                        name_or_link(mut v, "artist", song.artist, Link { x: NAMES_X, y: n.artist_y, most: w - 2.0 * NAMES_X, h: n.artist_h, pt: n.artist_pt, focus: s.focus }, load, if song.artist_ix == NONE { .None } else { .Some(.Artist { ix: song.artist_ix }) })
-                    }
-                    if s.lacks_words() {
-                        // The cover and the board share the page: one in the square, the other where words would be.
-                        let (bw, bh) = words_place(s, g)
-                        v.row("instead", tall(bh)) { mut v =>
-                            gap(mut v, "in", NAMES_X)
-                            if s.board.up { board_cover(mut v, s, id, std.num.min<f32>(bw, bh)) } else { board(mut v, s, bw, bh) }
-                        }
-                    } else if is_roomy(w) { lyrics(mut v, s, w, h - TOP_H - n.h, 40.0, 52.0, NAMES_X) } else {
-                        lyrics(mut v, s, w, h - TOP_H - n.h, 28.0, 37.0, NAMES_X)
-                    }
+        v.row("mid", ui.Box { h: .Fixed { pt: h + BRINK }, pad: ui.Insets { left: BRINK, top: BRINK, right: BRINK, bottom: 0.0 }, gap: GUT }) { mut v =>
+            panel(mut v, "art", ui.Box { w: .Fixed { pt: left }, h: .Fixed { pt: h } }, PANEL, g.panel_r()) { mut v => art_side_of(mut v, s, g, left, h, alone) }
+            if !alone {
+                let (w, _) = words_place(s, g)
+                let dark = s.lacks_words()
+                let fill = if dark { INK } else { s.accent() }
+                panel(mut v, "words", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }, fill, g.panel_r()) { mut v =>
+                    let m = stage_margin(g)
+                    if dark { board(mut v, s, w, h) } else { lyric_stage(mut v, s, w, h, m, m + 20.0) }
+                    close_button(mut v, w, if dark { PAPER } else { s.on_accent() }, if dark { RAISED } else { fill }, dark)
                 }
             }
         }
@@ -56,47 +29,116 @@ pub fn now_playing(mut v: ui.View<Msg>, s: State, g: Grid) {
     }
 }
 
-/// Where title and artist begin.
-const NAMES_X: f32 = 24.0
+/// The height of the tiles. The strip of the player brings the air under them.
+fn stage_h(g: Grid) -> f32 { g.h - PLAYER_H - BRINK }
 
-/// From this width on the column of words is set larger.
-fn is_roomy(w: f32) -> bool { w >= 900.0 }
+/// The width of the tile with the cover.
+fn art_tile(g: Grid) -> f32 { std.f32.floor((g.w - BRINK * 2.0 - GUT) * 0.4) }
 
-/// How title and artist are set over the lyrics.
+/// From the edge of the words' tile to the words: it grows with them.
+fn stage_margin(g: Grid) -> f32 { std.f32.round(std.num.clamp<f32>(g.w * 0.028, g.margin(), 72.0)) }
+
+/// Nothing stands beside the cover: no words, and no visualiser, which only comes for a song that has been started.
+pub fn State.stands_alone(s: State) -> bool { s.player.song == NONE || (s.lyrics.lines.is_empty() && s.board.wordless && !s.lacks_words()) }
+
+/// Round, in the ink of the tile with a sign in its fill.
+fn close_button(mut v: ui.View<Msg>, w: f32, ink: ui.Color, fill: ui.Color, quiet: bool) {
+    let look = if quiet { Sign { icon: .Down, ink, rest: fill } } else { Sign { icon: .Down, ink: fill, rest: ink } }
+    v.col("top", ui.Box { pad: ui.Insets { left: w - ROUND - 16.0, top: 16.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        round_button(mut v, "close", "Close now playing", ROUND, look, .Back)
+    }
+}
+
+/// The cover and what it is called, on the light the cover throws.
+fn art_side_of(mut v: ui.View<Msg>, s: State, g: Grid, w: f32, h: f32, alone: bool) {
+    let id = match s.song() {
+        .Some(song) => song.cover
+        .None => 0
+    }
+    let room = s.covers.get(Art { cover: id, px: ROOM_W, look: .Room })
+    if !room.is_none() {
+        v.stack("light", ui.Box.fill()) { mut v =>
+            v.decorative()
+            v.image_styled("room", ui.Size { w, h }, room, v.style(ui.Style { radius: g.panel_r(), fade_enter: true, fade_exit: true, transition: .Curve(FLOOD) }))
+        }
+    }
+    let m = g.margin()
+    let side = if alone && !s.board.up { std.f32.floor(std.num.min<f32>(h - 2.0 * m - NAMES_ROOM, w * 0.6)) } else { art_side(g) }
+    if s.song() is .Some(song) {
+        // Beside the words the cover fills its tile from side to side, and its names stand at the foot. Alone they are one
+        // group in the middle.
+        let most = if alone { std.num.max<f32>(side, 320.0) } else { w - 2.0 * m }
+        let n = Names.of(mut v, song.title, most, h - 2.0 * m - side - COVER_AIR, if alone { 0.075 } else { 0.082 })
+        let x = std.f32.floor((w - side) * 0.5)
+        let y = if alone { std.num.max<f32>(std.f32.floor((h - side - COVER_AIR - n.h) * 0.5), m) } else { m }
+        let foot = if alone { y + side + COVER_AIR } else { h - m - n.h }
+        v.col("place", ui.Box { pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+            if s.board.up && !s.lacks_words() {
+                panel(mut v, "board", fixed(side, side), INK, SLEEVE_BIG_R) { mut v => board(mut v, s, side, side) }
+            } else { board_cover(mut v, s, id, side) }
+        }
+        v.col("low", ui.Box { pad: ui.Insets { left: 0.0, top: foot, right: 0.0, bottom: 0.0 } }) { mut v => names(mut v, s, song, n, if alone { x } else { m }, most, w) }
+    }
+    if alone { close_button(mut v, w, PAPER, RAISED, true) }
+}
+
+const SLEEVE_BIG_R: f32 = 16.0
+/// The least air between the cover and its names.
+const COVER_AIR: f32 = 20.0
+/// What the names take at most beside a cover on a low window.
+const NAMES_ROOM: f32 = 116.0
+const ARTIST_H: f32 = 28.0
+
+/// Title and artist, both of them links.
+fn names(mut v: ui.View<Msg>, s: State, song: Song, n: Names, x: f32, most: f32, w: f32) {
+    v.stack("names", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: n.h } }) { mut v =>
+        let load = Load.Song(s.player.song)
+        let album: Option<Page> = if song.album_ix == NONE { .None } else { .Some(.Album { ix: song.album_ix }) }
+        // The letters stand on the edge, not the air before the first of them.
+        let at = x - std.f32.floor(n.pt * bearing(song.title))
+        if n.rows == 1 {
+            name_or_link(mut v, "title", song.title, Link { x: at, most: most + x - at, h: n.pitch, pt: n.pt, face: SEMIBOLD, ink: PAPER, bright: PAPER, focus: s.focus }, load, album)
+        } else { long_title(mut v, song.title, n, at, most + x - at, load, album) }
+        name_or_link(mut v, "artist", song.artist, Link { x, y: n.h - ARTIST_H, most, h: ARTIST_H, pt: 18.0, face: REGULAR, ink: TEXT.with_alpha(0.62), bright: PAPER, focus: s.focus }, load, if song.artist_ix == NONE { .None } else { .Some(.Artist { ix: song.artist_ix }) })
+    }
+}
+
+/// The air before the first letter of a large title, as a share of its size.
+priv fn bearing(text: str) -> f32 {
+    if text.is_empty() { return 0.0 }
+    for one in b"AJTVWXYZ" { if one == text.byte(0) { return 0.02 } }
+    0.055
+}
+
+/// How the title is set over the artist.
 @derive(Copy)
 struct Names {
     pt: f32
     pitch: f32
     rows: u64
-    /// Where the first row begins.
-    y: f32 = 0.0
-    artist_y: f32
-    artist_pt: f32
-    artist_h: f32
     h: f32
 }
 
-/// One line as large as fits. A title that would come out small for that takes two lines instead, or three smaller ones.
-fn Names.of(mut v: ui.View<Msg>, title: str, w: f32) -> Names {
-    let roomy = is_roomy(w)
-    let (most, pitch, artist_pt, artist_h, foot): (f32, f32, f32, f32, f32) = if roomy { (72.0, 88.0, 24.0, 36.0, 20.0) } else { (48.0, 64.0, 20.0, 32.0, 16.0) }
-    let room = w - 2.0 * NAMES_X
-    let pt = fit_title(mut v, title, room, most, SEMIBOLD)
-    if pt >= most * 0.75 { return Names { pt, pitch, rows: 1, artist_y: pitch, artist_pt, artist_h, h: pitch + artist_h + foot } }
-    let (large, small): ((f32, f32), (f32, f32)) = if roomy { ((54.0, 62.0), (40.0, 48.0)) } else { ((36.0, 42.0), (28.0, 34.0)) }
-    let two = lines_over(mut v, title, large.0, SEMIBOLD, room, 2) <= 2
-    let (size, apart) = if two { large } else { small }
-    let rows = if two { 2 } else { std.num.min<u64>(lines_over(mut v, title, small.0, SEMIBOLD, room, 3), 3) }
-    let y: f32 = 8.0
-    let artist_y = y + rows.to_f32() * apart + 6.0
-    Names { pt: size, pitch: apart, rows, y, artist_y, artist_pt, artist_h, h: artist_y + artist_h + foot }
+/// As large as the tile is wide, in as few rows as that takes; what does not fit in `room` is set smaller.
+fn Names.of(mut v: ui.View<Msg>, title: str, w: f32, room: f32, share: f32) -> Names {
+    let most = std.f32.round(std.num.clamp<f32>(w * share, 28.0, 64.0))
+    let out = Names { pt: most, pitch: 0.0, rows: 1, h: 0.0 }
+    for k in [1.0f32, 0.84, 0.7, 0.6] {
+        let pt = std.num.max<f32>(std.f32.round(most * k), 20.0)
+        let pitch = std.f32.round(pt * 1.14)
+        let fit = std.num.max<u64>(std.num.min<u64>(((room - ARTIST_H - 6.0) / pitch).to_u64(), 3), 1)
+        let n = lines_over(mut v, title, pt, SEMIBOLD, w, 3)
+        out = Names { pt, pitch, rows: std.num.min<u64>(n, fit), h: std.num.min<u64>(n, fit).to_f32() * pitch + 6.0 + ARTIST_H }
+        if n <= fit { return out }
+    }
+    out
 }
 
 /// A title over several lines, all of it one link.
 fn long_title(mut v: ui.View<Msg>, text: str, n: Names, x: f32, w: f32, load: Load, page: Option<Page>) {
     // The frame of the keyboard stands clear of the letters.
     let out: f32 = 8.0
-    v.col("title", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x - out, top: n.y, right: 0.0, bottom: 0.0 } }) { mut v =>
+    v.col("title", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x - out, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.stack("rows", fixed(w + out * 2.0, n.pitch * n.rows.to_f32())) { mut v =>
             v.row("in", ui.Box.fill()) { mut v =>
                 if page is .Some(_) { v.decorative() }
@@ -104,7 +146,7 @@ fn long_title(mut v: ui.View<Msg>, text: str, n: Names, x: f32, w: f32, load: Lo
                 words_over(mut v, "text", text, n.pt, SEMIBOLD, PAPER, w, n.pitch, n.rows)
             }
             if page is .Some(p) {
-                act(mut v, text, .Still, .Open(p))
+                act_round(mut v, text, .Still, ROW_R, .Open(p))
                 takes(mut v, load, .Open(p))
             }
         }
@@ -113,23 +155,17 @@ fn long_title(mut v: ui.View<Msg>, text: str, n: Names, x: f32, w: f32, load: Lo
 
 /// The cover in full colour, and a click for the next visualiser.
 fn board_cover(mut v: ui.View<Msg>, s: State, id: u32, side: f32) {
-    v.stack("cover", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { mut v =>
-        colour_cover(mut v, s, "cover", id, side)
-        act(mut v, "Next visualiser", .Still, .NextBoard)
+    v.stack("cover", fixed(side, side)) { mut v =>
+        cover_round(mut v, s, "cover", id, side, SLEEVE_BIG_R, false)
+        act_round(mut v, "Next visualiser", .Still, SLEEVE_BIG_R, .NextBoard)
     }
 }
 
-/// The room under title and artist, in line with them and as far from the player as from the side.
-pub fn words_place(s: State, g: Grid) -> (f32, f32) {
-    let w = g.w - art_side(g)
-    let drawn = s.names_h.load(.Relaxed).to_f32()
-    let names = if drawn > 0.0 { drawn } else if is_roomy(w) { 144.0 } else { 112.0 }
-    (w - 2.0 * NAMES_X, g.h - PLAYER_H - TOP_H - names - NAMES_X)
-}
+/// The tile beside the cover.
+pub fn words_place(s: State, g: Grid) -> (f32, f32) { (g.w - BRINK * 2.0 - GUT - art_tile(g), stage_h(g)) }
 
-/// The side of the cover's square. On a wide low window it is as tall as the room; on a narrow one it leaves the words
-/// 400 points.
-pub fn art_side(g: Grid) -> f32 { std.f32.floor(std.num.min<f32>(g.h - PLAYER_H, std.num.max<f32>(g.w - 400.0, 240.0))) }
+/// The side of the cover: as wide as its tile lets it, with room for its names under it on a low window.
+pub fn art_side(g: Grid) -> f32 { std.f32.floor(std.num.max<f32>(std.num.min<f32>(art_tile(g) - 2.0 * g.margin(), stage_h(g) - 2.0 * g.margin() - NAMES_ROOM), 160.0)) }
 
 /// The visualiser alone, edge to edge. The player bar lies over its foot and goes when nothing moves.
 fn vast(mut v: ui.View<Msg>, s: State, g: Grid) {
@@ -154,15 +190,15 @@ const FIELD_H_PT: f32 = 56.0
 
 /// The mark at the size of a poster, and four lines to fill in.
 pub fn sign_in(mut v: ui.View<Msg>, s: State, g: Grid) {
-    let left = std.f32.floor(g.w * 0.5)
-    v.row("body", ui.Box.fill()) { mut v =>
-        v.stack("poster", ui.Box { w: .Fixed { pt: left }, h: .Fill, style: tone(mut v, INK) }) { mut v =>
+    let left = std.f32.floor((g.w - BRINK * 2.0 - GUT) * 0.5)
+    v.row("body", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(BRINK, BRINK), gap: GUT }) { mut v =>
+        panel(mut v, "poster", ui.Box { w: .Fixed { pt: left }, h: .Fill }, PALE, g.panel_r()) { mut v =>
             v.decorative()
-            poster(mut v, left, g.h)
+            poster(mut v, left, g.h - BRINK * 2.0)
         }
-        let pad = std.f32.floor((g.w - left - FORM_W) * 0.5)
-        gap(mut v, "in", pad)
-        v.col("form", ui.Box { w: .Fixed { pt: FORM_W }, h: .Fill, justify: .Center }) { mut v =>
+        let rest_ = g.w - BRINK * 2.0 - GUT - left
+        let pad = std.f32.floor((rest_ - FORM_W) * 0.5)
+        v.col("form", ui.Box { w: .Fixed { pt: rest_ }, h: .Fill, justify: .Center, pad: ui.Insets.xy(pad, 0.0), style: v.style(panel_look(PANEL, g.panel_r())) }) { mut v =>
             let bad = s.sign_in_fault is .BadAddress || s.sign_in_fault is .Offline || s.sign_in_fault is .Unreachable || s.sign_in_fault is .Insecure
             form_field(mut v, "server", "Server address", s.server) { move t => .Server(move t) }
             line(mut v, "server fault", if bad { s.sign_in_fault.line() } else { "" }, 13.0, MEDIUM, TEXT, 24.0)
@@ -176,7 +212,7 @@ pub fn sign_in(mut v: ui.View<Msg>, s: State, g: Grid) {
             }
             line(mut v, "sign in fault", if s.sign_in_fault is .Rejected { s.sign_in_fault.line() } else { "" }, 13.0, MEDIUM, TEXT, 40.0)
             let st = v.style(ui.Style {
-                font: ui.Font.aligned(15.0, MEDIUM, .Center), text_trim: .Cap, pad: ui.Insets.zero()
+                font: ui.Font.aligned(15.0, MEDIUM, .Center), text_trim: .Cap, pad: ui.Insets.zero(), radius: FIELD_H_PT * 0.5
                 bg: .Some(if s.signing_in { RAISED } else { PAPER }), hover_bg: .Some(if s.signing_in { RAISED } else { TEXT }), pressed_bg: .Some(if s.signing_in { RAISED } else { TEXT })
                 color: .Some(if s.signing_in { MUTE } else { INK })
                 border_w: FRAME_W, border: .Some(ui.Color.clear()), hover_border: .Some(ui.Color.clear()), pressed_border: .Some(MUTE)
@@ -192,8 +228,8 @@ fn field_style(mut v: ui.View<Msg>, empty: bool, face: u8) -> ui.StyleId {
     let clear = ui.Color.clear()
     v.style(ui.Style {
         font: ui.Font.sized(17.0, face), color: .Some(if empty { clear } else { PAPER }), caret_ink: .Some(PAPER)
-        bg: .Some(PANEL), hover_bg: .Some(RAISED), pressed_bg: .Some(RAISED), pad: ui.Insets.xy(16.0, 17.0)
-        border_w: 1.0, border: .Some(LINE), pressed_border: .Some(PAPER)
+        bg: .Some(RAISED), hover_bg: .Some(LINE), pressed_bg: .Some(RAISED), pad: ui.Insets.xy(18.0, 17.0), radius: 14.0
+        border_w: 1.0, border: .Some(ui.Color.clear()), pressed_border: .Some(PAPER)
     })
 }
 
@@ -205,11 +241,11 @@ fn form_field(mut v: ui.View<Msg>, key: str, label: str, value: str, send: |move
     v.field(key, label, value, ui.FieldSpec { h: .Fixed { pt: FIELD_H_PT }, style: st }, send)
 }
 
-/// The mark at the full width of its half of the window, cut off by the bottom edge when the window is low.
+/// The mark as large as its tile, cut off by the bottom edge when the window is low.
 fn poster(mut v: ui.View<Msg>, w: f32, h: f32) {
     v.canvas_static("poster", ui.Size { w, h }) { mut c =>
         let k = w / MARK
         let top = std.num.max<f32>(h - MARK * k, 48.0)
-        draw_mark(mut c, k, top, h, PAPER, MUTE)
+        draw_mark(mut c, k, top, h, INK, MUTE_ON_PAPER)
     }
 }
