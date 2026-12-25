@@ -1,0 +1,107 @@
+/// What an artist's page shows besides albums and songs: the best known songs, and artists like this one. The server is
+/// asked once for each artist while the program runs, and the page never waits for it.
+namespace app
+
+/// What the server said about the artist with this id.
+pub struct Kin {
+    pub id: str = ""
+    /// Rows of songs, the best known first.
+    pub songs: Vec<u32> = []
+    /// Ids of artists, the most alike first.
+    pub like: Vec<str> = []
+}
+
+/// Songs in the short table.
+pub const TOPS: u64 = 5
+/// Rows of artists at the end of the page at most.
+const LIKE_ROWS: u64 = 2
+
+fn State.kin_of(s: State, id: str) -> Option<u64> {
+    for i in 0..s.kin.len() { if s.kin[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Works out both groups for the open page. Songs the server names come first, then those heard most here. An artist with
+/// hardly more songs than the short table needs none.
+fn fill_kin(mut s: State) {
+    fill_tops(mut s)
+    fill_like(mut s)
+}
+
+priv fn fill_tops(mut s: State) {
+    s.tops.clear()
+    let .Artist { ix } = s.page else { return }
+    if ix.to_u64() >= s.lib.artists.len() || s.lib.artists[ix.to_u64()].songs.len() <= TOPS { return }
+    let out: Vec<u32> = []
+    if s.kin_of(s.lib.artists[ix.to_u64()].id) is .Some(k) {
+        for i in s.kin[k].songs {
+            if out.len() < TOPS && i.to_u64() < s.lib.songs.len() && !(s.lib.songs[i.to_u64()].fault is .Unavailable) && !out.contains(i) { out.push(i) }
+        }
+    }
+    let keys: Vec<u64> = []
+    let own = s.lib.artists[ix.to_u64()].songs
+    for k in 0..own.len() {
+        let song = s.lib.songs[own[k].to_u64()]
+        if song.plays > 0 && !(song.fault is .Unavailable) { keys.push(((4294967295 - song.plays.to_u64()) << 32) | k) }
+    }
+    keys.sort()
+    for key in keys {
+        if out.len() >= TOPS { break }
+        let i = own[key & 4294967295]
+        if !out.contains(i) { out.push(i) }
+    }
+    s.tops = move out
+}
+
+priv fn fill_like(mut s: State) {
+    s.like.clear()
+    let .Artist { ix } = s.page else { return }
+    if ix.to_u64() >= s.lib.artists.len() { return }
+    let .Some(k) = s.kin_of(s.lib.artists[ix.to_u64()].id) else { return }
+    let out: Vec<u32> = []
+    for id in s.kin[k].like {
+        for i in 0..s.lib.artists.len() {
+            if s.lib.artists[i].id != id { continue }
+            if i != ix.to_u64() && !out.contains(i.to_u32()) { out.push(i.to_u32()) }
+            break
+        }
+    }
+    s.like = move out
+}
+
+/// Asks about the artist of the page that was just opened, unless the answer is here.
+fn ask_kin(mut s: State) {
+    let .Artist { ix } = s.page else { return }
+    if ix.to_u64() >= s.lib.artists.len() { return }
+    let a = s.lib.artists[ix.to_u64()]
+    if a.id.is_empty() || s.kin_of(a.id) is .Some(_) { return }
+    s.asks.push(.Kin { artist: a.id.clone(), name: a.name.clone() })
+}
+
+/// The answer to `Ask.Kin`. True when it changed what is on screen. The short table stands over everything else, so once
+/// the listener has moved on the page it stays as it is until the page is opened again.
+pub fn State.learn_kin(mut s: State, move kin: Kin) -> bool {
+    let here = match s.page {
+        .Artist { ix } => ix.to_u64() < s.lib.artists.len() && s.lib.artists[ix.to_u64()].id == kin.id
+        _ => false
+    }
+    if s.kin_of(kin.id) is .Some(k) { s.kin[k] = move kin } else { s.kin.push(move kin) }
+    if !here { return false }
+    if s.scroll == 0.0 && s.cursor is .None && s.press is .None { fill_tops(mut s) }
+    fill_like(mut s)
+    true
+}
+
+/// Adds the short table, over the albums.
+fn add_tops(mut out: Sheet, s: State) {
+    if s.tops.is_empty() { return }
+    out.add(.Label { text: .TopSongs }, LABEL_H + 4.0, 1)
+    out.add(.Songs { from: .Tops }, ROW_H, s.tops.len())
+}
+
+/// Adds the artists like this one, at the end.
+fn add_like(mut out: Sheet, s: State, grid: Cells) {
+    if s.like.is_empty() { return }
+    out.add(.Label { text: .Similar }, LABEL_H + 12.0, 1)
+    out.add(.Artists { from: .Similar }, face_row_height(grid), std.num.min<u64>(grid.rows(s.like.len()), LIKE_ROWS))
+}

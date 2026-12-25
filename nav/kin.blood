@@ -1,0 +1,25 @@
+namespace nav
+
+/// The ids of artists like this one, the most alike first, only those in the library. Empty unless the server has a music
+/// service. The first question about an artist can take seconds.
+pub fn similar_artists(s: Session, id: str, count: u64 = 20) -> Vec<str> needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let q = signed(s)
+    add(mut q, "id", id)
+    add_num(mut q, "count", count)
+    add(mut q, "includeNotPresent", "false")
+    like_in(ask(s, "getArtistInfo2", q)?)?
+}
+
+priv fn like_in(body: [u8]) -> Vec<str> fails { Error } {
+    let out: Vec<str> = []
+    // One without an id is not in the library, whatever was asked.
+    for a in artists_in(body, "artistInfo2", "similarArtist")? { if !a.id.is_empty() { out.push(a.id.clone()) } }
+    out
+}
+
+test "similar artists are named by id, and none is not a failure" {
+    let got = like_in(r#"{"subsonic-response":{"status":"ok","artistInfo2":{"biography":"x","similarArtist":[{"id":"p2","name":"Nell Arbour","albumCount":2},{"name":"Nobody here"},{"id":"p3","name":"Low"}]}}}"#)?
+    assert got == ["p2", "p3"]
+    assert like_in(r#"{"subsonic-response":{"status":"ok","artistInfo2":{"biography":"x"}}}"#)?.is_empty()
+    assert like_in(r#"{"subsonic-response":{"status":"ok","artistInfo2":{}}}"#)?.is_empty()
+}

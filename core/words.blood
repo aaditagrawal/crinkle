@@ -79,6 +79,8 @@ pub enum Command {
     Sleep
     Wake
     Quit
+    /// Asks the server for the best known songs of this artist and who is like them: `Event.Kin`, if it answers.
+    Kin { artist: str, name: str }
 }
 
 @derive(Copy, Eq, Hash, Show)

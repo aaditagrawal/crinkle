@@ -135,6 +135,10 @@ pub enum Msg {
     SignOut
     /// The question is over.
     StayIn
+    /// Shows only the albums of this genre, or all again.
+    PickGenre(u32)
+    UnfoldGenres
+    OrderAlbums(AlbumOrder)
 }
 
 /// What the window asks of the rest of the program. `on` never does work itself: it leaves these in `State.asks`,
@@ -171,6 +175,8 @@ pub enum Ask {
     TakeOut { list: u32, at: u64, song: u32 }
     /// Finish pending writes, then `State.may_quit`.
     Quit
+    /// What the server knows about an artist; `State.learn_kin` takes the answer.
+    Kin { artist: str, name: str }
 }
 
 @derive(Copy)
@@ -286,6 +292,12 @@ pub struct State {
     pub now_ns: u64 = 0
     pub quitting: bool = false
     back: Vec<Visit> = []
+    /// What was chosen over the album grid.
+    pub pick: Pick = Pick {}
+    /// What the server said about artists, and what of it the open page shows.
+    pub kin: Vec<Kin> = []
+    pub tops: Vec<u32> = []
+    pub like: Vec<u32> = []
 }
 
 pub fn State.grid(s: State) -> Grid { s.grid_of(s.w, s.h) }
@@ -327,19 +339,27 @@ pub fn State.albums_of(s: State, from: Source) -> [u32] {
 
 /// How many albums a band shows; `.Library` is every album in the library's order.
 pub fn State.album_count(s: State, from: Source) -> u64 {
-    if from is .Library { s.lib.albums.len() } else { s.albums_of(from).len() }
+    if from is .Library { if s.pick.is_plain() { s.lib.albums.len() } else { s.pick.list.len() } } else { s.albums_of(from).len() }
 }
 
 pub fn State.album_at(s: State, from: Source, i: u64) -> u32 {
-    if from is .Library { i.to_u32() } else { s.albums_of(from)[i] }
+    if from is .Library { if s.pick.is_plain() { i.to_u32() } else { s.pick.list[i] } } else { s.albums_of(from)[i] }
 }
 
 pub fn State.artist_count(s: State, from: Source) -> u64 {
-    if from is .Found { s.found.artists.len() } else { s.lib.artists.len() }
+    match from {
+        .Found => s.found.artists.len()
+        .Similar => s.like.len()
+        _ => s.lib.artists.len()
+    }
 }
 
 pub fn State.artist_at(s: State, from: Source, i: u64) -> u32 {
-    if from is .Found { s.found.artists[i] } else { i.to_u32() }
+    match from {
+        .Found => s.found.artists[i]
+        .Similar => s.like[i]
+        _ => i.to_u32()
+    }
 }
 
 pub fn State.song_count(s: State, from: Source) -> u64 { s.songs_of(from).len() }
@@ -387,7 +407,11 @@ priv fn fill_sheet(s: State, g: Grid, mut out: Sheet) {
             out.add(.Label { text: .RecentlyAdded }, LABEL_H, show_new)
             out.add(.Albums { from: .Newest }, card_row_height(grid) + SHELF_FOOT + GUT, show_new)
         }
-        .Albums => out.add(.Albums { from: .Library }, card_row_height(grid), grid.rows(s.lib.albums.len()))
+        .Albums => if !s.lib.albums.is_empty() {
+            out.add(.Space, PICK_TOP, 1)
+            out.add(.Pick, PICK_H, s.pick_rows(g))
+            out.add(.Albums { from: .Library }, card_row_height(grid), grid.rows(s.album_count(.Library)))
+        }
         .Artists => out.add(.Artists { from: .Library }, face_row_height(grid), grid.rows(s.lib.artists.len()))
         .Songs => add_songs(mut out, .Library, s.lib.order.len())
         .Album { .. } | .Playlist { .. } | .Ring { .. } => {
@@ -396,13 +420,15 @@ priv fn fill_sheet(s: State, g: Grid, mut out: Sheet) {
         }
         .Artist { .. } => {
             out.add(.Hero, hero_height(g), 1)
+            add_tops(mut out, s)
             let n = s.albums_of(.OfArtist).len()
             if n > 0 {
                 out.add(.Label { text: .Albums }, LABEL_H, 1)
                 out.add(.Albums { from: .OfArtist }, card_row_height(grid), grid.rows(n))
-                out.add(.Label { text: .Songs }, LABEL_H + 12.0, if s.rows.is_empty() { 0 } else { 1 })
             }
+            if n > 0 || !s.tops.is_empty() { out.add(.Label { text: .Songs }, LABEL_H + 12.0, if s.rows.is_empty() { 0 } else { 1 }) }
             add_songs(mut out, .Page, s.rows.len())
+            add_like(mut out, s, grid)
         }
         .Search => {
             if s.searched && s.lib.known && s.found.is_empty() && !s.query.trim().is_empty() { out.add(.Note, 96.0, 1) }

@@ -62,6 +62,8 @@ pub enum Event {
     Obeyed(u64)
     /// Everything is written; `Core.serve` returns.
     Over
+    /// What the server knows about the artist with this id: songs, the best known first, and ids of artists like this one.
+    Kin { artist: str, songs: Vec<u32>, like: Vec<str> }
 }
 
 /// The way from the player to the window: a queue, and a descriptor that is readable while something waits in it.

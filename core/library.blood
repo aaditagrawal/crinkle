@@ -36,6 +36,8 @@ pub struct Album {
     pub cover: u32 = 0
     /// By disc and track.
     pub songs: Vec<u32> = []
+    /// When its last song joined the library, in Unix ms, or 0.
+    pub added: i64 = 0
 }
 
 pub struct Artist {
@@ -76,6 +78,8 @@ pub struct Library {
     pub joined: Vec<u32> = []
     /// Songs by their last play, the latest first, up to `HEARD` of them.
     pub heard: Vec<u32> = []
+    /// The genre with the most albums first.
+    pub genres: Vec<Genre> = []
 }
 
 /// As many last plays as are worth telling apart.
@@ -242,6 +246,7 @@ pub fn build_library(songs: Catalog, lists: [PlaylistFile], mut covers: CoverNam
         l.songs.push(move one)
     }
     l.order = sorted(move titles)
+    for i in 0..l.albums.len() { l.albums[i].added = added[i] }
     for al in mut l.albums {
         al.songs.sort_by { a, b =>
             let x = songs.list[a.to_u64()]
@@ -259,6 +264,7 @@ pub fn build_library(songs: Catalog, lists: [PlaylistFile], mut covers: CoverNam
     l.recent = latest(album_order, played, l.albums.len())
     l.newest = latest(album_order, added, l.albums.len())
     link_artists(mut l)
+    l.genres = genres_of(songs, l.albums)
     l.rings = rings_of(songs, l.order, now)
     l.joined = joined_of(songs, l)
     l.heard = heard_of(songs, l.order)

@@ -19,6 +19,11 @@ const LISTS: [str; 12] = [
     "First coffee", "Loud", "Gym", "For Nell", "Slow evenings", "Everything with brass",
 ]
 
+const GENRES: [str; 17] = [
+    "Ambient", "Jazz", "Folk", "Electronic", "Indie Rock", "Classical", "Soul", "Hip-Hop", "Post-Punk", "Dream Pop", "Bossa Nova", "Techno",
+    "Singer-Songwriter", "Dub", "Film Score", "Krautrock", "Modern Classical",
+]
+
 fn pick(seed: u64, n: u64) -> u64 { mix(seed) % n }
 
 @overflow(wrap)
@@ -82,6 +87,17 @@ pub fn fixture_library(n: u64) -> Library {
     for i in 0..n { if lib.songs[i].plays > 0 { lib.heard.push(i.to_u32()) } }
     lib.heard.sort_by_key { i => mix(i.to_u64() + 5) }
     lib.heard.truncate(512)
+    for name in GENRES { lib.genres.push(Genre { name: name.clone() }) }
+    for a in 0..albums {
+        lib.albums[a].added = 1_600_000_000_000 + pick(a + 40, 2000).to_i64() * 86_400_000
+        // One or two for each album, the first ones more often.
+        let one = pick(a + 7, 1 + pick(a + 70, GENRES.len()))
+        let two = pick(a + 700, GENRES.len())
+        lib.genres[one].albums.push(a.to_u32())
+        if a % 3 == 0 && two != one { lib.genres[two].albums.push(a.to_u32()) }
+    }
+    lib.genres.retain { one => !one.albums.is_empty() }
+    lib.genres.sort_by { x, y => y.albums.len().cmp(x.albums.len()).then(x.name.cmp(y.name)) }
     lib.seal()
     lib
 }

@@ -2,7 +2,8 @@
 /// `shots FOLDER [PAGE,PAGE] [WIDTH]`. It is how the look is checked, and it opens no window.
 namespace app.shots
 
-const PAGES: [str; 105] = [
+const PAGES: [str; 109] = [
+    "albums-genre", "albums-open", "albums-keys", "artist-end",
     "alone", "deep", "deep-home",
     "rail-bottom", "no-lib", "err-address", "err-rejected", "err-offline", "err-secure", "sign-empty", "signing", "folded", "folded-playing", "huge", "huge-playing", "huge-songs", "long-playing", "offline", "unsynced", "ended", "typing-search", "hov-cover", "hov-bars", "hov-tab", "hov-album", "hov-ring", "hov-rail", "hov-hero", "hov-lyric", "hov-star", "hov-time", "hov-next-link", "hov-volume", "foc-1", "foc-3", "foc-8", "foc-14", "foc-25", "foc-40", "foc-album", "foc-artists", "bottom", "short-list", "world-search",
     "two-lines", "three-lines", "three-beside", "hour", "hour-playing", "plain", "plain-side", "rest", "opening", "line-focus",
@@ -94,12 +95,12 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
     }
     let cmds: ui.Cmds<app.Msg> = ui.Cmds.new<app.Msg>()
     let say: Option<app.Msg> = match name {
-        "albums" | "world-albums" => .Some(.Open(.Albums))
+        "albums" | "world-albums" | "albums-genre" | "albums-open" | "albums-keys" => .Some(.Open(.Albums))
         "artists" | "world-artists" => .Some(.Open(.Artists))
         "songs" | "scrolled" | "world" => .Some(.Open(.Songs))
         "album" => .Some(.Open(.Album { ix: 3 }))
         "world-album" => .Some(.Open(.Album { ix: 16 }))
-        "artist" => .Some(.Open(.Artist { ix: 1 }))
+        "artist" | "artist-end" => .Some(.Open(.Artist { ix: 1 }))
         "playlist" | "empty-list" | "keys" | "paused" | "over-row" => .Some(.Open(.Playlist { ix: 1 }))
         "over-next" | "to-next" | "to-list" | "to-fresh" => .Some(.Open(.Songs))
         "sorted" => .Some(.Open(.Playlist { ix: 1 }))
@@ -178,6 +179,17 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
             s.sign_in_fault = .Unreachable
         }
         _ => {}
+    }
+    if name == "albums-genre" || name == "albums-open" {
+        app.on(mut s, .PickGenre(12), mut cmds)
+        app.on(mut s, .OrderAlbums(.Year), mut cmds)
+        if name == "albums-open" { app.on(mut s, .UnfoldGenres, mut cmds) }
+    }
+    if name == "albums-keys" { app.on(mut s, .Step { rows: 1, cells: 0 }, mut cmds) }
+    if name.starts_with("artist") {
+        for i in 0..s.lib.artists.len() { s.lib.artists[i].id = "ar$i" }
+        let _ = s.learn_kin(app.Kin { id: "ar1", songs: s.lib.artists[1].songs[4..7].to_vec(), like: ["ar3", "ar8", "ar5", "ar10", "ar2", "ar6"] })
+        if name == "artist-end" { app.on(mut s, .Edge { end: true }, mut cmds) }
     }
     let _ = app.pretend(mut s)
     if name.starts_with("board-") || name.starts_with("vast") {

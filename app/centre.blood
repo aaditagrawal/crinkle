@@ -105,6 +105,7 @@ fn band_row(mut v: ui.View<Msg>, s: State, g: Grid, sh: Sheet, at: Spot, run: Ru
             name_row(mut v, s, g, at, p.name, p.cover, .Open(.Playlist { ix: i }))
         }
         .Space => {}
+        .Pick => pick_row(mut v, s, g, at.ix)
         .Note => {
             gap(mut v, "in", g.margin())
             line(mut v, "text", if s.trouble is .NoLibrary { s.trouble.line() } else { "No results" }, 28.0, LIGHT, TEXT, run.h)

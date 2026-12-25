@@ -647,6 +647,7 @@ pub fn Mind.obey(mut m: Mind, move c: Command, now: Now) {
         .Covers(_) | .Search(_) => {}
         .Remember(_) => m.settings_at = soon(m, m.settings_at, 1000)
         .Quit => quit(mut m)
+        .Kin { .. } => {}
     }
     settle(mut m)
 }

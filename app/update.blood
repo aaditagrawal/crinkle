@@ -240,6 +240,9 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.after(std.time.millis(LEAVE_MS), .StayIn)
         }
         .StayIn => s.leaving = false
+        .PickGenre(i) => pick_genre(mut s, i)
+        .UnfoldGenres => unfold_genres(mut s)
+        .OrderAlbums(by) => pick_order(mut s, by)
     }
 }
 
@@ -270,6 +273,7 @@ fn show(mut s: State, v: Visit) {
     s.jump += 1
     s.sort = v.sort
     fill_rows(mut s)
+    ask_kin(mut s)
     if v.page is .Playlist { ix } { show_list(mut s, ix) }
     s.scroll = v.scroll
     settle_scroll(mut s)
@@ -304,6 +308,8 @@ fn forget_listener(mut s: State) {
     s.found.clear()
     s.query.clear()
     s.back.clear()
+    s.pick = Pick {}
+    s.kin.clear()
     s.naming = .None
     s.press = .None
     s.typing = false
@@ -331,6 +337,8 @@ fn fill_rows(mut s: State) {
     for i in s.rows { total += s.lib.songs[i.to_u64()].seconds.to_u64() }
     s.row_seconds = total
     lay_out(mut s)
+    if s.page is .Albums { lay_albums(mut s) }
+    fill_kin(mut s)
 }
 
 fn go_back(mut s: State) {

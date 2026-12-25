@@ -1,0 +1,41 @@
+/// The genres of the library, from what its songs name.
+namespace core
+
+/// A genre, and the albums with a song that names it, by their rows.
+pub struct Genre {
+    pub name: str = ""
+    pub albums: Vec<u32> = []
+}
+
+/// The genre with the most albums first, equal ones by name. Names that differ only in capitals are one, written as the
+/// first album has it.
+fn genres_of(songs: Catalog, albums: [Album]) -> Vec<Genre> {
+    let out: Vec<Genre> = []
+    // A catalog holds every word once, so most songs are answered without reading a name.
+    let by_word: Map<u32, u32> = Map.new()
+    let by_name: Map<str, u32> = Map.new()
+    for a in 0..albums.len() {
+        for song in albums[a].songs {
+            for t in songs.genres(song.to_u64()) {
+                if t.is_empty() { continue }
+                let row: u32 = 0
+                if by_word.lookup(t.at) is .Some(at) { row = at } else {
+                    let low: str = ""
+                    let word: view str = songs.get(t)
+                    low.push(std.text.ascii_lower_str(word.to_owned()))
+                    row = by_name.lookup(low) ?? out.len().to_u32()
+                    if row.to_u64() == out.len() {
+                        by_name.insert(move low, row)
+                        out.push(Genre { name: songs.get(t).to_owned() })
+                    }
+                    by_word.insert(t.at, row)
+                }
+                let g = row.to_u64()
+                let n = out[g].albums.len()
+                if n == 0 || out[g].albums[n - 1] != a.to_u32() { out[g].albums.push(a.to_u32()) }
+            }
+        }
+    }
+    out.sort_by { x, y => y.albums.len().cmp(x.albums.len()).then(x.name.cmp(y.name)) }
+    out
+}
