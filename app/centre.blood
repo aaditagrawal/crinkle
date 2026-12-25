@@ -292,6 +292,7 @@ fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
         act_round(mut v, song.spoken, s.quiet(t.under), ROW_R, .Play { from, at: at.ix.to_u32() })
         if picked { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
         takes(mut v, load, tap)
+        row_input(mut v, s, from, at.ix)
         if !cursor { glow(mut v, over) }
         let bright = if s.carried() is .Some(_) { t.soft } else { t.text }
         if !faulty && !alone && song.artist_ix != NONE {
@@ -318,11 +319,16 @@ fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
             }
         }
     }
-    // With a key held a press chooses the row, wherever on it.
+    row_input(mut v, s, from, at.ix)
+}
+
+/// With a key held a press chooses the row. The toolkit offers a press only to the control under the pointer, and the wheel
+/// only to the nearest listener, so both the row and the control that fills it listen.
+fn row_input(mut v: ui.View<Msg>, s: State, from: Source, ix: u64) {
+    let table = from == table_of(s.page)
     v.on_input() { move e =>
         match e.kind {
-            .Down { button, .. } if button is .Left && (e.mods.cmd || e.mods.shift) && !e.mods.opt && from == table_of(s.page) => .Send(.Pick { row: at.ix.to_u32(), reach: e.mods.shift })
-            // The toolkit asks only the nearest listener about the wheel.
+            .Down { button, .. } if button is .Left && (e.mods.cmd || e.mods.shift) && !e.mods.opt && table => .Send(.Pick { row: ix.to_u32(), reach: e.mods.shift })
             .Wheel { dy, .. } => .Send(.Scroll(dy))
             _ => .Pass
         }

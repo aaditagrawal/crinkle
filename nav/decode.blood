@@ -227,7 +227,9 @@ priv fn SongReader.song(mut r: SongReader, mut p: std.json.Pull) fails { std.jso
             },
             9 => {
                 if is_key(k, "playCount") { s.plays = num_u32(mut p)? }
-                else if is_key(k, "starredAt") { s.starred = date(mut p)? }
+                else if is_key(k, "starredAt") { s.starred = date(mut p)?
+            // The server keeps the date of a star that was taken away, and then leaves "starred" out.
+            if star is .None { star = .Some(false) } }
                 else if is_key(k, "createdAt") { entered = date(mut p)? }
                 else if is_key(k, "updatedAt") { s.updated = date(mut p)? }
                 else { known = false }
@@ -659,7 +661,9 @@ priv fn read_album(mut p: std.json.Pull) -> Album fails { std.json.Bad } {
         else if is_key(k, "createdAt") || is_key(k, "created") { a.added = date(mut p)? }
         else if is_key(k, "importedAt") { a.changed = date(mut p)? }
         else if is_key(k, "playDate") || is_key(k, "played") { a.played = date(mut p)? }
-        else if is_key(k, "starredAt") { a.starred = date(mut p)? }
+        else if is_key(k, "starredAt") { a.starred = date(mut p)?
+            // The server keeps the date of a star that was taken away, and then leaves "starred" out.
+            if star is .None { star = .Some(false) } }
         else if is_key(k, "starred") {
             if p.peek_kind()? is .Bool { star = .Some(p.read_bool()?) } else { a.starred = date(mut p)? }
         }
@@ -681,7 +685,9 @@ priv fn read_artist(mut p: std.json.Pull) -> Artist fails { std.json.Bad } {
         else if is_key(k, "playCount") { a.plays = num_u32(mut p)? }
         else if is_key(k, "rating") || is_key(k, "userRating") { a.rating = num_u8(mut p)? }
         else if is_key(k, "playDate") || is_key(k, "played") { a.played = date(mut p)? }
-        else if is_key(k, "starredAt") { a.starred = date(mut p)? }
+        else if is_key(k, "starredAt") { a.starred = date(mut p)?
+            // The server keeps the date of a star that was taken away, and then leaves "starred" out.
+            if star is .None { star = .Some(false) } }
         else if is_key(k, "starred") {
             if p.peek_kind()? is .Bool { star = .Some(p.read_bool()?) } else { a.starred = date(mut p)? }
         }
