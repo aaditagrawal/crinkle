@@ -268,20 +268,21 @@ pub fn rings(mut v: ui.View<Msg>, s: State, g: Grid, h: f32) {
         let w = c.width(k) - GUT
         // Where there is room the arc stands beside the number, else small in the corner over it.
         let roomy = w >= 290.0
-        let side: f32 = if roomy { h - 48.0 } else if w < 150.0 { 36.0 } else if w < 200.0 { 48.0 } else { 64.0 }
+        // Alike over and beside the arc.
+        let edge: f32 = if !g.compact && w < 200.0 { 20.0 } else if g.compact { 16.0 } else { m }
+        let side: f32 = if roomy { h - edge * 2.0 } else if w < 150.0 { 36.0 } else if w < 200.0 { 44.0 } else { 56.0 }
         let thick: f32 = if roomy { 12.0 } else if w < 200.0 { 6.0 } else { 8.0 }
         let on = n > 0
         let pale = k == 0 && on
-        let (ink, soft, track) = if pale { (INK, MUTE_ON_PAPER, INK.with_alpha(0.16)) } else { (if on { PAPER } else { MUTE }, if on { SOFT } else { MUTE }, LINE) }
+        let (ink, soft, track) = if pale { (INK, INK.with_alpha(0.84), INK.with_alpha(0.16)) } else { (if on { PAPER } else { MUTE }, if on { SOFT } else { MUTE }, LINE) }
         if k > 0 { gap(mut v, "gut${k}", GUT) }
         let st = v.style(panel_look(if pale { PALE } else { PANEL }, g.panel_r()))
         v.stack_ix(k, ui.Box { style: st, ..fixed(w, h) }) { mut v =>
             v.row("dial", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
                 v.decorative()
-                let edge: f32 = if roomy { 24.0 } else if g.compact { 14.0 } else { 20.0 }
                 gap(mut v, "to", w - side - edge)
                 v.col("at", wide(side)) { mut v =>
-                    drop(mut v, "above", if roomy { 26.0 } else if g.compact { 14.0 } else { 20.0 })
+                    drop(mut v, "above", edge)
                     v.canvas_static("ring", ui.Size { w: side, h: side }) { mut c =>
                         let mid = ui.canvas.Pt.new(side * 0.5, side * 0.5)
                         let r = (side - thick) * 0.5
@@ -294,15 +295,15 @@ pub fn rings(mut v: ui.View<Msg>, s: State, g: Grid, h: f32) {
             }
             v.col("in", ui.Box.fill()) { mut v =>
                 v.decorative()
-                drop(mut v, "above", if g.compact { 16.0 } else { 22.0 })
+                drop(mut v, "above", if g.compact { 13.0 } else { 23.0 })
                 v.row("say", tall(20.0)) { mut v =>
-                    gap(mut v, "left", m - 4.0)
+                    gap(mut v, "left", m)
                     line(mut v, "name", ring.name(), 13.0, REGULAR, soft, 20.0)
                 }
                 let pt: f32 = if g.compact { 34.0 } else { 44.0 }
-                drop(mut v, "gap", h - 42.0 - pt - (if g.compact { 12.0 } else { 18.0 }))
+                drop(mut v, "gap", h - pt - (if g.compact { 33.0 + 14.0 } else { 43.0 + 22.0 }))
                 if s.lib.known { v.row("many", tall(pt)) { mut v =>
-                    gap(mut v, "left", m - 6.0)
+                    gap(mut v, "left", m - 2.0)
                     line(mut v, "n", grouped(n), pt, LIGHT, ink, pt)
                 } }
             }

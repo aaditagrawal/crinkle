@@ -23,7 +23,7 @@ pub fn rail(mut v: ui.View<Msg>, s: State, g: Grid) {
             if cuts_row(y, RAIL_ROW_H, 8.0) { soft_edge(mut v, "cut", .Top, 0.0) }
             if y + room < rows.to_f32() * RAIL_ROW_H && cuts_row(y + room, RAIL_ROW_H, 8.0) { soft_edge(mut v, "more", .Bottom, room) }
         }
-        foot(mut v, s, g, room, goal is .NewList)
+        foot(mut v, s, g, rail_foot(g), goal is .NewList)
     }
     v.on_input() { move e =>
         match e.kind {

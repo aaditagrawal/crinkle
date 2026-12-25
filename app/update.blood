@@ -427,8 +427,11 @@ fn move_cursor(mut s: State, row: u64, down: bool, mut cmds: ui.Cmds<Msg>) {
     let before = s.scroll
     // The first row of a group shows the heading over it, so the top of a page is never cut off.
     let lead: f32 = if at.ix == 0 { above(sh, at.run, g.body - run.h) } else { head }
-    if at.top - lead < s.scroll { s.scroll = std.num.max<f32>(at.top - lead, 0.0) }
-    if at.top + run.h > s.scroll + g.body { s.scroll = at.top + run.h - g.body }
+    // The air at both ends of a page comes along with its first and its last row.
+    let to = at.top - lead
+    if to < s.scroll { s.scroll = if to <= sh.head { 0.0 } else { to } }
+    let end = at.top + run.h + (if at.run + 1 == sh.len && at.ix + 1 == run.n { sh.foot } else { 0.0 })
+    if end > s.scroll + g.body { s.scroll = end - g.body }
     if std.f32.abs(s.scroll - before) > g.body * 0.75 { s.jump += 1 }
     focus_on(mut s, cell_id(at.row, s.cell), s.scroll != before, mut cmds)
 }

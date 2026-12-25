@@ -127,7 +127,19 @@ pub fn State.next_y(s: State, g: Grid) -> f32 {
 }
 
 /// The rail's list ends where its foot begins.
-pub fn rail_room(g: Grid) -> f32 { g.body - RAIL_TOP - RAIL_ROW_H }
+/// Where less than half of one more row would show it ends with a whole row: a sliver of a cover is worse than air.
+pub fn rail_room(g: Grid) -> f32 {
+    let all = rail_foot(g)
+    let whole = std.f32.floor(all / RAIL_ROW_H) * RAIL_ROW_H
+    if whole > 0.0 && all - whole < RAIL_ROW_H * 0.5 { whole } else { all }
+}
+
+/// Where the foot of the rail begins, under the first row. Its round buttons are as far from the foot of the tile as
+/// from its sides.
+pub fn rail_foot(g: Grid) -> f32 {
+    let side = if g.compact { (g.rail - ROUND) * 0.5 } else { MARGIN_SIDE }
+    g.body - RAIL_TOP - RAIL_ROW_H - (side - (RAIL_ROW_H - ROUND) * 0.5)
+}
 
 /// The rows of the rail's list. A wide rail has the plus at its foot, so the last row is only there while a new playlist
 /// is being named in it.
