@@ -31,7 +31,7 @@ pub struct Frame {
     /// last picture, so that a held tone stands still. Loud parts of the song reach 1, whatever its master.
     pub wave_l: Vec<f32>
     pub wave_r: Vec<f32>
-    /// Milliseconds from its first point to its last, and its highest point in dB below full scale.
+    /// Milliseconds from its first point to its last, and the highest sample of these 40 ms in dB below full scale.
     pub wave_ms: f32 = 42.7
     pub wave_db: f32 = -120.0
     /// Per band, as it is: dB below a sine at full scale. At once up, 110 dB a second down.
