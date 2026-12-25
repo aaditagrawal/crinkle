@@ -14,7 +14,7 @@ blood build app.demo.main             ./demo                               the i
 
 `shots` pages: home lit albums artists songs album artist playlist ring search nothing playing sign-in paused keys trouble
 bare scrolled, `board-0` to `board-5` vast vast-quiet slot beside beside-up, and with a pointer in them: over-row over-next to-next to-list to-new
-sorting-next naming sorted leaving repeat; with nothing played yet: fresh to-fresh; an empty playlist: empty-list; the keyboard on a tab: focus.
+sorting-next naming sorted leaving repeat list-name list-bin list-order next-tools; with nothing played yet: fresh to-fresh; an empty playlist: empty-list; the keyboard on a tab: focus.
 Now playing: two-lines three-lines three-beside (long titles) hour hour-playing (a song of a day) plain plain-side (words without
 times) rest opening (pauses) line-focus folded-playing long-playing unsynced.
 States: rail-bottom no-lib offline folded ended bottom short-list typing-search world-search, huge huge-playing huge-songs (the longest
@@ -173,8 +173,8 @@ One cover from a 640 px JPEG on one worker: 2 ms for a row, 5 ms for the album g
 Ctrl/Cmd+Q is declared first and works on every page and while a field has the focus. Ctrl/Cmd: F search, Left and Right
 previous and next, Up and Down volume. Plain: Space, arrows, Page Up and Down, Home, End, Enter, Escape, Backspace, 1 to 4
 for the tabs, `/` search, `l` lyrics, `s` shuffle the page, `r` radio, `f` star, `m` mute, `o` repeat, `v` next visualiser; over a visualiser `f` is the whole window. On a song: `n` next,
-Shift `n` last, `a` its album, Delete out of the playlist or Up next, Alt Up and Down in Up next. Ctrl/Cmd+Z takes the last
-edit of the queue back. Plain letters go to the field
+Shift `n` last, `a` its album, Delete out of the playlist or Up next, Alt Up and Down in Up next and in an own playlist, F2 its name. Ctrl/Cmd+Z takes the last
+edit of the queue back, or the deletion of a playlist. Plain letters go to the field
 while one has the focus. Now playing: Left and Right move 5 seconds, Up and Down the volume.
 Ctrl/Cmd `+`, `-` and `0`: a larger, a smaller and the desktop's own interface, also while signing in.
 

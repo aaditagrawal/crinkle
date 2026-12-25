@@ -27,9 +27,10 @@ What each system needs is in [docs/BUILD.md](docs/BUILD.md). To install on Linux
 | `/` | search |
 | Enter | play the row |
 | N, Shift+N | play next, play last |
-| Alt+Up, Alt+Down | move in Up next |
+| Alt+Up, Alt+Down | move in Up next or in your playlist |
 | Delete | remove from Up next or from your playlist |
-| Ctrl+Z | take the last queue edit back |
+| F2 | rename your playlist |
+| Ctrl+Z | take the last queue edit back, or bring a deleted playlist back |
 | F | star; over the visualiser, fill the window with it |
 | O | repeat this song |
 | R | radio from this song |
@@ -40,7 +41,7 @@ What each system needs is in [docs/BUILD.md](docs/BUILD.md). To install on Linux
 | Ctrl `+` `-` `0` | size of everything |
 | Ctrl+Q | quit, from anywhere |
 
-On a Mac, Cmd takes the place of Ctrl. Drag songs onto Up next or onto a playlist; click a column to sort.
+On a Mac, Cmd takes the place of Ctrl. Drag songs onto Up next or onto a playlist, or to another place in your own; click a column to sort.
 
 ## Read on
 

@@ -37,7 +37,8 @@ clock_ms() -> u64  needs { Clock }                                        // the
 
 Songs are rows of `Library.songs`, queue entries are `Entry.key`.
 `SignIn SignOut Play Shuffle SetShuffle Radio PlayNext Append Insert Jump Remove Move Undo Toggle Resume Pause Next Previous SeekTo SeekBy Volume Mute Repeat Star
-NewPlaylist AddToPlaylist RemoveFromPlaylist Covers Search Remember Refresh Sleep Wake Quit`
+NewPlaylist AddToPlaylist RemoveFromPlaylist Covers Search Remember Refresh Sleep Wake Quit
+ClearNext RenamePlaylist DeletePlaylist RestorePlaylist MoveInPlaylist`
 
 - `Play { songs, at, source }`: `source` is any text of yours; it comes back in `Queue` events and after a restart.
 - `Insert { songs, to }`: before the entry at place `to`, never before the current song. One step to undo, like every edit.
@@ -50,6 +51,11 @@ NewPlaylist AddToPlaylist RemoveFromPlaylist Covers Search Remember Refresh Slee
   window shows them. `Event.Playlists` answers each at once with all playlists, and again if the server refuses: then the edit is gone from it.
   Edits of a `fixed` playlist are ignored. A new playlist has a made-up `id` until the server names it; after that `was` holds the made-up one, and
   commands understand both.
+- `RenamePlaylist { list, name }`, `DeletePlaylist(list)`, `MoveInPlaylist { list, from, to, song }` are answered the same way. A move is kept as
+  "this song before that one" and worked out in the list as the server has it when it goes out, so what somebody else added meanwhile stays; when
+  one of the two songs is gone there, nothing moves. `RestorePlaylist { list, name, songs }` takes back a deletion the server has not been told
+  of, and otherwise makes a playlist like the deleted one, under a new `id`.
+- `ClearNext` leaves the current song alone in the queue and fetches nothing to follow it. One step to undo.
 - `Covers([CoverAsk { cover, size }])`: the whole wish list, most urgent first, sent again whenever what is visible changes. What is not in the new
   list and has not begun is forgotten. Four at a time. Each asked-for cover ends as one `Event.Cover`.
 - `Search(text)`: of several waiting only the last is answered. An answer names its query.
