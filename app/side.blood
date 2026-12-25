@@ -141,7 +141,7 @@ fn next_row(mut v: ui.View<Msg>, s: State, g: Grid, place: u64) {
         }
         glow(mut v, over)
         if !faulty && song.artist_ix != NONE {
-            link(mut v, "by", song.artist, Link { x: 68.0, y: 26.0, most: w, h: 24.0, pt: 12.0, bright: if s.carried() is .Some(_) { SOFT } else { TEXT } }, .Next(place), .Artist { ix: song.artist_ix })
+            link(mut v, "by", song.artist, Link { x: 68.0, y: 26.0, most: w, h: 24.0, pt: 12.0, bright: if s.carried() is .Some(_) { SOFT } else { TEXT }, focus: s.focus }, .Next(place), .Artist { ix: song.artist_ix })
         }
         if over {
             let name = "Remove "

@@ -145,6 +145,27 @@ test "the keyboard shows on a lyric line, and a click leaves no sign" {
     assert r.w.rect_of(row.child("focus")) is .None
 }
 
+test "every name that is a link shows the keyboard, in the player, in Up next and in now playing" {
+    for page in [Page.Home, .Playing] {
+        let r = rig_of(fixture_state(400), page)
+        let names = page_words().child("names")
+        let song = deck_id().child("song")
+        let links: Vec<ui.Id> = if page is .Home { [song.child("title"), song.child("artist"), next_row_id(r.s.at + 1).child("by")] } else { [names.child("title"), names.child("artist")] }
+        for link in links {
+            for _ in 0u64..160 {
+                if r.w.focused() == link.child("link") { break }
+                r.key(.Tab)
+            }
+            assert r.w.focused() == link.child("link") && rest_focus(mut r.w, mut r.s)
+            r.w.invalidate()
+            r.frame()
+            let .Some(line) = r.w.rect_of(link.child("under").child("line")) else { assert false; return }
+            let .Some(name) = r.w.rect_of(link.child("link")) else { assert false; return }
+            assert line.w == name.w && line.y > name.y + name.h * 0.5 && line.y + 2.0 <= name.y + name.h
+        }
+    }
+}
+
 test "lines glide to a near place and leap to a far one" {
     let s = fixture_state(120)
     s.now_ns = 5_000_000_000

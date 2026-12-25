@@ -62,7 +62,7 @@ fn player_cover(mut v: ui.View<Msg>, s: State) {
         .None => 0
     }
     if s.player.song == NONE {
-        v.rect("cover", ui.Box { w: .Fixed { pt: PLAYER_H }, h: .Fill, style: tone(mut v, RAISED) })
+        v.rect("cover", ui.Box { w: .Fixed { pt: PLAYER_H }, h: .Fill, style: tone(mut v, PANEL) })
         return
     }
     v.stack("cover", wide(PLAYER_H)) { mut v =>
@@ -95,9 +95,9 @@ fn player_title(mut v: ui.View<Msg>, s: State, d: Deck) {
         let most = d.title - 24.0
         let load = Load.Song(s.player.song)
         // The title opens its album, the artist the artist's page.
-        let title = Link { x: 16.0, y: 22.0, most, h: 24.0, pt: 15.0, face: MEDIUM, ink: PAPER, bright: PAPER }
+        let title = Link { x: 16.0, y: 22.0, most, h: 24.0, pt: 15.0, face: MEDIUM, ink: PAPER, bright: PAPER, focus: s.focus }
         name_or_link(mut v, "title", song.title, title, load, if song.album_ix == NONE { .None } else { .Some(.Album { ix: song.album_ix }) })
-        let by = Link { x: 16.0, y: 46.0, most, h: 20.0 }
+        let by = Link { x: 16.0, y: 46.0, most, h: 20.0, focus: s.focus }
         name_or_link(mut v, "artist", if fault is .Fine { song.artist } else { fault.line() }, by, load, if !(fault is .Fine) || song.artist_ix == NONE { .None } else { .Some(.Artist { ix: song.artist_ix }) })
     }
 }
@@ -142,7 +142,8 @@ fn bars(mut v: ui.View<Msg>, s: State, w: f32) {
         }
         v.row("ticks", ui.Box.fill()) { mut v =>
             v.decorative()
-            let from: u64 = 0
+            // With no song there is nothing to draw, not even a line.
+            let from: u64 = if s.player.song == NONE { n } else { 0 }
             while from < n {
                 let to = std.num.min<u64>(from + CANVAS_TICKS, n)
                 let part = from / CANVAS_TICKS

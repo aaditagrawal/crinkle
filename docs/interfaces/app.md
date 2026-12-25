@@ -198,6 +198,8 @@ A field with emoji among Latin letters therefore writes the letters in the emoji
 - The toolkit asks only the nearest listener (`on_input`) about the wheel, whatever it answers. A row that listens for
   its focus has to pass the wheel on by itself.
 - What the pointer pressed loses the keyboard again (`rest_focus`), or the next key would draw a frame around it.
+  It also marks an older search when `/` or Ctrl/Cmd+F asks for the field (`mark_query`), so that the next letter replaces it.
+- The rail brings a playlist into view when it is opened or just made (`show_list`, `State.made`).
 - Only the toolkit's own paint knows the focus. `rest_focus` puts it in `s.focus` for what `ui` can't paint, the line under a
   link (`Link.focus`), and answers true when that needs a frame. Call it once a turn, after the input.
 - An empty field writes its name in the colour of its text. Give it a clear one where nothing may show.

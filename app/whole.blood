@@ -35,9 +35,9 @@ pub fn now_playing(mut v: ui.View<Msg>, s: State, g: Grid) {
                         // The letters stand on the edge, not the air before the first of them.
                         let x = NAMES_X - std.f32.floor(n.pt * air(song.title))
                         if n.rows == 1 {
-                            name_or_link(mut v, "title", song.title, Link { x, most: w - NAMES_X - x, h: n.pitch, pt: n.pt, face: SEMIBOLD, ink: PAPER, bright: PAPER }, load, album)
+                            name_or_link(mut v, "title", song.title, Link { x, most: w - NAMES_X - x, h: n.pitch, pt: n.pt, face: SEMIBOLD, ink: PAPER, bright: PAPER, focus: s.focus }, load, album)
                         } else { long_title(mut v, song.title, n, x, w - NAMES_X - x, load, album) }
-                        name_or_link(mut v, "artist", song.artist, Link { x: NAMES_X, y: n.artist_y, most: w - 2.0 * NAMES_X, h: n.artist_h, pt: n.artist_pt }, load, if song.artist_ix == NONE { .None } else { .Some(.Artist { ix: song.artist_ix }) })
+                        name_or_link(mut v, "artist", song.artist, Link { x: NAMES_X, y: n.artist_y, most: w - 2.0 * NAMES_X, h: n.artist_h, pt: n.artist_pt, focus: s.focus }, load, if song.artist_ix == NONE { .None } else { .Some(.Artist { ix: song.artist_ix }) })
                     }
                     if s.lacks_words() {
                         // The cover and the board share the page: one in the square, the other where words would be.
