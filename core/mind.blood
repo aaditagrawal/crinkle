@@ -647,6 +647,28 @@ pub fn Mind.obey(mut m: Mind, move c: Command, now: Now) {
         .Covers(_) | .Search(_) => {}
         .Remember(_) => m.settings_at = soon(m, m.settings_at, 1000)
         .Quit => quit(mut m)
+        .ClearNext => if m.queue.clear_next(ms) {
+            m.shuffle_turn = 0
+            m.more_turn = 0
+            // Cleared is cleared: nothing comes by itself until something else is asked for.
+            if m.queue.now() is .Some(e) { m.barren = e.key }
+        }
+        .RenamePlaylist { list, name } => {
+            let ticket = turn(mut m)
+            if m.door is .Open && m.lists.rename(ticket, list, name, m.facts) { edited(mut m) }
+        }
+        .DeletePlaylist(list) => {
+            let ticket = turn(mut m)
+            if m.door is .Open && m.lists.delete(ticket, list, m.facts) { edited(mut m) }
+        }
+        .RestorePlaylist { list, name, songs } => {
+            let ticket = turn(mut m)
+            if m.door is .Open && m.lists.restore(ticket, list, name, songs, m.facts) { edited(mut m) }
+        }
+        .MoveInPlaylist { list, from, to, song } => {
+            let ticket = turn(mut m)
+            if m.door is .Open && m.lists.reorder(ticket, list, from, to, song, m.facts) { edited(mut m) }
+        }
     }
     settle(mut m)
 }

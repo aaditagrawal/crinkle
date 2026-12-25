@@ -1,0 +1,115 @@
+namespace core
+
+priv fn facts_of() -> Vec<Fact> {
+    let out: Vec<Fact> = []
+    for i in 0u32..30 { out.push(Fact { ms: 1000, cover: i + 100 }) }
+    out
+}
+
+priv fn three() -> Lists {
+    let l = Lists {}
+    l.renew([
+        Playlist { id: "a", name: "Ash", songs: [1, 2, 3, 2] }, Playlist { id: "m", name: "Mist", songs: [9], fixed: true }, Playlist { id: "z", name: "zinc", songs: [4] },
+    ], 0, facts_of())
+    l
+}
+
+priv fn names(l: Lists) -> str {
+    let out: str = ""
+    for p in l.shown { out.push("${p.name} ") }
+    out
+}
+
+test "another name shows at once in its place, stays when the server took it, and goes when it refused" {
+    let facts = facts_of()
+    let l = three()
+    assert !l.rename(1, "m", "Fog", facts) && !l.rename(1, "a", "  ", facts) && !l.rename(1, "a", "Ash", facts) && !l.rename(1, "nobody", "x", facts)
+    assert l.rename(1, "a", " Moss ", facts)
+    assert names(l) == "Mist Moss zinc " && l.shown[1].songs == [1, 2, 3, 2] && l.shown[1].id == "a"
+    assert l.send() is .Some(.EditList { ticket: 1, edit: .Rename(_), .. })
+    assert l.answer(1, .Never, .None, 5, facts) is .None
+    assert names(l) == "Ash Mist zinc "
+    assert l.rename(2, "a", "Moss", facts) && l.send() is .Some(_)
+    assert l.answer(2, .Done, .Some(Playlist { id: "a", name: "Moss" }), 6, facts) is .None
+    assert names(l) == "Mist Moss zinc " && l.shown[1].songs == [1, 2, 3, 2] && l.pending() == 0
+    // A library asked for before does not bring the old name back.
+    l.renew([Playlist { id: "a", name: "Ash", songs: [1] }], 4, facts)
+    assert names(l) == "Moss "
+}
+
+test "a deleted list is gone at once, comes back when the server refuses, and an older library does not bring it back" {
+    let facts = facts_of()
+    let l = three()
+    assert !l.delete(1, "m", facts) && !l.delete(1, "nobody", facts)
+    assert l.delete(1, "a", facts) && names(l) == "Mist zinc "
+    assert !l.add(2, "a", [1], facts)
+    let _ = l.send()
+    let _ = l.answer(1, .Never, .None, 5, facts)
+    assert names(l) == "Ash Mist zinc "
+    assert l.delete(3, "a", facts) && l.send() is .Some(.EditList { edit: .Delete, .. })
+    let _ = l.answer(3, .Done, .Some(Playlist { id: "a" }), 9, facts)
+    l.renew([Playlist { id: "a", name: "Ash", songs: [1] }, Playlist { id: "z", name: "zinc" }], 7, facts)
+    assert names(l) == "zinc "
+    l.renew([Playlist { id: "a", name: "Ash", songs: [1] }, Playlist { id: "z", name: "zinc" }], 12, facts)
+    assert names(l) == "Ash zinc "
+}
+
+test "a list is had back as itself while the server was not told, and else as one like it" {
+    let facts = facts_of()
+    let l = three()
+    assert l.delete(1, "a", facts) && l.restore(2, "a", "Ash", [1, 2, 3, 2], facts)
+    assert l.pending() == 0 && l.shown[0].id == "a" && l.shown[0].songs == [1, 2, 3, 2]
+    assert l.delete(3, "a", facts) && l.send() is .Some(_)
+    assert l.restore(4, "a", "Ash", [1, 2, 3, 2], facts)
+    assert l.pending() == 2 && l.shown[0].id == "+4" && l.shown[0].songs == [1, 2, 3, 2]
+    let _ = l.answer(3, .Done, .Some(Playlist { id: "a" }), 9, facts)
+    assert l.send() is .Some(.EditList { ticket: 4, edit: .New { .. }, .. }) && names(l) == "Ash Mist zinc "
+}
+
+test "a song moved in a list shows at once, and the cover follows the first song" {
+    let facts = facts_of()
+    for from in 0u64..4 { for to in 0u64..4 {
+        let l = three()
+        let was = l.shown[0].songs.clone()
+        let want = was.clone()
+        shift_one(mut want, from, to)
+        assert l.reorder(1, "a", from, to, was[from], facts) == (from != to)
+        assert l.shown[0].songs == want
+        assert from == to || l.shown[0].cover == want[0] + 100
+    } }
+    let l = three()
+    assert !l.reorder(1, "a", 0, 9, 1, facts) && !l.reorder(1, "a", 0, 1, 3, facts) && !l.reorder(1, "m", 0, 0, 9, facts)
+    assert l.reorder(1, "a", 0, 3, 1, facts) && l.send() is .Some(_)
+    let _ = l.answer(1, .Never, .None, 4, facts)
+    assert l.shown[0].songs == [1, 2, 3, 2]
+}
+
+test "a move is worked out in the list as it is on the server, whoever changed it meanwhile" {
+    // a b c, c before a, while somebody put x and y in.
+    assert moved_ids(["x", "a", "b", "y", "c"], "c", 0, "a", 0) == ["x", "c", "a", "b", "y"]
+    assert moved_ids(["a", "b", "x"], "a", 0, "", 0) == ["b", "x", "a"]
+    // The song is gone, or the one it should go before: nothing is touched.
+    assert moved_ids(["b", "x"], "a", 0, "b", 0) == ["b", "x"]
+    assert moved_ids(["a", "x"], "a", 0, "b", 0) == ["a", "x"]
+    // Equal songs: the one that was meant.
+    assert moved_ids(["b", "a", "b"], "b", 1, "b", 0) == ["b", "b", "a"]
+}
+
+test "what is not answered comes back after a restart" {
+    let facts = facts_of()
+    let l = three()
+    assert l.rename(1, "a", "Moss", facts) && l.reorder(2, "a", 0, 1, 1, facts) && l.delete(3, "z", facts)
+    let kept = l.promises()
+    let next = three()
+    next.take_up(kept, [7, 8, 9], facts)
+    assert names(next) == "Mist Moss " && next.shown[1].songs == [2, 1, 3, 2]
+}
+
+test "the queue is cleared behind the current song in one step, and one step brings it back" {
+    let q = Queue {}
+    q.replace([1, 2, 3, 4], 1, "p", false, 0)
+    let now = q.now()
+    assert q.clear_next(500) && q.len() == 2 && q.now() == now && q.source == "p"
+    assert !q.clear_next(500)
+    assert q.undo() is .Some(_) && q.len() == 4 && q.now() == now
+}

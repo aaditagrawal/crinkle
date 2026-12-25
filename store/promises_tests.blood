@@ -8,6 +8,7 @@ test "promises come back whole, and a damaged file is none" {
             stars: [("s1", true), ("s2", false)]
             edits: [
                 Edit { list: "+5", name: "Fog", songs: ["s1", "s2"] }, Edit { list: "p1", songs: ["s3"], takes_out: true, nth: 2, sent: true, before: ["s3", "s9", "s3"] },
+                Edit { list: "p1", name: "Moss", kind: .Rename }, Edit { list: "p2", kind: .Delete, sent: true }, Edit { list: "p3", songs: ["s1", "s2"], nth: 1, to_nth: 4, kind: .Move },
             ]
         }
         save_promises(a, p)?

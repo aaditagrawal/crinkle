@@ -232,6 +232,26 @@ pub fn remove_from_playlist(s: Session, playlist: str, places: [u64]) needs { ht
     accept(tell(s, "updatePlaylist", move q, .Unsent)?)?
 }
 
+/// Gives a playlist another name.
+pub fn rename_playlist(s: Session, playlist: str, name: str) needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let q = signed(s)
+    add(mut q, "playlistId", playlist)
+    add(mut q, "name", name)
+    accept(tell(s, "updatePlaylist", move q, .Unsent)?)?
+}
+
+/// Makes these the songs of a playlist, in this order. Its name stays.
+pub fn fill_playlist(s: Session, playlist: str, songs: [str]) needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let q = signed(s)
+    add(mut q, "playlistId", playlist)
+    for id in songs { add(mut q, "songId", id) }
+    accept(tell(s, "createPlaylist", move q, .Unsent)?)?
+}
+
+pub fn delete_playlist(s: Session, playlist: str) needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    accept(tell(s, "deletePlaylist", with_id(s, playlist), .Unsent)?)?
+}
+
 /// Opens a connection ahead of need, so the next call or song skips about 150 ms of TLS. Cheap and safe to call often.
 /// The server closes idle connections after a while; the pool lets go of its own after 85 seconds.
 pub fn warm(s: Session) needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
