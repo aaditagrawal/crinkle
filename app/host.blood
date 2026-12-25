@@ -70,6 +70,8 @@ pub struct Host {
     /// The window is an X server's. Elsewhere nobody else reads what comes for it.
     priv on_x: bool = false
     priv drawn: u64 = 0
+    /// The longest sleep. The window's own is as good as for ever; what drives it step by step looks more often.
+    pub rest_ms: u64 = 60_000
     /// Everything is written: the window may go.
     pub over: bool = false
 }
@@ -1072,7 +1074,7 @@ pub fn Host.turn(mut h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, c: c
         h.on_x = true
         h.busy_ns = now + 400_000_000
     }
-    r.set_idle_wait_ms(longest_sleep(now, h.busy_ns))
+    r.set_idle_wait_ms(std.num.min<u64>(longest_sleep(now, h.busy_ns), h.rest_ms))
     let more = r.next(mut s,
         { s, mut sh =>
             stage(s, mut sh, bell.fd())

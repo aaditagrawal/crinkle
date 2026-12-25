@@ -201,7 +201,7 @@ priv fn Device.cut_short(mut d: Device, c: Core, mut p: Player, bell: std.sync.C
     }
     let fade = std.num.min((d.rate.to_f64() * FADE_SECONDS).to_u64(), d.period)
     // With the fade behind it that is a fifth of the buffer, a little more than a sound server takes at a time.
-    let keep = (d.buffer / 5).saturating_sub(fade)
+    let keep = std.num.max((d.buffer / 5).saturating_sub(fade), d.buffer / 10)
     let most = std.num.min(d.run, c.hold)
     d.run = 0
     if most <= fade { return }

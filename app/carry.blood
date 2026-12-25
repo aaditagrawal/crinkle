@@ -350,6 +350,8 @@ pub fn give_caret(mut w: ui.Scene<Msg>, mut s: State) -> bool {
     // Not drawn yet: the next turn asks again.
     if w.rect_of(id) is .None { return false }
     s.had_caret = true
+    // Whoever chose a line already is typing there.
+    for line in [FormLine.Server, .User, .Password] { if w.focused() == form_id(line) { return false } }
     put_in(mut w, mut s, .Focus { id })
     true
 }

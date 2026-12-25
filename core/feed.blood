@@ -51,6 +51,8 @@ priv struct Pipe {
     /// How long the file is. The library's word until the server says it: the file may have changed since.
     size: u64 = 0
     pace: Pace = Pace {}
+    /// A hole that could not be filled is left.
+    left: bool = false
 }
 
 /// How the first answer of a song came in.
@@ -198,11 +200,13 @@ priv fn Core.fill(c: Core, s: nav.Session, p: Plan, f: sound.Feed, stop: nav.Sto
     // A file of another length than the library's is not kept.
     if p.from_ms == 0 && (!p.original || size == p.size) { if move c.claim(p, stop) is .Some(d) { hold_keep(mut pipe, move d) } }
     while !stop.is_set() && !f.is_over() {
-        let .Some(order) = f.next_within(60_000) else { continue }
-        match c.carry(s, p, f, order, mut pipe) {
+        let holed = pipe.is_holed(p)
+        let asked = f.next_within(if holed { 0 } else { 60_000 })
+        if asked is .None && !holed { continue }
+        match if asked is .Some(order) { c.carry(s, p, f, order, mut pipe) } else { Result<Carried, nav.Error>.Ok(pipe.patch(s, p)) } {
             .Ok(.Over) => {}
             .Ok(.Kept) => {
-                f.lost(order)
+                if asked is .Some(order) { f.lost(order) }
                 c.end_pipe(p, move pipe)
                 pipe = Pipe { size }
                 if move c.on_disk(p) is .Some(file) {
@@ -212,7 +216,7 @@ priv fn Core.fill(c: Core, s: nav.Session, p: Plan, f: sound.Feed, stop: nav.Sto
                 }
             }
             .Err(e) => {
-                f.lost(order)
+                if asked is .Some(order) { f.lost(order) }
                 pipe.drop_stream()
                 pipe.misses += 1
                 if e is .Stopped { break }
@@ -397,7 +401,7 @@ priv fn Core.carry(c: Core, s: nav.Session, p: Plan, f: sound.Feed, order: sound
         pipe.keep_bytes(at, data)
         pipe.front.see(at, data)
         // The cover in front of the music can be longer than it is worth waiting for.
-        if since == 0 && pipe.front.at > at + data.len() && pipe.is_leaping(p) && pipe.pace.leap(std.sys.Clock.now()) is .Some(far) { f.leap(far) }
+        if pipe.front.at > at + data.len() && pipe.is_leaping(p) && pipe.pace.leap(std.sys.Clock.now()) is .Some(far) { f.leap(far) }
         c.keep_head(p, pipe.size, at, data)
         if f.push(order, data) != .Taken { return .Ok(.Over) }
         at += data.len()
@@ -561,6 +565,24 @@ priv fn Pipe.is_leaping(p: Pipe, plan: Plan) -> bool needs { std.sys.Clock } {
     if !plan.original || plan.ms < LEAP_MS || p.size == 0 { return false }
     let took_ms = std.sys.Clock.now().saturating_sub(p.pace.since_ns) / 1_000_000
     if p.stream is .Some(st) { st.can_leap() && p.pace.bytes / 2 > p.size / plan.ms * took_ms } else { false }
+}
+
+/// Whether the disk misses a part of the file, from a jump or a seek.
+priv fn Pipe.is_holed(p: Pipe, plan: Plan) -> bool { plan.original && !p.left && p.size != 0 && p.keep is .Some(_) && p.ready(0) < p.size }
+
+/// Fetches a piece of the first hole while the engine asks for nothing. `Kept` when it was the last one.
+priv fn Pipe.patch(mut p: Pipe, s: nav.Session, plan: Plan) -> Carried needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Clock } {
+    let at = p.ready(0)
+    let size = p.size
+    let data: Vec<u8> = (move try p.read_on(s, plan, at)).ok() ?? []
+    if data.len() == 0 || p.size != size {
+        p.left = true
+        return .Over
+    }
+    p.keep_bytes(at, data)
+    // A disk that takes no more is not asked again.
+    p.left = p.ready(0) <= at
+    if p.ready(0) < size { .Over } else { .Kept }
 }
 
 priv fn Pipe.ready(p: Pipe, at: u64) -> u64 { if p.keep is .Some(d) { d.ready(at) } else { 0 } }

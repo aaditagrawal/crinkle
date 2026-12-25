@@ -583,3 +583,11 @@ test "the sign in page opens with the caret in its first empty line, once" {
         assert !give_caret(mut r.w, mut r.s)
     }
 }
+
+test "a line clicked before the caret is given keeps it" {
+    let r = Rig.new(State { page: .SignIn })
+    r.click_on(form_id(.User))
+    let _ = give_caret(mut r.w, mut r.s)
+    r.frame()
+    assert r.w.focused() == form_id(.User)
+}

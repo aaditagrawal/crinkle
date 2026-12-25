@@ -75,10 +75,10 @@ fn steps(args: Vec<str>, c: core.Core, d: desk.Desk, shop: app.Shop, bell: app.B
     let began = std.perf.now_ns()
     let g = Stage { r: ui.app.Runner.open_headless<app.Win, app.Msg>(), s: app.State.blank(), h: app.Host.new() }
     defer g.r.close()
-    app.install_fonts(mut g.r, app.fonts_dir(["app/assets/fonts", "app/assets/fonts"]))
+    app.install_fonts(mut g.r, app.fonts_dir(["app/assets/fonts"]))
     g.h.settle_in(mut g.s, c, shop, 300)
     say("settled in ${ms_since(began)} ms: ${g.s.lib.songs.len()} songs, sign in page ${g.s.page is .SignIn}")
-    g.r.set_idle_wait_ms(10)
+    g.h.rest_ms = 10
     let _ = g.h.turn(mut g.r, mut g.s, c, d, shop, bell)
     say("first frame after ${ms_since(began)} ms")
     for i in 1..args.len() {
@@ -216,16 +216,16 @@ fn step(mut g: Stage, word: str, rest: str, folder: str, c: core.Core, d: desk.D
         }
         "calm" => {
             // The window's own sleep, so that only what really happens ends it.
-            g.r.set_idle_wait_ms(60_000)
+            g.h.rest_ms = 60_000
             let frames = g.s.covers.frames()
             let t = std.perf.now_ns()
             let turns: u64 = 0
             while ms_since(t) < number(rest) {
-                g.r.set_idle_wait_ms(std.num.max<u64>(number(rest).saturating_sub(ms_since(t)), 1))
+                g.h.rest_ms = std.num.max<u64>(number(rest).saturating_sub(ms_since(t)), 1)
                 let _ = g.h.turn(mut g.r, mut g.s, c, d, shop, bell)
                 turns += 1
             }
-            g.r.set_idle_wait_ms(10)
+            g.h.rest_ms = 10
             say("calm: ${g.s.covers.frames() - frames} frames drawn, $turns turns")
             return true
         }
