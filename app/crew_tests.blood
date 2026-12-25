@@ -1,0 +1,114 @@
+/// The crew of the sign in page: what it hears, when it moves by itself, and that it stays out of the way.
+namespace app
+
+priv fn at_the_door() -> Rig { Rig.new(State { page: .SignIn, server: "https://music.example", user: "vera", now_ns: 5_000_000_000 }) }
+
+test "the crew looks at the pointer, and at a line that gets the caret" {
+    let r = at_the_door()
+    r.send(.Move { x: 300.0, y: 200.0 })
+    r.frame()
+    assert r.s.crew.led && r.s.crew.x == 300.0 && r.s.crew.y == 200.0
+    // Over the form too, where the lines and the button are.
+    let .Some(at) = r.w.rect_of(form_id(.User)) else { assert false; return }
+    r.send(.Move { x: at.x + 20.0, y: at.y + 10.0 })
+    r.frame()
+    assert r.s.crew.x == at.x + 20.0 && r.s.crew.y == at.y + 10.0
+    for line in [FormLine.Server, .User, .Password, .Server] {
+        r.send(.Focus { id: form_id(line) })
+        r.frame()
+        assert r.s.crew.line == Option<FormLine>.Some(line) && !r.s.crew.led
+    }
+    r.send(.Focus { id: ui.Id.none() })
+    r.frame()
+    assert r.s.crew.line is .None
+}
+
+test "it blinks now and then, and one of them peeks at the password" {
+    let r = at_the_door()
+    let .Some(first) = r.s.crew_wake() else { assert false; return }
+    r.say(.CrewTick(first))
+    assert r.s.crew.blinks == 0
+    let was = r.s.now_ns
+    for _ in 0u64..12 {
+        let .Some(at) = r.s.crew_wake() else { assert false; return }
+        // Rests are seconds long, so an idle page draws next to nothing.
+        assert at >= was + 3_500_000_000 && at <= was + 10_000_000_000
+        r.say(.CrewTick(at))
+        was = at
+    }
+    assert r.s.crew.blinks == 12 && !r.s.crew.peek
+    r.say(.CrewLine { line: .Password, on: true })
+    r.say(.CrewTick(r.s.crew_wake() ?? 0))
+    assert r.s.crew.peek
+    r.say(.CrewTick(r.s.crew_wake() ?? 0))
+    assert !r.s.crew.peek
+}
+
+test "it nods while the server is asked, and has no clock on any other page or with less motion" {
+    let r = at_the_door()
+    r.say(.SignIn)
+    for i in 0u32..3 {
+        r.say(.CrewTick(r.s.crew_wake() ?? 0))
+        assert r.s.crew.beats == i + 1
+    }
+    r.s.board.calm = true
+    assert r.s.crew_wake() is .None
+    r.s.board.calm = false
+    r.s.page = .Home
+    assert r.s.crew_wake() is .None
+}
+
+test "the hop lies over the open library for a moment, and presses go through it" {
+    let s = fixture_state(400)
+    s.player.playing = false
+    s.page = .SignIn
+    let r = Rig.new(move s)
+    r.w.prefer(.Full)
+    r.s.crew = Crew { off: true }
+    r.s.page = .Home
+    r.w.invalidate()
+    let off = root_id().child("off")
+    let seen = false
+    for i in 0u64..400 {
+        let _ = r.w.step_with(r.s, mut r.sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+        if r.w.rect_of(off) is .Some(_) && !seen {
+            seen = true
+            // Albums, in the middle of the hop.
+let .Some(at) = r.w.rect_of(root_id().child("body").child("top").child("in").child("tabs").child("hits").child("Albums")) else { assert false; return }
+            let (x, y) = (at.x + at.w * 0.5, at.y + at.h * 0.5)
+            r.send(.Move { x, y })
+            r.send(.Down { x, y })
+            r.send(.Up { x, y })
+        }
+        r.now += 16_000_000
+        r.send(.Tick { now_ns: r.now })
+    }
+    assert seen && r.s.page is .Albums && r.w.rect_of(off) is .None
+}
+
+test "every line and the button of the sign in page are inside the window at every size" {
+    for (w, h) in [(960.0f32, 600.0f32), (1280.0, 800.0), (1600.0, 1000.0), (2560.0, 1440.0)] {
+        let r = Rig.new(State { page: .SignIn, w, h })
+        let last: f32 = 40.0
+        for id in [form_id(.Server), form_id(.User), form_id(.Password), body_id().child("form").child("go")] {
+            let .Some(at) = r.w.rect_of(id) else { assert false; return }
+            assert at.y > last && at.x > crew_w(r.s.grid()) && at.x + at.w < w - 20.0 && at.y + at.h < h - 20.0
+            last = at.y + at.h
+        }
+    }
+}
+
+test "the crew droops when the server says no, until something is typed" {
+    let r = at_the_door()
+    r.click_on(form_id(.Password))
+    r.type_in("ab")
+    r.key(.Enter)
+    assert !r.s.crew_sad()
+    r.s.signing_in = false
+    r.s.sign_in_fault = .Rejected
+    assert r.s.crew_sad()
+    r.w.invalidate()
+    r.frame()
+    r.type_in("c")
+    assert !r.s.crew_sad() && r.s.sign_in_fault is .Rejected && r.s.password.value == "abc"
+}

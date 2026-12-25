@@ -39,6 +39,8 @@ pub struct Crew {
     /// When the next blink or beat is due.
     pub due_ns: u64 = 0
     pub beat_ns: u64 = 0
+    /// Something was typed since the server said no, so they are over it.
+    pub over: bool = false
     /// They have hopped off: the library is open.
     pub off: bool = false
 }
@@ -281,7 +283,7 @@ priv fn draw_crinkle(mut c: ui.canvas.Ctx, l: Limb) {
 
 /// The spine of the chilli from its tip to its shoulders: x, y and half its width.
 priv const POD: [(f32, f32, f32); 9] = [
-    (236.0, 92.0, 5.0), (214.0, 62.0, 17.0), (178.0, 47.0, 31.0), (132.0, 48.0, 47.0), (84.0, 66.0, 70.0),
+    (240.0, 98.0, 1.0), (217.0, 64.0, 15.0), (178.0, 47.0, 31.0), (132.0, 48.0, 47.0), (84.0, 66.0, 70.0),
     (42.0, 100.0, 94.0), (14.0, 148.0, 112.0), (2.0, 204.0, 119.0), (0.0, 256.0, 110.0),
 ]
 
@@ -350,7 +352,7 @@ priv fn draw_chilli(mut c: ui.canvas.Ctx, l: Limb) {
     let y = l.b.fy - l.p.gy * 18.0
     l.eye(mut c, u - 33.0, y, 21.0, l.p.shut, SOOT)
     l.eye(mut c, u + 33.0, y, 21.0, l.p.shut, SOOT)
-    l.mouth(mut c, u, y - 49.0, 23.0, 16.0, SOOT)
+    l.mouth(mut c, u, y - 49.0 - 14.0 * l.p.hide, 23.0, 16.0, SOOT)
 }
 
 /// The green cap with its stem. `down` pulls it over the eyes.
@@ -358,20 +360,20 @@ priv fn draw_cap(mut c: ui.canvas.Ctx, l: Limb, down: f32) {
     let left: [ui.canvas.Pt; 64] = [NOWHERE; 64]
     let right: [ui.canvas.Pt; 64] = [NOWHERE; 64]
     let brim = 272.0 - down * 104.0
-    let n: u64 = 9
+    let n: u64 = 17
     for i in 0..n {
-        let a = i.to_f32() / 8.0 * 1.5707964
+        let a = i.to_f32() / 16.0 * 1.5707964
         let t = std.f32.sin(a)
-        let r = (110.0 + down * 18.0) * std.f32.sqrt(std.num.max<f32>(1.0 - t * t * t * t, 0.0))
-        let y = brim + (328.0 - brim) * t
+        let r = (110.0 + down * 16.0) * std.f32.sqrt(std.num.max<f32>(1.0 - t * t * t, 0.0))
+        let y = brim + (332.0 - brim) * t
         left[i] = l.at(-r, y)
         right[i] = l.at(r, y)
     }
     flat(mut c, left, right, n, LEAF)
     // Its edge hangs down in five leaves.
-    let step = (110.0 + down * 18.0) * 0.4
+    let step = (110.0 + down * 16.0) * 0.4
     for i in 0u64..5 { l.dot(mut c, (i.to_f32() - 2.0) * step, brim + 3.0, step * 0.5, LEAF) }
-    l.stroke(mut c, (0.0, 318.0), (0.0, 366.0), (36.0, 388.0), 25.0, LEAF)
+    l.stroke(mut c, (0.0, 322.0), (0.0, 366.0), (36.0, 388.0), 25.0, LEAF)
 }
 
 /// The small loudspeaker: all nerves. Its mouth is its cone, and the beat moves it.
@@ -412,11 +414,14 @@ priv const HOP: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { du
 /// Up and down once on the way from one whole number to the next.
 priv fn pulse(x: f32) -> f32 { std.f32.abs(std.f32.sin((x - std.f32.floor(x)) * 3.1415927)) }
 
+/// Whether they hang their heads: the server said no, and nobody has typed since.
+fn State.crew_sad(s: State) -> bool { !(s.sign_in_fault is .None) && !s.signing_in && !s.crew.over }
+
 /// How body `i` stands. `gaze` is what they look at, in the points of their tile; `hop` is 0 on the ground and 1 gone.
 priv fn pose(mut v: ui.View<Msg>, s: State, f: Floor, i: u64, gaze: Option<(f32, f32)>, hop: f32) -> Pose {
     let b = FEW[i]
     let own = ui.motion.Token { enter: b.spring, exit: b.spring }
-    let sad = !(s.sign_in_fault is .None) && !s.signing_in
+    let sad = s.crew_sad()
     let secret = s.crew.line is .Some(.Password) && !s.signing_in && !sad
     // Only the chilli peeks, and the small one glances over with it.
     let peek = s.crew.peek && i >= 2
