@@ -8,19 +8,15 @@ From another package write every name in full: `viz.Deck.open(..)`, `viz.KINDS`.
 
 | `Kind` | The idea | Made from |
 |---|---|---|
-| `Relief` | The cover is a panel of low plaster in a dark room; the music moves four lamps over it, and how far they reach is how large this part of the song is. | cover |
-| `Sheets` | Left and right channel each punch their own strip of paper, the strips run against each other, light falls through where two holes meet: a steady beat stands still as columns. | song |
-| `Overstrike` | A nine-pin head prints the cover over the length of the song, page over page; quiet passages leave pale bands, loud ones scars. | both |
-| `Rooms` | A floor plan with a room for every range of the sound, as large as its share, hatched as thick as it is loud; a new part of the song is a new plan. | song |
-| `Recall` | The song is one groove that winds inwards; when the music repeats itself, a light runs through the old part of the groove in step with it. | song |
-| `Strata` | A core drilled out of the song: every chord a slab, the present on top, the past pressed together below, every strike a bright seam that sinks. | song |
+| `Spectrum` | The front of a good amplifier: 64 bands (fewer on a narrow board) over a true scale of dB and Hz, caps that hang and fall, the image on the shelf below. Above, the loudest frequency and its height. | song, two colours of the cover |
+| `Scope` | An oscilloscope with a slow phosphor: the bass alone is a hatched swell in the cover's colour, the whole sound a thin white line riding on it, over milliseconds. A kick heaves both, a voice is the fine writing. | song, one colour of the cover |
 
-Calm: Relief, Overstrike, Recall, Strata. Lively: Sheets, Rooms.
+They are instruments: a faint graticule, figures and units in dots, one bright trace, and every figure is true.
 
 ## Calls
 
 ```blood
-pub enum Kind { Relief, Sheets, Overstrike, Rooms, Recall, Strata }          pub const KINDS: [Kind; 6]
+pub enum Kind { Spectrum, Scope }                                            pub const KINDS: [Kind; 2]
 Kind.name(k) -> str                                                          // for settings; the app shows no names
 
 Ear.open(rate: u32, channels: u64 = 2) -> Ear fails { Deaf }                 // 8 to 768 kHz, 1 or 2 channels
@@ -42,8 +38,10 @@ Cover.from_rgba(px: [u8], w: u64, h: u64) -> Cover        Cover.none() -> Cover
 - `deck.screen` has `pixels` (tight RGBA, sRGB, straight alpha, clear between the dots), `width`, `height`: hand them to
   `w.replace_image`. Show the image `deck.wide` by `deck.tall` points large, in the middle of its place; the ground shows through.
 - `seed` is the song's own number: the same song always looks the same. Two boards of one song need only one ear.
-- A design is chosen by opening another `Deck`; the ear goes on. Overstrike then prints what was missed at once. Recall and
-  Strata remember only what they saw.
+- A design is chosen by opening another `Deck`; the ear goes on.
+- `Frame` has for new designs: `db` (64 bands, dB below a sine at full scale), `top` (the loudest of them lately), `pitch()` (Hz),
+  `wave_l` and `wave_r` (512 points, `wave_ms` long, begun so that a held tone stands still) and `wave_db` (its highest point).
+- `field.glow = true` lets dots with more than half light shine into their gaps. `Field.figure`, `signs` and `reads` write figures.
 - `Deck.of(kind, cols, rows, cell, seed, length)` makes a board of so many dots, 8 by 8 up to 320 by 180. `open` picks the pitch.
 - `Cover.from_rgba` with a broken size gives `Cover.none()`, an even grey slope. 100 to 300 pixels a side are plenty.
 
@@ -51,11 +49,9 @@ Cover.from_rgba(px: [u8], w: u64, h: u64) -> Cover        Cover.none() -> Cover
 
 Judged on five real songs (dense and loud, soft piano, beats, voice, a film score with long quiet stretches), tested on made-up ones.
 
-- A soft passage keeps light and movement. Relief opens its eye in the dark and closes it in lasting brightness, over seconds, so a
-  strike or a drop still comes with all its force and a loud master is no white block.
-- A strike shows within two pictures on every design. Sheets: the lamp behind the paper flares. Overstrike: the print trembles with
-  the range of each pin. Recall: a wave runs inwards. Strata: the slab on top lights up, and the last seconds stay in its soft edges.
-- In silence the paper of Sheets and the lamps of Relief stand still. The head, the needle and the core go on with the song.
+- A soft passage keeps light and movement: the scale of the spectrum follows the song by about a dB a second, its figures with it, and
+  the scope opens its height, not all the way.
+- A strike shows within two pictures on every design. In silence nothing moves.
 - Light that moves a whole board goes in steps too small to see (`notch`, `hold`), or every dot would be drawn anew.
 
 ## What it needs from `sound`
@@ -94,23 +90,19 @@ if deck.paint() { image = w.replace_image(image, deck.screen.pixels, deck.screen
 - Pictures of more than a million pixels draw every other row per frame at 50 Hz and more, all rows in the last one before
   a rest. Boards of more than 30,000 dots move every second frame. For a slower pace call `deck.screen.paint(deck.field, true)`.
 - Reduced motion: `dress`, `pose(seed)`, `paint()` once, no tap and no ear. `start` leads back.
-- Not one design flashes: over two test songs no more than one jump of a quarter of the board in any second (the limit is three).
+- Not one design flashes: over two test songs never more than a tenth of the dots change at once (a flash is a quarter of them, three times in a second).
 
 ## Costs
 
-Milliseconds per frame on the i5-10300H laptop, in colour, on a machine that was building other things (load 11), by
-`--time`: the fastest of 60 runs of each of 120 frames after a drop, mean over the frames. The ear costs 0.05, once, whatever the size.
+Milliseconds per frame on the i5-10300H laptop, in colour, on a machine that was building other things (load 12), by
+`--time`: the fastest of 30 runs of each of 120 frames after a drop, mean over the frames. The ear costs 0.06 to 0.1, once, whatever the size.
 
 | step + draw | 344x480 | 1600x900 | 320x180 dots, 1920x1080 px |
 |---|---|---|---|
-| Relief | 0.01 + 0.04 | 0.06 + 0.21 | 0.10 + 0.38 |
-| Sheets | 0.01 + 0.04 | 0.01 + 0.08 | 0.04 + 0.13 |
-| Overstrike | 0.00 + 0.01 | 0.02 + 0.05 | 0.02 + 0.07 |
-| Rooms | 0.01 + 0.02 | 0.01 + 0.06 | 0.07 + 0.25 |
-| Recall | 0.01 + 0.03 | 0.04 + 0.09 | 0.06 + 0.19 |
-| Strata | 0.01 + 0.01 | 0.02 + 0.03 | 0.03 + 0.08 |
+| Spectrum | 0.02 + 0.02 | 0.09 + 0.11 | 0.08 + 0.21 |
+| Scope | 0.04 + 0.05 | 0.13 + 0.14 | 0.15 + 0.26 |
 
 Nothing is allocated between `start` and the next `start` (tested). Uploading the pixels is not in here.
-To look: `blood build viz.sheet.main -o sheet`, then `./sheet OUT` (`--time`, `--flash`, `--pose`, `--try rock 2`, `--strip 56 rooms`).
+To look: `blood build viz.sheet.main -o sheet`, then `./sheet OUT` (`--time`, `--flash`, `--pose`, `--try rock 2`, `--strip 56 scope`).
 Real music: `./sheet OUT --file PCM RGBA FROM TO COUNT` on the window, the right column and the square; `--follow PCM RGBA` writes
 light, movement, white and dark dots of every frame. PCM is `ffmpeg -i SONG -ar 48000 -ac 2 -f f32le`, RGBA a raw cover, 300 by 300.
