@@ -47,8 +47,9 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         s.player.at_ms = 38_000_000
     }
     if name.starts_with("deep") {
-        // A cover whose colour is a dark one.
-        s.player.song = 1_213
+        // As if the cover were a deep blue, which none of the invented ones is.
+        let blue: [u8; 4] = [58, 66, 214, 255]
+        s.covers.learn_tint(app.Art { cover: s.lib.songs[s.player.song.to_u64()].cover, px: 48, look: .Colour }, blue)
     }
     if name == "alone" {
         // No words, and paused since the program began.
