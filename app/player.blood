@@ -173,7 +173,8 @@ fn bars(mut v: ui.View<Msg>, s: State, w: f32) {
     }
 }
 
-const TIME_PT: f32 = 15.0
+/// As large as the title at the other end of the bar, and on its baseline; the format is on the artist's.
+const TIME_PT: f32 = 14.0
 
 /// The room a time needs whatever its digits are, so that what follows stands still while it runs.
 fn clock_width(mut v: ui.View<Msg>, text: str) -> f32 {
@@ -204,8 +205,8 @@ fn readout(mut v: ui.View<Msg>, s: State, g: Grid, d: Deck) {
                 }
             } else { drop(mut v, "times", 24.0) }
             let fault: str = if p.no_output { "Audio output unavailable" } else if s.unsaved_settings { UNSAVED } else { "" }
-            if !fault.is_empty() { line(mut v, "format", fault, 12.0, REGULAR, TEXT, 20.0) } else if p.song != NONE {
-                line(mut v, "format", format_line(p.codec, p.bits, p.rate), 12.0, MONO, MUTE, 20.0)
+            if !fault.is_empty() { line(mut v, "format", fault, 12.0, REGULAR, TEXT, 16.0) } else if p.song != NONE {
+                line(mut v, "format", format_line(p.codec, p.bits, p.rate), 12.0, MONO, MUTE, 16.0)
             }
         }
         let quiet = p.muted || p.volume == 0.0
