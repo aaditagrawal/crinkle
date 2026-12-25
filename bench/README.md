@@ -1,6 +1,6 @@
 # Feishin and Crinkle, side by side
 
-One command, on an idle machine on mains power, with nobody touching it (about 32 minutes):
+One command, on an idle machine on mains power, with nobody touching it (about 32 minutes). `BENCH_SERVER`, `BENCH_USER` and `BENCH_PASSWORD` must be set:
 
     scripts/build-linux.sh && uv run bench/compare.py prepare && uv run bench/compare.py all
 
