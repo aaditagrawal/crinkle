@@ -84,6 +84,8 @@ has_play(mut s, song, at) -> bool  net       report(s, song, state: Playing, pos
 save_queue(s, songs: [str], current, position_ms)  net           // empty clears
 create_playlist(s, name, songs: [str]) -> Playlist  net          add_to_playlist(s, playlist, songs: [str])  net
 remove_from_playlist(s, playlist, places: [u64])  net            // places in playlist_songs, all as before the call
+rename_playlist(s, playlist, name)  net      delete_playlist(s, playlist)  net
+fill_playlist(s, playlist, songs: [str])  net                    // these songs in this order, and no others; the name stays
 ```
 
 - **Trap:** the server counts a play twice when told twice, always answers "ok", and ignores unknown ids. After `.Cut` or `.Timeout` from

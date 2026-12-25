@@ -1,7 +1,19 @@
 /// Stars and playlist edits the server has not taken yet, so that they outlive the app. One small file, written whole.
 namespace store
 
-priv const PROMISES_VERSION: u32 = 1
+priv const PROMISES_VERSION: u32 = 2
+
+/// What an edit does beyond what its other fields say.
+@derive(Copy, Eq)
+pub enum EditKind {
+    /// Makes a list, adds songs or takes one out.
+    Plain
+    /// `name` is the new one.
+    Rename
+    Delete
+    /// The first of `songs` goes before the second, or to the end.
+    Move
+}
 
 /// One edit of a playlist.
 @derive(Eq)
@@ -19,6 +31,9 @@ pub struct Edit {
     /// playlists there were.
     pub sent: bool = false
     pub before: Vec<str> = []
+    pub kind: EditKind = .Plain
+    /// Which of the songs equal to the second of `songs` is meant, from 0.
+    pub to_nth: u32 = 0
 }
 
 @derive(Eq)
@@ -33,11 +48,14 @@ pub fn Promises.is_empty(p: Promises) -> bool { p.stars.is_empty() && p.edits.is
 
 /// None that can be read are none.
 pub fn load_promises(a: Account) -> Promises needs { std.sys.Fs } {
-    let Some(file) = read_frame(std.path.join(a.state, "promises"), .Promises, PROMISES_VERSION, SMALL_FILE) else { return Promises {} }
-    (try parse_promises(file)).ok() ?? Promises {}
+    let path = std.path.join(a.state, "promises")
+    if read_frame(path, .Promises, PROMISES_VERSION, SMALL_FILE) is .Some(file) { return (try parse_promises(file, true)).ok() ?? Promises {} }
+    // From before a list could be renamed.
+    if read_frame(path, .Promises, 1, SMALL_FILE) is .Some(file) { return (try parse_promises(file, false)).ok() ?? Promises {} }
+    Promises {}
 }
 
-priv fn parse_promises(file: [u8]) -> Promises fails { Damaged } {
+priv fn parse_promises(file: [u8], kinds: bool) -> Promises fails { Damaged } {
     let r = std.bytes.Reader.new(file[HEADER..])
     let p = Promises {}
     for _ in 0..get_count(mut r, 5)? {
@@ -50,6 +68,16 @@ priv fn parse_promises(file: [u8]) -> Promises fails { Damaged } {
         e.nth = get_u32(mut r)?
         e.sent = r.bool() ?? fail Damaged {}
         e.before = get_ids(mut r)?
+        if kinds {
+            e.kind = match get_u32(mut r)? {
+                0 => .Plain
+                1 => .Rename
+                2 => .Delete
+                3 => .Move
+                _ => fail Damaged {}
+            }
+            e.to_nth = get_u32(mut r)?
+        }
         p.edits.push(move e)
     }
     p
@@ -72,6 +100,8 @@ pub fn save_promises(a: Account, p: Promises) needs { std.sys.Fs } fails { std.s
         b.push_u32_le(e.nth)
         b.push_byte(if e.sent { 1 } else { 0 })
         put_ids(mut b, e.before)
+        b.push_u32_le(match e.kind { .Plain => 0, .Rename => 1, .Delete => 2, .Move => 3 })
+        b.push_u32_le(e.to_nth)
     }
     write_frame(std.path.join(a.state, "promises"), mut b, .Promises, PROMISES_VERSION)?
 }

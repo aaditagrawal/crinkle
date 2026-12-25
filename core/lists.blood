@@ -9,6 +9,11 @@ pub enum Edit {
     Add(Vec<u32>)
     /// The `nth` time, from 0, that this song stands in the list. A place would be wrong as soon as somebody else edits it.
     Remove { song: u32, nth: u32 }
+    Rename(str)
+    Delete
+    /// The `nth` time `song` stands there goes before the `to_nth` time that `to` does, counted without it, or behind the
+    /// last song when `to` is `NO_SONG`.
+    Move { song: u32, nth: u32, to: u32, to_nth: u32 }
 }
 
 priv struct Pending {
@@ -53,6 +58,8 @@ pub struct Lists {
     priv edits: Vec<Pending> = []
     priv fresh: Vec<Fresh> = []
     priv named: Vec<Alias> = []
+    /// Lists we deleted, and when: a library asked for before that still has them.
+    priv gone: Vec<Fresh> = []
     /// The first edit is on its way. One goes at a time, so that they arrive in order.
     priv busy: bool = false
 }
@@ -89,7 +96,12 @@ priv fn cover_in(songs: [u32], facts: [Fact]) -> u32 {
 /// Does to the list what the edit says.
 priv fn apply(mut p: Playlist, e: Edit) {
     match e {
-        .New { .. } => {}
+        .New { .. } | .Rename(_) | .Delete => {}
+        .Move { song, nth, to, to_nth } => {
+            let songs = p.songs.clone()
+            let anchor: u32 = to
+            if new_places(songs.len(), { i => songs[i] == song }, nth, to != NO_SONG, { i => songs[i] == anchor }, to_nth) is .Some((a, b)) { shift_one(mut p.songs, a, b) }
+        }
         .Add(songs) => p.songs.append_copy(songs)
         .Remove { song, nth } => {
             let seen: u32 = 0
@@ -112,6 +124,10 @@ priv fn lay_over(mut l: Lists, facts: [Fact]) {
     for e in l.edits {
         if e.edit is .New { name, songs } {
             put_by_name(mut l.shown, Playlist { id: e.list.clone(), name: name.clone(), songs: songs.clone() })
+        } else if e.edit is .Delete {
+            l.shown.retain { p => p.id != e.list }
+        } else if e.edit is .Rename(name) {
+            call_it(mut l.shown, e.list, name)
         } else if place_of(l.shown, e.list) is .Some(i) {
             apply(mut l.shown[i], e.edit)
         } else { continue }
@@ -128,6 +144,8 @@ pub fn Lists.renew(mut l: Lists, move lists: Vec<Playlist>, asked: u64, facts: [
         let .Some(ours) = place_of(l.server, f.id) else { continue }
         if place_of(now, f.id) is .Some(i) { now[i] = l.server[ours].clone() } else { put_by_name(mut now, l.server[ours].clone()) }
     }
+    l.gone.retain { f => f.turn > asked }
+    for f in l.gone { now.retain { p => p.id != f.id } }
     // One of the two ways to ask the server for them keeps no order.
     now.sort_by { a, b => std.text.ascii_lower_str(a.name).cmp(std.text.ascii_lower_str(b.name)) }
     l.server = move now
@@ -234,7 +252,15 @@ pub fn Lists.answer(mut l: Lists, ticket: u64, answer: Answer, got: Option<Playl
     }
     let made = l.edits[0].edit is .New { .. }
     let was = l.edits[0].list.clone()
-    if answer is .Done && got is .Some(p) {
+    if answer is .Done && l.edits[0].edit is .Delete {
+        l.server.retain { p => p.id != was }
+        l.fresh.retain { f => f.id != was }
+        l.gone.push(Fresh { id: was.clone(), turn })
+    } else if answer is .Done && l.edits[0].edit is .Rename(name) {
+        call_it(mut l.server, was, name)
+        l.fresh.retain { f => f.id != was }
+        l.fresh.push(Fresh { id: was.clone(), turn })
+    } else if answer is .Done && got is .Some(p) {
         let one = p.clone()
         one.cover = cover_in(one.songs, facts)
         let id = one.id.clone()

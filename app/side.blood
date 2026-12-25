@@ -20,7 +20,7 @@ pub fn side(mut v: ui.View<Msg>, s: State, g: Grid) {
             if ahead > 0 || reaching {
                 let h = s.next_tile(g)
                 v.col("up next", ui.Box { h: .Fixed { pt: h }, style: v.style(panel_look(PANEL, g.panel_r())) }) { mut v =>
-                    heading(mut v, "head", "Up next", if s.unsaved_queue { UNSAVED } else { "" }, g.side)
+                    next_head(mut v, s, g)
                     next_list(mut v, s, g, s.next_room(g))
                 }
                 left -= h + GUT

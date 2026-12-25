@@ -97,10 +97,15 @@ No menus, no right click (the toolkit never hears one on Linux), no dialogs. Thi
 | To the end of the queue | drag the row onto Up next, below the last row | Shift+N |
 | Reorder Up next | drag inside it | Alt+Up, Alt+Down |
 | Remove from Up next | the cross that appears while a row there is hovered | Delete |
-| Take the last queue edit back | | Ctrl/Cmd+Z |
+| Clear Up next | the bin that appears in its head while the pointer is on the tile; the playing song goes on | |
+| Keep the queue as a playlist | the `+` beside it; the name is typed in the rail | |
+| Take the last queue edit back, or a deleted playlist | | Ctrl/Cmd+Z |
 | Add to a playlist | drag the row, or the hero of an album, onto the playlist in the rail | |
 | New playlist | drag onto the `+` at the foot of the rail, or click it; its name is typed in place | |
 | Remove from the open playlist | the cross on the hovered row | Delete |
+| Reorder the open playlist, in its own order | drag inside it | Alt+Up, Alt+Down |
+| Rename the open playlist | click its title; Enter keeps, Escape drops | F2 |
+| Delete the open playlist | the bin beside its buttons: the first click inverts it, the second within 3 s does it | |
 | Repeat this song | the repeat mark after `next` in the player; below 1100 pt, in now playing | O |
 | Sort Songs and any song table | click `Song`, `Album`, `Plays` or the clock; again turns it round | |
 | Open the artist or the album | click the name, in any row, in the player bar, in now playing | A opens the album |

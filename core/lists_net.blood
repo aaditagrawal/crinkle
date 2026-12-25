@@ -7,6 +7,10 @@ enum ListEdit {
     New { name: str, ids: Vec<str>, known: Vec<str> }
     Add(Vec<str>)
     Remove { id: str, nth: u32 }
+    Rename(str)
+    Delete
+    /// `to` is empty for the end of the list.
+    Move { id: str, nth: u32, to: str, to_nth: u32 }
 }
 
 /// What a list held before the last try. A try whose answer was lost may have arrived.
@@ -20,6 +24,9 @@ fn Core.list_edit(c: Core, e: Edit, known: [str]) -> ListEdit {
         .New { name, songs } => .New { name: name.clone(), ids: c.ids_of(songs), known: known.to_vec() }
         .Add(songs) => .Add(c.ids_of(songs))
         .Remove { song, nth } => .Remove { id: c.id_of(song), nth }
+        .Rename(name) => .Rename(name.clone())
+        .Delete => .Delete
+        .Move { song, nth, to, to_nth } => .Move { id: c.id_of(song), nth, to: if to == NO_SONG { "" } else { c.id_of(to) }, to_nth }
     }
 }
 
@@ -55,6 +62,13 @@ fn place_in(ids: [str], id: str, nth: u32) -> Option<u64> {
     last
 }
 
+/// The list with one song moved, as [[Edit.Move]] says it. Every other song stays, those of somebody else too.
+fn moved_ids(ids: [str], id: str, nth: u32, to: str, to_nth: u32) -> Vec<str> {
+    let out = ids.to_vec()
+    if new_places(ids.len(), { i => ids[i] == id }, nth, !to.is_empty(), { i => ids[i] == to }, to_nth) is .Some((a, b)) { shift_one(mut out, a, b) }
+    out
+}
+
 /// Whether an earlier try did arrive: there are more of these songs than before it.
 fn was_added(before: [str], now: [str], ids: [str]) -> bool {
     for id in ids { if count_of(now, id) < count_of(before, id) + count_of(ids, id) { return false } }
@@ -67,7 +81,17 @@ fn Core.send_edit(c: Core, mut tried: Tried, ticket: u64, list: str, edit: ListE
     if before is .Some(ids) && tried.ticket != ticket { tried = Tried { ticket, before: ids.clone() } }
     let got: Result<Playlist, nav.Error> = match edit {
         .New { name, ids, known } => c.make_list(mut tried, ticket, name, ids, known)
-        .Add(_) | .Remove { .. } => c.change_list(mut tried, ticket, list, edit)
+        .Add(_) | .Remove { .. } | .Move { .. } => c.change_list(mut tried, ticket, list, edit)
+        // Both can be done twice and come to the same.
+        .Rename(called) => match c.ask({ s => try nav.rename_playlist(s, list, called) }) {
+            .Ok(_) => .Ok(Playlist { id: list.clone(), name: called.clone() })
+            .Err(e) => .Err(e)
+        }
+        .Delete => match c.ask({ s => try nav.delete_playlist(s, list) }) {
+            // Somebody else was faster.
+            .Ok(_) | .Err(.NotFound) => .Ok(Playlist { id: list.clone() })
+            .Err(e) => .Err(e)
+        }
     }
     let answer = answer_of(got)
     c.hear(.Listed { ticket, answer, list: got.ok() })
@@ -109,13 +133,18 @@ priv fn Core.change_list(c: Core, mut tried: Tried, ticket: u64, list: str, edit
     let again = tried.ticket == ticket
     let done = false
     let place: Option<u64> = .None
+    let order: Vec<str> = []
     match edit {
         .Add(ids) => done = again && was_added(tried.before, now, ids)
         .Remove { id, nth } => {
             place = place_in(now, id, nth)
             done = place is .None || (again && count_of(now, id) < count_of(tried.before, id))
         }
-        .New { .. } => {}
+        .Move { id, nth, to, to_nth } => {
+            order = moved_ids(now, id, nth, to, to_nth)
+            done = order == now || (again && moved_ids(tried.before, id, nth, to, to_nth) == now)
+        }
+        .New { .. } | .Rename(_) | .Delete => {}
     }
     let after = now.clone()
     if !done {
@@ -134,7 +163,14 @@ priv fn Core.change_list(c: Core, mut tried: Tried, ticket: u64, list: str, edit
                 }
                 let _ = after.try_remove(at)
             }
-            .New { .. } => {}
+            .Move { .. } => {
+                if c.ask({ s => try nav.fill_playlist(s, list, order) }) is .Err(e) {
+                    tried.sent(ticket, e, now)
+                    return .Err(e)
+                }
+                after = order.clone()
+            }
+            .New { .. } | .Rename(_) | .Delete => {}
         }
         // The server leaves out songs it no longer has. When this look fails, what was sent is the best guess.
         if c.ask({ s => playlist_ids(s, list) }) is .Ok(seen) { after = seen.clone() }
@@ -160,6 +196,17 @@ fn Core.written(c: Core, stars: [(u32, bool)], edits: [Promise]) -> store.Promis
                 e.takes_out = true
                 e.nth = nth
             }
+            .Rename(name) => {
+                e.kind = .Rename
+                e.name = name.clone()
+            }
+            .Delete => e.kind = .Delete
+            .Move { song, nth, to, to_nth } => {
+                e.kind = .Move
+                e.songs = if to == NO_SONG { [c.id_of(song)] } else { [c.id_of(song), c.id_of(to)] }
+                e.nth = nth
+                e.to_nth = to_nth
+            }
         }
         out.edits.push(move e)
     }
@@ -173,7 +220,8 @@ fn Core.read_promises(c: Core, p: store.Promises) -> News {
     let edits: Vec<Promise> = []
     for e in p.edits {
         let songs = c.rows_of(e.songs)
-        let edit: Edit = if !e.name.is_empty() { .New { name: e.name.clone(), songs } } else if songs.is_empty() { continue } else if e.takes_out { .Remove { song: songs[0], nth: e.nth } } else { .Add(songs) }
+        if e.kind is .Move && songs.len() != e.songs.len() { continue }
+        let edit: Edit = if e.kind is .Rename { .Rename(e.name.clone()) } else if e.kind is .Delete { .Delete } else if e.kind is .Move { .Move { song: songs[0], nth: e.nth, to: if songs.len() > 1 { songs[1] } else { NO_SONG }, to_nth: e.to_nth } } else if !e.name.is_empty() { .New { name: e.name.clone(), songs } } else if songs.is_empty() { continue } else if e.takes_out { .Remove { song: songs[0], nth: e.nth } } else { .Add(songs) }
         let known: Vec<str> = if edit is .New { .. } { e.before.clone() } else { [] }
         edits.push(Promise { list: e.list.clone(), edit, sent: e.sent, before: if known.is_empty() { c.rows_of(e.before) } else { [] }, known })
     }

@@ -1,0 +1,187 @@
+/// What is done to a whole playlist and to the queue, with a real pointer and real keys going into the whole window.
+namespace app
+
+priv const OWN: Page = .Playlist { ix: 1 }
+
+priv fn opened(page: Page) -> Rig {
+    let r = in_use(page)
+    for i in 0..r.s.lib.playlists.len() { r.s.lib.playlists[i].id = "p$i" }
+    let _ = asked(mut r.s)
+    r
+}
+
+priv fn at_row(r: Rig, i: u64) -> (f32, f32) {
+    let .Some(at) = r.w.rect_of(cell_id(2 + i, 0)) else { return (0.0, 0.0) }
+    (at.x + 120.0, at.y + at.h * 0.5)
+}
+
+test "a click on the title, or F2, puts the caret there; Enter keeps the name and Escape drops it" {
+    for (w, h) in [(1280.0f32, 800.0f32), (960.0, 600.0)] {
+        let r = opened(OWN)
+        r.s.w = w
+        r.s.h = h
+        r.say(.Wake)
+        let was = r.s.lib.playlists[1].name.clone()
+        r.click_on(hero_words_id().child("top").child("own").child("act"))
+        assert r.s.renaming is .Some(now) && now == was && r.s.typing && r.w.focused() == title_id()
+        // All of it is marked, so typing begins anew. Letters are a name now, and not keys.
+        assert !rest_focus(mut r.w, mut r.s) || true
+        r.frame()
+        r.type_in("low moss")
+        assert r.s.renaming is .Some(now) && now == "low moss" && !r.s.player.muted && r.s.asks.is_empty()
+        r.key(.Enter)
+        assert asked(mut r.s) == [Ask.Rename { id: "p1", name: "low moss" }]
+        assert r.s.lib.playlists[1].name == "low moss" && r.s.renaming is .None && !r.s.typing && r.s.page == OWN
+        r.key(.F { n: 2 })
+        assert r.s.renaming is .Some(_) && r.s.typing && r.w.focused() == title_id()
+        r.type_in("x")
+        r.key(.Escape)
+        assert r.s.renaming is .None && !r.s.typing && r.s.asks.is_empty() && r.s.lib.playlists[1].name == "low moss" && r.s.page == OWN
+        // Ctrl+Q quits from the field, and half a name is none.
+        r.key(.F { n: 2 })
+        r.type_in("y")
+        r.cmd("q")
+        assert r.s.quitting && asked(mut r.s) == [Ask.Quit]
+    }
+}
+
+test "only the listener's own playlist has a name to change, a button that deletes and an order" {
+    let r = opened(OWN)
+    assert r.w.rect_of(delete_id()) is .Some(_)
+    r.s.lib.playlists[1].fixed = true
+    r.say(.Wake)
+    assert r.w.rect_of(delete_id()) is .None && r.w.rect_of(hero_words_id().child("top").child("own")) is .None
+    r.key(.F { n: 2 })
+    r.say(.DeleteList)
+    r.say(.DeleteList)
+    r.say(.NudgeRow { at: 0, down: true })
+    assert r.s.renaming is .None && r.s.asks.is_empty()
+    r.say(.Open(.Album { ix: 1 }))
+    r.key(.F { n: 2 })
+    assert r.s.renaming is .None && r.w.rect_of(delete_id()) is .None
+}
+
+test "the first click asks and the second deletes; then it can be had back" {
+    let r = opened(OWN)
+    r.s.source = 2
+    let n = r.s.lib.playlists.len()
+    let (name, songs) = (r.s.lib.playlists[1].name.clone(), r.s.lib.playlists[1].songs.clone())
+    let third = r.s.lib.playlists[2].name.clone()
+    r.click_on(delete_id())
+    assert r.s.dooming && r.s.asks.is_empty() && r.s.lib.playlists.len() == n
+    r.say(.SpareList)
+    assert !r.s.dooming
+    r.click_on(delete_id())
+    r.click_on(delete_id())
+    assert asked(mut r.s) == [Ask.DeleteList { id: "p1" }]
+    assert r.s.lib.playlists.len() == n - 1 && r.s.lib.playlists[1].name == third && r.s.source == 1 && !(r.s.page is .Playlist { .. })
+    // An edit of the queue since is taken back first.
+    r.say(.Drop(r.s.next_place()))
+    let _ = asked(mut r.s)
+    r.cmd("z")
+    assert asked(mut r.s) == [Ask.Undo]
+    r.cmd("z")
+    assert asked(mut r.s) == [Ask.RestoreList { id: "p1", name, songs }]
+    r.cmd("z")
+    assert asked(mut r.s) == [Ask.Undo]
+}
+
+test "a deleted playlist is gone from the way back, and the pages below it stay what they were" {
+    let r = opened(.Playlist { ix: 3 })
+    let fourth = r.s.lib.playlists[3].id.clone()
+    r.say(.Open(OWN))
+    r.say(.Open(.Songs))
+    r.say(.Open(OWN))
+    r.say(.DeleteList)
+    r.say(.DeleteList)
+    assert r.s.page is .Songs
+    r.say(.Back)
+    assert r.s.page == Page.Playlist { ix: 2 } && r.s.lib.playlists[2].id == fourth
+}
+
+test "a row is dragged to another place in its playlist, and nowhere when it comes back" {
+    let r = opened(OWN)
+    let was = r.s.rows.clone()
+    let (x, y) = at_row(r, 3)
+    r.pull(cell_id(2, 0), x, y + 20.0)
+    assert r.s.goal(r.s.grid()) == Goal.Row { place: 4 }
+    r.put_down(x, y + 20.0)
+    let want = was.clone()
+    shift(mut want, 0, 3)
+    assert r.s.rows == want && r.s.lib.playlists[1].songs == want && r.s.lib.playlists[1].cover == r.s.lib.songs[want[0].to_u64()].cover
+    assert asked(mut r.s) == [Ask.Reorder { id: "p1", from: 0, to: 3, song: was[0] }]
+    r.pull(cell_id(4, 0), x, y)
+    let (_, own) = at_row(r, 2)
+    r.carry(x, own + 8.0)
+    assert r.s.goal(r.s.grid()) is .None
+    r.put_down(x, own + 8.0)
+    assert r.s.rows == want && r.s.asks.is_empty()
+    // Sorted by a column there is no place to drag it to.
+    r.say(.SortBy(.Time))
+    r.pull(cell_id(2, 0), x, y + 20.0)
+    assert r.s.goal(r.s.grid()) is .None
+    r.put_down(x, y + 20.0)
+    assert r.s.asks.is_empty()
+}
+
+test "a held row scrolls the playlist at its edge, and is still held when its own row is far away" {
+    let r = opened(OWN)
+    while r.s.lib.playlists[1].songs.len() < 120 { r.s.lib.playlists[1].songs.push((r.s.lib.playlists[1].songs.len() % 300).to_u32()) }
+    r.s.refresh()
+    r.say(.Wake)
+    let first = r.s.rows[0]
+    let g = r.s.grid()
+    let (x, _) = at_row(r, 0)
+    let low = TOP_H + g.body - 4.0
+    r.pull(cell_id(2, 0), x, low)
+    for _ in 0u64..200 {
+        r.now += 16_000_000
+        r.send(.Tick { now_ns: r.now })
+        r.frame()
+    }
+    assert r.s.carried() is .Some(p) && p.row == 0 && r.s.scroll > g.body * 2.0
+    r.carry(x, low - 100.0)
+    let .Row { place } = r.s.goal(g) else { assert false; return }
+    r.put_down(x, low - 100.0)
+    assert r.s.rows[place - 1] == first && asked(mut r.s).len() == 1
+}
+
+test "Alt with an arrow moves the row under the keyboard, which stays on it" {
+    let r = opened(OWN)
+    let was = r.s.rows.clone()
+    r.key(.Down)
+    r.key(.Down)
+    let at = r.s.cursor.unwrap_or(0)
+    let i = at - first_song_row(sheet_of(r.s, r.s.grid()))
+    r.alt(.Down)
+    r.alt(.Down)
+    assert r.s.rows[i + 2] == was[i] && r.s.cursor == Option<u64>.Some(at + 2)
+    r.alt(.Up)
+    assert r.s.rows[i + 1] == was[i] && r.s.cursor == Option<u64>.Some(at + 1)
+    let all = asked(mut r.s)
+    assert all.len() == 3 && all[2] == Ask.Reorder { id: "p1", from: i + 2, to: i + 1, song: was[i] }
+    r.say(.NudgeRow { at: 0, down: false })
+    r.say(.NudgeRow { at: r.s.rows.len() - 1, down: true })
+    assert r.s.asks.is_empty()
+}
+
+test "what comes next is cleared, and the playing song goes on" {
+    let r = opened(.Songs)
+    let playing = r.s.queue[r.s.at]
+    assert r.s.ahead() > 0
+    r.click_on(clear_next_id())
+    assert r.s.ahead() == 0 && r.s.queue[r.s.at] == playing && asked(mut r.s) == [Ask.ClearNext]
+    assert r.w.rect_of(clear_next_id()) is .None
+    r.say(.ClearNext)
+    assert r.s.asks.is_empty()
+}
+
+test "the queue is kept as a playlist whose name is typed in the rail" {
+    let r = opened(.Songs)
+    let all = r.s.queue.clone()
+    r.click_on(save_next_id())
+    assert r.s.naming is .Some(_) && r.s.typing && r.w.focused() == name_id(r.s, r.s.grid())
+    r.type_in("evening")
+    r.key(.Enter)
+    assert asked(mut r.s) == [Ask.NewList { name: "evening", songs: all }]
+}

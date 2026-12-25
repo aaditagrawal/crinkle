@@ -79,6 +79,14 @@ pub enum Command {
     Sleep
     Wake
     Quit
+    /// Forgets everything after the current song, which goes on. One step to undo.
+    ClearNext
+    RenamePlaylist { list: str, name: str }
+    DeletePlaylist(str)
+    /// Brings a deleted playlist back, or one like it when the server has forgotten it already.
+    RestorePlaylist { list: str, name: str, songs: Vec<u32> }
+    /// Moves the song at place `from`, as the window shows the playlist, so that it stands at `to`.
+    MoveInPlaylist { list: str, from: u64, to: u64, song: u32 }
 }
 
 @derive(Copy, Eq, Hash, Show)

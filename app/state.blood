@@ -139,6 +139,19 @@ pub enum Msg {
     Reach { rows: i64, cells: i64 }
     /// The window in these colours, now and from now on.
     Wear(Palette)
+    /// The caret goes into the title of the open playlist; its name as typed so far; Enter, or the caret left.
+    BeginName
+    NameTo(str)
+    KeepName
+    /// The first one asks, the second one does it.
+    DeleteList
+    SpareList
+    /// Moves the song in this row of the open playlist one row, and the keyboard with it.
+    NudgeRow { at: u64, down: bool }
+    /// Forgets what comes next.
+    ClearNext
+    /// The queue as a new playlist; its name is typed in place.
+    SaveNext
 }
 
 /// What the window asks of the rest of the program. `on` never does work itself: it leaves these in `State.asks`,
@@ -175,6 +188,15 @@ pub enum Ask {
     TakeOut { list: u32, at: u64, song: u32 }
     /// Finish pending writes, then `State.may_quit`.
     Quit
+    /// These name a playlist by its id: its row may be another one by the time the player hears of it.
+    Rename { id: str, name: str }
+    DeleteList { id: str }
+    /// A deleted playlist as it was.
+    RestoreList { id: str, name: str, songs: Vec<u32> }
+    /// The song at `from` in the playlist stands at `to` now.
+    Reorder { id: str, from: u64, to: u64, song: u32 }
+    /// Forget everything after the current song.
+    ClearNext
 }
 
 @derive(Copy)
@@ -292,6 +314,13 @@ pub struct State {
     pub dressing: bool = false
     pub quitting: bool = false
     back: Vec<Visit> = []
+    /// The new name of the open playlist while it is typed, and whether all of it is to be marked at first.
+    pub renaming: Option<str> = .None
+    pub mark_name: bool = false
+    /// The button that deletes the open playlist was clicked once.
+    pub dooming: bool = false
+    /// Playlists that can be had back, the last deleted last.
+    pub gone: Vec<Gone> = []
 }
 
 pub fn State.grid(s: State) -> Grid { s.grid_of(s.w, s.h) }

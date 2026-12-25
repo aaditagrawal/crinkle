@@ -13,7 +13,9 @@ const MAX_BACK: u64 = 64
 const LEAVE_MS: i64 = 3_000
 
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    let had = s.asks.len()
     hear(mut s, move msg, mut cmds)
+    note_edits(mut s, had)
     keep_place(mut s, mut cmds)
 }
 
@@ -76,10 +78,11 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.quitting = true
             // Half a name is no playlist: the caret that leaves with the window confirms nothing.
             s.naming = .None
+            s.renaming = .None
             s.asks.push(.Quit)
         }
         .Open(page) => open(mut s, page)
-        .Back => if s.press is .Some(_) { s.press = .None } else if s.dressing { open_wardrobe(mut s, false, mut cmds) } else if s.naming is .Some(_) {
+        .Back => if s.press is .Some(_) { s.press = .None } else if s.dressing { open_wardrobe(mut s, false, mut cmds) } else if s.renaming is .Some(_) { end_name(mut s, false, mut cmds) } else if s.naming is .Some(_) {
             // Nothing is made, and the caret leaves.
             s.naming = .None
             scroll_rail(mut s, 0.0)
@@ -115,7 +118,7 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let rows = sheet_of(s, s.grid()).rows()
             if rows > 0 { move_cursor(mut s, if end { rows - 1 } else { 0 }, !end, mut cmds) }
         }
-        .Submit => if s.naming is .Some(_) { make_list(mut s, mut cmds) } else { submit(mut s) }
+        .Submit => if s.naming is .Some(_) { make_list(mut s, mut cmds) } else if s.renaming is .Some(_) { end_name(mut s, true, mut cmds) } else { submit(mut s) }
         .Play { from, at } => play_from(mut s, from, at.to_u64())
         .Skip { ahead } => play_at(mut s, s.at + ahead.to_u64())
         .Jump(place) => play_at(mut s, place)
@@ -225,7 +228,7 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .NextBlur(place) => if s.next_focus == Option<u64>.Some(place) { s.next_focus = .None }
         .LyricFocus(i) => s.lyric_focus = .Some(i)
         .LyricBlur(i) => if s.lyric_focus == Option<u64>.Some(i) { s.lyric_focus = .None }
-        .Undo => s.asks.push(.Undo)
+        .Undo => take_back(mut s)
         .Repeat => if s.player.song != NONE {
             s.player.repeat = !s.player.repeat
             s.asks.push(.Repeat { on: s.player.repeat })
@@ -242,6 +245,14 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Wardrobe => open_wardrobe(mut s, !s.dressing, mut cmds)
         .Reach { rows, cells } => reach(mut s, rows, cells, mut cmds)
         .Wear(p) => s.wear(p)
+        .BeginName => begin_name(mut s, mut cmds)
+        .NameTo(text) => if s.renaming is .Some(_) { s.renaming = .Some(move text) }
+        .KeepName => end_name(mut s, true, mut cmds)
+        .DeleteList => delete_list(mut s, mut cmds)
+        .SpareList => s.dooming = false
+        .NudgeRow { at, down } => nudge_row(mut s, at, down, mut cmds)
+        .ClearNext => clear_next(mut s)
+        .SaveNext => if !s.queue.is_empty() { begin_list(mut s, s.queue.clone(), mut cmds) }
     }
 }
 
@@ -267,6 +278,8 @@ fn open(mut s: State, page: Page) {
 fn show(mut s: State, v: Visit) {
     s.page = v.page
     s.board.vast = false
+    s.renaming = .None
+    s.dooming = false
     s.cursor = v.row
     s.cell = v.cell
     s.jump += 1
@@ -312,6 +325,7 @@ fn forget_listener(mut s: State) {
     s.typing = false
     s.rail_scroll = 0.0
     s.made = ""
+    s.gone.clear()
     show(mut s, Visit { page: .SignIn })
 }
 

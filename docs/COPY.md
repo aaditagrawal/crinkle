@@ -44,6 +44,9 @@ Expose selection, disabled state, keyboard shortcuts and slider values through a
 | Playlist cover in collapsed rail | `Open playlist {name}` |
 | Triangle at the top of a page | `Play {name}` |
 | Crossed arrows there | `Shuffle {name}` |
+| Title of the listener's own playlist | `Rename {name}`. Its field is named `Playlist name`; nothing is visible but the name. |
+| Bin there | `Delete {name}`. The visible sign is the bin alone, inverted while it waits for the second click. |
+| Plus and bin beside `Up next` | `New playlist from Up next`, `Clear Up next` |
 | Clock header | `Duration` |
 | Count | Spoken as it is written: `1 song` or `{count} songs` |
 | Row speaker, pause bars, slashed speaker | `Playing`, `Paused`, `Unavailable` respectively. These are indicators. |

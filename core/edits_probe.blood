@@ -197,6 +197,7 @@ priv fn edit_all(c: core.Core, mut s: Seen, url: str, places: store.Places) need
     let down = wait(c, mut s, 5000, { s => songs_of(s, id) == [7, 9, 11] })
     fault(url, "clear")
     check(mut s, up && down, "a refused edit shows and is taken back")
+    change(c, mut s, me, url)
 
     let smart: str = ""
     for p in s.lists { if p.fixed { smart = p.id.clone() } }
@@ -223,6 +224,67 @@ priv fn edit_all(c: core.Core, mut s: Seen, url: str, places: store.Places) need
     check(mut s, told && wait(c, mut s, 12_000, { s => !s.unsaved.queue }), "a queue the disk refuses is said, tried again and settled")
     c.send(.Pause)
     let _ = wait(c, mut s, 2000, { _s => false })
+}
+
+/// Another name, another order, deleting and having back: what the window shows, what the server has, what it refuses, and
+/// a list somebody else changed meanwhile.
+priv fn change(c: core.Core, mut s: Seen, me: nav.Session, url: str) needs { std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks, http.Client } {
+    c.send(.NewPlaylist { name: "Aax other", songs: [1, 2, 3] })
+    let _ = wait(c, mut s, 6000, { s => real(s, "Aax other") })
+    let id = id_of(s, "Aax other")
+    c.send(.RenamePlaylist { list: id.clone(), name: "Aay named" })
+    let up = wait(c, mut s, 1000, { s => id_of(s, "Aay named") == id })
+    let _ = wait(c, mut s, 800, { _s => false })
+    let mine = me.clone()
+    let n: u64 = 0
+    for p in nav.load_playlists(mut mine) ?? [] { if p.name == "Aay named" && p.id == id { n += 1 } }
+    check(mut s, up && n == 1 && there(s, me, id) == [1, 2, 3], "a playlist has another name here and there, and its songs")
+
+    // Somebody puts one in front of the others' eyes: the move leaves it.
+    let _ = try nav.add_to_playlist(me, id, [s.ids[9].clone()])
+    c.send(.MoveInPlaylist { list: id.clone(), from: 2, to: 0, song: 3 })
+    let up = wait(c, mut s, 1000, { s => songs_of(s, id) == [3, 1, 2] })
+    let all = wait(c, mut s, 5000, { s => songs_of(s, id) == [3, 1, 2, 9] })
+    check(mut s, up && all && there(s, me, id) == [3, 1, 2, 9], "a song moves in a list that was changed elsewhere")
+    fault(url, "fault?kind=cut&path=createPlaylist&at=5&times=1")
+    c.send(.MoveInPlaylist { list: id.clone(), from: 0, to: 3, song: 3 })
+    let _ = wait(c, mut s, 6000, { _s => false })
+    fault(url, "clear")
+    check(mut s, there(s, me, id) == [1, 2, 9, 3] && songs_of(s, id) == [1, 2, 9, 3], "a lost answer does not move it twice")
+
+    fault(url, "fault?kind=error&n=50&path=createPlaylist")
+    fault(url, "fault?kind=error&n=50&path=updatePlaylist")
+    fault(url, "fault?kind=error&n=50&path=deletePlaylist")
+    c.send(.MoveInPlaylist { list: id.clone(), from: 0, to: 1, song: 1 })
+    let a = wait(c, mut s, 1000, { s => songs_of(s, id) == [2, 1, 9, 3] }) && wait(c, mut s, 5000, { s => songs_of(s, id) == [1, 2, 9, 3] })
+    c.send(.RenamePlaylist { list: id.clone(), name: "Aaz never" })
+    let b = wait(c, mut s, 1000, { s => id_of(s, "Aaz never") == id }) && wait(c, mut s, 5000, { s => id_of(s, "Aay named") == id })
+    c.send(.DeletePlaylist(id.clone()))
+    let d = wait(c, mut s, 1000, { s => id_of(s, "Aay named").is_empty() }) && wait(c, mut s, 5000, { s => id_of(s, "Aay named") == id })
+    fault(url, "clear")
+    check(mut s, a && b && d, "a refused order, name and deletion show and are taken back")
+
+    c.send(.DeletePlaylist(id.clone()))
+    let _ = wait(c, mut s, 1500, { _s => false })
+    let gone = (try nav.playlist_songs(me, id)) is .Err(.NotFound)
+    c.send(.RestorePlaylist { list: id.clone(), name: "Aay named", songs: [1, 2, 9, 3] })
+    let back = wait(c, mut s, 5000, { s => real(s, "Aay named") })
+    let now = id_of(s, "Aay named")
+    check(mut s, gone && back && now != id && there(s, me, now) == [1, 2, 9, 3], "a deleted playlist is gone there and can be had back")
+    c.send(.DeletePlaylist(now.clone()))
+    let _ = wait(c, mut s, 1500, { _s => false })
+    check(mut s, (try nav.playlist_songs(me, now)) is .Err(.NotFound), "and deleted again")
+}
+
+priv fn id_of(s: Seen, name: str) -> str {
+    for p in s.lists { if p.name == name { return p.id.clone() } }
+    ""
+}
+
+/// The server has named it.
+priv fn real(s: Seen, name: str) -> bool {
+    let id = id_of(s, name)
+    !id.is_empty() && !id.starts_with("+")
 }
 
 /// The second start: what was set is still so.

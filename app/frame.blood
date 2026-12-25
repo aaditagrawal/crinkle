@@ -177,7 +177,7 @@ fn tabs(mut v: ui.View<Msg>, s: State, g: Grid) {
 
 /// The search field, over the side column.
 fn find(mut v: ui.View<Msg>, s: State, g: Grid) {
-    let here = s.typing && s.naming is .None
+    let here = s.typing && s.naming is .None && s.renaming is .None
     let look = ui.Style { bg: .Some(if here { RAISED } else { PANEL }), ..panel_look(PANEL, BAR_PILL * 0.5) }
     v.stack("find", ui.Box { w: .Fixed { pt: g.side }, h: .Fixed { pt: BAR_PILL }, style: v.style(look) }) { mut v =>
         v.row("in", ui.Box.fill()) { mut v =>
