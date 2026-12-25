@@ -87,8 +87,8 @@ fn crew_line(mut s: State, line: FormLine, on: bool) {
 // ---- how they stand ----
 
 /// The field they are laid out on, in units: `SPAN` wide, and as tall as the tall one with some air.
-priv const SPAN: f32 = 860.0
-priv const TALL: f32 = 700.0
+priv const SPAN: f32 = 830.0
+priv const TALL: f32 = 800.0
 
 /// One of them: where it stands, how tall it is, where its face sits, how far it leans and how it moves.
 @derive(Copy)
@@ -109,9 +109,9 @@ struct Body {
 
 priv const NAMES: [str; 4] = ["fry", "crinkle", "chilli", "speaker"]
 priv const FEW: [Body; 4] = [
-    Body { x: 306.0, h: 640.0, fx: -8.0, fy: 545.0, lean: 0.40, droop: -0.95, shy: -0.24, slump: 0.95, spring: ui.motion.Spring { duration: 0.62, bounce: 0.34 } },
-    Body { x: 446.0, h: 440.0, fx: 0.0, fy: 352.0, lean: 0.30, droop: 0.34, shy: -0.16, slump: 0.86, spring: ui.motion.Spring { duration: 0.48, bounce: 0.24 } },
-    Body { x: 606.0, h: 330.0, fx: 4.0, fy: 200.0, lean: 0.24, droop: -0.10, shy: -0.10, slump: 0.84, spring: ui.motion.Spring { duration: 0.74, bounce: 0.30 } },
+    Body { x: 304.0, h: 720.0, fx: -9.0, fy: 612.0, lean: 0.36, droop: 0.86, shy: -0.22, slump: 0.94, spring: ui.motion.Spring { duration: 0.62, bounce: 0.34 } },
+    Body { x: 432.0, h: 462.0, fx: 0.0, fy: 376.0, lean: 0.30, droop: -0.20, shy: -0.16, slump: 0.86, spring: ui.motion.Spring { duration: 0.48, bounce: 0.24 } },
+    Body { x: 572.0, h: 330.0, fx: 4.0, fy: 200.0, lean: 0.24, droop: -0.10, shy: -0.10, slump: 0.84, spring: ui.motion.Spring { duration: 0.74, bounce: 0.30 } },
     Body { x: 156.0, h: 236.0, fx: 0.0, fy: 178.0, lean: 0.20, droop: 0.12, shy: -0.12, slump: 0.88, spring: ui.motion.Spring { duration: 0.40, bounce: 0.40 } },
 ]
 
@@ -145,8 +145,8 @@ struct Floor {
 }
 
 fn Floor.of(w: f32, h: f32) -> Floor {
-    let k = std.num.min<f32>(w * 0.86 / SPAN, h * 0.80 / TALL)
-    Floor { k, x: std.f32.round((w - SPAN * k) * 0.5), y: h }
+    let k = std.num.min<f32>(w * 0.96 / SPAN, h * 0.90 / TALL)
+    Floor { k, x: std.f32.round((w - SPAN * k) * 0.5), y: h + 1.0 }
 }
 
 /// A body bent and stretched, and where its points come to lie.
@@ -230,9 +230,9 @@ fn Limb.mouth(l: Limb, mut c: ui.canvas.Ctx, u: f32, y: f32, w: f32, deep: f32, 
 /// The tall fry: vain, a little bored, and the first to look the other way.
 priv fn draw_fry(mut c: ui.canvas.Ctx, l: Limb) {
     let n: u64 = 15
-    let left: [ui.canvas.Pt; 40] = [NOWHERE; 40]
-    let right: [ui.canvas.Pt; 40] = [NOWHERE; 40]
-    let far: [ui.canvas.Pt; 40] = [NOWHERE; 40]
+    let left: [ui.canvas.Pt; 64] = [NOWHERE; 64]
+    let right: [ui.canvas.Pt; 64] = [NOWHERE; 64]
+    let far: [ui.canvas.Pt; 64] = [NOWHERE; 64]
     for i in 0..n {
         let t = i.to_f32() / (n - 1).to_f32()
         // Cut at a slant.
@@ -242,38 +242,41 @@ priv fn draw_fry(mut c: ui.canvas.Ctx, l: Limb) {
     }
     flat(mut c, right, far, n, FRY_SIDE)
     flat(mut c, left, right, n, FRY)
-    let u = l.b.fx + l.p.gx * 15.0 - l.p.hide * 16.0
+    let u = l.b.fx + l.p.gx * 14.0 - l.p.hide * 4.0
     let y = l.b.fy - l.p.gy * 24.0 + l.p.hide * 14.0
     l.bead(mut c, u - 18.0, y, 7.5, l.p.shut, SOOT)
     l.bead(mut c, u + 18.0, y, 7.5, l.p.shut, SOOT)
+    // Its brows are up, being what it is, and fold when it is sad.
+    let brow = 21.0 + 4.0 * l.p.mood
+    l.stroke(mut c, (u - 27.0, y + brow - 2.0), (u - 18.0, y + brow + 3.0), (u - 10.0, y + brow - 5.0 * l.p.mood), 5.0, SOOT)
+    l.stroke(mut c, (u + 10.0, y + brow - 5.0 * l.p.mood), (u + 18.0, y + brow + 3.0), (u + 27.0, y + brow - 2.0), 5.0, SOOT)
     // Whistles while the password is typed.
-    if l.p.hide > 0.6 { l.dot(mut c, u - 5.0, y - 34.0, 7.0, SOOT) } else { l.mouth(mut c, u, y - 32.0, 11.0, 11.0, SOOT) }
+    if l.p.hide > 0.6 { l.dot(mut c, u - 5.0, y - 34.0, 7.0, SOOT) } else { l.mouth(mut c, u, y - 33.0, 13.0, 8.0, SOOT) }
+}
+
+/// A face of the crinkle cut one from `from` to `to`. The knife's wave runs down both edges; `way` turns the left one's.
+priv fn crinkled(mut c: ui.canvas.Ctx, l: Limb, from: f32, way: f32, to: f32, ink: ui.Color) {
+    let n: u64 = 61
+    let left: [ui.canvas.Pt; 64] = [NOWHERE; 64]
+    let right: [ui.canvas.Pt; 64] = [NOWHERE; 64]
+    for i in 0..n {
+        let t = i.to_f32() / (n - 1).to_f32()
+        let wave = 7.0 * std.f32.cos(t * 6.2831855 * 6.0)
+        left[i] = l.at(from + wave * way, t * l.b.h)
+        right[i] = l.at(to + wave, t * l.b.h)
+    }
+    flat(mut c, left, right, n, ink)
 }
 
 /// The crinkle cut one: cheerful, and shuts its eyes when told to.
 priv fn draw_crinkle(mut c: ui.canvas.Ctx, l: Limb) {
-    let n: u64 = 40
-    let left: [ui.canvas.Pt; 40] = [NOWHERE; 40]
-    let right: [ui.canvas.Pt; 40] = [NOWHERE; 40]
-    let near: [ui.canvas.Pt; 40] = [NOWHERE; 40]
-    for i in 0..n {
-        let t = i.to_f32() / (n - 1).to_f32()
-        let y = t * l.b.h
-        let wave = 8.0 * std.f32.cos(t * 6.2831855 * 6.5)
-        left[i] = l.at(-62.0 - wave, y)
-        near[i] = l.at(40.0 + wave, y + 4.0)
-        right[i] = l.at(64.0 + wave, y)
-    }
-    flat(mut c, left, near, n, CRISP)
-    // Its side is only as wide as the light falls: one stroke to a wave would be too much.
-    let side = ui.canvas.StrokeStyle { width: 24.0 * l.f.k, ink: CRISP_SIDE, caps: 0 }
-    for i in 1..n { c.line(ui.canvas.Pt.mid(near[i - 1], right[i - 1]), ui.canvas.Pt.mid(near[i], right[i]), side) }
-    let u = l.b.fx - 10.0 + l.p.gx * 17.0 - l.p.hide * 10.0
+    crinkled(mut c, l, -64.0, -1.0, 40.0, CRISP)
+    let u = l.b.fx - 11.0 + l.p.gx * 13.0
     let y = l.b.fy - l.p.gy * 20.0
     let shut = std.num.max<f32>(l.p.shut, l.p.hide)
     l.bead(mut c, u - 24.0, y, 8.5, shut, SOOT)
     l.bead(mut c, u + 24.0, y, 8.5, shut, SOOT)
-    l.mouth(mut c, u, y - 30.0, 17.0, 20.0, SOOT)
+    l.mouth(mut c, u, y - 31.0, 19.0, 14.0, SOOT)
 }
 
 /// The spine of the chilli from its tip to its shoulders: x, y and half its width.
@@ -299,11 +302,22 @@ priv fn round_out(a: f32, b: f32, d: f32, e: f32, f: f32) -> f32 {
     0.5 * (2.0 * b + (d - a) * f + (2.0 * a - 5.0 * b + 4.0 * d - e) * f * f + (3.0 * b - a - 3.0 * d + e) * f * f * f)
 }
 
+priv fn soften(mut p: [(f32, f32); 64], n: u64) {
+    let was = p[0]
+    for i in 1..n {
+        let (x, y) = p[i]
+        p[i] = ((was.0 + 2.0 * x + p[i + 1].0) * 0.25, (was.1 + 2.0 * y + p[i + 1].1) * 0.25)
+        was = (x, y)
+    }
+}
+
 /// The fat chilli: warm and curious. It pulls its cap over its eyes, and it is the one that peeks.
 priv fn draw_chilli(mut c: ui.canvas.Ctx, l: Limb) {
     let n: u64 = 36
-    let left: [ui.canvas.Pt; 40] = [NOWHERE; 40]
-    let right: [ui.canvas.Pt; 40] = [NOWHERE; 40]
+    let left: [ui.canvas.Pt; 64] = [NOWHERE; 64]
+    let right: [ui.canvas.Pt; 64] = [NOWHERE; 64]
+    let a: [(f32, f32); 64] = [(0.0, 0.0); 64]
+    let b: [(f32, f32); 64] = [(0.0, 0.0); 64]
     for i in 0u64..28 {
         let t = i.to_f32() / 27.0
         let (x, y, r) = pod(t)
@@ -311,44 +325,51 @@ priv fn draw_chilli(mut c: ui.canvas.Ctx, l: Limb) {
         let (x1, y1, _) = pod(t + 0.02)
         let (dx, dy) = (x1 - x0, y1 - y0)
         let long = std.num.max<f32>(std.f32.sqrt(dx * dx + dy * dy), 0.001)
-        let (nx, ny) = (dy / long, -dx / long)
-        // The belly lies on the ground.
-        left[i] = l.at(x - nx * r, std.num.max<f32>(y - ny * r, 0.0))
-        right[i] = l.at(x + nx * r, std.num.max<f32>(y + ny * r, 0.0))
+        a[i] = (x + dy / long * r * -1.0, y + dx / long * r)
+        b[i] = (x + dy / long * r, y - dx / long * r)
     }
     // The shoulders close over it.
     for i in 28u64..n {
-        let a = (i - 27).to_f32() / 8.0 * 1.5707964
-        let r = 110.0 * std.f32.cos(a)
-        let y = 256.0 + 62.0 * std.f32.sin(a)
-        left[i] = l.at(-r, y)
-        right[i] = l.at(r, y)
+        let turn = (i - 27).to_f32() / 8.0 * 1.5707964
+        let r = 110.0 * std.f32.cos(turn)
+        a[i] = (-r, 256.0 + 62.0 * std.f32.sin(turn))
+        b[i] = (r, 256.0 + 62.0 * std.f32.sin(turn))
+    }
+    // Inside the bend of the tail the edge folds on itself; a few rounds of averages leave a clean curve.
+    for _ in 0u64..5 {
+        soften(mut a, 34)
+        soften(mut b, 34)
+    }
+    // The belly lies on the ground.
+    for i in 0..n {
+        left[i] = l.at(a[i].0, std.num.max<f32>(a[i].1, 0.0))
+        right[i] = l.at(b[i].0, std.num.max<f32>(b[i].1, 0.0))
     }
     flat(mut c, left, right, n, CHILLI)
     let u = l.b.fx + l.p.gx * 26.0
     let y = l.b.fy - l.p.gy * 18.0
     l.eye(mut c, u - 33.0, y, 21.0, l.p.shut, SOOT)
     l.eye(mut c, u + 33.0, y, 21.0, l.p.shut, SOOT)
-    l.mouth(mut c, u, y - 48.0, 20.0, 22.0, SOOT)
-    draw_cap(mut c, l, l.p.hide)
+    l.mouth(mut c, u, y - 49.0, 23.0, 16.0, SOOT)
 }
 
 /// The green cap with its stem. `down` pulls it over the eyes.
 priv fn draw_cap(mut c: ui.canvas.Ctx, l: Limb, down: f32) {
-    let left: [ui.canvas.Pt; 40] = [NOWHERE; 40]
-    let right: [ui.canvas.Pt; 40] = [NOWHERE; 40]
-    let brim = 276.0 - down * 104.0
+    let left: [ui.canvas.Pt; 64] = [NOWHERE; 64]
+    let right: [ui.canvas.Pt; 64] = [NOWHERE; 64]
+    let brim = 272.0 - down * 104.0
     let n: u64 = 9
     for i in 0..n {
         let a = i.to_f32() / 8.0 * 1.5707964
-        let r = (100.0 + down * 26.0) * std.f32.cos(a)
-        let y = brim + (326.0 - brim) * std.f32.sin(a)
+        let t = std.f32.sin(a)
+        let r = (110.0 + down * 18.0) * std.f32.sqrt(std.num.max<f32>(1.0 - t * t * t * t, 0.0))
+        let y = brim + (328.0 - brim) * t
         left[i] = l.at(-r, y)
         right[i] = l.at(r, y)
     }
     flat(mut c, left, right, n, LEAF)
     // Its edge hangs down in five leaves.
-    let step = (100.0 + down * 26.0) * 0.4
+    let step = (110.0 + down * 18.0) * 0.4
     for i in 0u64..5 { l.dot(mut c, (i.to_f32() - 2.0) * step, brim + 3.0, step * 0.5, LEAF) }
     l.stroke(mut c, (0.0, 318.0), (0.0, 366.0), (36.0, 388.0), 25.0, LEAF)
 }
@@ -356,8 +377,8 @@ priv fn draw_cap(mut c: ui.canvas.Ctx, l: Limb, down: f32) {
 /// The small loudspeaker: all nerves. Its mouth is its cone, and the beat moves it.
 priv fn draw_speaker(mut c: ui.canvas.Ctx, l: Limb) {
     let n: u64 = 24
-    let left: [ui.canvas.Pt; 40] = [NOWHERE; 40]
-    let right: [ui.canvas.Pt; 40] = [NOWHERE; 40]
+    let left: [ui.canvas.Pt; 64] = [NOWHERE; 64]
+    let right: [ui.canvas.Pt; 64] = [NOWHERE; 64]
     left[0] = l.at(-116.0, 0.0)
     right[0] = l.at(116.0, 0.0)
     for i in 1..n {
@@ -448,6 +469,8 @@ pub fn crew(mut v: ui.View<Msg>, s: State, w: f32, h: f32, gaze: Option<(f32, f3
         for i in 0u64..4 {
             v.stack(NAMES[i], ui.Box.fill()) { mut v =>
                 let l = Limb { f, b: FEW[i], p: pose(mut v, s, f, i, gaze, hop) }
+                // Strokes lie over every fill of their canvas, so what is behind or before a whole body has its own.
+                if i == 1 { v.canvas_static("side", ui.Size { w, h }) { mut c => crinkled(mut c, l, 40.0, 1.0, 65.0, CRISP_SIDE) } }
                 v.canvas_static("ink", ui.Size { w, h }) { mut c =>
                     match i {
                         0 => draw_fry(mut c, l)
@@ -456,6 +479,7 @@ pub fn crew(mut v: ui.View<Msg>, s: State, w: f32, h: f32, gaze: Option<(f32, f3
                         _ => draw_speaker(mut c, l)
                     }
                 }
+                if i == 2 { v.canvas_static("cap", ui.Size { w, h }) { mut c => draw_cap(mut c, l, l.p.hide) } }
             }
         }
     }
