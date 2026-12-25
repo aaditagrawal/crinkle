@@ -9,7 +9,7 @@ const PAGES: [str; 105] = [
     "fresh", "empty-list", "to-fresh", "focus",
     "home", "lit", "albums", "artists", "songs", "album", "artist", "playlist", "ring", "search", "nothing", "playing", "sign-in",
     "paused", "keys", "trouble", "unsaved", "bare", "scrolled",
-    "board-0", "board-1", "board-2", "board-3", "board-4", "board-5", "board-6", "board-7", "vast", "vast-quiet", "slot", "beside", "beside-up",
+    "board-0", "board-1", "board-2", "board-3", "board-4", "board-5", "board-6", "board-7", "vast", "vast-tide", "slot", "beside", "beside-up",
     "over-row", "over-next", "sorted", "to-next", "to-list", "to-new", "sorting-next", "naming", "leaving", "repeat",
     "world", "world-albums", "world-album", "world-artists", "world-playing",
 ]
@@ -108,7 +108,7 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         "search" => .Some(.Query("sl"))
         "nothing" => .Some(.Query("zzzz"))
         "alone" | "deep" | "two-lines" | "three-lines" | "three-beside" | "hour-playing" | "plain" | "rest" | "opening" | "line-focus" => .Some(.Open(.Playing))
-        "playing" | "world-playing" | "beside" | "beside-up" | "board-0" | "board-1" | "board-2" | "board-3" | "board-4" | "board-5" | "board-6" | "board-7" | "vast" | "vast-quiet" => .Some(.Open(.Playing))
+        "playing" | "world-playing" | "beside" | "beside-up" | "board-0" | "board-1" | "board-2" | "board-3" | "board-4" | "board-5" | "board-6" | "board-7" | "vast" | "vast-tide" => .Some(.Open(.Playing))
         "sign-in" | "err-address" | "err-rejected" | "err-offline" | "err-secure" | "sign-empty" | "signing" => .Some(.Open(.SignIn))
         "folded-playing" | "huge-playing" | "long-playing" | "unsynced" | "hov-lyric" => .Some(.Open(.Playing))
         "huge" | "short-list" => .Some(.Open(.Playlist { ix: 2 }))
@@ -184,7 +184,7 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         s.board.up = true
         s.board.kind = if name.starts_with("board-") { (std.num.parse_u64(name[6..]) ?? 0) } else { 3 }
         s.board.vast = name.starts_with("vast")
-        s.board.stir_ns = if name == "vast-quiet" { 0 } else { NOW_NS }
+        if name == "vast-tide" { s.board.kind = 6 }
     }
     if name == "slot" || name.starts_with("beside") || name == "three-beside" {
         s.board.up = name == "beside-up"

@@ -31,8 +31,6 @@ priv const WORK_NS: u64 = 5_000_000
 priv const USUAL_NS: u64 = 1_000_000
 /// Music that should sound and does not yet is asked for again this often.
 priv const LISTEN_NS: u64 = 20_000_000
-/// How long the player bar stays when nothing moves.
-pub const BAR_STAYS_NS: u64 = 3_000_000_000
 /// The light of a board that was opened while the music stands.
 priv const POSE_LIGHT: f32 = 0.7
 /// Pixels to a side of the cover a board is dressed in.
@@ -382,8 +380,6 @@ pub struct Board {
     pub quiet: bool = false
     /// The last turn that asked.
     priv asked_ns: u64 = 0
-    /// The last touch of the pointer or a key, by the host's clock.
-    pub stir_ns: u64 = 0
     priv asked: Wish = Wish {}
     /// The colours that were fetched last.
     priv dressed: u32 = 0
@@ -402,9 +398,6 @@ fn Board.hush(mut b: Board, still: bool, now_ns: u64) {
     if !b.quiet { b.asked_ns = now_ns }
     b.quiet = still && now_ns < b.asked_ns + 1_000_000_000
 }
-
-/// Whether the player bar shows. Over a board that fills the window it goes when nothing moved for a while.
-pub fn State.bar_shows(s: State) -> bool { !s.is_vast() || s.now_ns < s.board.stir_ns + BAR_STAYS_NS }
 
 pub fn State.is_vast(s: State) -> bool { s.page is .Playing && s.board.up && s.board.vast }
 
@@ -426,7 +419,7 @@ pub fn State.board_place(s: State) -> (f32, f32) {
     let g = s.grid()
     match s.page {
         .SignIn => (0.0, 0.0)
-        .Playing => if s.player.song == NONE { (0.0, 0.0) } else if s.is_vast() { (g.w, g.h) } else if s.lacks_words() { words_place(s, g) } else if s.board.up { (art_side(g), art_side(g)) } else { (0.0, 0.0) }
+        .Playing => if s.player.song == NONE { (0.0, 0.0) } else if s.is_vast() { vast_place(g) } else if s.lacks_words() { words_place(s, g) } else if s.board.up { (art_side(g) - SLEEVE_IN * 2.0, art_side(g) - SLEEVE_IN * 2.0) } else { (0.0, 0.0) }
         _ => {
             let h = s.slot_height(g)
             if h < 96.0 { (0.0, 0.0) } else { (g.side - SLOT_PAD * 2.0, h - SLOT_PAD * 2.0) }

@@ -20,7 +20,7 @@ pub fn now_playing(mut v: ui.View<Msg>, s: State, g: Grid) {
                 let fill = if dark { INK } else { s.accent() }
                 panel(mut v, "words", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }, fill, g.panel_r()) { mut v =>
                     let m = stage_margin(g)
-                    if dark { board_tile(mut v, s, w - BOARD_IN * 2.0, h - BOARD_IN * 2.0) } else { lyric_stage(mut v, s, w, h, m, m + 20.0) }
+                    if dark { board_tile(mut v, s, BOARD_IN, w - BOARD_IN * 2.0, h - BOARD_IN * 2.0) } else { lyric_stage(mut v, s, w, h, m, m + 20.0) }
                     close_button(mut v, w, if dark { PAPER } else { s.on_accent() }, if dark { RAISED } else { fill }, dark)
                 }
             }
@@ -74,7 +74,8 @@ fn art_side_of(mut v: ui.View<Msg>, s: State, g: Grid, w: f32, h: f32, alone: bo
         let foot = if alone { y + side + COVER_AIR } else { h - m - n.h + BY_AIR }
         v.col("place", ui.Box { pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
             if s.board.up && !s.lacks_words() {
-                panel(mut v, "board", fixed(side, side), INK, SLEEVE_BIG_R) { mut v => board(mut v, s, side, side) }
+                let in_ = side - SLEEVE_IN * 2.0
+                panel(mut v, "board", fixed(side, side), INK, SLEEVE_BIG_R) { mut v => board_tile(mut v, s, SLEEVE_IN, in_, in_) }
             } else { board_cover(mut v, s, id, side) }
         }
         v.col("low", ui.Box { pad: ui.Insets { left: 0.0, top: foot, right: 0.0, bottom: 0.0 } }) { mut v => names(mut v, s, song, n, if alone { x } else { m }, most, w) }
@@ -180,10 +181,14 @@ fn board_cover(mut v: ui.View<Msg>, s: State, id: u32, side: f32) {
 fn words_w(g: Grid) -> f32 { g.w - BRINK * 2.0 - GUT - art_tile(g) }
 
 /// How far the dots of the visualiser stay from the round edge of its tile.
-const BOARD_IN: f32 = 12.0
+pub const BOARD_IN: f32 = 24.0
+/// The air around the visualiser in the place of the cover.
+pub const SLEEVE_IN: f32 = 18.0
+/// The air around the visualiser that has the page to itself.
+pub const VAST_IN: f32 = 36.0
 
-fn board_tile(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
-    v.col("instead", ui.Box { pad: ui.Insets.xy(BOARD_IN, BOARD_IN) }) { mut v => board(mut v, s, w, h) }
+fn board_tile(mut v: ui.View<Msg>, s: State, air: f32, w: f32, h: f32) {
+    v.col("instead", ui.Box { pad: ui.Insets.xy(air, air) }) { mut v => board(mut v, s, w, h) }
 }
 
 /// The visualiser in the tile beside the cover.
@@ -192,21 +197,18 @@ pub fn words_place(s: State, g: Grid) -> (f32, f32) { (words_w(g) - BOARD_IN * 2
 /// The side of the cover: as wide as its tile lets it, with room for its names under it on a low window.
 pub fn art_side(g: Grid) -> f32 { std.f32.floor(std.num.max<f32>(std.num.min<f32>(art_tile(g) - 2.0 * g.margin(), stage_h(g) - 2.0 * g.margin() - NAMES_ROOM), 160.0)) }
 
-/// The visualiser alone, edge to edge. The player bar lies over its foot and goes when nothing moves.
+/// The place of the visualiser that has the page to itself.
+pub fn vast_place(g: Grid) -> (f32, f32) { (g.w - (BRINK + VAST_IN) * 2.0, stage_h(g) - VAST_IN * 2.0) }
+
+/// The visualiser alone: one tile over the player, with air on all sides.
 fn vast(mut v: ui.View<Msg>, s: State, g: Grid) {
-    v.stack("vast", ui.Box.fill()) { mut v =>
-        board(mut v, s, g.w, g.h)
-        if s.bar_shows() {
-            let st = v.style(ui.Style { fade_enter: true, fade_exit: true, transition: .Curve(FLOOD) })
-            v.col("foot", ui.Box { h: .Fill, justify: .End, style: st }) { mut v => player_bar(mut v, s, g, true) }
+    let h = stage_h(g)
+    let (w, tall_) = vast_place(g)
+    v.col("vast", ui.Box.fill()) { mut v =>
+        v.row("mid", ui.Box { h: .Fixed { pt: h + BRINK }, pad: ui.Insets { left: BRINK, top: BRINK, right: BRINK, bottom: 0.0 } }) { mut v =>
+            panel(mut v, "tile", ui.Box { w: .Fill, h: .Fixed { pt: h } }, INK, g.panel_r()) { mut v => board_tile(mut v, s, VAST_IN, w, tall_) }
         }
-    }
-    // Any movement, over the bar too, brings the bar back.
-    v.on_input() { move e =>
-        match e.kind {
-            .Move => .Send(.Stir)
-            _ => .Pass
-        }
+        player_bar(mut v, s, g, true)
     }
 }
 

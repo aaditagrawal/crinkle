@@ -58,7 +58,6 @@ fn moved(s: State, before: Grid, g: Grid, old: Sheet, new: Sheet, at: Spot, cell
 }
 
 fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
-    if !(msg is .Beat(_) | .Wake | .Window(_) | .Settle) { s.board.stir_ns = s.now_ns }
     match move msg {
         .Wake => {}
         .Window(info) => {
@@ -176,7 +175,6 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .FoldLyrics => s.lyrics_folded = !s.lyrics_folded
         .NextBoard => s.step_board()
         .VastBoard => if s.page is .Playing && s.board.up { s.board.vast = !s.board.vast }
-        .Stir => {}
         .Find => if !(s.page is .SignIn) {
             let hidden = s.page is .Playing
             if hidden { go_back(mut s) }
@@ -584,14 +582,6 @@ fn shuffle_all(mut s: State) {
 /// When the display next changes by itself, by the host's clock: a second, a tick of the bars or a lyric line,
 /// whichever comes first. `None` while nothing moves, and then the window needs no timer at all.
 pub fn State.next_beat(s: State) -> Option<u64> {
-    if !s.is_vast() { return s.next_tick() }
-    // Over a board that fills the window only the bar tells the time, and it has a time to go.
-    if !s.bar_shows() { return .None }
-    let gone = s.board.stir_ns + BAR_STAYS_NS
-    .Some(if s.next_tick() is .Some(at) { std.num.min(at, gone) } else { gone })
-}
-
-priv fn State.next_tick(s: State) -> Option<u64> {
     if !s.player.playing || s.player.song == NONE || s.player.length_ms == 0 { return .None }
     let ms = s.player.position(s.now_ns)
     if ms >= s.player.length_ms { return .None }

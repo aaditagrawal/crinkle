@@ -6,7 +6,7 @@ const NEXT_ROWS: u64 = 5
 /// from the edge of the block behind its row.
 pub const SIDE_IN: f32 = INSET + MARGIN_SIDE
 /// The air around the visualiser in its tile.
-pub const SLOT_PAD: f32 = 12.0
+pub const SLOT_PAD: f32 = 18.0
 
 /// Two tiles: Up next, and under it the words, or the visualiser for a song without any.
 pub fn side(mut v: ui.View<Msg>, s: State, g: Grid) {
@@ -29,7 +29,6 @@ pub fn side(mut v: ui.View<Msg>, s: State, g: Grid) {
             // A song without words leaves the place to the visualiser.
             let slot = s.slot_height(g)
             if slot > 0.0 && !reaching {
-                // The board keeps clear of the round corners.
                 let look = v.style(ui.Style { pad: ui.Insets.xy(SLOT_PAD, SLOT_PAD), ..panel_look(INK, g.panel_r()) })
                 v.stack("slot", ui.Box { h: .Fixed { pt: slot }, style: look }) { mut v => board(mut v, s, g.side - SLOT_PAD * 2.0, slot - SLOT_PAD * 2.0) }
             }

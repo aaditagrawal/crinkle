@@ -87,8 +87,6 @@ pub enum Msg {
     NextBoard
     /// The visualiser takes the whole window, or gives it back.
     VastBoard
-    /// The pointer moved over the visualiser.
-    Stir
     /// Puts the caret in the search field.
     Find
     /// The caret entered or left a text field, which owns the letter keys while it is there.

@@ -22,7 +22,7 @@ test "V goes from the cover through every visualiser and back, and the choice su
         press(mut s, .NextBoard)
         assert s.board.up && s.board.kind == i
         let w = s.board_wish()
-        assert w.w == art_side(s.grid()) && w.w == w.h && w.kind == i && w.song == s.player.song && w.playing
+        assert w.w == art_side(s.grid()) - SLEEVE_IN * 2.0 && w.w == w.h && w.kind == i && w.song == s.player.song && w.playing
         let again = Board {}
         again.recall(s.board.note())
         assert again.up && again.kind == i
@@ -35,13 +35,13 @@ test "V goes from the cover through every visualiser and back, and the choice su
     assert !b.up && b.kind == 0
 }
 
-test "the visualiser takes the whole window and leaves it again" {
+test "the visualiser takes the page to itself, keeps its margin, and leaves again" {
     let s = watching()
     press(mut s, .VastBoard)
     assert !s.is_vast()
     press(mut s, .NextBoard)
     press(mut s, .VastBoard)
-    assert s.is_vast() && s.board_wish().w == s.w && s.board_wish().h == s.h
+    assert s.is_vast() && s.board_wish().w == s.w - (BRINK + VAST_IN) * 2.0 && s.board_wish().h < s.h - PLAYER_H
     press(mut s, .Back)
     assert !s.is_vast() && s.board.up && s.page is .Playing
     press(mut s, .VastBoard)
@@ -49,27 +49,6 @@ test "the visualiser takes the whole window and leaves it again" {
     press(mut s, .Open(.Home))
     press(mut s, .Open(.Playing))
     assert s.board.up && !s.board.vast
-}
-
-test "over a whole window the player bar goes after three still seconds, and then no timer runs" {
-    let s = watching()
-    press(mut s, .NextBoard)
-    press(mut s, .VastBoard)
-    let t = s.now_ns
-    s.now_ns = t + BAR_STAYS_NS - 1
-    assert s.bar_shows()
-    let .Some(at) = s.next_beat() else { assert false; return }
-    assert at > s.now_ns && at <= t + BAR_STAYS_NS
-    s.now_ns = t + BAR_STAYS_NS
-    // Time alone does not bring it back.
-    press(mut s, .Wake)
-    assert !s.bar_shows() && s.next_beat() is .None
-    press(mut s, .Stir)
-    assert s.bar_shows() && s.next_beat() is .Some(_)
-    // Elsewhere it never goes.
-    press(mut s, .VastBoard)
-    s.now_ns += 100 * BAR_STAYS_NS
-    assert s.bar_shows()
 }
 
 test "a song without words shows a small visualiser, one with words does not" {
