@@ -46,5 +46,6 @@ pub fn stage(s: State, mut sh: ui.app.Shell<Win, Msg>, bell: i32) {
     if !s.board.quiet { sh.on_change() { info => .Window(info) } }
     sh.on_quit(.Quit)
     sh.fd(bell, .Wake)
+    if s.crew_wake() is .Some(at) { sh.at("crew", at, .CrewTick(at)) }
     if s.next_beat() is .Some(at) { sh.at("beat", at, .Beat(at)) }
 }

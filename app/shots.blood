@@ -16,6 +16,9 @@ const PAGES: [str; 112] = [
     "list-name", "list-bin", "list-order", "next-tools",
 ]
 
+/// The moods of the crew on the sign in page.
+const CREW: [str; 8] = ["crew-look", "crew-up", "crew-server", "crew-user", "crew-password", "crew-peek", "crew-nod", "crew-no"]
+
 const NOW_NS: u64 = 10_000_000_000
 
 const SIZES: [(f32, f32); 4] = [(1280.0, 800.0), (1600.0, 1000.0), (960.0, 600.0), (2560.0, 1440.0)]
@@ -195,6 +198,7 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         let _ = s.learn_kin(app.Kin { id: "ar1", songs: s.lib.artists[1].songs[4..7].to_vec(), like: ["ar3", "ar8", "ar5", "ar10", "ar2", "ar6"] })
         if name == "artist-end" { app.on(mut s, .Edge { end: true }, mut cmds) }
     }
+    if name.starts_with("crew-") { pose_crew(mut s, name) }
     let _ = app.pretend(mut s)
     if name.starts_with("board-") || name.starts_with("vast") {
         s.board.up = true
@@ -209,6 +213,23 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         s.board.kind = 4
     }
     s
+}
+
+/// The sign in page with the crew in one of its moods.
+fn pose_crew(mut s: app.State, name: str) {
+    s.page = .SignIn
+    s.server = "https://music.example.org"
+    s.user = "listener"
+    match name {
+        "crew-look" => { s.crew.led = true; s.crew.x = s.w * 0.62; s.crew.y = s.h * 0.9 }
+        "crew-up" => { s.crew.led = true; s.crew.x = 40.0; s.crew.y = 60.0 }
+        "crew-server" => s.crew.line = .Some(.Server)
+        "crew-user" => s.crew.line = .Some(.User)
+        "crew-password" => s.crew.line = .Some(.Password)
+        "crew-peek" => { s.crew.line = .Some(.Password); s.crew.peek = true }
+        "crew-nod" => { s.signing_in = true; s.crew.beats = 1; s.crew.line = .Some(.Password) }
+        _ => { s.sign_in_fault = .Rejected; s.crew.line = .Some(.Password) }
+    }
 }
 
 /// Moves the pointer to where page `name` wants it.
@@ -320,6 +341,11 @@ fn run(folder: str, only: str, width: u64, worn: app.Palette) needs { ui.WindowH
         let c = fork { app.paint(jobs, done, bell, app.fixture_cover) }
         for (w, h) in SIZES {
             if width > 0 && width != w.to_u64() { continue }
+            for page in CREW {
+                if !only.is_empty() && !only.split(",").contains(page) { continue }
+                let s = posed(page, w, h)
+                shoot(mut s, page, "${folder}/${page}-${w.to_u64()}.png", jobs, done, bell)
+            }
             for page in PAGES {
                 if !only.is_empty() && !only.split(",").contains(page) { continue }
                 let s = posed(page, w, h)

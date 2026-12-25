@@ -700,6 +700,7 @@ priv fn show_door(mut s: State, door: core.Door, fault: core.SignInFault) {
         .Open => {
             s.password.clear()
             if s.page is .SignIn {
+                s.crew = Crew { off: true }
                 s.page = .Home
                 s.scroll = 0.0
                 s.jump += 1

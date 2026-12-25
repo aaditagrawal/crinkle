@@ -156,6 +156,11 @@ pub enum Msg {
     PickGenre(u32)
     UnfoldGenres
     OrderAlbums(AlbumOrder)
+    /// The pointer on the sign in page, or gone from it; the line with the caret; and the crew's own clock.
+    Gaze { x: f32, y: f32 }
+    GazeOff
+    CrewLine { line: FormLine, on: bool }
+    CrewTick(u64)
 }
 
 /// What the window asks of the rest of the program. `on` never does work itself: it leaves these in `State.asks`,
@@ -319,6 +324,7 @@ pub struct State {
     /// The tile that chooses the colours is open.
     pub dressing: bool = false
     pub quitting: bool = false
+    pub crew: Crew = Crew {}
     back: Vec<Visit> = []
     /// The new name of the open playlist while it is typed, and whether all of it is to be marked at first.
     pub renaming: Option<str> = .None

@@ -256,6 +256,14 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PickGenre(i) => pick_genre(mut s, i)
         .UnfoldGenres => unfold_genres(mut s)
         .OrderAlbums(by) => pick_order(mut s, by)
+        .Gaze { x, y } => {
+            s.crew.x = x
+            s.crew.y = y
+            s.crew.led = true
+        }
+        .GazeOff => s.crew.led = false
+        .CrewLine { line, on } => crew_line(mut s, line, on)
+        .CrewTick(at) => crew_tick(mut s, at)
     }
 }
 

@@ -9,7 +9,7 @@ pub fn body_id() -> ui.Id { root_id().child("body") }
 pub fn search_id() -> ui.Id { body_id().child("top").child("in").child("find").child("in").child("query") }
 
 /// The lines of the sign in page.
-@derive(Copy)
+@derive(Copy, Eq, Show)
 pub enum FormLine { Server, User, Password }
 
 pub fn form_id(line: FormLine) -> ui.Id {
