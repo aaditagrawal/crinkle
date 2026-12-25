@@ -1,5 +1,9 @@
 # Performance
 
+**These figures are from the look before the redesign of 25 December 2026, 13:00. The comparison has not been run again since.** Of the new
+look only `app/bench.blood` has been run: page switch 0.5 ms (99th percentile 0.6), building a frame 0.55 ms without an allocation, a
+whole turn with type and graphics card at double density 10.7 ms (99th percentile 12.1), the same at 100,000 songs.
+
 Crinkle beside Feishin 1.17.0. Measured on 25 December 2026 from 09:10 to 09:35 on one laptop (Core i5-10300H, 8 threads, Intel UHD
 graphics, Fedora 45, on mains) with nothing else running: other programs used 0.8 % of the processor at most while anything was timed. Same server, same account,
 same library of 3,251 songs, same window of 1280 x 800, a fresh start for every run, both apps in turn.

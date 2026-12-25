@@ -102,6 +102,8 @@ phosphor that lingers. Original designs, drawn by our own maths. No copies of kn
 They live in now playing (key V, or a click on the cover, steps through them) and as a small one in place of the lyrics when a song has none.
 They must be understood within a second: the kick, the voice and the loudness are seen, not guessed. Black ground, dots in the
 colours of the playing cover.
+A board always stands in a tile with a margin, 18 to 36 pt by its size, also when it has the page to itself (key F): then the tile
+lies over the player, which stays.
 They follow what is heard, not what is decoded. On pause the dots settle and then nothing is drawn. One that is opened while paused is a single clear picture. Reduced motion shows a still field.
 Few and excellent: ship only those that still look good after ten minutes.
 
