@@ -72,6 +72,14 @@ answer never moves a page that was already scrolled.
 words, as large as the window allows, on the colour of the music; where the server knows the time of every word, each fills
 as it is sung, and otherwise the line lights as a whole. A song without words has a visualiser there.
 
+**Sign in** has the crew on a pale tile: a tall fry, a crinkle cut one, a fat chilli and a small loudspeaker, flat shapes
+with faces of a few strokes (`app/crew.blood`). Their eyes follow the pointer, or the line that has just got the caret, and
+each leans to that line on a spring of its own. For the password the fry looks away and whistles, the crinkle cut one shuts
+its eyes, the chilli pulls its cap down, and now and then lifts it. While the server is asked they nod to a beat; when it
+says no, or can't be reached, they shake their heads once and droop until something is typed. When it says yes the library opens
+at once and they hop off over it. At rest one of them blinks every four to nine seconds and nothing else is drawn; with
+reduced motion they change their pose without moving and never blink. The four keep their colours in every theme.
+
 **The field** behind Shuffle all is the whole library on an old display: one lamp for a song, in the order they joined, the
 oldest at the left, column by column. Unplayed is an unlit lamp, new a pilot light, played a glow, starred a large one, and the
 last ones heard burn white. The playing song is the only colour. Resting on a ring lights its songs alone. Shuffle sends one

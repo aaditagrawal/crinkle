@@ -28,7 +28,7 @@ No other headings, hints, captions, tooltips, banners, confirmations or status m
 | Playlist | Top of the page and song table. Use playlist order for the index. |
 | Search | Query stays in the field. `Artists`, `Albums`, `Songs`, `Playlists` only above groups with matches. Use rail entries for playlists. Show `No results` only for a completed search with no matches. |
 | Now playing | Cover, title, artist, lyrics and the player bar controls and values, repeat at every width. Show each once. A long title takes up to three lines. Icon only for return. |
-| Sign in | Persistent field labels `Server address`, `Username`, `Password`. One button, `Sign in`. Nothing else. |
+| Sign in | The greeting `Hello.` over persistent field labels `Server address`, `Username`, `Password`. One button, `Sign in`. The crew beside it says nothing, and screen readers pass over it. |
 | Offline or connection trouble | One connection error from the list below, beside the mark, below 1100 pt at the far end of the tabs, or under the server field at sign in. |
 | Song that can't play | Slashed speaker icon only in the index slot or over the cover in Up next. One playback error in place of the artist. |
 | Window title | `Chillifries` in every state. |
