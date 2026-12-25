@@ -1,0 +1,154 @@
+/// Figures and units in dots, three wide and five high, for the instruments. A few marks are narrower, M is wider.
+///
+///     f.write(x, y, "250", 0.55, 0.45, 0)          x and y are the upper left dot; gives the column after the last one
+///     f.write(cols - wide_of("dB"), ...)           set from the right
+///     f.number(x, y, -12, 3, 0.55, 0.45, 0)        three figures wide, set to the right; allocates nothing
+///
+/// Only the dots of the figures are touched, and none outside the board. `clear` wipes the ground under them first.
+namespace viz
+
+/// Rows of a figure, and of a line with its gap.
+pub const FIGURE: u64 = 5
+pub const LINE: u64 = 7
+
+/// How wide a mark is, and its fifteen dots: three to a row, the upper left one the highest.
+@inline
+priv fn figure(c: u8) -> (u64, u64) {
+    match c {
+        '0' => (3, 0o75557)
+        '1' => (3, 0o26227)
+        '2' => (3, 0o71747)
+        '3' => (3, 0o71717)
+        '4' => (3, 0o55711)
+        '5' => (3, 0o74717)
+        '6' => (3, 0o74757)
+        '7' => (3, 0o71122)
+        '8' => (3, 0o75757)
+        '9' => (3, 0o75717)
+        'A' => (3, 0o25755)
+        'B' => (3, 0o65656)
+        'C' => (3, 0o34443)
+        'D' => (3, 0o65556)
+        'E' => (3, 0o74647)
+        'F' => (3, 0o74644)
+        'G' => (3, 0o34553)
+        'H' => (3, 0o55755)
+        'L' => (3, 0o44447)
+        'P' => (3, 0o65644)
+        'R' => (3, 0o65655)
+        'S' => (3, 0o34216)
+        'T' => (3, 0o72222)
+        'U' => (3, 0o55557)
+        'X' => (3, 0o55255)
+        'Y' => (3, 0o55222)
+        'k' => (3, 0o44565)
+        'z' => (3, 0o00623)
+        'd' => (3, 0o11353)
+        's' => (3, 0o00326)
+        'b' => (3, 0o44656)
+        '+' => (3, 0o02720)
+        '-' => (3, 0o00700)
+        '/' => (3, 0o11244)
+        '%' => (3, 0o51245)
+        '#' => (3, 0o57575)
+        '.' => (1, 0o00004)
+        ':' => (1, 0o04040)
+        ' ' => (1, 0)
+        _ => (3, 0)
+    }
+}
+
+/// M does not fit into three dots: five to a row.
+const WIDE_M: u64 = 0b10001_11011_10101_10001_10001
+
+@inline
+priv fn figure_wide(c: u8) -> u64 { if c == 'M' { 5 } else { figure(c).0 } }
+
+/// Dots a text is wide, without a gap after it.
+pub fn wide_of(text: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..text.len() { n += figure_wide(text.byte(i)) + 1 }
+    if n == 0 { 0 } else { n - 1 }
+}
+
+/// One mark with its upper left dot at `x`, `y`. Gives the column of the next one.
+@inline
+pub fn Field.mark(mut f: Field, x: u64, y: u64, c: u8, size: f32, light: f32, hue: u32) -> u64 {
+    let wide = figure_wide(c)
+    let line: u64 = if c == 'M' { 5 } else { 3 }
+    let bits = if c == 'M' { WIDE_M } else { figure(c).1 }
+    for j in 0..FIGURE {
+        for i in 0..wide {
+            if (bits >> (line * (FIGURE - j) - 1 - i).to_u32()) & 1 == 0 || x + i >= f.cols || y + j >= f.rows { continue }
+            let at = (y + j) * f.cols + x + i
+            f.set(at, size, light)
+            f.hue[at] = hue
+        }
+    }
+    x + wide + 1
+}
+
+/// A text with its upper left dot at `x`, `y`. Gives the column after it and its gap.
+pub fn Field.write(mut f: Field, x: u64, y: u64, text: str, size: f32, light: f32, hue: u32) -> u64 {
+    let at = x
+    for i in 0..text.len() { at = f.mark(at, y, text.byte(i), size, light, hue) }
+    at
+}
+
+/// A whole number, set to the right in a place for `places` marks, the sign being one of them. What doesn't fit is
+/// cut off at the left. Gives the column after it and its gap.
+pub fn Field.number(mut f: Field, x: u64, y: u64, value: i64, places: u64, size: f32, light: f32, hue: u32) -> u64 {
+    let left = std.num.min(value.abs(), 999_999_999)
+    let end = x + 4 * places
+    for p in 0..places {
+        let at = end - 4 * (p + 1)
+        if left > 0 || p == 0 {
+            let _ = f.mark(at, y, '0' + (left % 10).to_u8(), size, light, hue)
+            left /= 10
+        } else {
+            if value < 0 { let _ = f.mark(at, y, '-', size, light, hue) }
+            break
+        }
+    }
+    end
+}
+
+/// Wipes a piece of the board.
+pub fn Field.clear(mut f: Field, x: u64, y: u64, wide: u64, high: u64) {
+    for j in y..std.num.min(y + high, f.rows) { for i in x..std.num.min(x + wide, f.cols) { f.set(j * f.cols + i, 0.0, 0.0) } }
+}
+
+priv fn lit(f: Field) -> u64 {
+    let n: u64 = 0
+    for v in f.light { if v > 0.0 { n += 1 } }
+    n
+}
+
+test "figures stand where they are put" {
+    let f = Field.new(40, 7, .Disc)
+    assert f.write(1, 1, "1.5 kHz", 0.5, 0.4, 0) == 1 + wide_of("1.5 kHz") + 1
+    // The foot of the 1.
+    assert f.light[5 * 40 + 1] > 0.0 && f.light[5 * 40 + 3] > 0.0 && f.light[5 * 40 + 4] == 0.0
+    // The point.
+    assert f.light[5 * 40 + 5] > 0.0 && f.light[4 * 40 + 5] == 0.0
+    assert wide_of("BPM") == 13 && wide_of("") == 0
+}
+
+test "numbers are set to the right, with their sign" {
+    let a = Field.new(24, 5, .Disc)
+    let b = Field.new(24, 5, .Disc)
+    assert a.number(0, 0, -12, 4, 0.5, 0.5, 0) == 16
+    let _ = b.write(4, 0, "-12", 0.5, 0.5, 0)
+    assert a.light == b.light
+    a.clear(0, 0, 24, 5)
+    assert lit(a) == 0
+    let _ = a.number(0, 0, 0, 3, 0.5, 0.5, 0)
+    assert lit(a) == 12
+}
+
+test "nothing is written beside the board" {
+    let f = Field.new(8, 8, .Disc)
+    let _ = f.write(5, 5, "88", 0.5, 0.5, 0)
+    let _ = f.write(100, 100, "M", 0.5, 0.5, 0)
+    assert lit(f) == 8
+}
