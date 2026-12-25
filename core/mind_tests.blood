@@ -637,6 +637,17 @@ priv fn any_command(mut t: std.Tape, s: Sim) -> Command {
         26 => .Insert { songs: any_songs(mut t, s.songs), to: t.pick(20) }
         27 => .Rate { song: t.pick(s.songs.to_u64() + 2).to_u32(), stars: t.pick(7).to_u8() }
         28 | 29 => .Doze(match t.pick(4) { 0 => 0, 1 => 1, 2 => 15, _ => TO_SONG_END })
+        28 => .ClearNext
+        29 => .RenamePlaylist { list: any_list(mut t, s.m), name: "List ${t.pick(4)}" }
+        30 => .DeletePlaylist(any_list(mut t, s.m))
+        31 => .RestorePlaylist { list: any_list(mut t, s.m), name: "List ${t.pick(3)}", songs: any_songs(mut t, s.songs) }
+        32 => {
+            let list = any_list(mut t, s.m)
+            let from = t.pick(6)
+            let song: u32 = 0
+            for p in s.m.lists.shown { if p.id == list && from < p.songs.len() { song = p.songs[from] } }
+            .MoveInPlaylist { list, from, to: t.pick(6), song }
+        }
         _ => .Wake
     }
 }
