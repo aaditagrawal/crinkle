@@ -248,6 +248,8 @@ fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
     if song.away && !playing { t = Tones { text: t.mute, soft: t.mute, ..t } }
     let own_album = s.page is .Album { .. }
     let c = columns(g, own_album)
+    let numbered = own_album && song.disc > 0 && song.album_ix.to_u64() < s.lib.albums.len() && s.lib.albums[song.album_ix.to_u64()].discs > 1
+    let start_disc = numbered && s.sort is .None && (at.ix == 0 || s.lib.songs[s.song_at(from, at.ix - 1).to_u64()].disc != song.disc)
     let faulty = !(song.fault is .Fine)
     // An album names its artist once, over the table. In a row only somebody else is worth a word.
     let alone = !faulty && s.is_by_album(song)
@@ -263,14 +265,26 @@ fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
         let plays = grouped(song.plays.to_u64())
         let away = from is .Page && s.carried() is .Some(p) && p.row == at.ix
         if picked { picked_bed(mut v, s, from, at.ix) } else { bed_round(mut v, t.rest, ROW_R) }
+        if start_disc && at.ix > 0 && !cursor && !picked {
+            v.row("break", ui.Box { h: .Fixed { pt: 1.0 }, pad: ui.Insets.xy(g.margin() - INSET, 0.0) }) { mut v =>
+                v.rect("rule", ui.Box { style: tone(mut v, LINE), ..ui.Box.fill() })
+            }
+        }
         v.row("in", ui.Box { h: .Fill, align: .Center, style: if away { v.style(ui.Style { opacity: 0.3 }) } else { ui.StyleId.none() } }) { mut v =>
             v.decorative()
             gap(mut v, "edge", g.margin() - INSET)
             // Numbers and signs stand on the margin, under the title of the page.
-            if faulty { row_mark(mut v, .Muted, t.mute) } else if playing {
+            if start_disc {
+                v.col("disc", ui.Box { w: .Fixed { pt: INDEX_W }, h: .Fixed { pt: 38.0 } }) { mut v =>
+                    line_in(mut v, "label", "Disc ${song.disc}", 11.0, MEDIUM, t.soft, INDEX_W, 18.0, .Left)
+                    if faulty || playing { row_mark(mut v, if faulty { .Muted } else if s.player.playing { .Speaker } else { .Pause }, t.text) }
+                    else { line_in(mut v, "track", if song.track > 0 { "${song.track}" } else { "–" }, 13.0, REGULAR, t.mute, INDEX_W, 20.0, .Left) }
+                }
+            } else if faulty { row_mark(mut v, .Muted, t.mute) } else if playing {
                 row_mark(mut v, if s.player.playing { .Speaker } else { .Pause }, t.text)
             } else {
                 let n: str = ""
+                if numbered && !(s.sort is .None) { n.push_u64(song.disc.to_u64()); n.push("·") }
                 n.push_u64(if own_album && song.track > 0 { song.track.to_u64() } else if from is .Page { s.place_of(from, at.ix) + 1 } else { at.ix + 1 })
                 line_in(mut v, "n", n, number_pt(s.song_count(from)), REGULAR, t.mute, INDEX_W, ROW_H, .Left)
             }

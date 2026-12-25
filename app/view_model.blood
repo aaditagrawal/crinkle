@@ -31,6 +31,7 @@ pub struct Song {
     pub artist_ix: u32 = NONE
     /// The cover this song shows, named by the owner of the covers; 0 is no cover.
     pub cover: u32 = 0
+    pub disc: u32 = 0
     pub track: u32 = 0
     pub seconds: u32 = 0
     pub plays: u32 = 0
@@ -52,6 +53,7 @@ pub struct Album {
     pub year: u32 = 0
     pub cover: u32 = 0
     pub songs: Vec<u32> = []
+    pub discs: u32 = 0
     /// When its last song joined the library, in Unix ms, or 0.
     pub added: i64 = 0
 }
@@ -125,7 +127,24 @@ pub struct Library {
 /// changing `songs`.
 pub fn Library.seal(mut l: Library) {
     l.known = true
-    for song in mut l.songs { song.spoken = "Play ${song.title} by ${song.artist}" }
+    // The core already orders an album by disc and track. Count distinct tagged discs, even with gaps.
+    for album in mut l.albums {
+        let last = 0u32
+        album.discs = 0
+        for ix in album.songs {
+            if ix.to_u64() >= l.songs.len() { continue }
+            let disc = l.songs[ix.to_u64()].disc
+            if disc > 0 && disc != last { last = disc; album.discs += 1 }
+        }
+    }
+    for song in mut l.songs {
+        song.spoken = "Play ${song.title} by ${song.artist}"
+        if song.disc > 0 && song.album_ix.to_u64() < l.albums.len() && l.albums[song.album_ix.to_u64()].discs > 1 {
+            song.spoken.push(", disc ")
+            song.spoken.push_u64(song.disc.to_u64())
+            if song.track > 0 { song.spoken.push(", track "); song.spoken.push_u64(song.track.to_u64()) }
+        }
+    }
     if l.order.is_empty() { for i in 0..l.songs.len() { l.order.push(i.to_u32()) } }
 }
 

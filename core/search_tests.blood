@@ -1,0 +1,16 @@
+namespace core
+
+test "coalescing typed queries neither loses the last search nor swallows a playback update" {
+    let jobs: std.sync.Channel<TasteJob> = std.sync.Channel.new(0)
+    defer std.sync.Channel.release(move jobs)
+    let held: Option<TasteJob> = .None
+    let _ = jobs.try_send(.Search("ra"))
+    let _ = jobs.try_send(.Search("rain"))
+    let _ = jobs.try_send(.Star { song: 3, on: true })
+    let _ = jobs.try_send(.Search("rainfall"))
+    let last = latest_search(jobs, .Search("r"), mut held)
+    assert last is .Search(q) && q == "rain"
+    assert held is .Some(.Star { song: 3, on: true })
+    assert jobs.try_recv() is .Ok(.Search(q)) && q == "rainfall"
+    assert jobs.try_recv() is .Err(_)
+}

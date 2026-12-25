@@ -2,7 +2,7 @@
 namespace app
 
 @derive(Copy, Eq)
-pub enum Dialog { None, Radio, Rules, Lyrics }
+pub enum Dialog { None, Radio, Rules, Lyrics, Shortcuts { settings: bool } }
 
 fn dialog_tile() -> ui.Id { root_id().child("dialog").child("at").child("edge").child("content") }
 
@@ -21,6 +21,7 @@ fn dialog(mut v: ui.View<Msg>, s: State, g: Grid) {
         .Radio => (480.0f32, 388.0f32)
         .Rules => (576.0f32, s.rules_height())
         .Lyrics => (592.0f32, if s.picker.matches.is_empty() { 310.0f32 } else { 544.0f32 })
+        .Shortcuts { .. } => (680.0f32, 520.0f32)
         .None => return
     }
     let shade = v.style(ui.Style { bg: .Some(BOARD.with_alpha(0.55)), overlay: true, blocks_input: true })
@@ -40,6 +41,7 @@ fn dialog(mut v: ui.View<Msg>, s: State, g: Grid) {
                         .Radio => radio_dialog(mut v, s)
                         .Rules => rules_dialog(mut v, s)
                         .Lyrics => picker_dialog(mut v, s)
+                        .Shortcuts { .. } => shortcut_dialog(mut v)
                         .None => {}
                     }
                 }

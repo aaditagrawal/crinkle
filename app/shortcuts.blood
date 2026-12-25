@@ -1,0 +1,82 @@
+/// Keyboard help and a way back to the recording that is playing.
+namespace app
+
+fn shortcut(mut v: ui.View<Msg>, i: u64, label: str, key: str) {
+    v.row_ix(i, ui.Box { h: .Fixed { pt: 36.0 }, align: .Center }) { mut v =>
+        line(mut v, "action", label, 15.0, REGULAR, TEXT, 32.0)
+        line_in(mut v, "key", key, 14.0, MONO, PAPER, 100.0, 32.0, .Right)
+    }
+}
+
+fn shortcut_dialog(mut v: ui.View<Msg>) {
+    let mac = std.os.target() is .MacOs
+    dialog_title(mut v, "Keyboard shortcuts")
+    drop(mut v, "gap", 12.0)
+    v.row("columns", ui.Box { h: .Fill, gap: 38.0 }) { mut v =>
+        v.col("music", ui.Box.fill()) { mut v =>
+            line(mut v, "head", "Playback", 14.0, MEDIUM, SOFT, 32.0)
+            shortcut(mut v, 0, "Play or pause", "Space")
+            shortcut(mut v, 1, "Previous or next", if mac { "Cmd + ← →" } else { "Ctrl + ← →" })
+            shortcut(mut v, 2, "Volume", if mac { "Cmd + ↑ ↓" } else { "Ctrl + ↑ ↓" })
+            shortcut(mut v, 3, "Mute", "M")
+            shortcut(mut v, 4, "Repeat song", "O")
+            shortcut(mut v, 5, "Sleep timer", "Z")
+            shortcut(mut v, 6, "Lyrics", "L")
+            shortcut(mut v, 7, "Lyrics and timing", "Shift + L")
+            shortcut(mut v, 8, "Next visualiser", "V")
+            shortcut(mut v, 9, "Fullscreen visualiser", "F")
+        }
+        v.col("library", ui.Box.fill()) { mut v =>
+            line(mut v, "head", "Library", 14.0, MEDIUM, SOFT, 32.0)
+            shortcut(mut v, 0, "Search", "/")
+            shortcut(mut v, 1, "Jump to playing song", "J")
+            shortcut(mut v, 2, "Open album", "A")
+            shortcut(mut v, 3, "Play next", "N")
+            shortcut(mut v, 4, "Add to queue", "Shift + N")
+            shortcut(mut v, 5, "Song radio", "R")
+            shortcut(mut v, 6, "Collection radio", "Shift + R")
+            shortcut(mut v, 7, "Shuffle", "S")
+            shortcut(mut v, 8, "Settings", if mac { "Cmd + ," } else { "Ctrl + ," })
+            shortcut(mut v, 9, "Shortcuts", "?")
+        }
+    }
+}
+
+/// Look in the displayed order. If the same recording appears twice, prefer its queue position
+/// when the visible list or the underlying playlist still matches the queue.
+fn State.playing_row(s: State) -> Option<u64> {
+    let sh = sheet_of(s, s.grid())
+    let first = 0u64
+    for i in 0..sh.len {
+        let run = sh.runs[i]
+        if run.band is .Songs { from } {
+            let songs = s.songs_of(from)
+            let fallback: Option<u64> = .None
+            let playlist = from is .Page && s.source != NONE && s.source == source_of(s.page)
+            for j in 0..std.num.min<u64>(run.n, songs.len()) {
+                if songs[j] != s.player.song { continue }
+                if j == s.at || (playlist && s.place_of(from, j) == s.at) { return .Some(first + j) }
+                if fallback is .None { fallback = .Some(first + j) }
+            }
+            if fallback is .Some(_) { return fallback }
+        }
+        first += run.n
+    }
+    .None
+}
+
+fn jump_to_song(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.player.song.to_u64() >= s.lib.songs.len() || s.page is .SignIn || !s.lib.known || s.typing { return }
+    let row = s.playing_row()
+    if row is .None && !(s.page is .Songs) {
+        if s.trouble is .NoLibrary { return }
+        open(mut s, .Songs)
+        row = s.playing_row()
+    }
+    let .Some(to) = row else { return }
+    s.picks.clear()
+    s.next_focus = .None
+    s.cell = 0
+    move_cursor(mut s, to, true, mut cmds)
+    focus_on(mut s, cell_id(to, 0), true, mut cmds)
+}

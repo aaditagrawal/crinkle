@@ -42,6 +42,8 @@ pub enum Msg {
     /// A frame has passed, so a control that was not there yet can take the focus now.
     Settle
     Quit
+    Shortcuts
+    JumpToSong
     Open(Page)
     Back
     /// Scrolls the centre by points; a wheel or a page key.

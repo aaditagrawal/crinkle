@@ -685,3 +685,73 @@ test "a line clicked before the caret is given keeps it" {
     r.frame()
     assert r.w.focused() == form_id(.User)
 }
+
+test "the shortcuts tile is reachable from Settings and the keyboard, and keeps quit first" {
+    let r = in_use(.Home)
+    r.cmd(",")
+    r.click_on(settings_tile_id().child("account").child("keys").child("act"))
+    assert !r.s.dressing && r.s.dialog is .Shortcuts { settings: true }
+    r.key(.Escape)
+    assert r.s.dressing && r.s.dialog is .None && !r.s.leaving
+    r.key(.Escape)
+    r.shift("/")
+    assert r.s.dialog is .Shortcuts { settings: false }
+    r.click_on(dialog_tile().child("top").child("close").child("act"))
+    assert !r.s.dressing && r.s.dialog is .None
+    r.key(char_key("?"))
+    r.cmd("q")
+    assert r.s.quitting && asked(mut r.s) == [Ask.Quit]
+}
+
+test "jump to the playing song follows the displayed sort, makes distant rows visible and keeps history" {
+    let r = in_use(.Home)
+    r.s.player.song = 392
+    let before = r.s.queue.clone()
+    r.key(char_key("j"))
+    assert r.s.page is .Songs && r.s.keys && r.s.cursor is .Some(row) && r.w.rect_of(cell_id(row, 0)) is .Some(_)
+    assert r.s.scroll > 0.0
+    r.say(.SortBy(.Time))
+    r.say(.ScrollTo(0.0))
+    r.key(char_key("j"))
+    let .Some(row) = r.s.cursor else { assert false; return }
+    let spot = sheet_of(r.s, r.s.grid()).spot(row)
+    assert r.s.songs_of(.Library)[spot.ix] == 392 && r.w.rect_of(cell_id(row, 0)) is .Some(_)
+    assert r.s.queue == before && r.s.player.song == 392 && r.s.asks.is_empty()
+    r.key(.Escape)
+    assert r.s.page is .Home
+    r.cmd("f")
+    r.type_in("j")
+    assert r.s.query == "j" && r.s.typing && r.s.page is .Search
+}
+
+test "jump prefers the playing instance of a repeated playlist song" {
+    let r = in_use(.Playlist { ix: 1 })
+    let song = r.s.player.song
+    r.s.rows[0] = song
+    r.s.queue[0] = song
+    r.key(char_key("j"))
+    let .Some(row) = r.s.cursor else { assert false; return }
+    let spot = sheet_of(r.s, r.s.grid()).spot(row)
+    assert r.s.page is .Playlist { ix: 1 } && spot.ix == r.s.at && r.s.at == 2
+    assert r.s.songs_of(.Page)[spot.ix] == song
+}
+
+test "disc labels preserve album order, track numbers and accessible names" {
+    let s = fixture_state(400)
+    for i in 0..10 {
+        s.lib.songs[i].disc = if i < 5 { 1 } else { 3 }
+        s.lib.songs[i].track = (i % 5 + 1).to_u32()
+    }
+    s.lib.seal()
+    s.lib.seal()
+    assert s.lib.albums[0].discs == 2 && s.lib.albums[1].discs == 0
+    assert s.lib.songs[5].spoken.ends_with(", disc 3, track 1")
+    let r = Rig.new(move s)
+    r.say(.Open(.Album { ix: 0 }))
+    assert r.s.facts(0).starts_with("10 songs")
+    r.s.player.song = 5
+    r.key(char_key("j"))
+    let .Some(row) = r.s.cursor else { assert false; return }
+    assert r.w.rect_of(row_id(row).index(0).child("in").child("disc").child("label")) is .Some(_)
+    assert r.s.rows[5] == 5 && r.s.lib.songs[5].track == 1
+}

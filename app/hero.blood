@@ -176,7 +176,16 @@ fn hero_of(mut v: ui.View<Msg>, s: State, g: Grid, name: str, cover_id: u32, by:
                 v.row("top", tall(set.h())) { mut v => title_or_field(mut v, s, name, w, set) }
                 v.row("foot", ui.Box { pad: LED, ..tall(FOOT_H) }) { mut v =>
                     v.row("facts", ui.Box { h: .Fill, align: .Center, style: clipped(mut v) }) { mut v =>
-                        line(mut v, "songs", s.facts(year), 14.0, REGULAR, TEXT, 20.0)
+                        if s.page is .Album { ix } && ix.to_u64() < s.lib.albums.len() && s.lib.albums[ix.to_u64()].discs > 1 {
+                            let top = ""
+                            if year > 0 { top.push_u64(year.to_u64()); top.push(" · ") }
+                            top.push_u64(s.lib.albums[ix.to_u64()].discs.to_u64())
+                            top.push(" discs")
+                            v.col("two", tall(40.0)) { mut v =>
+                                line(mut v, "year", top, 14.0, REGULAR, TEXT, 20.0)
+                                line(mut v, "songs", s.facts(0), 14.0, REGULAR, TEXT, 20.0)
+                            }
+                        } else { line(mut v, "songs", s.facts(year), 14.0, REGULAR, TEXT, 20.0) }
                     }
                     if s.own_list() is .Some(_) { bin(mut v, s, name) }
                     blocks(mut v, s, name, w)

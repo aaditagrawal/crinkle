@@ -57,17 +57,19 @@ fn Core.think(c: Core) needs { std.sys.Clock, std.sys.Net, std.sys.Random } {
     let brains: Vec<Brain> = []
     // Asked before the library was there.
     let early: Vec<TasteJob> = []
+    let held: Option<TasteJob> = .None
     loop {
         let nap: u64 = if brains.len() > 0 && brains[0].waiting is .Some(w) { w.until.saturating_sub(std.sys.Clock.now()) } else { 60_000_000_000 }
-        let got = c.taste_jobs.recv_timeout(nap)
-        if got is .Err(.Closed) { return }
-        let .Ok(job) = move got else {
-            if brains.len() > 0 { c.go_on(mut brains[0]) }
-            continue
+        let job = if move std.mem.replace(mut held, .None) is .Some(next) { move next } else {
+            let got = c.taste_jobs.recv_timeout(nap)
+            if got is .Err(.Closed) { return }
+            let .Ok(j) = move got else {
+                if brains.len() > 0 { c.go_on(mut brains[0]) }
+                continue
+            }
+            move j
         }
-        // Of searches only the last one counts.
-        if job is .Search(_) && c.taste_jobs.len() > 0 { continue }
-        match move job {
+        match move latest_search(c.taste_jobs, move job, mut held) {
             .Learn { lists, albums, artists } => {
                 let old = brains.try_pop()
                 if move c.learn(move old, lists, albums, artists) is .Some(b) {
@@ -83,6 +85,19 @@ fn Core.think(c: Core) needs { std.sys.Clock, std.sys.Net, std.sys.Random } {
             j => if brains.len() > 0 { c.work_out(mut brains[0], move j) } else { early.push(move j) }
         }
     }
+}
+
+/// Collapse only consecutive keystrokes. A playback update or a library change must never eat a query.
+fn latest_search(jobs: std.sync.Channel<TasteJob>, move first: TasteJob, mut held: Option<TasteJob>) -> TasteJob {
+    let current = move first
+    if current is .Search(_) {
+        for _ in 0..64 {
+            let .Ok(next) = move jobs.try_recv() else { break }
+            if next is .Search(_) { current = move next }
+            else { held = .Some(move next); break }
+        }
+    }
+    move current
 }
 
 priv fn any_seed() -> u64 needs { std.sys.Random, std.sys.Clock } {

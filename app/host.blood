@@ -306,10 +306,10 @@ pub fn library_of(move from: core.Library) -> Library {
     let core.Library { songs, albums, artists, playlists, rings, recent, newest, order, joined, heard, genres } = move from
     let l = Library { songs: Vec.with_capacity(songs.len()), albums: Vec.with_capacity(albums.len()), artists: Vec.with_capacity(artists.len()) }
     for one in move songs {
-        let core.Song { id, title, artist, album, album_ix, artist_ix, cover, track, ms, plays, starred, gone, rating, .. } = move one
+        let core.Song { id, title, artist, album, album_ix, artist_ix, cover, disc, track, ms, plays, starred, gone, rating, .. } = move one
         l.songs.push(Song {
             id: move id, title: move title, artist: move artist, album: move album
-            album_ix, artist_ix, cover, track, seconds: ms / 1000, plays, starred, fault: if gone { .Unavailable } else { .Fine }, rating
+            album_ix, artist_ix, cover, disc, track, seconds: ms / 1000, plays, starred, fault: if gone { .Unavailable } else { .Fine }, rating
         })
     }
     for one in move albums {

@@ -143,6 +143,8 @@ pub fn wardrobe(mut v: ui.View<Msg>, s: State, g: Grid) {
                             }
                             act_round(mut v, name, if s.leaving { .Paper } else { .Dark }, SWATCH * 0.5, .SignOut)
                         }
+                        v.spacer("air", .Fill, .Fill)
+                        action_button(mut v, "keys", "Shortcuts", 112.0, false, .Shortcuts)
                     }
                 }
             }
