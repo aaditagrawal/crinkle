@@ -2,6 +2,8 @@
 
 A music player for [Navidrome](https://www.navidrome.org), for Linux and macOS, written in [Blood](https://blood-lang.org).
 
+![Home, an album, now playing and a visualiser, with invented music](docs/pictures/chillifries.png)
+
 ## Run
 
 ```
