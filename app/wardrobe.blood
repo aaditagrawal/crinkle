@@ -117,6 +117,9 @@ fn swatch(mut v: ui.View<Msg>, s: State, row: u64, cell: u64) {
     let to = s.palette.with_part(row, cell)
     let on = to == s.palette
     v.stack_ix(cell, fixed(SWATCH, SWATCH)) { mut v =>
+        // The keyboard is a light behind the swatch, for the ring says which one is on.
+        let here = s.focus == v.scope_id().child("act")
+        if here || v.is_hovered(v.scope_id().child("act")) { bed_round(mut v, text_tone().with_alpha(if here { 0.14 } else { 0.03 }), if here { ROW_R } else { SWATCH * 0.5 }) }
         let edge = (SWATCH - DISC) * 0.5
         v.stack("in", ui.Box { pad: ui.Insets.xy(edge, edge), ..ui.Box.fill() }) { mut v =>
             v.decorative()
@@ -125,7 +128,7 @@ fn swatch(mut v: ui.View<Msg>, s: State, row: u64, cell: u64) {
         if on {
             v.stack("ring", ui.Box { h: .Fill, style: v.style(ui.Style { radius: SWATCH * 0.5, border_w: 2.0, border: .Some(paper_tone()) }) }) { mut v => v.decorative() }
         }
-        act_round(mut v, SPOKEN[row][cell], .Dark, SWATCH * 0.5, .Wear(to))
+        act_round(mut v, SPOKEN[row][cell], .Cursor, SWATCH * 0.5, .Wear(to))
         v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
     }
 }
