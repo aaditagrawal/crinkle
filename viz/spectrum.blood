@@ -98,7 +98,8 @@ pub fn Spectrum.step(mut s: Spectrum, now: Frame, dt: f32, mut f: Field) {
         for k in 0..s.bars {
             let o = y * cols + s.left + k * s.step
             let h = s.height[k] * tall
-            let c = s.cap[k] * tall
+            // At the end of the scale it stays on the last row.
+            let c = std.f32.min(s.cap[k] * tall, tall - 0.5)
             let on = unit(h - up)
             let light: f32 = 0.0
             let size: f32 = 0.0
