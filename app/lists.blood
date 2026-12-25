@@ -18,6 +18,9 @@ const DELETE_MS: i64 = 3_000
 /// The field that stands in place of the title.
 pub fn title_id() -> ui.Id { hero_words_id().child("top").child("name") }
 
+/// The title itself, which is a button on the listener's own playlist.
+pub fn title_button_id() -> ui.Id { hero_words_id().child("top").child("own").child("act") }
+
 fn hero_words_id() -> ui.Id { row_id(0).child("hero").child("sides").child("in") }
 
 pub fn delete_id() -> ui.Id { hero_words_id().child("foot").child("bin").child("round").child("act") }

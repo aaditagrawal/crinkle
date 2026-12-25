@@ -14,7 +14,7 @@ blood build app.demo.main             ./demo                               the i
 
 `shots` pages: home lit albums artists songs album artist playlist ring search nothing playing sign-in paused keys trouble
 bare scrolled, `board-0` to `board-5` vast vast-quiet slot beside beside-up, and with a pointer in them: over-row over-next to-next to-list to-new
-sorting-next naming sorted leaving repeat list-name list-bin list-order next-tools; with nothing played yet: fresh to-fresh; an empty playlist: empty-list; the keyboard on a tab: focus.
+sorting-next naming sorted leaving repeat list-name list-bin list-order next-tools list-title; with nothing played yet: fresh to-fresh; an empty playlist: empty-list; the keyboard on a tab: focus.
 Now playing: two-lines three-lines three-beside (long titles) hour hour-playing (a song of a day) plain plain-side (words without
 times) rest opening (pauses) line-focus folded-playing long-playing unsynced.
 States: rail-bottom no-lib offline folded ended bottom short-list typing-search world-search, huge huge-playing huge-songs (the longest

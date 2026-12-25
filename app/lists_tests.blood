@@ -22,10 +22,10 @@ test "a click on the title, or F2, puts the caret there; Enter keeps the name an
         r.s.h = h
         r.say(.Wake)
         let was = r.s.lib.playlists[1].name.clone()
-        r.click_on(hero_words_id().child("top").child("own").child("act"))
+        r.click_on(title_button_id())
         assert r.s.renaming is .Some(now) && now == was && r.s.typing && r.w.focused() == title_id()
         // All of it is marked, so typing begins anew. Letters are a name now, and not keys.
-        assert !rest_focus(mut r.w, mut r.s) || true
+        let _ = rest_focus(mut r.w, mut r.s)
         r.frame()
         r.type_in("low moss")
         assert r.s.renaming is .Some(now) && now == "low moss" && !r.s.player.muted && r.s.asks.is_empty()
