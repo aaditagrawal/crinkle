@@ -51,6 +51,7 @@ On a Mac, Cmd takes the place of Ctrl. Drag songs onto Up next or onto a playlis
 
 - [docs/DESIGN.md](docs/DESIGN.md): what it should be, and what was decided
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the packages, and what each may know
+- [docs/FEDORA.md](docs/FEDORA.md): the Fedora package, and how a version is released
 - [docs/PERFORMANCE.md](docs/PERFORMANCE.md): measured beside Feishin, misses included
 - [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md): the checks, and where they stand
 - [bench/README.md](bench/README.md): how to measure again

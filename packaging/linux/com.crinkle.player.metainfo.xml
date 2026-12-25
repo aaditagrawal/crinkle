@@ -9,7 +9,6 @@
     <p>It needs a Navidrome server and an account on it.</p>
   </description>
   <launchable type="desktop-id">crinkle.desktop</launchable>
-  <icon type="stock">crinkle</icon>
   <provides>
     <binary>crinkle</binary>
   </provides>

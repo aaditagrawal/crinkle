@@ -15,6 +15,8 @@ the media controls all match on that name.
 
 `Exec=crinkle` needs `bin` on the session's PATH; for any other place write the absolute path into the installed copy.
 
+The Fedora package, `packaging/rpm/crinkle.spec`, takes the same tree; see `docs/FEDORA.md`.
+
 ## `scripts/build-macos.sh`, under `Crinkle.app/Contents`
 
 | From | To |

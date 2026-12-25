@@ -1,0 +1,5 @@
+# What the source RPM carries besides Crinkle itself. scripts/build-srpm.sh makes or downloads each one and stops when its
+# SHA-256 is another; scripts/copr-publish.py checks again. A .tar is hashed before its compression.
+f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b  blood-0.0.22-linux-x86_64.tar.gz
+ce0c68a88edc742924db149d873a06f02fca613a624e0b958906d834a4226ffc  blood-packages-0.0.22.tar
+f1e7a41accd1f0b17ae22c84319dc87178899ec752234904990a8d0084a78752  wgpu-native-29.0.1.1.tar

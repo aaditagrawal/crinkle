@@ -1,0 +1,53 @@
+name: Fedora COPR
+
+# Builds the source RPM of a version tag and hands it to COPR once. docs/FEDORA.md says how to release.
+on:
+  push:
+    tags: ['v[0-9]*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: an existing tag, such as v0.1.0
+        required: true
+        type: string
+      release:
+        description: counts packages of the same version
+        default: '1'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: copr
+  cancel-in-progress: false
+
+jobs:
+  submit:
+    # A fork has neither the variable nor the secret.
+    if: vars.COPR_PROJECT == 'aaditagrawal/apps'
+    runs-on: ubuntu-24.04
+    container: registry.fedoraproject.org/fedora:45@sha256:0239a7c91e6869c5aca1a7f7753b66c91fa8aac3e1c6fd18b75c6eef88b17ef6
+    timeout-minutes: 300
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - run: dnf -q -y install cargo cpio curl git rpm-build rust tar uv xz
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - name: Source RPM
+        env:
+          RELEASE: ${{ inputs.release || '1' }}
+        run: |
+          git config --global --add safe.directory "$PWD"
+          grep -qF "version: \"${TAG#v}\"" app/package.blood || { echo "app/package.blood is not at $TAG" >&2; exit 1; }
+          scripts/build-srpm.sh build/srpm
+      - name: Check, submit once and wait
+        env:
+          COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
+        run: scripts/copr-publish.py build/srpm/*.src.rpm --submit
