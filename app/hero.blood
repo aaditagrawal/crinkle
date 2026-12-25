@@ -8,7 +8,7 @@ const TITLE_LEAST: f32 = 28.0
 
 /// An album's sleeve, and the height of the top of a page: the sleeve, or a large title, with the margin around it.
 const SLEEVE: f32 = 220.0
-const SLEEVE_COMPACT: f32 = 164.0
+const SLEEVE_COMPACT: f32 = 184.0
 pub fn sleeve_side(g: Grid) -> f32 { if g.compact { SLEEVE_COMPACT } else { SLEEVE } }
 pub fn hero_height(g: Grid) -> f32 { sleeve_side(g) + g.margin() * 2.0 }
 
@@ -61,29 +61,40 @@ pub fn air(text: str) -> f32 {
     0.055
 }
 
-/// A long title takes the largest of these at which two lines hold it, or three lines of the last.
-const TITLE_SIZES: [f32; 3] = [44.0, 36.0, 28.0]
+/// A long title takes the largest of these at which two lines hold it and fit the room, or three lines of the last.
+const TITLE_SIZES: [f32; 4] = [44.0, 36.0, 28.0, 24.0]
 
-pub fn title_size(mut v: ui.View<Msg>, text: str, w: f32) -> f32 {
+/// How a title is set: its size, the lines it takes and what one of them takes.
+@derive(Copy)
+struct Setting { pt: f32, lines: u64, pitch: f32 }
+
+fn Setting.h(s: Setting) -> f32 { s.pitch * s.lines.to_f32() }
+
+/// One line at up to `most`, else more of them, no taller than `room` as long as two lines will do.
+fn set_title(mut v: ui.View<Msg>, text: str, w: f32, most: f32, room: f32) -> Setting {
+    let one = fit_title(mut v, text, w, most, LIGHT)
+    if one >= std.num.min<f32>(TITLE_ONE_LINE, most) { return Setting { pt: one, lines: 1, pitch: std.f32.ceil(one * 1.25) } }
     let full = words_width(mut v, text, TITLE_SIZES[0], LIGHT)
-    for pt in TITLE_SIZES { if full * pt / TITLE_SIZES[0] <= w * 1.8 { return pt } }
-    TITLE_SIZES[2]
+    for pt in TITLE_SIZES {
+        let pitch = std.f32.round(pt * 4.0 / 3.0)
+        if full * pt / TITLE_SIZES[0] <= w * 1.8 && pitch * 2.0 <= room { return Setting { pt, lines: 2, pitch } }
+    }
+    let least = TITLE_SIZES[TITLE_SIZES.len() - 1]
+    Setting { pt: least, lines: 3, pitch: std.f32.round(least * 4.0 / 3.0) }
 }
 
-/// The page's name, large and light, standing on the line of facts under it. Its first letter stands on the margin.
-fn title(mut v: ui.View<Msg>, text: str, w: f32, h: f32, most: f32) {
-    let pt = fit_title(mut v, text, w, most, LIGHT)
-    v.col("title", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-        if pt >= std.num.min<f32>(TITLE_ONE_LINE, most) {
-            words(mut v, "text", text, pt, LIGHT, PAPER, w, std.f32.ceil(pt * 1.25))
-        } else {
-            let size = title_size(mut v, text, w)
-            let st = v.style(ui.Style { font: ui.Font.sized(size, LIGHT), color: .Some(PAPER) })
-            let (pitch, lines): (f32, u64) = (std.f32.round(size * 4.0 / 3.0), if words_width(mut v, text, size, LIGHT) <= w * 1.8 { 2 } else { 3 })
-            if whole_face(text, LIGHT) == Option<u8>.Some(LIGHT) { v.text_box("text", text, .Fill, .Fixed { pt: pitch * lines.to_f32() }, st) } else {
-                words_over(mut v, "text", text, size, LIGHT, PAPER, w, pitch, lines)
-            }
-        }
+/// The column of words begins this much before the margin, for the air a large first letter brings along.
+const LEAD: f32 = 4.0
+const LED: ui.Insets = ui.Insets { left: LEAD, top: 0.0, right: 0.0, bottom: 0.0 }
+
+/// The page's name, large and light. Its first letter, not the air beside it, stands on the margin.
+fn title(mut v: ui.View<Msg>, text: str, w: f32, set: Setting) {
+    let bearing = std.f32.round(set.pt * air(text))
+    v.col("title", ui.Box { pad: ui.Insets { left: std.num.max<f32>(LEAD - bearing, 0.0), top: 0.0, right: 0.0, bottom: 0.0 }, ..fixed(w + LEAD, set.h()) }) { mut v =>
+        if set.lines == 1 { words(mut v, "text", text, set.pt, LIGHT, PAPER, w, set.pitch) } else if whole_face(text, LIGHT) == Option<u8>.Some(LIGHT) {
+            let st = v.style(ui.Style { font: ui.Font.sized(set.pt, LIGHT), color: .Some(PAPER) })
+            v.text_box("text", text, .Fill, .Fixed { pt: set.h() }, st)
+        } else { words_over(mut v, "text", text, set.pt, LIGHT, PAPER, w, set.pitch, set.lines) }
     }
 }
 
@@ -120,7 +131,7 @@ fn page_cover(s: State) -> u32 {
 }
 
 /// Over the title of an album: whose it is. Under it: the facts, and the buttons.
-const BY_H: f32 = 28.0
+const BY_H: f32 = 26.0
 const FOOT_H: f32 = 60.0
 
 /// `2016 · 10 songs · 35 min`
@@ -151,23 +162,19 @@ fn hero_of(mut v: ui.View<Msg>, s: State, g: Grid, name: str, cover_id: u32, by:
         // All of the page's songs can be taken along by the hero.
         v.rect("grip", ui.Box { style: tone(mut v, ui.Color.clear()), h: .Fill })
         if !s.rows.is_empty() { takes(mut v, .Page, .None) }
-        v.row("sides", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: m, top: m, right: m, bottom: m } }) { mut v =>
+        v.row("sides", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: if sleeve { m } else { m - LEAD }, top: m, right: m, bottom: m } }) { mut v =>
             if sleeve {
                 cover(mut v, s, "sleeve", cover_id, side, false)
-                gap(mut v, "beside", beside - side)
+                gap(mut v, "beside", beside - side - LEAD)
             }
-            v.col("in", ui.Box { w: .Fixed { pt: w }, h: .Fill }) { mut v =>
-                let largest: f32 = if g.compact { 44.0 } else if sleeve { 60.0 } else { TITLE_MOST }
-                let long = fit_title(mut v, name, w, largest, LIGHT)
-                let most = std.num.max<f32>(long, TITLE_LEAST)
-                // The name of the artist keeps close to the title, however many lines that takes.
-                let title_h = title_height(mut v, name, w, most)
-                drop(mut v, "above", std.num.max<f32>(side - FOOT_H - above - title_h, 0.0))
-                if sleeve { v.col("who", tall(BY_H)) { mut v =>
+            v.col("in", ui.Box { w: .Fixed { pt: w + LEAD }, h: .Fill }) { mut v =>
+                let set = set_title(mut v, name, w, if g.compact { 44.0 } else if sleeve { 60.0 } else { TITLE_MOST }, side - FOOT_H - above)
+                drop(mut v, "above", std.num.max<f32>(side - FOOT_H - above - set.h(), 0.0))
+                if sleeve { v.col("who", ui.Box { pad: LED, ..tall(BY_H) }) { mut v =>
                     if by is .Some(artist) && !artist.is_empty() { artist_link(mut v, s, artist, by_ix, w) }
                 } }
-                v.row("top", tall(title_h)) { mut v => title(mut v, name, w, title_h, largest) }
-                v.row("foot", ui.Box { w: .Fill, h: .Fixed { pt: FOOT_H } }) { mut v =>
+                v.row("top", tall(set.h())) { mut v => title(mut v, name, w, set) }
+                v.row("foot", ui.Box { pad: LED, ..tall(FOOT_H) }) { mut v =>
                     v.row("facts", ui.Box { h: .Fill, align: .Center, style: clipped(mut v) }) { mut v =>
                         line(mut v, "songs", s.facts(year), 14.0, REGULAR, TEXT, 20.0)
                     }
@@ -175,21 +182,6 @@ fn hero_of(mut v: ui.View<Msg>, s: State, g: Grid, name: str, cover_id: u32, by:
                 }
             }
         }
-    }
-}
-
-/// How tall the title is at the size `title` gives it.
-fn title_height(mut v: ui.View<Msg>, text: str, w: f32, pt: f32) -> f32 {
-    if pt >= TITLE_ONE_LINE { return std.f32.ceil(pt * 1.25) }
-    let size = title_size(mut v, text, w)
-    std.f32.round(size * 4.0 / 3.0) * (if words_width(mut v, text, size, LIGHT) <= w * 1.8 { 2.0 } else { 3.0 })
-}
-
-/// Whether what plays is of the open album, which then has its colours.
-fn State.plays_page(s: State) -> bool {
-    match s.page {
-        .Album { ix } => s.song() is .Some(song) && song.album_ix == ix
-        _ => false
     }
 }
 
@@ -234,12 +226,12 @@ pub fn home_hero(mut v: ui.View<Msg>, s: State, g: Grid) {
         field(mut v, s, g.centre)
         v.row("in", ui.Box.fill()) { mut v =>
             v.decorative()
-            gap(mut v, "left", m)
-            v.col("words", ui.Box { w: .Fixed { pt: g.centre - m - BLOCK }, h: .Fill }) { mut v =>
+            gap(mut v, "left", m - LEAD)
+            v.col("words", ui.Box { w: .Fixed { pt: g.centre - m + LEAD - BLOCK }, h: .Fill }) { mut v =>
                 drop(mut v, "above", TITLE_MID - 45.0)
                 words(mut v, "title", "Shuffle all", TITLE_MOST, LIGHT, PAPER, g.centre - m - BLOCK, 90.0)
                 drop(mut v, "gap", COUNT_MID - 10.0 - TITLE_MID - 45.0)
-                if s.lib.known { line(mut v, "songs", count_words(s.lib.order.len()), 14.0, REGULAR, SOFT, 20.0) }
+                if s.lib.known { v.row("facts", ui.Box { pad: LED, ..tall(20.0) }) { mut v => line(mut v, "songs", count_words(s.lib.order.len()), 14.0, REGULAR, SOFT, 20.0) } }
             }
             v.col("foot", wide(BLOCK)) { mut v =>
                 let d = ROUND_PLAY

@@ -62,7 +62,7 @@ fn rows(mut v: ui.View<Msg>, s: State, g: Grid, sh: Sheet, y: f32) {
             // A pinned header is declared last, in its pinned place, and only once.
             let pinned = pin is .Some(p) && p.row == row
             if pinned { v.spacer("under", .Fill, .Fixed { pt: run.h }) } else {
-                v.row_ix(row, tall(run.h)) { mut v => band_row(mut v, s, g, sh, spot, run) }
+                v.row_ix(row, run.box()) { mut v => band_row(mut v, s, g, sh, spot, run) }
             }
             spot = Spot { row: row + 1, run: spot.run, ix: spot.ix + 1, top: spot.top + run.h }
             if spot.ix >= run.n { spot = Spot { row: row + 1, run: spot.run + 1, ix: 0, top: spot.top } }
@@ -71,6 +71,12 @@ fn rows(mut v: ui.View<Msg>, s: State, g: Grid, sh: Sheet, y: f32) {
             v.row_ix(p.row, tall(sh.runs[p.run].h)) { mut v => band_row(mut v, s, g, sh, p, sh.runs[p.run]) }
         }
     }
+}
+
+/// A row's box. Cards keep off the row over them.
+fn Run.box(r: Run) -> ui.Box {
+    let top: f32 = if r.band is .Albums { .. } | .Artists { .. } { CARD_TOP } else { 0.0 }
+    ui.Box { w: .Fill, h: .Fixed { pt: r.h }, pad: ui.Insets { left: 0.0, top, right: 0.0, bottom: 0.0 } }
 }
 
 fn band_row(mut v: ui.View<Msg>, s: State, g: Grid, sh: Sheet, at: Spot, run: Run) {
@@ -89,12 +95,8 @@ fn band_row(mut v: ui.View<Msg>, s: State, g: Grid, sh: Sheet, at: Spot, run: Ru
         }
         .TableHead => table_head(mut v, s, g)
         .Songs { from } => song_row(mut v, s, g, from, at)
-        .Albums { from } => album_row(mut v, s, g, from, at, run.h)
-        .Artists { from } => {
-            let i = s.artist_at(from, at.ix)
-            let a = s.lib.artists[i.to_u64()]
-            name_row(mut v, s, g, at, a.name, a.cover, .Open(.Artist { ix: i }))
-        }
+        .Albums { from } => album_row(mut v, s, g, from, at)
+        .Artists { from } => artist_row(mut v, s, g, from, at)
         .Playlists => {
             let i = s.found.playlists[at.ix]
             let p = s.lib.playlists[i.to_u64()]
@@ -325,42 +327,57 @@ fn actions(mut v: ui.View<Msg>, s: State, g: Grid, i: u32, row: u64, cross: bool
 /// Where the column of plays ends, in a row's block.
 fn columns_right(g: Grid) -> f32 { g.centre - INSET - g.margin() - TIME_W }
 
-/// A row of album covers, each with its title and artist under it. A card reaches out half of the air between two covers,
-/// so what lights under the pointer frames cover and names alike.
-fn album_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot, h: f32) {
+/// A row of album covers, each with its title and artist under it.
+fn album_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
     let c = s.cells(g)
-    let count = s.album_count(from)
     let first = at.ix * c.n
-    let side = c.side() - CARD_PAD * 2.0
-    let tall_ = CARD_PAD + side + CAPTION_H
+    let n = s.album_count(from)
     gap(mut v, "margin", g.margin() - CARD_PAD)
-    v.row("cards", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: CARD_TOP, right: 0.0, bottom: 0.0 } }) { mut v => for k in 0..c.n {
-        if first + k >= count { break }
+    for k in 0..c.n {
+        if first + k >= n { break }
         let ix = s.album_at(from, first + k)
         let a = s.lib.albums[ix.to_u64()]
-        let cursor = has_cursor(s, at, k)
-        let t = row_tones(cursor, false)
-        let w = c.width(k)
-        let art = w - CARD_PAD * 2.0
-        v.stack_ix(k, fixed(w, tall_)) { mut v =>
-            bed_round(mut v, t.rest, CARD_R)
-            v.col("in", ui.Box { h: .Fill, pad: ui.Insets { left: CARD_PAD, top: CARD_PAD, right: CARD_PAD, bottom: 0.0 } }) { mut v =>
-                v.decorative()
-                cover_box(mut v, s, "cover", a.cover, art, side, side, false)
-                v.col("names", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 9.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                    words(mut v, "title", a.title, 14.0, MEDIUM, if cursor { t.text } else { PAPER }, art, 18.0)
-                    // On the artist's own page the year says more than the name again.
-                    if s.page is .Artist { .. } && a.year > 0 {
-                        let year: str = ""
-                        year.push_u64(a.year.to_u64())
-                        line(mut v, "year", year, 13.0, REGULAR, t.soft, 18.0)
-                    } else { words(mut v, "artist", a.artist, 13.0, REGULAR, t.soft, art, 18.0) }
-                }
+        // On the artist's own page the year says more than the name again.
+        let year: str = ""
+        if s.page is .Artist { .. } && a.year > 0 { year.push_u64(a.year.to_u64()) }
+        card(mut v, s, c, at, k, a.cover, a.title, if year.is_empty() { a.artist } else { year }, .Album { ix })
+    }
+}
+
+/// A row of artists, each with the name under the picture.
+fn artist_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
+    let c = s.cells(g)
+    let first = at.ix * c.n
+    let n = s.artist_count(from)
+    gap(mut v, "margin", g.margin() - CARD_PAD)
+    for k in 0..c.n {
+        if first + k >= n { break }
+        let ix = s.artist_at(from, first + k)
+        let a = s.lib.artists[ix.to_u64()]
+        card(mut v, s, c, at, k, a.cover, a.name, "", .Artist { ix })
+    }
+}
+
+/// One cover and what is written under it. A card reaches out half of the air between two covers, so what lights under
+/// the pointer frames cover and names alike.
+fn card(mut v: ui.View<Msg>, s: State, c: Cells, at: Spot, k: u64, cover_id: u32, name: str, second: str, page: Page) {
+    let cursor = has_cursor(s, at, k)
+    let t = row_tones(cursor, false)
+    let w = c.width(k)
+    let (art, side) = (w - CARD_PAD * 2.0, c.side() - CARD_PAD * 2.0)
+    v.stack_ix(k, fixed(w, CARD_PAD + side + CAPTION_H - (if page is .Artist { .. } { 18.0 } else { 0.0 }))) { mut v =>
+        bed_round(mut v, t.rest, CARD_R)
+        v.col("in", ui.Box { h: .Fill, pad: ui.Insets { left: CARD_PAD, top: CARD_PAD, right: CARD_PAD, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            cover_box(mut v, s, "cover", cover_id, art, side, side, false)
+            v.col("names", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 9.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                words(mut v, "title", name, 14.0, MEDIUM, PAPER, art, 18.0)
+                if !second.is_empty() { words(mut v, "artist", second, 13.0, REGULAR, t.soft, art, 18.0) }
             }
-            act_round(mut v, a.title, s.quiet(t.under), CARD_R, .Open(.Album { ix }))
-            takes(mut v, .Album(ix), .Open(.Album { ix }))
         }
-    } }
+        act_round(mut v, name, s.quiet(t.under), CARD_R, .Open(page))
+        if page is .Album { ix } { takes(mut v, .Album(ix), .Open(page)) }
+    }
 }
 
 /// The corners of a card, around those of its cover.
