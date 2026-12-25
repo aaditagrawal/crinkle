@@ -32,7 +32,7 @@ priv fn by_place(key: u32, c: u32, latin: bool, command: bool, shift: bool) -> u
 }
 
 /// What the keys of the shortcuts type on a Mac in Russian, Greek, Hebrew, Arabic, Hindi, Thai and Korean.
-priv const ELSEWHERE: [[u32; 8]; 10] = [
+priv const ELSEWHERE: [[u32; 8]; 11] = [
     ['a', 0x444, 0x3b1, 0x5e9, 0x634, 0x94b, 0xe1f, 0x3141],
     ['f', 0x430, 0x3c6, 0x5db, 0x628, 0x93f, 0xe14, 0x3139],
     ['l', 0x434, 0x3bb, 0x5da, 0x645, 0x924, 0xe2a, 0x3163],

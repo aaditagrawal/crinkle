@@ -55,7 +55,7 @@ fn pick_stretch(mut s: State, a: u32, b: u32) {
 }
 
 /// A click with Ctrl puts a row to the others or takes it away; with Shift everything from the last such row on is chosen.
-fn pick_row(mut s: State, row: u32, reach: bool) {
+fn choose_row(mut s: State, row: u32, reach: bool) {
     let from = table_of(s.page)
     if row.to_u64() >= s.song_count(from) { return }
     if s.keys && s.picks.from is .None && reach { s.picks.from = picked_row(s) }

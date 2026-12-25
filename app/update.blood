@@ -124,8 +124,6 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if rows > 0 { move_cursor(mut s, if end { rows - 1 } else { 0 }, !end, mut cmds) }
         }
         .Submit => if s.naming is .Some(_) { make_list(mut s, mut cmds) } else if s.renaming is .Some(_) { end_name(mut s, true, mut cmds) } else { submit(mut s) }
-        .Play { from, at } => play_from(mut s, from, at.to_u64())
-        .Submit => if s.naming is .Some(_) { make_list(mut s, mut cmds) } else { submit(mut s) }
         .Play { from, at } => {
             s.picks.clear()
             play_from(mut s, from, at.to_u64())
@@ -275,7 +273,7 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CrewLine { line, on } => crew_line(mut s, line, on)
         .CrewTick(at) => crew_tick(mut s, at)
         .Rate { song, stars } => rate(mut s, song, stars)
-        .Pick { row, reach } => pick_row(mut s, row, reach)
+        .Pick { row, reach } => choose_row(mut s, row, reach)
         .PickAll => pick_all(mut s)
         .PickStep { down } => pick_step(mut s, down, mut cmds)
         .PicksNext { last } => if last { append_songs(mut s, s.picked()) } else { insert_songs(mut s, s.picked(), s.next_place()) }
@@ -640,14 +638,8 @@ fn shuffle_all(mut s: State) {
 /// When the display next changes by itself, by the host's clock: a second, a tick of the bars or a lyric line,
 /// whichever comes first. `None` while nothing moves, and then the window needs no timer at all.
 pub fn State.next_beat(s: State) -> Option<u64> {
-    if !s.is_vast() {
-        let (tick, nap) = (s.next_tick(), s.nap_beat())
-        return if tick is .Some(a) && nap is .Some(b) { .Some(std.num.min(a, b)) } else if tick is .Some(_) { tick } else { nap }
-    }
-    // Over a board that fills the window only the bar tells the time, and it has a time to go.
-    if !s.bar_shows() { return .None }
-    let gone = s.board.stir_ns + BAR_STAYS_NS
-    .Some(if s.next_tick() is .Some(at) { std.num.min(at, gone) } else { gone })
+    let (tick, nap) = (s.next_tick(), s.nap_beat())
+    if tick is .Some(a) && nap is .Some(b) { .Some(std.num.min(a, b)) } else if tick is .Some(_) { tick } else { nap }
 }
 
 priv fn State.next_tick(s: State) -> Option<u64> {
