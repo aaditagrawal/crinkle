@@ -20,6 +20,9 @@ pub struct Screen {
     coloured: bool
     /// Which rows of a large board were drawn last.
     odd: bool = false
+    /// Dots with places of their own, as they were drawn last, and room for the next ones.
+    lay: Vec<u64> = []
+    next: Vec<u64> = []
 }
 
 /// Pictures with more pixels than this get every other row of dots in one frame and the rest in the next.
@@ -71,6 +74,7 @@ priv fn stamps_of(cell: u64, shape: Shape) -> Vec<u8> {
 /// rows, unless it is to be `whole`, because this is the last picture for a while.
 @overflow(wrap)
 pub fn Screen.paint(mut s: Screen, f: Field, whole: bool) -> bool {
+    if f.used > 0 { return s.scatter(f) }
     let n = f.dots()
     let half = s.width * s.height > AT_ONCE && !whole && s.dyed == f.dyed && s.coloured == f.coloured
     s.odd = !s.odd

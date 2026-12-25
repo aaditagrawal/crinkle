@@ -392,6 +392,8 @@ test "a soft passage still has something to look at" {
             .Rooms => (82.0, 1500.0)
             .Recall => (62.0, 1000.0)
             .Strata => (43.0, 600.0)
+            .Globe => (20.0, 300.0)
+            .Tide => (20.0, 300.0)
         }
         assert w.light * 1000.0 > least.0 && w.moved * 1000000.0 > least.1
     }
