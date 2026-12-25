@@ -6,7 +6,7 @@ const BETWEEN: f32 = 12.0
 
 /// How the words are set.
 @derive(Copy)
-pub struct WordSetting {
+pub struct VerseLook {
     pub pt: f32
     pub pitch: f32
     pub air: f32 = BETWEEN
@@ -19,30 +19,30 @@ pub struct WordSetting {
 }
 
 /// The room a line has in a box `w` wide.
-fn WordSetting.room(t: WordSetting, w: f32) -> f32 { w - t.pad - t.right }
+fn VerseLook.room(t: VerseLook, w: f32) -> f32 { w - t.pad - t.right }
 
 /// The words in a box `w` by `h` that is filled with `State.accent`. Timed lines keep the one being sung a little above
 /// the middle and glide to the next; a click on a line plays from there. Lines without times only scroll.
 pub fn lyrics(mut v: ui.View<Msg>, s: State, w: f32, h: f32, pt: f32, pitch: f32, pad: f32) {
-    set_lyrics(mut v, s, w, h, WordSetting { pt, pitch, pad, right: pad, fill: s.accent(), ink: s.on_accent() })
+    set_lyrics(mut v, s, w, h, VerseLook { pt, pitch, pad, right: pad, fill: s.accent(), ink: s.on_accent() })
 }
 
 /// The words as large as a tile `w` by `h` takes them.
 pub fn lyric_stage(mut v: ui.View<Msg>, s: State, w: f32, h: f32, pad: f32, right: f32) { set_lyrics(mut v, s, w, h, stage_setting(s, w, h, pad, right)) }
 
-fn stage_setting(s: State, w: f32, h: f32, pad: f32, right: f32) -> WordSetting {
+fn stage_setting(s: State, w: f32, h: f32, pad: f32, right: f32) -> VerseLook {
     let most = std.f32.round(std.num.clamp<f32>(std.num.min<f32>(w * 0.0352 + 10.5, h / 13.0), 26.0, 72.0))
     // Without times there is more to read and nothing to follow.
     let pt = if s.lyrics.synced { most } else { std.f32.round(std.num.max<f32>(most * 0.66, 20.0)) }
-    WordSetting { pt, pitch: std.f32.round(pt * 1.22), air: std.f32.round(pt * 0.62), pad, right, fill: s.accent(), ink: s.on_accent() }
+    VerseLook { pt, pitch: std.f32.round(pt * 1.22), air: std.f32.round(pt * 0.62), pad, right, fill: s.accent(), ink: s.on_accent() }
 }
 
-fn set_lyrics(mut v: ui.View<Msg>, s: State, w: f32, h: f32, t: WordSetting) {
+fn set_lyrics(mut v: ui.View<Msg>, s: State, w: f32, h: f32, t: VerseLook) {
     if h < t.pitch || s.lyrics.lines.is_empty() { return }
     if s.lyrics.synced { timed_lines(mut v, s, w, h, t) } else { plain_lines(mut v, s, w, h, t) }
 }
 
-fn plain_lines(mut v: ui.View<Msg>, s: State, w: f32, h: f32, t: WordSetting) {
+fn plain_lines(mut v: ui.View<Msg>, s: State, w: f32, h: f32, t: VerseLook) {
     v.stack("words", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: clipped(mut v) }) { mut v =>
         // Room under the last line, so that it can be scrolled out of the fade.
         let pads = ui.Insets { left: t.pad, top: std.num.min<f32>(t.pad, t.pitch), right: t.right, bottom: std.num.max<f32>(t.pitch * 2.0, 72.0) }
@@ -80,7 +80,7 @@ fn waiting(pt: f32) -> u8 { if pt >= 28.0 { LIGHT } else { REGULAR } }
 
 /// The rows of one line. They break where the heavy face needs it, whatever face they are in, so that a line keeps its
 /// shape when its turn comes. With `sung` only the part that has been sung is drawn.
-fn verse(mut v: ui.View<Msg>, key: str, text: str, t: WordSetting, face: u8, ink: ui.Color, w: f32, sung: Option<Voice>) {
+fn verse(mut v: ui.View<Msg>, key: str, text: str, t: VerseLook, face: u8, ink: ui.Color, w: f32, sung: Option<Voice>) {
     v.col(key, ui.Box { w: .Fixed { pt: w } }) { mut v =>
         let from: u64 = 0
         let k: u64 = 0
@@ -144,9 +144,9 @@ fn way_to(s: State, anchor: u64, held: bool) -> ui.Transition {
 }
 
 /// How far down the box the line being sung stands.
-fn sung_y(h: f32, t: WordSetting) -> f32 { std.num.max<f32>(std.f32.round(h * 0.38 - (t.pitch + t.air) * 0.5), 8.0) }
+fn sung_y(h: f32, t: VerseLook) -> f32 { std.num.max<f32>(std.f32.round(h * 0.38 - (t.pitch + t.air) * 0.5), 8.0) }
 
-fn timed_lines(mut v: ui.View<Msg>, s: State, w: f32, h: f32, t: WordSetting) {
+fn timed_lines(mut v: ui.View<Msg>, s: State, w: f32, h: f32, t: VerseLook) {
     let count = s.lyrics.lines.len()
     let now = s.lyrics.at(s.shown_ms())
     let held = s.lyric_shift != 0.0 && s.lyric_hold_ms > s.now_ns / 1_000_000
@@ -186,7 +186,7 @@ const CLEAR: f32 = 18.0
 
 /// The lines of `first..end` that show whole once the words rest. One that the edge would cut goes out as it glides
 /// there, for a strip of letters reads as dirt. The two beside the one being sung stay if a row of them shows.
-fn whole_lines(mut v: ui.View<Msg>, s: State, anchor: u64, first: u64, end: u64, top: f32, opening: u64, w: f32, h: f32, t: WordSetting) -> (u64, u64) {
+fn whole_lines(mut v: ui.View<Msg>, s: State, anchor: u64, first: u64, end: u64, top: f32, opening: u64, w: f32, h: f32, t: VerseLook) -> (u64, u64) {
     let air_ = t.air * 0.5
     let from = anchor
     let y = top
@@ -210,7 +210,7 @@ fn whole_lines(mut v: ui.View<Msg>, s: State, anchor: u64, first: u64, end: u64,
 }
 
 /// How tall a line of the words is, with its air and the dots before the first one.
-fn line_height(mut v: ui.View<Msg>, s: State, i: u64, opening: u64, w: f32, t: WordSetting) -> f32 {
+fn line_height(mut v: ui.View<Msg>, s: State, i: u64, opening: u64, w: f32, t: VerseLook) -> f32 {
     let text = s.lyrics.lines[i].text
     let n = if text.is_empty() { 1 } else { lines_over(mut v, text, t.pt, SEMIBOLD, t.room(w), ROWS_MOST) }
     n.to_f32() * t.pitch + t.air + (if i == 0 && opening > 0 { t.pitch + t.air } else { 0.0 })
@@ -219,7 +219,7 @@ fn line_height(mut v: ui.View<Msg>, s: State, i: u64, opening: u64, w: f32, t: W
 /// Where the bar of the keyboard stands, inside the round edge of the tile.
 const FOCUS_X: f32 = 4.0
 
-fn timed_line(mut v: ui.View<Msg>, s: State, i: u64, now: Option<u64>, whole: bool, opening: u64, move_: ui.Transition, w: f32, t: WordSetting) {
+fn timed_line(mut v: ui.View<Msg>, s: State, i: u64, now: Option<u64>, whole: bool, opening: u64, move_: ui.Transition, w: f32, t: VerseLook) {
     let line = s.lyrics.lines[i]
     let current = now == Option<u64>.Some(i)
     let anchor = now.unwrap_or(0)
@@ -292,7 +292,7 @@ fn line_input(mut v: ui.View<Msg>, i: u64) {
 }
 
 /// A stretch without words: three dots that fill one after the other until the next line.
-fn rest(mut v: ui.View<Msg>, key: str, gone: f32, t: WordSetting) {
+fn rest(mut v: ui.View<Msg>, key: str, gone: f32, t: VerseLook) {
     let d = std.f32.round(std.num.max<f32>(t.pt * 0.42, 8.0))
     v.row(key, ui.Box { h: .Fixed { pt: t.pitch }, gap: std.f32.round(d * 0.7), align: .Center }) { mut v =>
         v.decorative()

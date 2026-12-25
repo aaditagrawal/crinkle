@@ -291,6 +291,12 @@ pub fn sink_into(mut v: ui.View<Msg>, key: str, edge: Edge, h: f32, inset: f32, 
     }
 }
 
+/// Whether `at` cuts through what a list of rows `pitch` tall shows, and not the air between two of them.
+pub fn cuts_row(at: f32, pitch: f32, air: f32) -> bool {
+    let rest = at - std.f32.floor(at / pitch) * pitch
+    rest > air && rest < pitch - air
+}
+
 /// Lets the rows of a list on a tile end softly where it goes on. `at`: how far down the stack the list ends, for `.Bottom`.
 pub fn soft_edge(mut v: ui.View<Msg>, key: str, edge: Edge, at: f32) {
     let h: f32 = 20.0

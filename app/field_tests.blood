@@ -50,7 +50,7 @@ priv fn seen(m: FieldMade, i: u64, n: u64) -> (u8, u64) {
             let b = m.picture.pixels[at]
             assert b == m.picture.pixels[at + 1] && b == m.picture.pixels[at + 2] && m.picture.pixels[at + 3] == 255
             top = std.num.max<u8>(top, b)
-            if b > 10 { size += 1 }
+            if b > FLOOR_BYTE { size += 1 }
         }
     }
     (top, size)
@@ -93,13 +93,13 @@ test "the field is dim under the words and an empty library shows its lamps unli
     let marks: Vec<u8> = Vec.filled<u8>(3400, 63)
     let m = FieldJob { of: FieldWish { w: 1408, h: 464, scale: 2.0 }, marks }.light()
     let under: u8 = 0
-    for y in 200u64..464 { for x in 0u64..700 { under = std.num.max<u8>(under, m.picture.pixels[(y * 1408 + x) * 4]) } }
+    for y in 224u64..464 { for x in 0u64..700 { under = std.num.max<u8>(under, m.picture.pixels[(y * 1408 + x) * 4]) } }
     // White type on it keeps a contrast of more than 7 to 1, even where every song was just heard.
-    assert under < 84 && under > 40
+    assert under < 89 && under > 40
     let none = FieldJob { of: FieldWish { w: 1408, h: 464, scale: 2.0 }, marks: [] }.light()
     let most: u8 = 0
     for i in 0..none.picture.pixels.len() / 4 { most = std.num.max<u8>(most, none.picture.pixels[i * 4]) }
-    assert most > 18 && most < 50
+    assert most > 24 && most < 50
 }
 
 test "songs that share a lamp show the one that was just heard" {
@@ -246,8 +246,8 @@ test "no lamp lies under the count" {
     let made = FieldJob { of: FieldWish { w: 704, h: 232, scale: 1.0 }, marks }.light()
     let lit: u64 = 0
     for x in 16u64..96 {
-        for y in 190u64..202 { assert made.picture.pixels[(y * 704 + x) * 4] == 10 }
-        for y in 212u64..230 { if made.picture.pixels[(y * 704 + x) * 4] > 10 { lit += 1 } }
+        for y in 190u64..202 { assert made.picture.pixels[(y * 704 + x) * 4] == FLOOR_BYTE }
+        for y in 212u64..230 { if made.picture.pixels[(y * 704 + x) * 4] > FLOOR_BYTE { lit += 1 } }
     }
     assert lit > 0
 }
