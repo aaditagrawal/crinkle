@@ -687,7 +687,67 @@ pub fn Ear.look(mut e: Ear, moment: f64) {
     e.now.low = e.hit(0, t)
     e.now.mid = e.hit(1, t)
     e.now.high = e.hit(2, t)
+    e.trace(t)
     e.looked = t
+}
+
+/// Frames of the slow rings that the start of the waveform may move: a whole turn of 45 Hz.
+const SLACK: u64 = 264
+
+/// Lays the sound around `t` into the frame. Of all places where it rises through zero the one is taken from where it
+/// is most like the last picture.
+@overflow(wrap)
+priv fn Ear.trace(mut e: Ear, t: f64) {
+    let newest = e.written / 4
+    let at = RING / 4 + (std.f64.min(std.f64.max(t - e.start, 0.0), 1000000.0) * e.inner.to_f64() / 4.0).to_u64()
+    // Never what has not come yet, nor what is gone.
+    let end = std.num.max(std.num.min(at + WAVE / 2 + SLACK / 2, newest), WAVE + SLACK)
+    if newest > end + RING - WAVE - SLACK - 8 { end = newest + WAVE + SLACK + 8 - RING }
+    let o = (end - WAVE - SLACK) & 4095
+    let l: [f32] = e.rings[4][o..o + WAVE + SLACK]
+    let r: [f32] = e.rings[5][o..o + WAVE + SLACK]
+    let from: u64 = SLACK / 2
+    let best: f32 = -1000000.0
+    let was = tail(l, r, 0)
+    for i in 1..SLACK {
+        let now = tail(l, r, i)
+        if was <= 0.0 && now > 0.0 {
+            let sum: f32 = 0.0
+            let all: f32 = 0.0000001
+            let k: u64 = 0
+            while k < WAVE {
+                let v = l[i + k] + r[i + k]
+                sum += v * (e.now.wave_l[k] + e.now.wave_r[k])
+                all += v * v
+                k += 4
+            }
+            let like = sum / std.f32.sqrt(all)
+            if like > best {
+                best = like
+                from = i
+            }
+        }
+        was = now
+    }
+    let k = 0.30 * std.f32.exp2(-e.most / 6.0206)
+    for i in 0..WAVE {
+        e.now.wave_l[i] = soft_clip(k * l[from + i])
+        e.now.wave_r[i] = soft_clip(k * r[from + i])
+    }
+}
+
+/// Both sides, smoothed so that hiss makes no crossings of its own.
+@inline
+@overflow(wrap)
+priv fn tail(l: [f32], r: [f32], i: u64) -> f32 {
+    l[i] + r[i] + l[i + 1] + r[i + 1] + l[i + 2] + r[i + 2] + l[i + 3] + r[i + 3] + l[i + 4] + r[i + 4] + l[i + 5] + r[i + 5]
+}
+
+/// Straight in the middle, bent towards 1 at the ends.
+@inline
+priv fn soft_clip(x: f32) -> f32 {
+    let v = std.f32.min(3.0, std.f32.max(-3.0, x * 1.0))
+    v * (27.0 + v * v) / (27.0 + 9.0 * v * v)
 }
 
 /// The last strike of a range that is not after `t`.

@@ -60,6 +60,8 @@ pub struct Field {
     pub inks: Vec<Ink>
     /// Whether the inks are used. Without them all is grey.
     pub coloured: bool = false
+    /// Bright dots shine into the gap around them. For designs whose bright dots are smaller than their cells.
+    pub glow: bool = false
     /// Takes light from the whole board: 1 while playing.
     pub dim: f32 = 1.0
     /// Counts the changes of `inks`.
