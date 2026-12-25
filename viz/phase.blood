@@ -123,12 +123,14 @@ priv fn Phase.measure(mut s: Phase, now: Frame, dt: f32) {
     let lr: f32 = 0.0
     let ll: f32 = 0.0
     let rr: f32 = 0.0
+    let top: f32 = 0.0
     for i in 0..WAVE {
         let l = now.wave_l[i]
         let r = now.wave_r[i]
         lr += l * r
         ll += l * l
         rr += r * r
+        top = std.f32.max(top, std.f32.max(std.f32.abs(l), std.f32.abs(r)))
     }
     let high = std.f32.sqrt((ll + rr) / WAVE.to_f32())
     s.reach += (high - s.reach) * toward(dt, if high > s.reach { 0.10 } else { 1.2 })
@@ -143,8 +145,8 @@ priv fn Phase.measure(mut s: Phase, now: Frame, dt: f32) {
     s.corr += (agree - s.corr) * toward(dt, 0.08)
     let power: [f32; 2] = [ll, rr]
     for c in 0..2 {
-        // A sine that fills the scale reads 0 dB.
-        let db = 10.0 * std.f32.log10(std.f32.max(0.0000001, 2.0 * power[c] / WAVE.to_f32()))
+        // The waveform is stretched, its highest point is known: decibels below full scale, a full sine being 0.
+        let db = 10.0 * std.f32.log10(std.f32.max(0.0000001, 2.0 * power[c] / WAVE.to_f32()) / std.f32.max(0.0000001, top * top)) + std.f32.min(0.0, now.wave_db)
         s.level[c] = if db > s.level[c] { mix(s.level[c], db, toward(dt, 0.012)) } else { std.f32.max(db, s.level[c] - 70.0 * dt) }
         s.peak[c] = std.f32.max(s.level[c], s.peak[c] - 9.0 * dt)
     }

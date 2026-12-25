@@ -17,6 +17,8 @@ namespace viz
 /// In the order a key steps through them.
 @derive(Copy, Eq)
 pub enum Kind {
+    Spectrum
+    Scope
     Relief
     Sheets
     Overstrike
@@ -27,11 +29,13 @@ pub enum Kind {
     Network
 }
 
-pub const KINDS: [Kind; 8] = [.Relief, .Sheets, .Overstrike, .Rooms, .Recall, .Strata, .Phase, .Network]
+pub const KINDS: [Kind; 10] = [.Spectrum, .Scope, .Relief, .Sheets, .Overstrike, .Rooms, .Recall, .Strata, .Phase, .Network]
 
 /// For settings and tools. The app shows no names.
 pub fn Kind.name(k: Kind) -> str {
     match k {
+        .Spectrum => "spectrum"
+        .Scope => "scope"
         .Relief => "relief"
         .Sheets => "sheets"
         .Overstrike => "overstrike"
@@ -45,7 +49,7 @@ pub fn Kind.name(k: Kind) -> str {
 
 priv fn Kind.shape(k: Kind) -> Shape {
     match k {
-        .Relief | .Recall | .Overstrike | .Phase | .Network => .Disc
+        .Spectrum | .Scope | .Relief | .Recall | .Overstrike | .Phase | .Network => .Disc
         .Sheets => .Slot
         .Strata | .Rooms => .Square
     }
@@ -54,6 +58,7 @@ priv fn Kind.shape(k: Kind) -> Shape {
 /// Points from dot to dot, on a large board and on one that is narrower than 640.
 priv fn Kind.pitch(k: Kind, small: bool) -> u64 {
     match k {
+        .Spectrum | .Scope => if small { 5 } else { 7 }
         .Relief => if small { 6 } else { 9 }
         .Sheets => if small { 8 } else { 14 }
         .Overstrike => 6
@@ -82,6 +87,8 @@ pub struct Deck {
     /// Seconds that a very large board still has to move on.
     owed: f32 = 0.0
     // Only the one of `kind` holds something.
+    spectrum: Vec<Spectrum> = []
+    scope: Vec<Scope> = []
     relief: Vec<Relief> = []
     sheets: Vec<Sheets> = []
     overstrike: Vec<Overstrike> = []
@@ -127,6 +134,8 @@ pub fn Deck.start(mut d: Deck, seed: u64, length: f32) {
     let rows = d.field.rows
     let span = whole(length)
     match d.kind {
+        .Spectrum => d.spectrum = [Spectrum.open(cols, rows)]
+        .Scope => d.scope = [Scope.open(cols, rows)]
         .Relief => d.relief = [Relief.open(cols, rows, seed)]
         .Sheets => d.sheets = [Sheets.open(cols, rows)]
         .Overstrike => d.overstrike = [Overstrike.open(cols, rows, seed, span)]
@@ -148,6 +157,8 @@ pub fn Deck.dress(mut d: Deck, move cover: Cover, coloured: bool) {
 
 priv fn Deck.redress(mut d: Deck) {
     match d.kind {
+        .Spectrum => d.spectrum[0].dress(d.cover, mut d.field)
+        .Scope => d.scope[0].dress(d.cover, mut d.field)
         .Relief => d.relief[0].dress(d.cover, mut d.field)
         .Sheets => d.sheets[0].dress(d.cover, mut d.field)
         .Overstrike => d.overstrike[0].dress(d.cover, mut d.field)
@@ -188,9 +199,18 @@ pub fn Deck.pose(mut d: Deck, seed: u64) {
             let v = swell * (0.30 + 0.65 * note) * (1.0 - 0.30 * x)
             if x < 0.25 { v += 0.70 * now.low.pulse(0.22) } else if x > 0.7 { v += 0.5 * now.high.pulse(0.06) } else { v += 0.45 * now.mid.pulse(0.14) }
             now.level[b] = unit(v)
+            now.db[b] = -62.0 + 44.0 * now.level[b]
             now.pan[b] = 0.5 * (hash(seed, 9, b / 7) - 0.5)
         }
         for c in 0..12 { now.chroma[c] = hash(seed, 20 + bar % 3, c) }
+        now.top = -22.0
+        now.wave_db = -6.0
+        for k in 0..WAVE {
+            let x = k.to_f32() / WAVE.to_f32()
+            let v = (0.30 + 0.45 * now.low.pulse(0.22)) * std.f32.sin(14.0 * x) + 0.22 * swell * std.f32.sin(61.0 * x) * std.f32.sin(9.0 * x + 0.6) + 0.10 * std.f32.sin(150.0 * x)
+            now.wave_l[k] = v
+            now.wave_r[k] = 0.85 * v + 0.16 * std.f32.sin(47.0 * x + now.at)
+        }
         now.bass = std.f32.min(1.0, 1.3 * now.span(0, 16))
         now.middle = std.f32.min(1.0, 1.3 * now.span(16, 44))
         now.treble = now.span(44, 64)
@@ -238,6 +258,8 @@ pub fn Deck.step(mut d: Deck, now: Frame, dt: f32) {
 priv fn Deck.move_on(mut d: Deck, now: Frame, dt: f32) {
     d.begun = true
     match d.kind {
+        .Spectrum => d.spectrum[0].step(now, dt, mut d.field)
+        .Scope => d.scope[0].step(now, dt, mut d.field)
         .Relief => d.relief[0].step(now, dt, mut d.field)
         .Sheets => d.sheets[0].step(now, dt, mut d.field)
         .Overstrike => d.overstrike[0].step(now, dt, mut d.field)

@@ -392,6 +392,7 @@ test "a soft passage still has something to look at" {
             .Rooms => (82.0, 1500.0)
             .Recall => (62.0, 1000.0)
             .Strata => (43.0, 600.0)
+            .Spectrum | .Scope => (0.0, 0.0)
             .Phase => (30.0, 1000.0)
             .Network => (30.0, 700.0)
         }
@@ -446,6 +447,7 @@ priv fn phase_of(side: f32) -> Deck {
     let d = Deck.of(.Phase, 228, 128, 4, 5, 60.0)
     let now = Frame.new()
     now.loud = 0.8
+    now.wave_db = -3.0
     for i in 0..WAVE {
         now.wave_l[i] = 0.7 * std.f32.sin(i.to_f32() * 0.11)
         now.wave_r[i] = side * now.wave_l[i]
@@ -467,8 +469,8 @@ test "the scope tells mono, one side and a channel turned round apart" {
     assert c[mid - 20 * 228] > 0.1 && c[mid + 20] == 0.0
     assert t[mid + 20] > 0.1 && t[mid - 20 * 228] == 0.0
     assert l[mid - 15 * 228 - 15] > 0.1 && l[mid - 15 * 228 + 15] == 0.0
-    // 0.7 of a full sine is 3 dB less than one, and nothing plays on the right.
-    assert std.f32.abs(left.phase[0].level[0] + 3.1) < 0.4 && left.phase[0].level[1] < -48.0
+    // A sine with its top 3 dB below full, and nothing on the right.
+    assert std.f32.abs(left.phase[0].level[0] + 3.0) < 0.4 && left.phase[0].level[1] < -48.0
 }
 
 test "the network names a chord and ties its notes" {

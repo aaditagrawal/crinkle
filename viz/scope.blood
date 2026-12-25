@@ -1,0 +1,197 @@
+/// An oscilloscope with a slow phosphor. The bass alone is a hatched swell in the cover's colour, and the whole sound a
+/// thin white line that rides on it. A kick heaves both across the glass, a voice is the fine writing on top.
+namespace viz
+
+pub struct Scope {
+    /// The glass: its first row and the rows below it.
+    head: u64
+    foot: u64
+    /// What the glass still holds of either beam.
+    slow: Vec<f32>
+    fast: Vec<f32>
+    all: Vec<f32>
+    low: Vec<f32>
+    grid: Vec<f32>
+    /// Points of the sound that the glass is wide: a narrow one shows half the time.
+    span: u64
+    /// The knob for the height: quiet passages are opened up, not all the way.
+    peak: f32
+    ms: f32
+    hz: f32
+    db: f32
+    read: f32
+}
+
+pub fn Scope.open(cols: u64, rows: u64) -> Scope {
+    let n = eights(cols * rows)
+    Scope {
+        head: if rows >= 100 { 13 } else if rows >= 40 { 11 } else { 0 }, foot: if rows >= 100 { 12 } else if rows >= 40 { 9 } else { 0 }, slow: plane(n, 0.0), fast: plane(n, 0.0), all: plane(WAVE, 0.0), low: plane(WAVE, 0.0)
+        grid: plane(n, 0.0), span: if cols < 120 { WAVE / 2 } else { WAVE }, peak: 0.6, ms: 0.0, hz: 0.0, db: -120.0, read: 0.0
+    }
+}
+
+pub fn Scope.dress(mut s: Scope, c: Cover, mut f: Field) {
+    f.glow = true
+    dip_ramp(c, mut f)
+    s.ms = 0.0
+}
+
+/// The graticule: 5 ms from line to line, a tick for every one, and four divisions up and down.
+@overflow(wrap)
+priv fn Scope.rule(mut s: Scope, ms: f32, mut f: Field) {
+    s.ms = ms
+    flood(mut s.grid, 0.0)
+    let rows = f.rows - s.foot - s.head
+    let mid = s.head + rows / 2
+    let half = (rows - 1) / 2
+    let one = f.cols.to_f32() / ms
+    let t: u64 = 0
+    while (t.to_f32() * one).to_u64() < f.cols {
+        let x = (t.to_f32() * one).to_u64()
+        for y in s.head..s.head + rows {
+            if t % 5 == 0 && y % 2 == mid % 2 { s.grid[y * f.cols + x] = LINE }
+            if (if y > mid { y - mid } else { mid - y }) <= 1 { s.grid[y * f.cols + x] = LINE * 1.4 }
+        }
+        t += 1
+    }
+    for k in 0..9 {
+        let y = mid - half + k * half / 4
+        for x in 0..f.cols { if x % 2 == 0 || k == 4 { s.grid[y * f.cols + x] = std.f32.max(s.grid[y * f.cols + x], if k == 4 { LINE * 1.4 } else if k % 2 == 0 { LINE } else { 0.0 }) } }
+    }
+}
+
+@overflow(wrap)
+pub fn Scope.step(mut s: Scope, now: Frame, dt: f32, mut f: Field) {
+    let ms = now.wave_ms * s.span.to_f32() / WAVE.to_f32()
+    if s.ms != ms { s.rule(ms, mut f) }
+    let high: f32 = 0.0
+    for i in 0..WAVE {
+        s.all[i] = 0.5 * (now.wave_l[i] + now.wave_r[i])
+        high = std.f32.max(high, std.f32.abs(s.all[i]))
+    }
+    s.peak += (high - s.peak) * toward(dt, if high > s.peak { 0.08 } else { 3.0 })
+    let gain = std.f32.min(2.4, std.f32.pow(0.80 / std.f32.max(0.05, s.peak), 0.7))
+    for v in mut s.all { v = v * gain }
+    // What lies below 150 Hz: the same gentle filter forward and backward, so that it doesn't lag.
+    let a: f32 = 0.065
+    let v = s.all[0]
+    for i in 0..WAVE {
+        v += a * (s.all[i] - v)
+        s.low[i] = v
+    }
+    v = s.low[WAVE - 1]
+    for i in 0..WAVE {
+        let j = WAVE - 1 - i
+        v += a * (s.low[j] - v)
+        s.low[j] = v
+    }
+    let cool = std.simd.f32x8.splat(std.f32.exp(-dt / 0.11))
+    let cool2 = std.simd.f32x8.splat(std.f32.exp(-dt / 0.045))
+    let less = std.simd.f32x8.splat(0.12 * dt)
+    let zero = std.simd.f32x8.splat(0.0)
+    let i: u64 = 0
+    while i < s.slow.len() {
+        std.simd.f32x8.store_slice(std.simd.f32x8.max(zero, std.simd.f32x8.load_slice(s.slow, i) * cool - less), mut s.slow, i)
+        std.simd.f32x8.store_slice(std.simd.f32x8.max(zero, std.simd.f32x8.load_slice(s.fast, i) * cool2 - less), mut s.fast, i)
+        i += 8
+    }
+    let rows = f.rows - s.foot - s.head
+    let kick = now.low.pulse(0.16)
+    s.hatch(f.cols, rows, 0.34 + 0.26 * kick)
+    sweep(s.low, s.span, mut s.slow, f.cols, s.head, rows, 0.66 + 0.16 * kick, if rows > 60 { 1.0 } else { 0.6 })
+    sweep(s.all, s.span, mut s.fast, f.cols, s.head, rows, 0.95, 0.6)
+    let red: u32 = 1
+    for i in 0..f.dots() {
+        let w = s.fast[i]
+        let c = s.slow[i]
+        let g = s.grid[i]
+        if w > c && w > 0.10 {
+            // Fresh it is white, fading it takes the colour.
+            f.hue[i] = if w > 0.42 { 0 } else { red }
+            f.set(i, 0.40 + 0.46 * w, w)
+        } else if c > g {
+            f.hue[i] = red
+            f.set(i, 0.36 + 0.52 * c, c)
+        } else {
+            f.hue[i] = 0
+            f.set(i, if g > 0.0 { 0.44 } else { 0.0 }, g)
+        }
+    }
+    s.tell(now, dt, mut f)
+}
+
+/// Fills what lies between the bass and the axis with slanting rows, the darker the nearer to the axis.
+@overflow(wrap)
+priv fn Scope.hatch(mut s: Scope, cols: u64, rows: u64, light: f32) {
+    let mid = s.head + rows / 2
+    let half = (rows - 1).to_f32() * 0.5 - 1.0
+    for x in 0..cols {
+        let v = s.low[x * (s.span - 1) / cols]
+        let n = (half * std.f32.min(1.0, std.f32.abs(v))).to_u64()
+        for d in 1..n {
+            let y = if v > 0.0 { mid - d } else { mid + d }
+            if (x + y) % 4 != 0 { continue }
+            let k = y * cols + x
+            let l = light * (0.45 + 0.55 * d.to_f32() / n.to_f32())
+            if l > s.slow[k] { s.slow[k] = l }
+        }
+    }
+}
+
+/// Lays one sweep of the beam over the glass. Where it goes steeply it has less time and leaves less light.
+@overflow(wrap)
+priv fn sweep(wave: [f32], span: u64, mut glass: [f32], cols: u64, head: u64, rows: u64, light: f32, thick: f32) {
+    let mid = (head + rows / 2).to_f32()
+    let half = (rows - 1).to_f32() * 0.5 - 1.0
+    let past = mid - half * unit2(wave[0])
+    for x in 0..cols {
+        // The beam's way through this column.
+        let a = x * (span - 1) / cols
+        let b = std.num.min((x + 1) * (span - 1) / cols + 1, span)
+        let lo = past
+        let hi = past
+        for i in a..b {
+            let y = mid - half * unit2(wave[i])
+            lo = std.f32.min(lo, y)
+            hi = std.f32.max(hi, y)
+            past = y
+        }
+        let fast = light * (0.60 + 0.40 / (1.0 + 0.12 * (hi - lo)))
+        let from = std.f32.max(head.to_f32(), lo - thick - 1.0).to_u64()
+        let to = std.num.min((hi + thick + 2.0).to_u64(), head + rows)
+        for y in from..to {
+            let p = y.to_f32()
+            let off = std.f32.max(0.0, std.f32.max(lo - p, p - hi))
+            let v = fast * unit(1.0 - off / (thick + 0.6))
+            let k = y * cols + x
+            if v > glass[k] { glass[k] = v }
+        }
+    }
+}
+
+@inline
+priv fn unit2(x: f32) -> f32 { std.f32.min(1.0, std.f32.max(-1.0, x)) }
+
+/// Milliseconds along the foot; above, the loudest frequency and the highest point of the sound.
+priv fn Scope.tell(mut s: Scope, now: Frame, dt: f32, mut f: Field) {
+    if s.foot == 0 { return }
+    s.read -= dt
+    if s.read <= 0.0 {
+        s.read = 0.2
+        s.db = now.wave_db
+        s.hz = now.pitch()
+    }
+    if s.db > -90.0 { f.reads(f.cols - (if f.cols >= 120 { 5 } else { 3 }), s.head - 9, s.hz, s.db) }
+    let y = f.rows - (if f.rows >= 100 { 8 } else { 6 })
+    let one = f.cols.to_f32() / s.ms
+    let every: u64 = if one * 5.0 >= 15.0 { 5 } else { 10 }
+    let t = every
+    while t < 100 {
+        let x = (t.to_f32() * one).to_u64()
+        if x + 14 > f.cols { break }
+        let wide: u64 = if t < 10 { 3 } else { 7 }
+        let _ = f.figure(x - wide / 2 + wide, y, t.to_i64(), FIGURE)
+        if t == every { f.signs(x + wide / 2 + 3, y, "MS", FIGURE) }
+        t += every
+    }
+}
