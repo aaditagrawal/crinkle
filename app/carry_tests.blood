@@ -141,7 +141,7 @@ test "a song goes into Up next where the line is" {
     r.pull(cell_id(5, 0), x, y)
     let line = body_id().child("mid").child("side").child("in").child("up next").child("next").child("landing").child("at").child("line")
     let .Some(at) = r.w.rect_of(line) else { assert false; return }
-    assert at.h == 2.0 && at.y + 1.0 == TOP_H + SIDE_HEAD_H + 2.0 * NEXT_ROW_H && at.w == r.s.grid().side - MARGIN_SIDE * 2.0
+    assert at.h == 2.0 && at.y + 1.0 == TOP_H + SIDE_HEAD_H + 2.0 * NEXT_ROW_H && at.w == r.s.grid().side - SIDE_IN * 2.0
     r.put_down(x, y)
     let to = r.s.at + 3
     assert r.s.queue.len() == queue.len() + 1 && r.s.queue[to] == 4 && r.s.queue[to - 1] == queue[to - 1] && r.s.queue[to + 1] == queue[to]

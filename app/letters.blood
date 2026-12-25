@@ -520,4 +520,19 @@ pub fn words_over(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, i
 
 /// Where the row of `text` that starts at `from` ends when it is set in `face`, and where the next one begins. Rows broken
 /// for the heavier of two faces hold the lighter one too, and nothing moves when one takes the place of the other.
+/// The width at which `text` breaks into rows of about one length, in no more of them than `w` needs. No last word
+/// stands by itself then.
+pub fn even_width(mut v: ui.View<Msg>, text: str, pt: f32, face: u8, w: f32) -> f32 {
+    let full = words_width(mut v, text, pt, face)
+    if full <= w { return w }
+    let n = lines_over(mut v, text, pt, face, w, 5)
+    if n < 2 || n > 4 { return w }
+    for k in [1.03f32, 1.1, 1.2, 1.32] {
+        let narrow = std.f32.ceil(full / n.to_f32() * k)
+        if narrow >= w { return w }
+        if lines_over(mut v, text, pt, face, narrow, n) <= n { return narrow }
+    }
+    w
+}
+
 pub fn row_in(mut v: ui.View<Msg>, text: str, from: u64, pt: f32, face: u8, w: f32) -> (u64, u64) { row_of(mut v, text, from, pt, face, w) }
