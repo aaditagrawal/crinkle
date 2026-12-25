@@ -198,10 +198,16 @@ def cpu(app, o):
         heard = ear.first_sound(app.play_row(song["row"]))
         app.tab("home")
         time.sleep(6)
+        moves = [app.board_moves()]
+        if app.board and moves[0] < 10:
+            raise RuntimeError(f"the visualiser isn't on the screen: {moves[0]} pictures a second in its place")
         play, play_x = windows(4)
         plain, plain_x = play, play_x  # an app without a visualiser on this page is measured once for both
         if app.fold_visualiser():
             time.sleep(1)
+            moves.append(app.board_moves())
+            if moves[1]:
+                raise RuntimeError("the visualiser wasn't put away")
             plain, plain_x = windows(4)
         x, _ = ear.since(time.monotonic() - 1)
         sounding = bool(np.abs(x).max() > 1e-4)
@@ -211,7 +217,7 @@ def cpu(app, o):
     if heard is None or not sounding:
         play = plain = [None] * len(play)  # nothing was heard, so this isn't the cost of playing
     return ({"rest_percent": rest, "playing_percent": play, "playing_no_visualiser_percent": plain},
-            {"full_volume": full, "screen_server_rest_percent": rest_x, "screen_server_playing_percent": play_x, "screen_server_playing_no_visualiser_percent": plain_x})
+            {"full_volume": full, "visualiser_pictures_per_s": moves, "screen_server_rest_percent": rest_x, "screen_server_playing_percent": play_x, "screen_server_playing_no_visualiser_percent": plain_x})
 
 
 def proc_cpu(pid):
@@ -296,6 +302,7 @@ def search(app, o):
     app.reset()
     app.start()
     app.ready()
+    app.hands.move(30, 2)  # off the results, or what comes up under the pointer lights up on top of it
     eye, got = Eye(app.stage.display, app.results, 3), {"changed_ms": [], "done_ms": []}
     for w in words:
         app.open_search()
@@ -489,9 +496,9 @@ def main():
     o = a.parse_args()
     if o.what == "report":
         return report(o.file or max((HERE / "results").glob("*.jsonl"), key=lambda p: p.stat().st_mtime))
-    if "chillibench" not in open("/proc/self/cgroup").read():
+    if "crinklebench" not in open("/proc/self/cgroup").read():
         # A scope of our own, so the app can get a control group: exact CPU time, and nothing survives.
-        unit = f"--unit=chillibench-{os.getpid()}"
+        unit = f"--unit=crinklebench-{os.getpid()}"
         os.execvp("systemd-run", ["systemd-run", "--user", "--scope", "--quiet", "--collect", "-p", "Delegate=yes",
                                   "-p", f"RuntimeMaxSec={7200 if o.what == 'all' else 600}", unit, sys.executable, *sys.argv])
     for sig in (signal.SIGTERM, signal.SIGINT):

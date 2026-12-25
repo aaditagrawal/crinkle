@@ -152,7 +152,8 @@ def began(ear, t, song, secs=3.5):
         same = (u * v).sum(axis=1) > 0.8 * np.sqrt((u * u).sum(axis=1) * (v * v).sum(axis=1)) + 1e-9
         if same[:10].sum() >= 7 and same.sum() >= 15:
             quiet = lambda y: 10 * int((np.abs(y[:len(y) // b * b].reshape(-1, b)).max(axis=1) <= QUIET).sum())
-            return at + k / r - t, max(quiet(c[k:]) - quiet(ref[:len(c) - k]), 0)
+            heard = k + int(np.argmax(np.abs(c[k:]) > QUIET))  # a player may swallow the first moment of a song
+            return at + heard / r - t, max(quiet(c[k:]) - quiet(ref[:len(c) - k]), 0)
     return None
 
 

@@ -63,6 +63,22 @@ class App:
     def notch(self, down=True):
         self.hands.wheel(down)
 
+    board = None  # where the app draws to the music on its home page, if it does
+
+    def board_moves(self, secs=1.0):
+        """New pictures a second of what is drawn to the music."""
+        if not self.board:
+            return 0
+        eye, n, end = Eye(self.stage.display, self.board, 2), 0, time.monotonic() + secs
+        last = eye.look()
+        while time.monotonic() < end:
+            now = eye.look()
+            if (now != last).any():
+                last, n = now, n + 1
+            time.sleep(0.003)
+        eye.close()
+        return round(n / secs)
+
     def fold_visualiser(self):
         """Puts away what the app draws to the music on its home page; False if it draws nothing there."""
         return False
@@ -303,14 +319,17 @@ class Feishin(App):
 
 
 class Crinkle(App):
-    """Places follow docs/DESIGN.md at 1280 x 800: rail 232, side 344, top 56, player 88."""
+    """Places follow `Grid` in app/theme.blood at 1280 x 800, with the side column there: from the left 8 of air, the rail
+    248, 4, the page 648, 4, the column 360, 8; from the top 60 for the tabs, 644 for the tiles, the player."""
     name = "crinkle"
     restores_queue = True
     cmd = [os.environ.get("BENCH_CRINKLE", str(pathlib.Path(__file__).resolve().parent.parent / "build/crinkle-linux/bin/crinkle"))]
-    centre = (232, 56, 936, 712)
-    rows = (340, 100, 600, 700)
+    centre = (260, 60, 908, 704)
+    rows = (340, 104, 600, 680)
     results = centre
-    tabs = {"home": 272, "albums": 358, "artists": 448, "songs": 534}
+    tabs = {"home": 304, "albums": 390, "artists": 478, "songs": 562}
+    board = (930, 330, 1254, 686)  # the visualiser under Up next
+    under_hero = 8  # notches that bring an album's first eight songs into view at once
 
     def files(self):
         """Its tree or folder, or what BENCH_CRINKLE_FILES lists, and every library it brings that no distribution has."""
@@ -329,7 +348,7 @@ class Crinkle(App):
         self.settle()
 
     def tab(self, page):
-        return self.click(self.tabs[page], 28)
+        return self.click(self.tabs[page], 30)
 
     def type(self, text):
         for c in text:
@@ -342,9 +361,14 @@ class Crinkle(App):
         time.sleep(1)
         self.key("Return")
         self.settle(1.0)
+        self.wheel_at(500, 400)
+        for _ in range(self.under_hero):
+            self.notch()
+        self.settle(0.5)
 
     def play_row(self, row):
-        return self.click(500, 320 + 48 * row + 24)
+        """The table begins 309 points into the page, and a notch is 24."""
+        return self.click(500, 60 + 309 - 24 * self.under_hero + 52 * row + 26)
 
     def toggle(self):
         self.player("call", "PlayPause")
@@ -357,14 +381,14 @@ class Crinkle(App):
         """Where the bar begins and ends, from where two clicks bring the playing song: its place has moved before."""
         length = float(self.player("get-property", "Metadata").split('"mpris:length" x ')[1].split()[0])
         at = []
-        for x in (740, 880):
-            self.click(x, 756)
+        for x in (700, 840):
+            self.click(x, 750)
             time.sleep(1)
             at.append((float(self.player("get-property", "Position").split()[1]) - 1e6) / length)
         if not 0 < at[0] < at[1] < 1:
             raise RuntimeError(f"no seek bar where one is expected: clicks led to {at}")
         width = 140 / (at[1] - at[0])
-        return 740 - at[0] * width, 740 + (1 - at[0]) * width, 756
+        return 700 - at[0] * width, 700 + (1 - at[0]) * width, 750
 
     def player(self, verb, what, *args):
         """Asks the app through MPRIS, the standard way for media keys. For things that aren't timed."""
@@ -400,13 +424,13 @@ class Crinkle(App):
         return None
 
     def prepare(self):
-        """Signs in through the window, then visits every page once."""
+        """Signs in through the window, leaves a song and its album in the player, and visits every page once. Without a
+        queue there is no side column and the page is wider, which is only so on the first day."""
         shutil.rmtree(self.home, ignore_errors=True)
         self.home.mkdir(parents=True)
         self.start()
         self.ready()
-        field = 56
-        self.click(960, 400 - (192 + 4 * field) / 2 + 24 + field / 2)
+        self.click(994, 299)  # the first line of the form; the others by Tab
         time.sleep(0.5)
         for i, text in enumerate((library.SERVER, library.USER, library.PASSWORD)):
             if i:
@@ -422,10 +446,15 @@ class Crinkle(App):
         finally:
             self.picture("crinkle-prepared")
         time.sleep(8)
+        album = library.album()
+        self.open_album(album)
+        self.play_row(album["park"])
+        time.sleep(4)
+        ok = self.full_volume()
+        self.toggle()
         for p in PAGES:
             self.tab(p)
             self.settle(1.0)
-        ok = self.full_volume()
         self.picture("crinkle-prepared")
         self.stage.stop_app()
         shutil.copytree(self.profile, self.template, symlinks=True)

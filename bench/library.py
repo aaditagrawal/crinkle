@@ -93,8 +93,9 @@ def find_album(want=5):
     looked = 0
     every = ask("getAlbumList2", type="alphabeticalByName", size=500)["albumList2"]["album"]
     for a in sorted(every, key=lambda a: a["id"]):
-        # The name must lead a search to this album alone: Crinkle is driven by typing it.
-        if not 7 <= a.get("songCount", 0) <= 40 or not 6 <= len(a["name"]) <= 30 or not (a["name"].isascii() and a["name"].replace(" ", "").isalpha()):
+        # The name must lead a search to this album alone: Crinkle is driven by typing it. With 11 songs its page is long
+        # enough to roll the first eight into view.
+        if not 11 <= a.get("songCount", 0) <= 40 or not 6 <= len(a["name"]) <= 30 or not (a["name"].isascii() and a["name"].replace(" ", "").isalpha()):
             continue
         found = ask("search3", query=a["name"], artistCount=5, albumCount=5, songCount=0).get("searchResult3", {})
         if found.get("artist") or [x["id"] for x in found.get("album", [])] != [a["id"]]:
@@ -119,14 +120,16 @@ def find_album(want=5):
 
 
 def find_words(n=6):
-    """Words whose last letter changes the top of the results, so a new answer can be seen on the screen."""
+    """Words whose last letter changes the top of the results, so a new answer can be seen on the screen. Crinkle has
+    room for artists and albums there, Feishin for albums first: so other artists must come, and albums or songs."""
     def top(w):
         got = ask("search3", query=w, artistCount=4, albumCount=4, songCount=4).get("searchResult3", {})
-        return [x["id"] for kind in ("artist", "album", "song") for x in got.get(kind, [])]
+        return [[x["id"] for x in got.get(kind, [])] for kind in ("artist", "album", "song")]
 
     good = []
     for w in WORDS:
-        if (full := top(w)) and full != top(w[:-1]):
+        full, less = top(w), top(w[:-1])
+        if set(full[0]) != set(less[0]) and full[1:] != less[1:]:
             good.append(w)
         if len(good) == n:
             return good

@@ -24,6 +24,9 @@ signed in at `~/.local/share/chillifries-toolchain/feishin` (`BENCH_FEISHIN` for
 Every scenario gets its own X screen (1280 x 800, on the real GPU, 60 Hz), message bus, runtime folder and sound server, and takes them down
 again. The sound server knows no hardware: its one output is a null sink, so nothing can reach the speakers. Both apps get the
 same window size, the same server and account, and a copy of the same prepared profile. Every run starts them anew.
+Both were left with a paused song of the test album in the player. So Crinkle has its side column, as on any day but the first, and nothing in it
+moves until music plays: Up next, and under it the visualiser. The *page area* is what lies between the rail and that column, 648 x 644 points,
+and in Feishin the page under its two bars, 870 x 570.
 
 ## What is measured
 
@@ -36,16 +39,20 @@ same window size, the same server and account, and a copy of the same prepared p
 | `cpu` | | Share of one core on the home page after that walk, silent, playing, and playing without the visualiser Crinkle shows beside the page (Feishin shows none there, so its number stands in both rows), windows of 4 s. Counted by the kernel for the control group, so helpers and dead processes are in | 4 windows each |
 | `scroll` | The wheel, turned so that the full song list moves 10,000 points a second, to its end | Time between frames that reached the screen; share later than 25 ms; CPU per frame; time until the covers are complete after the stop | 2 passes |
 | `pages` | Click on a page's name | `changed`: the page area first differs. `done`: it has reached its final picture, covers included. First visits apart | 5 laps of 4 pages |
-| `search` | Last letter of a word, with the results for the letters before it on screen | same two moments in the result area | 6 words |
-| `click` | Press on a song row (Feishin: second press of its double click) | The clicked song's first sample above -80 dBFS at the null sink. `uncached`: song never fetched. `cached`: same songs again. `wrong_sound_before`: other sound between click and song. `dropouts`: silence in its first 3.5 s that the file doesn't have | 2 x 5 songs, each twice |
+| `search` | Last letter of a word, with the results for the letters before it on screen | same two moments in the result area, with the pointer out of it | 6 words |
+| `click` | Press on a song row (Feishin: second press of its double click) | The clicked song's first sample above -80 dBFS at the null sink. `uncached`: song never fetched. `cached`: same songs again. `wrong_sound_before`: other sound between click and song. `dropouts`: silence in its first 3.5 s that the file doesn't have, a swallowed beginning included | 2 x 5 songs, each twice |
 | `seek` | Click in the seek bar while playing | First sound from the new place, to 2 ms. `landed_off_by_s` shows where it landed, `fell_silent` whether the seek ended the sound | 2 x 10 seeks |
 
 For `click` and `seek` the recording is compared with the decoded song, because sound alone proves nothing: in rehearsal Crinkle, clicked while
 paused, let out 150 ms of the song before first, and a plain "first non-silent sample" called that a 5 ms start. Repeated bars are told apart
 because the match must be near perfect. `holes_in_the_sound_ms` counts dropouts between the seek and the end of the recording.
 
-Screen times come from polling the screen every 2 to 4 ms, sound times from the sink's monitor. The sound path itself costs about 20 to 25 ms, measured in
-each `click` run as `measuring_chain_ms` and left in both apps' numbers. Album, songs and words are picked by a fixed rule, once per login, and never appear in a result.
+`cpu` counts the pictures in the visualiser's place (`visualiser_pictures_per_s`: with it, then without) and fails when none come, or when some still
+do after it was put away. A song that has words shows those instead; the test album's have none. In this column it gets 30 pictures a second.
+
+Screen times come from polling the screen every 2 to 4 ms, sound times from the sink's monitor. A small player that asks
+PulseAudio for 10 ms is heard after 20 to 25 ms, measured in each `click` run as `measuring_chain_ms`; nothing is taken off either app's numbers. The
+monitor hands over 5.3 ms at a time and a sound may be dated that much too early, for both alike, so don't build a ratio on numbers under 10 ms. Album, songs and words are picked by a fixed rule, once per login, and never appear in a result.
 
 ## Where it isn't even
 
@@ -58,7 +65,7 @@ Favours Feishin:
 - Its sandbox is off, which saves processes, and its question "Discard the current queue?" is switched off, which would
   otherwise come between the click and the sound.
 - One wheel notch moves Feishin 120 points and Crinkle 24. The harness measures that and turns the wheel until both move alike, so
-  Crinkle gets five times the events. At the same speed its rows, 48 points to Feishin's 66, also go by faster.
+  Crinkle gets five times the events. At the same speed its rows, 52 points to Feishin's 66, also go by faster.
 - Chromium's own helper libraries are counted as installed, but so are our wgpu library and fonts; GTK, Mesa and the like are counted for neither,
   and stay in memory on a "cold" start.
 
@@ -69,9 +76,11 @@ Favours Crinkle:
 - Feishin's song list is switched from 33 pages to one endless one, which its users must do themselves to scroll it all. It then
   loads rows while scrolling; ours are all in memory.
 - Feishin's debugging port is open, which costs a little memory.
+- Its page area is half again as large as ours, and beside its lists of albums and songs it draws a column of filters.
 
-Neither: the pointer rests on its target for 0.12 s before every click. Crinkle fetches the song it was left on when it starts, and
-learns which from the server; before `click` and `seek` it is left on a song that isn't measured, then its song cache is emptied. Playing for
+Neither: the pages differ. At this size Crinkle shows 3 covers on Home, 6 on Albums, 9 on Artists and 12 small ones on Songs, and up to 6 in a search; Feishin
+1 on Home, 4 on Albums, 12 on Artists, 8 small ones on Songs and about 9 small ones in a search. Every one of them has to be there for `done`, and one not seen before comes from the server.
+Words to search for are picked by the server's answers: their last letter must change artists, which Crinkle shows first, and albums or songs. The pointer rests on its target for 0.12 s before every click. Crinkle fetches the song it was left on when it starts; before `click` and `seek` it is left on a song that isn't measured, then its song cache is emptied. Playing for
 the bench tells the server "now playing" and leaves a play queue there, as any use of the apps does; no song plays long enough to count.
 
 A virtual screen has no display to wait for, so frame times say what the app delivers at 60 Hz, not what a monitor would show. All network times
@@ -83,7 +92,8 @@ depend on the server and the hour; the apps take turns, so a slow minute hits bo
 `x11.py` input, pictures, repaint events · `ear.py` listening and seek matching · `library.py` what to play and type ·
 `measure.py` the older, simpler tool, which works on any program.
 
-Crinkle is driven by position, from `docs/DESIGN.md`: when the tabs or the song rows move, `tabs` and `play_row` in `apps.py` must follow.
+Crinkle is driven by position, from `app/theme.blood`: when tiles, tabs or song rows move, the numbers at the head of `Crinkle` and in `play_row` in `apps.py` must
+follow, and the first line of the sign-in page in `prepare`. An album's page is rolled 192 points first, or its seventh song would lie under the edge.
 The seek bar is found by two clicks and what MPRIS then says; volume and pause go through MPRIS, as they aren't timed. After
-`prepare`, look at `~/.local/share/chillifries-toolchain/bench/crinkle/crinkle-prepared.png`: it must show Home, signed in.
+`prepare`, look at `~/.local/share/chillifries-toolchain/bench/crinkle/crinkle-prepared.png`: it must show Home, signed in, with a song in the player and Up next at the right.
 Profiles live beside it. They hold a session and the library's names, so they stay out of the project; so do pictures from `--pictures`.
