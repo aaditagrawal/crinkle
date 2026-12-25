@@ -19,7 +19,9 @@ fn Core.find_kin(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Random, 
         if c.kin_jobs.len() > 1 || job.artist.is_empty() || c.is_troubled() { continue }
         let songs = move c.ask({ s => try nav.top_songs(s, job.artist, job.name, KIN_SONGS) })
         let like = move c.ask({ s => try nav.similar_artists(s, job.artist, KIN_ARTISTS) })
-        if songs.is_err() && like.is_err() { continue }
+        // A server that knows nothing has answered. One that could not be reached has not.
+        if songs is .Err(e) && !e.is_final() { continue }
+        if like is .Err(e) && !e.is_final() { continue }
         let ids: Vec<str> = []
         if move songs is .Ok(got) { for i in 0..got.len() { ids.push(got.id(i).to_owned()) } }
         c.post.tell(.Kin { artist: job.artist.clone(), songs: c.rows_of(ids), like: (move like).ok() ?? [] })

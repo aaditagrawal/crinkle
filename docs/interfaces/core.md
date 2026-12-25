@@ -59,6 +59,8 @@ ClearNext RenamePlaylist DeletePlaylist RestorePlaylist MoveInPlaylist`
 - `Covers([CoverAsk { cover, size }])`: the whole wish list, most urgent first, sent again whenever what is visible changes. What is not in the new
   list and has not begun is forgotten. Four at a time. Each asked-for cover ends as one `Event.Cover`.
 - `Search(text)`: of several waiting only the last is answered. An answer names its query.
+- `Kin { artist, name }`: the best known songs of an artist (rows) and artists like that one (ids) come as `Event.Kin`. No event when the
+  server can't be asked. It may take seconds and holds up nothing else. `Library.genres` and `Album.added` need no question.
 - `Remember(Look { width, height, maximized, page, scale })`: saved with the settings, also at quit.
 - Media keys and sleep: `command_of(e: desk.Event) -> Option<Command>` (`core/desk.blood`); `.None` for `Raise` and `Quit`, which are the window's.
   `now_playing(l: Library, p: Player, now_ms, shuffled, art = "") -> desk.NowPlaying` fills what `Desk.publish` takes.
