@@ -139,7 +139,8 @@ fn swatch_disc(mut v: ui.View<Msg>, s: State, p: Palette, row: u64) {
     body = kept(body)
     tile = kept(tile)
     let r = DISC * 0.5
-    let cover: u32 = if s.song() is .Some(song) { song.cover } else { 0 }
+    // While nothing plays, the cover heard last stands for all of them.
+    let cover: u32 = if s.song() is .Some(song) { song.cover } else if s.lib.recent.is_empty() { 0 } else { s.lib.albums[s.lib.recent[0].to_u64()].cover }
     let own = kept(p.swatch(p.tint, s.covers.tint(cover)))
     match row {
         0 => split(mut v, body, tile)
