@@ -10,6 +10,8 @@ From another package write every name in full: `viz.Deck.open(..)`, `viz.KINDS`.
 |---|---|---|
 | `Spectrum` | The front of a good amplifier: 64 bands (fewer on a narrow board) over a true scale of dB and Hz, caps that hang and fall, the image on the shelf below. Above, the loudest frequency and its height. | song, two colours of the cover |
 | `Scope` | An oscilloscope with a slow phosphor: the bass alone is a hatched swell in the cover's colour, the whole sound a thin white line riding on it, over milliseconds. A kick heaves both, a voice is the fine writing. | song, one colour of the cover |
+| `Phase` | A goniometer: left against right turned by 45 degrees on a tube that goes on shining; the correlation from -1 to +1 under it, the level of each side in dB below full scale beside it, and the last seconds of both outwards from there. The way out from the middle is bent and opens slowly for soft passages; the direction, the correlation and the levels are true. | song |
+| `Network` | The twelve notes on the circle of fifths: as large as they sound, tied the thicker the more they sound together, a chord hatched and named, a kick running out along the ties from the strongest note, and the last seconds of every note beside it. | song |
 
 They are instruments: a faint graticule, figures and units in dots, one bright trace, and every figure is true.
 | `Waterfall` | A spectrogram: time to the left, 40 Hz to 14 kHz upwards, brightness and size are level; the spectrum of this instant stands at the right edge with its peaks. | song |
