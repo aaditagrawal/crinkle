@@ -2,85 +2,81 @@
 namespace app
 
 /// How tall the loudest bar stands, and the shortest.
-const BAR_MOST: f32 = 56.0
-const BAR_LEAST: f32 = 2.0
+const BAR_MOST: f32 = 48.0
+const BAR_LEAST: f32 = 3.0
+/// The playhead.
+const HEAD_TALL: f32 = 60.0
+const BAR_THICK: f32 = 3.0
 
 pub fn player_bar(mut v: ui.View<Msg>, s: State, g: Grid, full: bool) {
     let d = Deck.of(g, full)
     let idle = s.player.song == NONE
     let quiet = if idle { MUTE } else { TEXT }
-    v.stack("player", ui.Box { h: .Fixed { pt: PLAYER_H }, style: tone(mut v, PANEL) }) { mut v =>
-        v.row("in", ui.Box.fill()) { mut v =>
+    v.stack("player", ui.Box { h: .Fixed { pt: PLAYER_H }, pad: ui.Insets { left: BRINK, top: GUT, right: BRINK, bottom: BRINK } }) { mut v =>
+        v.row("in", ui.Box { h: .Fill, style: v.style(panel_look(PANEL, g.panel_r())) }) { mut v =>
             if full {
-                player_cover(mut v, s)
+                player_cover(mut v, s, d)
                 player_title(mut v, s, d)
-            }
+            } else { gap(mut v, "lead", d.lead) }
             let lit = match s.song() {
                 .Some(song) => song.starred
                 .None => false
             }
             let small = Sign { icon: .Star, ink: quiet }
-            icon_button(mut v, "star", if lit { "Unstar song" } else { "Star song" }, d.small, PLAYER_H, Sign { icon: if lit { .StarLit } else { .Star }, ..small }, .Star)
-            icon_button(mut v, "previous", "Previous song", d.small, PLAYER_H, Sign { icon: .Previous, ..small }, .Previous)
-            icon_button(mut v, "play", if s.player.playing { "Pause" } else { "Play" }, d.play, PLAYER_H, Sign { icon: if s.player.playing { .Pause } else { .Play }, side: 28.0, ink: PAPER }, .Toggle)
-            icon_button(mut v, "next", "Next song", d.small, PLAYER_H, Sign { icon: .Next, ..small }, .Next)
+            deck_button(mut v, "star", if lit { "Unstar song" } else { "Star song" }, d.small, SMALL_DISC, Sign { icon: if lit { .StarLit } else { .Star }, ..small }, .Star)
+            deck_button(mut v, "previous", "Previous song", d.small, SMALL_DISC, Sign { icon: .Previous, ..small }, .Previous)
+            deck_button(mut v, "play", if s.player.playing { "Pause" } else { "Play" }, d.play, PLAY_DISC, Sign { icon: if s.player.playing { .Pause } else { .Play }, side: 20.0, ink: if idle { MUTE } else { INK }, rest: if idle { RAISED } else { PAPER } }, .Toggle)
+            deck_button(mut v, "next", "Next song", d.small, SMALL_DISC, Sign { icon: .Next, ..small }, .Next)
             if d.repeat { repeat_button(mut v, s, d.small, quiet) }
-            icon_button(mut v, "radio", "Start radio from this song", d.small, PLAYER_H, Sign { icon: .Radio, ..small }, .Radio)
+            deck_button(mut v, "radio", "Start radio from this song", d.small, SMALL_DISC, Sign { icon: .Radio, ..small }, .Radio)
             gap(mut v, "before", 16.0)
             bars(mut v, s, d.bars)
             gap(mut v, "after", 16.0)
             readout(mut v, s, g, d)
         }
-        hairline(mut v, "over", .Top)
+    }
+}
+
+const PLAY_DISC: f32 = 48.0
+const SMALL_DISC: f32 = 38.0
+
+/// The place of a round button `disc` across, in the middle of its part of the tile.
+fn deck_box(w: f32, disc: f32) -> ui.Box { ui.Box { w: .Fixed { pt: w }, h: .Fill, pad: ui.Insets.xy((w - disc) * 0.5, (DECK_H - disc) * 0.5) } }
+
+fn deck_button(mut v: ui.View<Msg>, key: str, name: str, w: f32, disc: f32, look: Sign, move msg: Msg) {
+    v.stack(key, deck_box(w, disc)) { mut v =>
+        bed_round(mut v, look.rest, disc * 0.5)
+        sign(mut v, look.icon, look.side, look.ink, disc, disc)
+        act_round(mut v, name, if look.rest == PAPER { .Paper } else { .Dark }, disc * 0.5, move msg)
     }
 }
 
 /// While a song repeats its mark stands inverted, as everything chosen does.
 fn repeat_button(mut v: ui.View<Msg>, s: State, w: f32, ink: ui.Color) {
     let on = s.player.repeat && s.player.song != NONE
-    v.stack("repeat", wide(w)) { mut v =>
-        if on {
-            v.col("block", ui.Box.fill()) { mut v =>
-                v.decorative()
-                drop(mut v, "above", (PLAYER_H - REPEAT_BLOCK) * 0.5)
-                v.row("mid", tall(REPEAT_BLOCK)) { mut v =>
-                    gap(mut v, "left", (w - REPEAT_BLOCK) * 0.5)
-                    v.rect("paper", ui.Box { style: tone(mut v, PAPER), w: .Fixed { pt: REPEAT_BLOCK }, h: .Fill })
-                }
-            }
-        }
-        sign(mut v, .Repeat, 20.0, if on { INK } else { ink }, w, PLAYER_H)
-        act(mut v, if on { "Stop repeating" } else { "Repeat this song" }, .Dark, .Repeat)
-    }
+    deck_button(mut v, "repeat", if on { "Stop repeating" } else { "Repeat this song" }, w, SMALL_DISC, Sign { icon: .Repeat, ink: if on { INK } else { ink }, rest: if on { PAPER } else { ui.Color.clear() } }, .Repeat)
 }
 
-const REPEAT_BLOCK: f32 = 32.0
-
-fn player_cover(mut v: ui.View<Msg>, s: State) {
+fn player_cover(mut v: ui.View<Msg>, s: State, d: Deck) {
     let id = match s.song() {
         .Some(song) => song.cover
         .None => 0
     }
-    if s.player.song == NONE {
-        v.rect("cover", ui.Box { w: .Fixed { pt: PLAYER_H }, h: .Fill, style: tone(mut v, PANEL) })
-        return
-    }
-    v.stack("cover", wide(PLAYER_H)) { mut v =>
-        colour_cover(mut v, s, "art", id, PLAYER_H)
-        // The sign comes up under the pointer, on a dark corner so it reads over any cover.
+    v.stack("cover", ui.Box { w: .Fixed { pt: d.lead }, h: .Fill, pad: ui.Insets.xy(DECK_PAD, DECK_PAD) }) { mut v =>
+        if s.player.song == NONE {
+            bed_round(mut v, RAISED, ART_R)
+            return
+        }
+        cover_round(mut v, s, "art", id, DECK_COVER, ART_R, false)
+        // The sign comes up under the pointer, on a veil so it reads over any cover.
         if v.hover_within(v.scope_id()) {
-            v.col("open", ui.Box.fill()) { mut v =>
+            v.stack("open", ui.Box.fill()) { mut v =>
                 v.decorative()
-                drop(mut v, "above", PLAYER_H - 32.0)
-                v.row("low", tall(32.0)) { mut v =>
-                    gap(mut v, "left", PLAYER_H - 32.0)
-                    v.stack("spot", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fill, style: tone(mut v, INK) }) { mut v =>
-                        sign(mut v, .Open, 16.0, PAPER, 32.0, 32.0)
-                    }
-                }
+                bed_round(mut v, INK.with_alpha(0.6), ART_R)
+                sign(mut v, .Open, 20.0, PAPER, DECK_COVER, DECK_COVER)
             }
         }
-        act(mut v, "Open now playing", .Dark, .Open(.Playing))
+        act_round(mut v, "Open now playing", .Still, ART_R, .Open(.Playing))
         takes(mut v, .Song(s.player.song), .Open(.Playing))
     }
 }
@@ -92,12 +88,12 @@ fn player_title(mut v: ui.View<Msg>, s: State, d: Deck) {
             .Some(lost) => lost.fault
             .None => song.fault
         }
-        let most = d.title - 24.0
+        let most = d.title - 12.0
         let load = Load.Song(s.player.song)
         // The title opens its album, the artist the artist's page.
-        let title = Link { x: 16.0, y: 22.0, most, h: 24.0, pt: 15.0, face: MEDIUM, ink: PAPER, bright: PAPER, focus: s.focus }
+        let title = Link { x: 2.0, y: 20.0, most, h: 24.0, pt: 14.0, face: MEDIUM, ink: PAPER, bright: PAPER, focus: s.focus }
         name_or_link(mut v, "title", song.title, title, load, if song.album_ix == NONE { .None } else { .Some(.Album { ix: song.album_ix }) })
-        let by = Link { x: 16.0, y: 46.0, most, h: 20.0, focus: s.focus }
+        let by = Link { x: 2.0, y: 42.0, most, h: 20.0, focus: s.focus }
         name_or_link(mut v, "artist", if fault is .Fine { song.artist } else { fault.line() }, by, load, if !(fault is .Fine) || song.artist_ix == NONE { .None } else { .Some(.Artist { ix: song.artist_ix }) })
     }
 }
@@ -105,7 +101,7 @@ fn player_title(mut v: ui.View<Msg>, s: State, d: Deck) {
 /// Strokes one canvas holds, less one for the playhead.
 const CANVAS_TICKS: u64 = 240
 
-/// The song as bars standing on the bottom edge. Played bars are paper, decoded ones gray, the rest a shade.
+/// The song as round-ended bars about the middle of the tile. Played bars are paper, decoded ones gray, the rest a shade.
 /// Press or drag anywhere on them to move through the song.
 fn bars(mut v: ui.View<Msg>, s: State, w: f32) {
     let n = (w / TICK).to_u64()
@@ -148,15 +144,17 @@ fn bars(mut v: ui.View<Msg>, s: State, w: f32) {
                 let to = std.num.min<u64>(from + CANVAS_TICKS, n)
                 let part = from / CANVAS_TICKS
                 v.stack_ix(part, wide((to - from).to_f32() * TICK)) { mut v =>
-                    v.canvas_static("ink", ui.Size { w: (to - from).to_f32() * TICK, h: PLAYER_H }) { mut c =>
+                    v.canvas_static("ink", ui.Size { w: (to - from).to_f32() * TICK, h: DECK_H }) { mut c =>
                         for i in from..to {
-                            let x = (i - from).to_f32() * TICK + 1.0
+                            let x = (i - from).to_f32() * TICK + BAR_THICK * 0.5
                             let tall_ = std.num.max<f32>(std.f32.round(shape.height(bar_level(p.peaks, n, i)) * BAR_MOST), BAR_LEAST)
                             let head = on && i == lit
                             let ink = if head || i < lit { PAPER } else if hint == Option<u64>.Some(i) { TEXT } else if i < ready { MUTE } else { LINE }
-                            let h = if head { BAR_MOST + 12.0 } else if hint == Option<u64>.Some(i) { BAR_MOST } else { tall_ }
-                            let base = PLAYER_H - 10.0
-                            c.line(ui.canvas.Pt.new(x, base - h), ui.canvas.Pt.new(x, base), ui.canvas.StrokeStyle { width: 2.0, ink })
+                            let h = if head { HEAD_TALL } else if hint == Option<u64>.Some(i) { BAR_MOST } else { tall_ }
+                            // The round ends lie outside the stroke.
+                            let half = std.num.max<f32>((h - BAR_THICK) * 0.5, 0.05)
+                            let mid = DECK_H * 0.5
+                            c.line(ui.canvas.Pt.new(x, mid - half), ui.canvas.Pt.new(x, mid + half), ui.canvas.StrokeStyle { width: BAR_THICK, ink, caps: ui.CAP_ROUND })
                         }
                     }
                 }
@@ -175,14 +173,25 @@ fn bars(mut v: ui.View<Msg>, s: State, w: f32) {
     }
 }
 
+const TIME_PT: f32 = 15.0
+
+/// The room a time needs whatever its digits are, so that what follows stands still while it runs.
+fn clock_width(mut v: ui.View<Msg>, text: str) -> f32 {
+    let digit = words_width(mut v, "0", TIME_PT, MEDIUM)
+    let colon = words_width(mut v, ":", TIME_PT, MEDIUM)
+    let w: f32 = 0.0
+    for i in 0..text.len() { w += if text.byte(i) == ':' { colon } else { digit } }
+    std.f32.ceil(w)
+}
+
 /// Elapsed and length, the format under them, and the volume.
 fn readout(mut v: ui.View<Msg>, s: State, g: Grid, d: Deck) {
     let p = s.player
     v.row("read", wide(d.side)) { mut v =>
-        gap(mut v, "in", 16.0)
+        gap(mut v, "in", MARGIN_SIDE)
         // As wide as the numbers get in this song, so nothing moves while it plays. The volume has the rest.
-        let numbers = std.num.max<f32>(text_width(mut v, clock(p.length_ms / 1000), 15.0, MONO) * 2.0 + 10.0, 136.0)
-        v.col("numbers", ui.Box { w: .Fixed { pt: numbers }, h: .Fill, pad: ui.Insets { left: 0.0, top: 22.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let numbers = std.num.max<f32>(clock_width(mut v, clock(p.length_ms / 1000)) * 2.0 + 10.0, 124.0)
+        v.col("numbers", ui.Box { w: .Fixed { pt: numbers }, h: .Fill, pad: ui.Insets { left: 0.0, top: 20.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             if p.song != NONE {
                 v.row("times", tall(24.0)) { mut v =>
                     let shown = match s.hint {
@@ -190,22 +199,24 @@ fn readout(mut v: ui.View<Msg>, s: State, g: Grid, d: Deck) {
                         _ => s.shown_ms()
                     }
                     let now = clock(shown / 1000)
-                    line_in(mut v, "now", now, 15.0, MONO, PAPER, text_width(mut v, now, 15.0, MONO) + 10.0, 24.0, .Left)
-                    line(mut v, "length", clock(p.length_ms / 1000), 15.0, MONO, MUTE, 24.0)
+                    line_in(mut v, "now", now, TIME_PT, MEDIUM, PAPER, clock_width(mut v, now) + 10.0, 24.0, .Left)
+                    line(mut v, "length", clock(p.length_ms / 1000), TIME_PT, REGULAR, SOFT, 24.0)
                 }
             } else { drop(mut v, "times", 24.0) }
             let fault: str = if p.no_output { "Audio output unavailable" } else if s.unsaved_settings { UNSAVED } else { "" }
             if !fault.is_empty() { line(mut v, "format", fault, 12.0, REGULAR, TEXT, 20.0) } else if p.song != NONE {
-                line(mut v, "format", format_line(p.codec, p.bits, p.rate), 12.0, MONO, SOFT, 20.0)
+                line(mut v, "format", format_line(p.codec, p.bits, p.rate), 12.0, MONO, MUTE, 20.0)
             }
         }
         let quiet = p.muted || p.volume == 0.0
-        icon_button(mut v, "mute", if p.muted { "Unmute" } else { "Mute" }, 48.0, PLAYER_H, Sign { icon: if quiet { .Muted } else { .Speaker }, ink: if quiet { MUTE } else { TEXT } }, .Mute)
-        volume(mut v, s, g.side - 16.0 - numbers - 48.0 - 16.0)
+        deck_button(mut v, "mute", if p.muted { "Unmute" } else { "Mute" }, 48.0, SMALL_DISC, Sign { icon: if quiet { .Muted } else { .Speaker }, ink: if quiet { MUTE } else { TEXT } }, .Mute)
+        volume(mut v, s, g.side - MARGIN_SIDE - numbers - 48.0 - MARGIN_SIDE - 4.0)
     }
 }
 
-/// A level: a line, and paper as far as it is turned up.
+const LEVEL_H: f32 = 6.0
+
+/// A level: a round-ended bar, paper as far as it is turned up.
 fn volume(mut v: ui.View<Msg>, s: State, w: f32) {
     let level = if s.player.muted { 0.0 } else { s.player.volume }
     let full = std.f32.round(level * w)
@@ -220,10 +231,9 @@ fn volume(mut v: ui.View<Msg>, s: State, w: f32) {
         }
         v.col("level", ui.Box { h: .Fill }) { mut v =>
             v.decorative()
-            drop(mut v, "above", 42.0)
-            v.row("track", tall(4.0)) { mut v =>
-                v.rect("on", ui.Box { style: tone(mut v, PAPER), w: .Fixed { pt: full }, h: .Fill })
-                v.rect("off", ui.Box { style: tone(mut v, LINE), h: .Fill })
+            drop(mut v, "above", (DECK_H - LEVEL_H) * 0.5)
+            v.stack("track", ui.Box { h: .Fixed { pt: LEVEL_H }, style: v.style(ui.Style { bg: .Some(LINE), radius: LEVEL_H * 0.5, clip_children: true }) }) { mut v =>
+                if full > 0.0 { v.rect("on", ui.Box { style: round_tone(mut v, PAPER, LEVEL_H * 0.5), w: .Fixed { pt: full }, h: .Fill }) }
             }
         }
     }

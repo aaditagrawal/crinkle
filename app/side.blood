@@ -3,54 +3,57 @@ namespace app
 
 const NEXT_ROWS: u64 = 5
 
+/// Two tiles: Up next, and under it the words, or the visualiser for a song without any.
 pub fn side(mut v: ui.View<Msg>, s: State, g: Grid) {
     let ahead = s.ahead()
     let words = !s.lyrics.lines.is_empty()
     // While something is held over it the whole column belongs to Up next.
     let reaching = s.reaching(g)
-    let open = words && !s.lyrics_folded && !reaching
     v.stack("side", wide(g.side)) { mut v =>
-        v.col("in", ui.Box.fill()) { mut v =>
+        v.col("in", ui.Box { h: .Fill, gap: GUT }) { mut v =>
             let left = g.body
             if ahead > 0 || reaching {
-                heading(mut v, "next head", "Up next", if s.unsaved_queue { UNSAVED } else { "" }, g.side)
-                let room = s.next_room(g)
-                next_list(mut v, s, g, room)
-                left -= HEAD_H + room
+                let h = s.next_tile(g)
+                v.col("up next", ui.Box { h: .Fixed { pt: h }, style: v.style(panel_look(PANEL, g.panel_r())) }) { mut v =>
+                    heading(mut v, "head", "Up next", if s.unsaved_queue { UNSAVED } else { "" }, g.side)
+                    next_list(mut v, s, g, s.next_room(g))
+                }
+                left -= h + GUT
             }
-            if words && !reaching {
-                lyrics_head(mut v, s, ahead > 0)
-                left -= HEAD_H
-                if open { lyrics(mut v, s, g.side, left, 22.0, 29.0, 16.0) }
-            }
+            if words && !reaching { words_tile(mut v, s, g, left) }
             // A song without words leaves the place to the visualiser.
             let slot = s.slot_height(g)
             if slot > 0.0 && !reaching {
-                v.stack("slot", tall(slot)) { mut v =>
-                    v.col("under", ui.Box.fill()) { mut v =>
-                        drop(mut v, "line", 1.0)
-                        v.row("in", tall(slot - 1.0)) { mut v =>
-                            gap(mut v, "line", 1.0)
-                            board(mut v, s, g.side - 1.0, slot - 1.0)
-                        }
-                    }
-                    if ahead > 0 { hairline(mut v, "over", .Top) }
-                }
+                panel(mut v, "slot", tall(slot), INK, g.panel_r()) { mut v => board(mut v, s, g.side, slot) }
             }
         }
-        hairline(mut v, "edge", .Left)
+    }
+}
+
+/// The words as a tile set into a dark one, under the head that folds them away.
+fn words_tile(mut v: ui.View<Msg>, s: State, g: Grid, h: f32) {
+    let folded = s.lyrics_folded
+    v.col("lyrics", ui.Box { h: .Fixed { pt: if folded { SIDE_HEAD_H } else { h } }, style: v.style(panel_look(PANEL, g.panel_r())) }) { mut v =>
+        lyrics_head(mut v, s)
+        if !folded {
+            let (w, room) = (g.side - INSET * 2.0, h - SIDE_HEAD_H - INSET)
+            v.row("low", tall(room)) { mut v =>
+                gap(mut v, "left", INSET)
+                let st = v.style(ui.Style { bg: .Some(s.accent()), radius: g.panel_r() - INSET, clip_children: true })
+                v.stack("stage", ui.Box { w: .Fixed { pt: w }, h: .Fill, style: st }) { mut v => lyrics(mut v, s, w, room, 22.0, 29.0, INSET + 2.0) }
+            }
+        }
     }
 }
 
 /// `fault` stands at the other end of the row.
 fn heading(mut v: ui.View<Msg>, key: str, text: str, fault: str, w: f32) {
-    v.row(key, tall(HEAD_H)) { mut v =>
-        gap(mut v, "in", 16.0)
-        if fault.is_empty() { line(mut v, "text", text, 12.0, REGULAR, MUTE, HEAD_H) } else {
-            let most = std.f32.floor((w - 32.0) * 0.4)
-            line_in(mut v, "text", text, 12.0, REGULAR, MUTE, most, HEAD_H, .Left)
-            line_in(mut v, "fault", fault, 12.0, REGULAR, TEXT, w - 32.0 - most, HEAD_H, .Right)
-        }
+    v.row(key, tall(SIDE_HEAD_H)) { mut v =>
+        gap(mut v, "in", MARGIN_SIDE)
+        let room = w - MARGIN_SIDE * 2.0
+        let most = std.f32.floor(room * 0.4)
+        line_in(mut v, "text", text, 16.0, MEDIUM, PAPER, if fault.is_empty() { room } else { most }, SIDE_HEAD_H, .Left)
+        if !fault.is_empty() { line_in(mut v, "fault", fault, 13.0, REGULAR, TEXT, room - most, SIDE_HEAD_H, .Right) }
     }
 }
 
@@ -73,8 +76,6 @@ fn next_list(mut v: ui.View<Msg>, s: State, g: Grid, room: f32) {
                 if held is .Some(place) { next_row(mut v, s, g, place) }
             }
         }
-        // Rows cut by the heading end on a line, as they do under the table's.
-        if y > 0.5 { hairline(mut v, "cut", .Top) }
         if s.goal(g) is .Next { place } { landing(mut v, (place - base).to_f32() * NEXT_ROW_H - y, room) }
     }
     v.on_input() { move e =>
@@ -99,36 +100,43 @@ fn landing(mut v: ui.View<Msg>, y: f32, room: f32) {
     v.col("landing", ui.Box.fill()) { mut v =>
         v.decorative()
         drop(mut v, "above", std.f32.round(std.num.clamp<f32>(y - 1.0, 0.0, room - 2.0)))
-        v.rect("line", ui.Box { style: tone(mut v, PAPER), h: .Fixed { pt: 2.0 } })
+        v.row("at", ui.Box { h: .Fixed { pt: 2.0 }, pad: ui.Insets.xy(MARGIN_SIDE, 0.0) }) { mut v =>
+            v.rect("line", ui.Box { style: round_tone(mut v, PAPER, 1.0), h: .Fill })
+        }
     }
 }
 
 /// The room of the cross at the end of a row.
-const CROSS_W: f32 = 48.0
+const CROSS_W: f32 = 44.0
+const CROSS: f32 = 36.0
+const NEXT_COVER: f32 = 44.0
 
 fn next_row(mut v: ui.View<Msg>, s: State, g: Grid, place: u64) {
     let i = s.queue[place]
     let song = s.lib.songs[i.to_u64()]
     let faulty = !(song.fault is .Fine)
-    v.stack_ix(place, tall(NEXT_ROW_H)) { mut v =>
+    v.stack_ix(place, ui.Box { h: .Fixed { pt: NEXT_ROW_H }, pad: ui.Insets.xy(INSET, 0.0) }) { mut v =>
         let over = s.press is .None && v.hover_within(v.scope_id())
         let away = s.carried() is .Some(p) && p.load == Load.Next(place)
-        let w = g.side - 68.0 - (if over { CROSS_W } else { 16.0 })
+        // From the edge of the block behind the row: the cover, then the names.
+        let left = MARGIN_SIDE - INSET
+        let x = left + NEXT_COVER + 12.0
+        let w = g.side - INSET * 2.0 - x - (if over { CROSS_W } else { left })
         v.row("in", ui.Box { h: .Fill, align: .Center, style: if away { v.style(ui.Style { opacity: 0.3 }) } else { ui.StyleId.none() } }) { mut v =>
             v.decorative()
-            gap(mut v, "edge", 16.0)
-            v.stack("art", fixed(40.0, 40.0)) { mut v =>
-                cover(mut v, s, "cover", song.cover, 40.0, false)
-                if faulty { sign(mut v, .Muted, 16.0, PAPER, 40.0, 40.0) }
+            gap(mut v, "edge", left)
+            v.stack("art", fixed(NEXT_COVER, NEXT_COVER)) { mut v =>
+                cover(mut v, s, "cover", song.cover, NEXT_COVER, false)
+                if faulty { sign(mut v, .Muted, 16.0, PAPER, NEXT_COVER, NEXT_COVER) }
             }
             gap(mut v, "gap", 12.0)
             v.col("names", ui.Box { w: .Fixed { pt: w }, h: .Hug, style: clipped(mut v) }) { mut v =>
                 line_in(mut v, "title", song.title, 14.0, MEDIUM, TEXT, w, 20.0, .Left)
                 let below = if faulty { song.fault.line() } else { song.artist }
-                if faulty || song.artist_ix == NONE { line_in(mut v, "artist", below, 12.0, REGULAR, SOFT, w, 16.0, .Left) } else { drop(mut v, "artist", 16.0) }
+                if faulty || song.artist_ix == NONE { line_in(mut v, "artist", below, 13.0, REGULAR, SOFT, w, 18.0, .Left) } else { drop(mut v, "artist", 18.0) }
             }
         }
-        act(mut v, song.spoken, s.quiet(.Dark), .Jump(place))
+        act_round(mut v, song.spoken, s.quiet(.Dark), ROW_R, .Jump(place))
         takes(mut v, .Next(place), .Jump(place))
         v.on_input() { move e =>
             match e.kind {
@@ -139,32 +147,32 @@ fn next_row(mut v: ui.View<Msg>, s: State, g: Grid, place: u64) {
                 _ => .Pass
             }
         }
-        glow(mut v, over)
+        glow_round(mut v, over, ROW_R)
         if !faulty && song.artist_ix != NONE {
-            link(mut v, "by", song.artist, Link { x: 68.0, y: 26.0, most: w, h: 24.0, pt: 12.0, bright: if s.carried() is .Some(_) { SOFT } else { TEXT }, focus: s.focus }, .Next(place), .Artist { ix: song.artist_ix })
+            link(mut v, "by", song.artist, Link { x, y: 26.0, most: w, h: 24.0, pt: 13.0, bright: if s.carried() is .Some(_) { SOFT } else { TEXT }, focus: s.focus }, .Next(place), .Artist { ix: song.artist_ix })
         }
         if over {
             let name = "Remove "
             name.push(song.title)
             v.row("end", ui.Box.fill()) { mut v =>
-                gap(mut v, "to", g.side - CROSS_W)
-                icon_button(mut v, "cross", name, CROSS_W, NEXT_ROW_H, Sign { icon: .Close, side: 16.0, ink: TEXT }, .Drop(place))
+                gap(mut v, "to", g.side - INSET * 2.0 - CROSS_W)
+                v.col("spot", ui.Box { h: .Fill, pad: ui.Insets.xy(0.0, (NEXT_ROW_H - CROSS) * 0.5) }) { mut v =>
+                    round_button(mut v, "cross", name, CROSS, Sign { icon: .Close, side: 16.0, ink: TEXT }, .Drop(place))
+                }
             }
         }
     }
 }
 
-fn lyrics_head(mut v: ui.View<Msg>, s: State, over: bool) {
-    v.stack("lyrics head", tall(HEAD_H)) { mut v =>
+fn lyrics_head(mut v: ui.View<Msg>, s: State) {
+    v.stack("lyrics head", tall(SIDE_HEAD_H)) { mut v =>
         v.row("in", ui.Box.fill()) { mut v =>
             v.decorative()
-            gap(mut v, "in", 16.0)
-            line(mut v, "text", "Lyrics", 12.0, REGULAR, MUTE, HEAD_H)
-            sign(mut v, if s.lyrics_folded { .Unfold } else { .Fold }, 14.0, MUTE, 46.0, HEAD_H)
+            gap(mut v, "in", MARGIN_SIDE)
+            line(mut v, "text", "Lyrics", 16.0, MEDIUM, PAPER, SIDE_HEAD_H)
+            sign(mut v, if s.lyrics_folded { .Unfold } else { .Fold }, 16.0, SOFT, SIDE_HEAD_H, SIDE_HEAD_H)
         }
-        if over { hairline(mut v, "over", .Top) }
-        hairline(mut v, "under", .Bottom)
-        act(mut v, "Lyrics", .Dark, .FoldLyrics)
+        act_round(mut v, "Lyrics", .Dark, PANEL_R, .FoldLyrics)
         v.describe(if s.lyrics_folded { 0 } else { ui.EXPANDED }, "")
     }
 }

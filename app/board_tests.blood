@@ -81,7 +81,7 @@ test "a song without words shows a small visualiser, one with words does not" {
     assert s.board_wish().w == 0.0
     s.board.wordless = true
     let w = s.board_wish()
-    assert w.w == s.grid().side - 1.0 && w.h >= 96.0 && w.playing
+    assert w.w == s.grid().side && w.h >= 96.0 && w.playing
     press(mut s, .Toggle)
     // Paused before it ever drew: no dead board. Paused later: it stays and settles.
     assert s.board_wish().w == 0.0

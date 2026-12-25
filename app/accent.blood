@@ -1,0 +1,108 @@
+/// The colour of the playing cover as a flat fill, and the ink that reads on it.
+namespace app
+
+/// The cover this size is looked at for its colour, and nothing else shows it.
+const TINT_PX: u32 = 48
+/// A pale tile: what a cover without any colour gives.
+pub const PALE_TILE: ui.Color = ui.Color.srgb(237, 237, 240, 1.0)
+
+/// How bright a colour is to the eye, 0 to 1, in linear light.
+pub fn brightness(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+/// How well two colours tell apart, 1 to 21.
+pub fn contrast(a: ui.Color, b: ui.Color) -> f32 {
+    let (x, y) = (brightness(a), brightness(b))
+    (std.num.max<f32>(x, y) + 0.05) / (std.num.min<f32>(x, y) + 0.05)
+}
+
+/// The ink for text on `fill`.
+pub fn ink_on(fill: ui.Color) -> ui.Color { if contrast(fill, PAPER) >= 4.6 { PAPER } else { INK } }
+
+/// The fill of the one tile that takes its colour from what plays. Until the cover is here it is the colour before.
+pub fn State.accent(s: State) -> ui.Color {
+    let .Some(song) = s.song() else { return PANEL }
+    if song.cover == 0 || s.covers.has_failed(song.cover) { return PALE_TILE }
+    if s.covers.tint(song.cover) is .Some(c) {
+        s.covers.tinted.store(song.cover.to_u64(), .Relaxed)
+        return c
+    }
+    let _ = s.covers.get(Art { cover: song.cover, px: TINT_PX, look: .Colour })
+    s.covers.tint(s.covers.tinted.load(.Relaxed).to_u32()) ?? PANEL
+}
+
+/// The ink on `State.accent`.
+pub fn State.on_accent(s: State) -> ui.Color {
+    let fill = s.accent()
+    if fill == PANEL { TEXT } else { ink_on(fill) }
+}
+
+pub fn Covers.tint(c: Covers, cover: u32) -> Option<ui.Color> { if c.tints.get_view(cover) is .Some(t) { .Some(ui.Color { r: t.r, g: t.g, b: t.b, a: t.a }) } else { .None } }
+
+/// Learns the colour of a cover from its smallest picture.
+pub fn Covers.learn_tint(mut c: Covers, a: Art, pixels: [u8]) {
+    if a.px != TINT_PX || !(a.look is .Colour) { return }
+    if c.tints.len() > 2000 { c.tints.clear() }
+    c.tints.insert(a.cover, tint_of(pixels))
+}
+
+const HUES: u64 = 24
+
+/// The most lively common hue of a picture, made into a fill for a tile.
+pub fn tint_of(px: [u8]) -> ui.Color {
+    let n = px.len() / 4
+    if n == 0 { return PALE_TILE }
+    let share: [f32; 24] = [0.0; 24]
+    let sums: [[f32; 3]; 24] = [[0.0; 3]; 24]
+    let all: f32 = 0.0
+    for i in 0..n {
+        let r = px[i * 4].to_f32() / 255.0
+        let g = px[i * 4 + 1].to_f32() / 255.0
+        let b = px[i * 4 + 2].to_f32() / 255.0
+        let hi = std.num.max<f32>(r, std.num.max<f32>(g, b))
+        let lo = std.num.min<f32>(r, std.num.min<f32>(g, b))
+        let chroma = hi - lo
+        if chroma < 0.08 { continue }
+        let turn: f32 = if hi == r { (g - b) / chroma + 6.0 } else if hi == g { (b - r) / chroma + 2.0 } else { (r - g) / chroma + 4.0 }
+        let k = (turn * 4.0).to_u64() % HUES
+        // Lively counts for more than large, but a speck is no colour of a cover.
+        let w = chroma * chroma
+        let c = ui.Color.srgb(px[i * 4], px[i * 4 + 1], px[i * 4 + 2], 1.0)
+        share[k] += w
+        sums[k][0] += c.r * w
+        sums[k][1] += c.g * w
+        sums[k][2] += c.b * w
+        all += w
+    }
+    if all / n.to_f32() < 0.004 { return PALE_TILE }
+    let best: u64 = 0
+    let most: f32 = -1.0
+    for k in 0..HUES {
+        let v = share[k] + 0.6 * (share[(k + 1) % HUES] + share[(k + HUES - 1) % HUES])
+        if share[k] > 0.0 && v > most { most = v; best = k }
+    }
+    let w = share[best]
+    as_fill(ui.Color { r: sums[best][0] / w, g: sums[best][1] / w, b: sums[best][2] / w, a: 1.0 })
+}
+
+/// A colour at a brightness where paper or ink reads well: deep under paper, or light under ink, never between.
+pub fn as_fill(c: ui.Color) -> ui.Color {
+    // A little livelier than the picture, whose mean is always duller than what one sees in it.
+    let v = brightness(c)
+    let live = ui.Color {
+        r: std.num.max<f32>(v + (c.r - v) * 1.15, 0.0)
+        g: std.num.max<f32>(v + (c.g - v) * 1.15, 0.0)
+        b: std.num.max<f32>(v + (c.b - v) * 1.15, 0.0)
+        a: 1.0
+    }
+    let is = std.num.max<f32>(brightness(live), 0.0005)
+    let want = if is < 0.21 { std.num.clamp<f32>(is, 0.055, 0.15) } else { std.num.clamp<f32>(is, 0.30, 0.66) }
+    let k = want / is
+    let out = ui.Color { r: live.r * k, g: live.g * k, b: live.b * k, a: 1.0 }
+    let top = std.num.max<f32>(out.r, std.num.max<f32>(out.g, out.b))
+    if top <= 1.0 { return out }
+    // A pure blue cannot be that bright: white makes up what is missing.
+    out = ui.Color { r: out.r / top, g: out.g / top, b: out.b / top, a: 1.0 }
+    let has = brightness(out)
+    let t = std.num.clamp<f32>((want - has) / std.num.max<f32>(1.0 - has, 0.001), 0.0, 1.0)
+    ui.Color { r: out.r + (1.0 - out.r) * t, g: out.g + (1.0 - out.g) * t, b: out.b + (1.0 - out.b) * t, a: 1.0 }
+}

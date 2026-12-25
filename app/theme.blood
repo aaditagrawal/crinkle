@@ -2,16 +2,20 @@
 namespace app
 
 pub const INK: ui.Color = ui.Color.srgb(0, 0, 0, 1.0)
-pub const GROUND: ui.Color = ui.Color.srgb(6, 6, 6, 1.0)
-pub const PANEL: ui.Color = ui.Color.srgb(18, 18, 18, 1.0)
-pub const RAISED: ui.Color = ui.Color.srgb(32, 32, 32, 1.0)
-pub const LINE: ui.Color = ui.Color.srgb(38, 38, 38, 1.0)
-pub const MUTE: ui.Color = ui.Color.srgb(126, 126, 126, 1.0)
+pub const GROUND: ui.Color = ui.Color.srgb(0, 0, 0, 1.0)
+pub const PANEL: ui.Color = ui.Color.srgb(22, 22, 22, 1.0)
+pub const RAISED: ui.Color = ui.Color.srgb(38, 38, 38, 1.0)
+pub const LINE: ui.Color = ui.Color.srgb(52, 52, 52, 1.0)
+pub const MUTE: ui.Color = ui.Color.srgb(130, 130, 130, 1.0)
 /// `MUTE` on paper, where the lighter one is too faint to read.
 pub const MUTE_ON_PAPER: ui.Color = ui.Color.srgb(110, 110, 110, 1.0)
 pub const SOFT: ui.Color = ui.Color.srgb(163, 163, 163, 1.0)
 pub const TEXT: ui.Color = ui.Color.srgb(242, 242, 242, 1.0)
 pub const PAPER: ui.Color = ui.Color.srgb(255, 255, 255, 1.0)
+/// A tile that stands out, with `INK` on it.
+pub const PALE: ui.Color = ui.Color.srgb(237, 237, 240, 1.0)
+/// The light along the edge of a tile. Blending is linear, so this little is a tenth to the eye.
+pub const RIM_LIGHT: ui.Color = ui.Color.srgb(255, 255, 255, 0.014)
 
 /// Geist by weight, then Geist Mono: the slots `install_fonts` fills.
 pub const LIGHT: u8 = 16
@@ -20,24 +24,45 @@ pub const MEDIUM: u8 = 18
 pub const SEMIBOLD: u8 = 19
 pub const MONO: u8 = 20
 
-/// The air between the panels, and around them.
-pub const GUT: f32 = 8.0
-/// The corners of panels, and of covers, fields and blocks inside them.
-pub const PANEL_R: f32 = 8.0
-pub const ART_R: f32 = 4.0
-/// From a panel's edge to what it holds.
-pub const MARGIN: f32 = 24.0
+/// The air between the tiles, and between them and the edge of the window.
+pub const GUT: f32 = 4.0
+pub const BRINK: f32 = 8.0
+/// The corners of tiles, of covers by their size, of an album's sleeve, and of a block behind a row.
+pub const PANEL_R: f32 = 20.0
+pub const PANEL_COMPACT_R: f32 = 16.0
+pub const ART_R: f32 = 10.0
+pub const ART_SMALL_R: f32 = 8.0
+pub const SLEEVE_R: f32 = 14.0
+pub const ROW_R: f32 = 12.0
+/// How far a block behind a row stays from the edge of its tile, and a tile from the tile it is set into.
+pub const INSET: f32 = 8.0
+/// From a tile's edge to what it holds: on wide windows, on compact ones, and in the two narrow columns.
+pub const MARGIN: f32 = 28.0
+pub const MARGIN_COMPACT: f32 = 18.0
+pub const MARGIN_SIDE: f32 = 18.0
 
-pub const TOP_H: f32 = 56.0
-pub const PLAYER_H: f32 = 88.0
-pub const ROW_H: f32 = 48.0
+/// Round buttons, and pills.
+pub const ROUND: f32 = 44.0
+pub const ROUND_PLAY: f32 = 60.0
+pub const PILL_H: f32 = 36.0
+
+pub const TOP_H: f32 = 60.0
+/// The player's tile, and the strip along the bottom it stands in with the air around it.
+pub const DECK_H: f32 = 84.0
+pub const PLAYER_H: f32 = DECK_H + GUT + BRINK
+pub const ROW_H: f32 = 52.0
 pub const HERO_H: f32 = 232.0
 pub const HEAD_H: f32 = 32.0
+/// The head of a tile in the right column, and the air under the list of Up next.
+pub const SIDE_HEAD_H: f32 = 52.0
+pub const NEXT_FOOT: f32 = 8.0
 pub const NEXT_ROW_H: f32 = 56.0
-pub const RAIL_W: f32 = 232.0
-pub const RAIL_COMPACT_W: f32 = 56.0
-pub const RAIL_ROW_H: f32 = 56.0
-pub const SIDE_W: f32 = 344.0
+pub const RAIL_W: f32 = 248.0
+pub const RAIL_COMPACT_W: f32 = 64.0
+pub const RAIL_ROW_H: f32 = 60.0
+/// The air over the first playlist.
+pub const RAIL_TOP: f32 = 8.0
+pub const SIDE_W: f32 = 360.0
 pub const SIDE_COMPACT_W: f32 = 296.0
 pub const COMPACT_BELOW: f32 = 1100.0
 pub const CAPTION_H: f32 = 56.0
@@ -53,7 +78,8 @@ pub const FLOOD: ui.motion.Spring = ui.motion.Spring { duration: 0.5, bounce: 0.
 /// Says when it is over: a little later than the colour is.
 pub const FLOODED: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.6, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.6, bounce: 0.0 } }
 
-/// Where every column stands for a window size. Every view reads it, so edges line up by construction.
+/// Where every tile stands for a window size. Every view reads it, so edges line up by construction. `rail`, `side` and
+/// `centre` are the widths of the tiles themselves, without the air between them.
 @derive(Copy, Eq, Show)
 pub struct Grid {
     pub w: f32
@@ -63,7 +89,7 @@ pub struct Grid {
     pub rail: f32
     pub side: f32
     pub centre: f32
-    /// Height between the top bar and the player.
+    /// The height of the tiles between the top bar and the player. They begin at `TOP_H`.
     pub body: f32
     /// Nothing plays and nothing waits, so the centre has the side column's room too.
     pub bare: bool = false
@@ -73,12 +99,22 @@ pub fn Grid.of(w: f32, h: f32) -> Grid {
     let compact = w < COMPACT_BELOW
     let rail: f32 = if compact { RAIL_COMPACT_W } else { RAIL_W }
     let side: f32 = if compact { SIDE_COMPACT_W } else { SIDE_W }
-    Grid { w, h, compact, rail, side, centre: std.num.max<f32>(w - rail - side, 200.0), body: std.num.max<f32>(h - TOP_H - PLAYER_H, 100.0) }
+    let centre = std.num.max<f32>(w - rail - side - (BRINK + GUT) * 2.0, 200.0)
+    Grid { w, h, compact, rail, side, centre, body: std.num.max<f32>(h - TOP_H - PLAYER_H, 100.0) }
 }
 
 /// The same window while there is nothing to put into the side column. `side` stays, for the search and the volume over
 /// and under it.
-pub fn Grid.bared(g: Grid) -> Grid { Grid { centre: g.w - g.rail, bare: true, ..g } }
+pub fn Grid.bared(g: Grid) -> Grid { Grid { centre: g.w - g.rail - BRINK * 2.0 - GUT, bare: true, ..g } }
+
+/// The left edges of the tiles.
+pub fn Grid.rail_x(g: Grid) -> f32 { BRINK }
+pub fn Grid.centre_x(g: Grid) -> f32 { BRINK + g.rail + GUT }
+pub fn Grid.side_x(g: Grid) -> f32 { g.w - BRINK - g.side }
+
+/// The corners of the tiles, and the air inside them.
+pub fn Grid.panel_r(g: Grid) -> f32 { if g.compact { PANEL_COMPACT_R } else { PANEL_R } }
+pub fn Grid.margin(g: Grid) -> f32 { if g.compact { MARGIN_COMPACT } else { MARGIN } }
 
 /// Cells of equal width that fill `w` exactly on whole points; the grid behind rings, shelves and albums.
 @derive(Copy, Eq, Show)

@@ -76,6 +76,9 @@ pub struct Covers {
     /// The most that one frame of late showed, and when: a page that is left can come back whole.
     priv tide: u64
     priv tide_ns: u64
+    /// The fill each cover gives, and the cover whose fill was used last.
+    tints: Map<u32, ui.Color>
+    tinted: Atomic<u64>
 }
 
 /// What a picture takes on the graphics card: rows of whole tiles, 128 bytes by 32 lines, as Intel's cards lay them out.
@@ -84,7 +87,7 @@ priv fn weight(w: u32, h: u32) -> u64 { ((w.to_u64() * 4 + 127) / 128) * 128 * (
 pub fn Covers.new() -> Covers {
     let wants: Vec<Atomic<u64>> = Vec.with_capacity<Atomic<u64>>(MAX_WANTS)
     for _ in 0..MAX_WANTS { wants.push(Atomic.new(0)) }
-    Covers { held: [], index: Map.new(), pending: Set.new(), failed: Set.new(), wants, want_n: Atomic.new(0), frame: Atomic.new(1), bytes: 0, tide: 0, tide_ns: 0 }
+    Covers { held: [], index: Map.new(), pending: Set.new(), failed: Set.new(), wants, want_n: Atomic.new(0), frame: Atomic.new(1), bytes: 0, tide: 0, tide_ns: 0, tints: Map.new(), tinted: Atomic.new(0) }
 }
 
 /// The picture for `a` if it is on the GPU. If not, it is noted as wanted and the slot stays empty this frame.
@@ -152,6 +155,8 @@ pub fn Covers.fail_art(mut c: Covers, a: Art) {
     let _ = c.pending.remove(a.pack())
     let _ = c.failed.insert(a.cover)
 }
+
+pub fn Covers.has_failed(c: Covers, cover: u32) -> bool { c.failed.contains(cover) }
 
 /// Forgets which covers failed, for when the server is reachable again.
 pub fn Covers.retry(mut c: Covers) { c.failed.clear() }
@@ -243,6 +248,7 @@ fn Covers.drop_at(mut c: Covers, at: u64) -> ui.ImageId {
 
 /// Uploads `made` and keeps it, first letting go of what has not been seen for longest while over budget.
 pub fn Covers.upload(mut c: Covers, mut w: ui.Window, a: Art, made: view image.Image) needs { ui.WindowHost } {
+    c.learn_tint(a, made.pixels.view_of())
     let bytes = weight(made.w, made.h)
     while c.stalest(bytes) is .Some(at) { w.release_image(c.drop_at(at)) }
     c.keep(a, w.upload_image(made.pixels.view_of(), made.w.to_u64(), made.h.to_u64()), bytes)

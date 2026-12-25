@@ -18,8 +18,9 @@ priv const GLASS_LIGHT: f32 = 0.02
 /// What is left of the light under the words, for lit and for unlit lamps.
 priv const DIM_LIT: f32 = 0.07
 priv const DIM_GLASS: f32 = 0.5
-/// The light of the ground the lamps stand on: `GROUND`, linear.
-priv const FLOOR: f32 = 0.003035
+/// The light of the tile the lamps stand on: `PANEL`, as a byte and linear.
+priv const FLOOR_BYTE: u8 = 22
+priv const FLOOR: f32 = 0.008023
 /// The wave a press on shuffle sends out of its block. It is still well before half a second.
 priv const WAVE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.24, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.24, bounce: 0.0 } }
 /// Strokes one canvas takes, with some to spare.
@@ -113,11 +114,11 @@ pub fn Lattice.beside_words(l: Lattice, col: u64, row: u64) -> (u64, u64) {
 }
 
 /// Where the words of Home's hero stand: the title, and under it the count.
-priv const TITLE_RIGHT: f32 = 366.0
-priv const TITLE_TOP: f32 = 86.0
-priv const TITLE_FOOT: f32 = 144.0
-priv const COUNT_RIGHT: f32 = 100.0
-priv const COUNT_TOP: f32 = 186.0
+priv const TITLE_RIGHT: f32 = 392.0
+priv const TITLE_TOP: f32 = 114.0
+priv const TITLE_FOOT: f32 = 170.0
+priv const COUNT_RIGHT: f32 = 126.0
+priv const COUNT_TOP: f32 = 188.0
 priv const COUNT_FOOT: f32 = 206.0
 
 /// Whether a lamp there would eat into the digits of the count, which are too small to stand it.
@@ -125,8 +126,8 @@ priv fn under_count(x: f32, y: f32) -> bool { x < COUNT_RIGHT && y > COUNT_TOP &
 
 /// How far the field has come out from under the title and the count: 0 beneath them, 1 in the open.
 priv fn clear_of_words(x: f32, y: f32) -> f32 {
-    let right = std.num.max<f32>(x - 380.0, 0.0) / 170.0
-    let above = std.num.max<f32>(HERO_H - BLOCK - 62.0 - y, 0.0) / 75.0
+    let right = std.num.max<f32>(x - 400.0, 0.0) / 170.0
+    let above = std.num.max<f32>(TITLE_TOP + 6.0 - y, 0.0) / 75.0
     smooth(std.f32.sqrt(right * right + above * above))
 }
 
@@ -266,7 +267,7 @@ pub fn FieldJob.light(job: FieldJob) -> FieldMade {
     let n = job.marks.len()
     let l = Lattice.of(n, job.of.w, job.of.h, job.of.scale)
     let line: Vec<u8> = Vec.with_capacity<u8>(l.w.to_u64() * 4)
-    for _ in 0..l.w { line.push_bytes([10, 10, 10, 255]) }
+    for _ in 0..l.w { line.push_bytes([FLOOR_BYTE, FLOOR_BYTE, FLOOR_BYTE, 255]) }
     let px: Vec<u8> = Vec.with_capacity<u8>(l.w.to_u64() * l.h.to_u64() * 4)
     for _ in 0..l.h { px.push_bytes(line.view_of()) }
     let used = if n == 0 { 0 } else { (n + l.share - 1) / l.share }
@@ -327,7 +328,7 @@ priv fn disc(side: u64, r: f32) -> Vec<u8> {
 
 /// Sets one lamp into the picture. Light adds up in linear terms, so a rim is as soft as it should be.
 priv fn stamp(mut px: Vec<u8>, w: u64, left: u64, top: u64, shape: Vec<u8>, side: u64, tone: f32) {
-    let shades: [u8; 17] = [10; 17]
+    let shades: [u8; 17] = [FLOOR_BYTE; 17]
     for i in 1u64..17 { shades[i] = to_byte(encode(FLOOR + tone * i.to_f32() / 16.0)) }
     for y in 0..side {
         for x in 0..side {
@@ -439,7 +440,7 @@ pub fn field(mut v: ui.View<Msg>, s: State, w: f32) {
                 let (over, down) = (std.num.min<u64>(col, 2), std.num.min<u64>(row, 2))
                 let pitch = l.pitch.to_f32() / l.scale
                 let size = ui.Size { w: (3 + over).to_f32() * pitch, h: (3 + down).to_f32() * pitch }
-                let left = l.left.to_f32() / l.scale + (col - over).to_f32() * pitch + onto(g.rail, l.scale)
+                let left = l.left.to_f32() / l.scale + (col - over).to_f32() * pitch + onto(g.centre_x(), l.scale)
                 let top = l.top.to_f32() / l.scale + (row - down).to_f32() * pitch + onto(TOP_H, l.scale)
                 let st = v.style(ui.Style { fade_enter: true, transition: .Curve(FLOOD) })
                 v.stack("at", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -461,7 +462,7 @@ priv fn onto(at: f32, scale: f32) -> f32 { (std.f32.ceil(at * scale - 0.001) - a
 
 priv fn layer(mut v: ui.View<Msg>, key: str, size: ui.Size, image: ui.ImageId, opacity: f32, g: Grid, scale: f32) {
     let st = v.style(ui.Style { opacity })
-    v.stack(key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: onto(g.rail, scale), top: onto(TOP_H, scale), right: 0.0, bottom: 0.0 } }) { mut v =>
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: onto(g.centre_x(), scale), top: onto(TOP_H, scale), right: 0.0, bottom: 0.0 } }) { mut v =>
         v.image_styled("image", size, image, st)
     }
 }

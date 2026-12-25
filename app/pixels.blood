@@ -12,7 +12,7 @@ pub const FIELD_H: u32 = 168
 pub const ROOM_W: u32 = 320
 pub const ROOM_H: u32 = 200
 /// `PANEL`, where the band ends.
-const FIELD_GROUND: f32 = 18.0 / 255.0
+const FIELD_GROUND: f32 = 22.0 / 255.0
 
 /// The largest cover worth reading: a scan above this is refused before any pixel is allocated.
 const COVER_CAPS: image.Caps = image.Caps { max_pixels: 36_000_000 }
