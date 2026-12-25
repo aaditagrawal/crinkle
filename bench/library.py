@@ -1,6 +1,7 @@
 """Picks what to play and what to type, from the server, the same for both apps. Nothing here is
 printed or put in a result, because the library belongs to somebody."""
 import hashlib
+import http.client
 import json
 import os
 import pathlib
@@ -23,7 +24,7 @@ WORDS = "love night light heart fire dance river summer golden blue rain dream h
 def _get(path, head=None, **q):
     salt = secrets.token_hex(6)
     q |= {"u": USER, "s": salt, "t": hashlib.md5((PASSWORD + salt).encode()).hexdigest(), "v": "1.16.1", "c": "bench", "f": "json"}
-    r = urllib.request.Request(f"{SERVER}/rest/{path}?{urllib.parse.urlencode(q)}", headers={"User-Agent": "crinkle-bench/1"} | (head or {}))
+    r = urllib.request.Request(f"{SERVER}/rest/{path}?{urllib.parse.urlencode(q)}", headers={"User-Agent": "music-client/1.0"} | (head or {}))
     for wait in (2, 8, 20, None):  # a server or a line may drop one question of many; that says nothing about the apps
         try:
             with urllib.request.urlopen(r, timeout=30) as f:
@@ -41,6 +42,24 @@ def ask(path, **q):
     if got["status"] != "ok":
         raise RuntimeError(f"{path} failed: code {got['error']['code']}")
     return got
+
+
+def answer_time():
+    """Seconds the server takes for the smallest question on an open line, which is one round trip of either app."""
+    u = urllib.parse.urlsplit(SERVER)
+    line = (http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection)(u.netloc, timeout=10)
+    took = []
+    try:
+        for _ in range(4):
+            t = time.monotonic()
+            line.request("GET", f"{u.path}/rest/ping?f=json&v=1.16.1&c=bench", headers={"User-Agent": "music-client/1.0"})
+            line.getresponse().read()
+            took.append(time.monotonic() - t)
+        return sorted(took[1:])[1]  # the first one opened the line
+    except (OSError, http.client.HTTPException):
+        return None
+    finally:
+        line.close()
 
 
 def decode(raw):

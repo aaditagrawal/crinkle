@@ -22,7 +22,8 @@ signed in at `~/.local/share/chillifries-toolchain/feishin` (`BENCH_FEISHIN` for
 
 ## The stage
 
-Every scenario gets its own X screen (1280 x 800, on the real GPU, 60 Hz), message bus, runtime folder and sound server, and takes them down
+Every scenario gets its own X screen (1280 x 800, on the real GPU, 62.5 Hz: Xvnc is asked for 60 and counts whole
+milliseconds), message bus, runtime folder and sound server, and takes them down
 again. The sound server knows no hardware: its one output is a null sink, so nothing can reach the speakers. Both apps get the
 same window size, the same server and account, and a copy of the same prepared profile. Every run starts them anew.
 Both were left with a paused song of the test album in the player. So Crinkle has its side column, as on any day but the first, and nothing in it
@@ -34,12 +35,12 @@ and in Feishin the page under its two bars, 870 x 570.
 | Scenario | From | To | Runs in `all` |
 | --- | --- | --- | --- |
 | `size` | | Everything the app installs, without the libraries a Linux desktop already has | 1 |
-| `cold` | Process start, after the app's files and profile left the page cache | `first_content`: more than 2 % of the screen shows something. `settled`: the last change of more than 2 % | 5 starts |
+| `cold` | Process start, after the app's files and profile left the page cache | `first_content`: more than 2 % of the screen shows something. `settled`: the last change of more than 2 %. `server_answer`: one round trip to the server just before, on an open line | 5 starts |
 | `warm` | The same with the files in memory | same | 5 starts |
 | `memory` | | PSS plus swapped pages of all processes, after the same walk: albums, artists, songs, an album, home. `gpu_mb` is what the apps got from the graphics driver, which PSS leaves out; without a graphics card of its own the machine pays for both, so look at `pss_and_gpu_mb` | 3 |
-| `cpu` | | Share of one core on the home page after that walk, silent, playing, and playing without the visualiser Crinkle shows beside the page (Feishin shows none there, so its number stands in both rows), windows of 4 s. Counted by the kernel for the control group, so helpers and dead processes are in | 4 windows each |
-| `scroll` | The wheel, turned so that the full song list moves 10,000 points a second, to its end | Time between frames that reached the screen; share later than 25 ms; CPU per frame; time until the covers are complete after the stop | 2 passes |
-| `pages` | Click on a page's name | `changed`: the page area first differs. `done`: it has reached its final picture, covers included. First visits apart | 5 laps of 4 pages |
+| `cpu` | | Share of one core on the home page after that walk, silent, playing, and playing without the visualiser Crinkle shows beside the page (Feishin shows none there, so its number stands in both rows), windows of 4 s. Counted by the kernel for the control group, so helpers and dead processes are in. `screen_server`: what the X server used in the same windows to show the app's pictures, to 0.25 % | 4 windows each |
+| `scroll` | The wheel, turned so that the full song list moves 10,000 points a second, to its end | Time between frames that reached the screen; share later than 25 ms; CPU per frame; `content_complete_after_stop`: from the last move of the list to the last cover, to 20 ms | 2 passes |
+| `pages` | Click on a page's name | `changed`: the page area first differs. `done`: it has reached its final picture, covers included, and then stood still for a second. First visits apart | 5 laps of 4 pages |
 | `search` | Last letter of a word, with the results for the letters before it on screen | same two moments in the result area, with the pointer out of it | 6 words |
 | `click` | Press on a song row (Feishin: second press of its double click) | The clicked song's first sample above -80 dBFS at the null sink. `uncached`: song never fetched, listened for up to 10 s. `cached`: same songs again. `wrong_sound_before`: other sound between click and song. `dropouts`: silence in its first 3.5 s that the file doesn't have, a swallowed beginning included | 2 x 5 songs, each twice |
 | `seek` | Click in the seek bar while playing | First sound from the new place, to 2 ms. `landed_off_by_s` shows where it landed, `fell_silent` whether the seek ended the sound | 2 x 10 seeks |
@@ -51,9 +52,13 @@ because the match must be near perfect. `holes_in_the_sound_ms` counts dropouts 
 `cpu` counts the pictures in the visualiser's place (`visualiser_pictures_per_s`: with it, then without) and fails when none come, or when some still
 do after it was put away. A song that has words shows those instead; the test album's have none. In this column it gets 30 pictures a second.
 
+`changed` is 2,000 changed points of the area and `done` fewer than 200 still missing, the same count for both apps, whose areas differ in size: one small dark
+cover is under 400. In `scroll` the list counts as moving when a look differs over more than half the width of the page; a late cover changes only
+its own column. Rows whose text comes late, which only Feishin has, therefore count as moving.
+
 Screen times come from polling the screen every 2 to 4 ms, sound times from the sink's monitor. A small player that asks
 PulseAudio for 10 ms is heard after 20 to 25 ms, measured in each `click` run as `measuring_chain_ms`; nothing is taken off either app's numbers. The
-monitor hands over 5.3 ms at a time and a sound may be dated that much too early, for both alike, so don't build a ratio on numbers under 10 ms. Album, songs and words are picked by a fixed rule, once per login, and never appear in a result.
+monitor hands over 5.3 ms at a time and a sound may be dated that much too early, for both alike, so the table gives no ratio for a click under 10 ms. Album, songs and words are picked by a fixed rule, once per login, and never appear in a result.
 
 ## Where it isn't even
 
@@ -72,7 +77,13 @@ Favours Feishin:
 
 Favours Crinkle:
 
-- Feishin's home page picks new albums and loads their covers at each start; ours shows what it had. That is the design, but part of `settled` is the network.
+- Feishin's home page picks new albums and loads their covers at each start; ours shows what it had. That is the design, but much of
+  its start is the network. `first_content` too waits for several answers of the server, one after the other: with 0.3 s added to every answer it came 1 to 3 s
+  later, while ours doesn't wait for any. `server_answer` stands beside the starts, and the table says UNEVEN when an app's first contents lie
+  more than 20 % apart; then repeat that scenario.
+- `cpu` is what the app itself uses. Showing the visualiser's 30 pictures a second costs the X server about 5.5 % of a core on top, more than Crinkle's own
+  share; Feishin, which shows no visualiser there, costs it under 1 %. With both added, Crinkle uses more than Feishin while the visualiser moves, and
+  less without it. The rows `screen_server_playing` say how much. A real desktop has its own way of showing a window, so its share will differ.
 - Feishin searches on the server, we search in memory. Its `search` time holds a debounce and a round trip.
 - Feishin's song list is switched from 33 pages to one endless one, which its users must do themselves to scroll it all. It then
   loads rows while scrolling; ours are all in memory.
@@ -80,12 +91,13 @@ Favours Crinkle:
 - Its page area is a fifth larger than ours, and beside its lists of albums and songs it draws a column of filters.
 
 Neither: the pages differ. At this size Crinkle shows 3 covers on Home, 6 on Albums, 9 on Artists and 12 small ones on Songs, and up to 6 in a search; Feishin
-1 on Home, 4 on Albums, 12 on Artists, 8 small ones on Songs and about 9 small ones in a search. Every one of them has to be there for `done`, and one not seen before comes from the server.
+1 on Home, 4 on Albums, 12 on Artists, 8 small ones on Songs and about 9 small ones in a search. Every one of them has to be there for `done`, and one not seen before comes from the server. Feishin fades its covers in, and
+`done` waits for the end of that.
 Words to search for are picked by the server's answers: their last letter must change artists, which Crinkle shows first, and albums or songs. The pointer rests on its target for 0.12 s before every click. Crinkle fetches the song it was left on when it starts; before `click` and `seek` it is left on a song that isn't measured, then its song cache is emptied. Playing for
 the bench tells the server "now playing" and leaves a play queue there, as any use of the apps does; no song plays long enough to count.
 
-A virtual screen has no display to wait for, so frame times say what the app delivers at 60 Hz, not what a monitor would show. All network times
-depend on the server and the hour; the apps take turns, so a slow minute hits both. `frame_ms` can't fall below 16.7, so look at late frames and CPU per frame.
+A virtual screen has no display to wait for, so frame times say what the app delivers at 62.5 Hz, not what a monitor would show. All network times
+depend on the server and the hour; the apps take turns, so a slow minute hits both. The median of `frame_ms` can't fall below 16.0, so look at late frames and CPU per frame.
 
 ## Files
 
