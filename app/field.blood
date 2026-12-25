@@ -18,7 +18,7 @@ priv const GLASS_LIGHT: f32 = 0.02
 /// What is left of the light under the words, for lit and for unlit lamps.
 priv const DIM_LIT: f32 = 0.07
 priv const DIM_GLASS: f32 = 0.5
-/// The light of the tile the lamps stand on: `PANEL`, as a byte and linear.
+/// The light of the black base's tile, as a byte and linear: what the playing song's lamp fades into.
 priv const FLOOR_BYTE: u8 = 22
 priv const FLOOR: f32 = 0.008023
 /// The wave a press on shuffle sends out of its block. It is still well before half a second.
@@ -146,6 +146,8 @@ pub struct FieldWish {
     pub scale: f32 = 1.0
     pub turn: u64 = 0
     pub ring: u64 = NO_RING
+    /// The tile the lamps stand on is of this base. On paper they are dark.
+    pub base: Base = .Black
 }
 
 pub struct FieldMade {
@@ -188,7 +190,7 @@ pub fn State.lit_ring(s: State) -> u64 {
 /// The picture the window wants for `ring`; one of width 0 is none.
 priv fn State.field_wish(s: State, ring: u64) -> FieldWish {
     if !(s.page is .Home) || s.trouble is .NoLibrary { return FieldWish {} }
-    FieldWish { w: std.f32.floor(s.grid().centre * s.scale).to_u32(), h: std.f32.floor(HERO_H * s.scale).to_u32(), scale: s.scale, turn: s.field.turn, ring }
+    FieldWish { w: std.f32.floor(s.grid().centre * s.scale).to_u32(), h: std.f32.floor(HERO_H * s.scale).to_u32(), scale: s.scale, turn: s.field.turn, ring, base: s.worn().base }
 }
 
 /// The next picture to make, if one is missing and none is being made. Give it to a worker and what `light` makes of it
@@ -266,8 +268,10 @@ priv fn lamp_of(mark: u8, ring: u64) -> (f32, f32) {
 pub fn FieldJob.light(job: FieldJob) -> FieldMade {
     let n = job.marks.len()
     let l = Lattice.of(n, job.of.w, job.of.h, job.of.scale)
+    let ground = Palette { base: job.of.base }.role(.Panel)
+    let floor = srgb_of(ground)
     let line: Vec<u8> = Vec.with_capacity<u8>(l.w.to_u64() * 4)
-    for _ in 0..l.w { line.push_bytes([FLOOR_BYTE, FLOOR_BYTE, FLOOR_BYTE, 255]) }
+    for _ in 0..l.w { line.push_bytes([to_byte(floor[0]), to_byte(floor[1]), to_byte(floor[2]), 255]) }
     let px: Vec<u8> = Vec.with_capacity<u8>(l.w.to_u64() * l.h.to_u64() * 4)
     for _ in 0..l.h { px.push_bytes(line.view_of()) }
     let used = if n == 0 { 0 } else { (n + l.share - 1) / l.share }
@@ -303,7 +307,7 @@ pub fn FieldJob.light(job: FieldJob) -> FieldMade {
         let at = std.f32.round(size * 64.0).to_u64()
         if shapes[at].is_empty() { shapes[at] = disc(l.pitch.to_u64(), at.to_f32() / 64.0 * l.pitch.to_f32()) }
         let (c, r) = l.place(i)
-        stamp(mut px, l.w.to_u64(), l.left.to_u64() + c * l.pitch.to_u64(), l.top.to_u64() + r * l.pitch.to_u64(), shapes[at], l.pitch.to_u64(), tone)
+        stamp(mut px, l.w.to_u64(), l.left.to_u64() + c * l.pitch.to_u64(), l.top.to_u64() + r * l.pitch.to_u64(), shapes[at], l.pitch.to_u64(), tone, ground)
     }
     FieldMade { of: job.of, lattice: l, picture: image.Image { w: l.w, h: l.h, pixels: move px } }
 }
@@ -327,18 +331,26 @@ priv fn disc(side: u64, r: f32) -> Vec<u8> {
 }
 
 /// Sets one lamp into the picture. Light adds up in linear terms, so a rim is as soft as it should be.
-priv fn stamp(mut px: Vec<u8>, w: u64, left: u64, top: u64, shape: Vec<u8>, side: u64, tone: f32) {
-    let shades: [u8; 17] = [FLOOR_BYTE; 17]
-    for i in 1u64..17 { shades[i] = to_byte(encode(FLOOR + tone * i.to_f32() / 16.0)) }
+priv fn stamp(mut px: Vec<u8>, w: u64, left: u64, top: u64, shape: Vec<u8>, side: u64, tone: f32, ground: ui.Color) {
+    let shades: [[u8; 3]; 17] = [[0u8; 3]; 17]
+    let floor = srgb_of(ground)
+    for i in 1u64..17 {
+        let more = tone * i.to_f32() / 16.0
+        // As much darker on a light tile as it is lighter on a dark one.
+        shades[i] = if ground.g > 0.5 {
+            let down = (encode(0.008 + more) - encode(0.008)) * 0.95
+            [to_byte(floor[0] - down), to_byte(floor[1] - down), to_byte(floor[2] - down)]
+        } else { [to_byte(encode(ground.r + more)), to_byte(encode(ground.g + more)), to_byte(encode(ground.b + more))] }
+    }
     for y in 0..side {
         for x in 0..side {
             let n = shape[y * side + x]
             if n == 0 { continue }
             let at = ((top + y) * w + left + x) * 4
             let b = shades[n.to_u64()]
-            px[at] = b
-            px[at + 1] = b
-            px[at + 2] = b
+            px[at] = b[0]
+            px[at + 1] = b[1]
+            px[at + 2] = b[2]
         }
     }
 }
