@@ -56,7 +56,7 @@ pub fn sign_in(mut v: ui.View<Msg>, s: State, g: Grid) {
             }
             line(mut v, "sign in fault", if s.sign_in_fault is .Rejected { s.sign_in_fault.line() } else { "" }, 13.0, MEDIUM, TEXT, 40.0)
             let st = v.style(ui.Style {
-                font: ui.Font.aligned(15.0, MEDIUM, .Center), text_trim: .Cap, pad: ui.Insets.zero(), radius: FIELD_H_PT * 0.5
+                font: font_to(v, 15.0, MEDIUM, .Center), text_trim: .Cap, pad: ui.Insets.zero(), radius: FIELD_H_PT * 0.5
                 bg: .Some(if s.signing_in { RAISED } else { PAPER }), hover_bg: .Some(if s.signing_in { RAISED } else { TEXT }), pressed_bg: .Some(if s.signing_in { RAISED } else { TEXT })
                 color: .Some(if s.signing_in { MUTE } else { INK })
                 border_w: FRAME_W, border: .Some(ui.Color.clear()), hover_border: .Some(ui.Color.clear()), pressed_border: .Some(MUTE)
@@ -79,7 +79,7 @@ pub fn sign_in(mut v: ui.View<Msg>, s: State, g: Grid) {
 fn field_style(mut v: ui.View<Msg>, empty: bool, face: u8) -> ui.StyleId {
     let clear = ui.Color.clear()
     v.style(ui.Style {
-        font: ui.Font.sized(17.0, face), color: .Some(if empty { clear } else { PAPER }), caret_ink: .Some(PAPER)
+        font: font(v, 17.0, face), color: .Some(if empty { clear } else { PAPER }), caret_ink: .Some(PAPER)
         bg: .Some(RAISED), hover_bg: .Some(LINE), pressed_bg: .Some(RAISED), pad: ui.Insets.xy(18.0, 17.0), radius: 14.0
         border_w: 1.0, border: .Some(ui.Color.clear()), pressed_border: .Some(PAPER)
     })
@@ -89,7 +89,7 @@ fn field_box(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) { v.
 
 fn form_field(mut v: ui.View<Msg>, key: str, label: str, value: str, send: |move str| -> Msg) {
     line(mut v, "${key} label", label, 13.0, REGULAR, SOFT, 24.0)
-    let st = field_style(mut v, value.is_empty(), field_face(value, REGULAR))
+    let st = field_style(mut v, value.is_empty(), field_face(value, REGULAR, typeface(v)))
     v.field(key, label, value, ui.FieldSpec { h: .Fixed { pt: FIELD_H_PT }, style: st }, send)
 }
 

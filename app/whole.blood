@@ -63,12 +63,12 @@ fn art_side_of(mut v: ui.View<Msg>, s: State, g: Grid, w: f32, h: f32, alone: bo
         }
     }
     let m = g.margin()
-    let side = if alone && !s.board.up { std.f32.floor(std.num.min<f32>(h - 2.0 * m - NAMES_ROOM, w * 0.6)) } else { art_side(g) }
+    let side = if alone && !s.board.up { alone_side(w, h - 2.0 * m) } else { art_side(g) }
     if s.song() is .Some(song) {
         // Beside the words the cover fills its tile from side to side, and its names stand at the foot. Alone they are one
         // group in the middle.
         let most = if alone { std.num.max<f32>(side, 320.0) } else { w - 2.0 * m }
-        let n = Names.of(mut v, song.title, most, h - 2.0 * m - side - COVER_AIR + BY_AIR, if alone { 0.08 } else { 0.092 })
+        let n = Names.of(mut v, song.title, most, h - 2.0 * m - side - COVER_AIR + BY_AIR, if alone { ALONE_SHARE } else { BESIDE_SHARE })
         let x = std.f32.floor((w - side) * 0.5)
         let y = if alone { std.num.max<f32>(std.f32.floor((h - side - COVER_AIR - n.h) * 0.5), m) } else { m }
         let foot = if alone { y + side + COVER_AIR } else { h - m - n.h + BY_AIR }
@@ -86,10 +86,24 @@ fn art_side_of(mut v: ui.View<Msg>, s: State, g: Grid, w: f32, h: f32, alone: bo
 const SLEEVE_BIG_R: f32 = 16.0
 /// The least air between the cover and its names.
 const COVER_AIR: f32 = 20.0
-/// What the names take at most beside a cover on a low window.
+/// What the names under a cover take at least.
 const NAMES_ROOM: f32 = 116.0
+/// The title as a share of the width it has, under a cover that stands alone and beside the words.
+const ALONE_SHARE: f32 = 0.08
+const BESIDE_SHARE: f32 = 0.092
 /// The air in the box of the artist under its letters: they stand on the margin, not the box.
 const BY_AIR: f32 = 5.0
+
+/// The side of a cover that stands alone. The names under it grow with it.
+fn alone_side(w: f32, h: f32) -> f32 {
+    let side = std.f32.floor(std.num.min<f32>(h - NAMES_ROOM, w * 0.6))
+    std.num.min<f32>(side, over_names(h, std.num.max<f32>(side, 320.0), ALONE_SHARE))
+}
+
+/// The height left for a cover over names that have `w` across.
+fn over_names(h: f32, w: f32, share: f32) -> f32 {
+    std.f32.floor(h - std.num.max<f32>(NAMES_ROOM, Names.one(w, share).h + COVER_AIR - BY_AIR))
+}
 
 /// Title and artist, both of them links.
 fn names(mut v: ui.View<Msg>, s: State, song: Song, n: Names, x: f32, most: f32, w: f32) {
@@ -97,21 +111,13 @@ fn names(mut v: ui.View<Msg>, s: State, song: Song, n: Names, x: f32, most: f32,
         let load = Load.Song(s.player.song)
         let album: Option<Page> = if song.album_ix == NONE { .None } else { .Some(.Album { ix: song.album_ix }) }
         // The letters stand on the edge, not the air before the first of them.
-        let at = x - std.f32.round(n.pt * bearing(song.title))
-        let by_x = x - std.f32.round(n.by * bearing(song.artist))
+        let at = x - std.f32.round(typeface(v).air(song.title, n.pt, SEMIBOLD))
+        let by_x = x - std.f32.round(typeface(v).air(song.artist, n.by, REGULAR))
         if n.rows == 1 {
             name_or_link(mut v, "title", song.title, Link { x: at, most: most + x - at, h: n.pitch, pt: n.pt, face: SEMIBOLD, ink: PAPER, bright: PAPER, focus: s.focus }, load, album)
         } else { long_title(mut v, song.title, n, at, most + x - at, load, album) }
         name_or_link(mut v, "artist", song.artist, Link { x: by_x, y: n.h - n.by_h, most, h: n.by_h, pt: n.by, face: REGULAR, ink: TEXT.with_alpha(0.62), bright: PAPER, focus: s.focus }, load, if song.artist_ix == NONE { .None } else { .Some(.Artist { ix: song.artist_ix }) })
     }
-}
-
-/// The air before the first letter of a large title, as a share of its size.
-priv fn bearing(text: str) -> f32 {
-    if text.is_empty() { return 0.0 }
-    for one in b"AJTVWXYZ" { if one == text.byte(0) { return 0.02 } }
-    for one in b"BDEFHIKLMNPRUbhiklmnr" { if one == text.byte(0) { return 0.077 } }
-    0.05
 }
 
 /// How the title is set over the artist.
@@ -126,13 +132,26 @@ struct Names {
     by_h: f32
 }
 
+/// The names at their full size, with the title in one row.
+fn Names.one(w: f32, share: f32) -> Names {
+    let pt = std.f32.round(std.num.clamp<f32>(w * share, 30.0, 84.0))
+    let by = std.f32.round(std.num.clamp<f32>(pt * 0.42, 17.0, 32.0))
+    let by_h = by + BY_AIR * 2.0
+    let pitch = std.f32.round(pt * 1.14)
+    Names { pt, pitch, rows: 1, h: pitch + names_air(pt) + by_h, by, by_h }
+}
+
+/// Between the title and the box of the artist.
+fn names_air(most: f32) -> f32 { std.f32.round(std.num.max<f32>(most * 0.12, 5.0)) }
+
 /// As large as the tile is wide, in as few rows as that takes; what does not fit in `room` is set smaller.
 fn Names.of(mut v: ui.View<Msg>, title: str, w: f32, room: f32, share: f32) -> Names {
-    let most = std.f32.round(std.num.clamp<f32>(w * share, 30.0, 84.0))
-    let by = std.f32.round(std.num.clamp<f32>(most * 0.42, 17.0, 32.0))
-    let by_h = by + BY_AIR * 2.0
-    let air_ = std.f32.round(std.num.max<f32>(most * 0.12, 5.0))
-    let out = Names { pt: most, pitch: 0.0, rows: 1, h: 0.0, by, by_h }
+    let full_size = Names.one(w, share)
+    let most = full_size.pt
+    let by = full_size.by
+    let by_h = full_size.by_h
+    let air_ = names_air(most)
+    let out = full_size
     // A little smaller and in one row beats a last word that stands by itself.
     let full = words_width(mut v, title, most, SEMIBOLD)
     if full * 0.72 <= w {
@@ -199,7 +218,10 @@ fn board_tile(mut v: ui.View<Msg>, s: State, air: f32, top: f32, w: f32, h: f32)
 pub fn words_place(s: State, g: Grid) -> (f32, f32) { (words_w(g) - BOARD_IN * 2.0, stage_h(g) - BOARD_IN - BOARD_TOP) }
 
 /// The side of the cover: as wide as its tile lets it, with room for its names under it on a low window.
-pub fn art_side(g: Grid) -> f32 { std.f32.floor(std.num.max<f32>(std.num.min<f32>(art_tile(g) - 2.0 * g.margin(), stage_h(g) - 2.0 * g.margin() - NAMES_ROOM), 160.0)) }
+pub fn art_side(g: Grid) -> f32 {
+    let w = art_tile(g) - 2.0 * g.margin()
+    std.f32.floor(std.num.max<f32>(std.num.min<f32>(w, over_names(stage_h(g) - 2.0 * g.margin(), w, BESIDE_SHARE)), 160.0))
+}
 
 /// The place of the visualiser that has the page to itself.
 pub fn vast_place(g: Grid) -> (f32, f32) { (g.w - (BRINK + VAST_IN) * 2.0, stage_h(g) - VAST_IN * 2.0) }

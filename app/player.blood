@@ -192,8 +192,12 @@ fn readout(mut v: ui.View<Msg>, s: State, g: Grid, d: Deck) {
     let p = s.player
     v.row("read", wide(d.side)) { mut v =>
         gap(mut v, "in", SIDE_IN)
-        // As wide as the numbers get in this song, so nothing moves while it plays. The volume has the rest.
-        let numbers = std.num.max<f32>(clock_width(mut v, clock(p.length_ms / 1000)) * 2.0 + 10.0, 124.0)
+        // Most of Geist's digits are narrower than the widest, and leave some of their room as well.
+        let air: f32 = if typeface(v) is .Geist { 10.0 } else { 14.0 }
+        let fault: str = if p.no_output { "Audio output unavailable" } else if s.unsaved_settings { UNSAVED } else { "" }
+        // As wide as the numbers get in this song, so nothing moves while it plays, or as what is wrong. The volume has the rest.
+        let numbers = std.num.max<f32>(clock_width(mut v, clock(p.length_ms / 1000)) * 2.0 + air, 124.0)
+        if !fault.is_empty() { numbers = std.num.max<f32>(numbers, text_width(mut v, fault, 12.0, REGULAR)) }
         v.col("numbers", ui.Box { w: .Fixed { pt: numbers }, h: .Fill, pad: ui.Insets { left: 0.0, top: 20.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             if p.song != NONE {
                 v.row("times", tall(24.0)) { mut v =>
@@ -202,11 +206,10 @@ fn readout(mut v: ui.View<Msg>, s: State, g: Grid, d: Deck) {
                         _ => s.shown_ms()
                     }
                     let now = clock(shown / 1000)
-                    line_in(mut v, "now", now, TIME_PT, MEDIUM, PAPER, clock_width(mut v, now) + 10.0, 24.0, .Left)
+                    line_in(mut v, "now", now, TIME_PT, MEDIUM, PAPER, clock_width(mut v, now) + air, 24.0, .Left)
                     line(mut v, "length", clock(p.length_ms / 1000), TIME_PT, REGULAR, SOFT, 24.0)
                 }
             } else { drop(mut v, "times", 24.0) }
-            let fault: str = if p.no_output { "Audio output unavailable" } else if s.unsaved_settings { UNSAVED } else { "" }
             if !fault.is_empty() { line(mut v, "format", fault, 12.0, REGULAR, TEXT, 16.0) } else if p.song != NONE {
                 line(mut v, "format", format_line(p.codec, p.bits, p.rate), 12.0, MONO, MUTE, 16.0)
             }

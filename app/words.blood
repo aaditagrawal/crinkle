@@ -121,7 +121,7 @@ fn sung_width(mut v: ui.View<Msg>, text: str, from: u64, to: u64, voice: Voice, 
 priv fn width_to(mut v: ui.View<Msg>, text: str, from: u64, to: u64, pt: f32, face: u8) -> f32 {
     if to <= from { return 0.0 }
     let part: view str = text[from..to]
-    v.measure_text(part, ui.Font.sized(pt, face))
+    run_width(mut v, part, pt, face)
 }
 
 /// Lines declared beyond what is seen. The words glide over no more than this many lines at once.
@@ -250,7 +250,7 @@ fn timed_line(mut v: ui.View<Msg>, s: State, i: u64, now: Option<u64>, whole: bo
                 let say = "Seek to "
                 say.push(clock(line.at_ms.to_u64() / 1000))
                 // Its words light one by one if they have their times and stand in one face from left to right.
-                let voice: Option<Voice> = if current && !line.cues.is_empty() && whole_face(line.text, SEMIBOLD) is .Some(_) { .Some(line.voice(s.shown_ms())) } else { .None }
+                let voice: Option<Voice> = if current && !line.cues.is_empty() && whole_face(line.text, SEMIBOLD, s.worn().face) is .Some(_) { .Some(line.voice(s.shown_ms())) } else { .None }
                 let share = if voice is .Some(_) { share_on(t.fill, t.ink, 0.5) } else if current { 1.0 } else if over { share_on(t.fill, t.ink, 0.8) } else { mute }
                 let face = if current { SEMIBOLD } else { waiting(t.pt) }
                 v.stack("say", ui.Box {}) { mut v =>
