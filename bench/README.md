@@ -17,7 +17,7 @@ On a busy machine `all --anyway --once` rehearses everything in a quarter of an 
 
 Needs `Xvnc`, `openbox`, `pipewire`, `wireplumber`, `pipewire-pulse`, `dbus-daemon`, `ffmpeg`, `fincore`, `busctl` and Feishin 1.17.0 unpacked and
 signed in at `~/.local/share/chillifries-toolchain/feishin` (`BENCH_FEISHIN` for another place). `BENCH_SERVER`, `BENCH_USER` and
-`BENCH_PASSWORD` name another server for our side; Feishin stays on the one its profile is signed in to.
+`BENCH_PASSWORD` must name the server and the account for our side; Feishin stays on the one its profile is signed in to.
 
 ## The stage
 

@@ -61,6 +61,9 @@ Copy `bin` and `share` into `~/.local` or `/usr` to install it. The menu entry s
 The other machine needs glibc 2.34, a Haswell or Zen processor (Blood compiles for x86-64-v3), a Vulkan driver, and
 the libraries every desktop has: wayland-client, xkbcommon, xcb, xcb-randr, harfbuzz, fontconfig, freetype, asound.
 
+`BLOOD_CPU=generic` builds for older processors too. The [Fedora package](FEDORA.md) does that, and sets `DISTRO=1` to use what its
+Fedora has.
+
 ### Why the script brings its own compiler wrapper
 
 Blood reads C headers only from the system or from the compiler's own prefix, and refuses inline assembly in packages
