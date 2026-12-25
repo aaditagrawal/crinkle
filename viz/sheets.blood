@@ -33,10 +33,11 @@ pub fn Sheets.open(cols: u64, rows: u64) -> Sheets {
     }
 }
 
+/// A lane speaks when it stands above its usual height: a soft one needs a smaller step than a loud one.
 /// A strike is a hole two columns long, a held note a row of short ones, or the paper would tear. The strikes of a roll
 /// count as one held note.
 priv fn Sheets.punch(mut s: Sheets, lane: u64, v: f32) -> f32 {
-    if v <= s.usual[lane] + 0.10 || v <= 0.24 {
+    if v <= 0.04 + 1.12 * s.usual[lane] || v <= 0.16 {
         s.idle[lane] = if s.held[lane] > 0 { 1 } else { s.idle[lane] + 1 }
         s.held[lane] = 0
         return 0.0
@@ -65,7 +66,8 @@ priv fn Ink.green(k: Ink) -> bool { k.g > 0.0 && k.g > k.r && k.g > 0.6 * k.b }
 
 pub fn Sheets.step(mut s: Sheets, now: Frame, dt: f32, mut f: Field) {
     let cols = f.cols
-    s.due += dt * 24.0
+    // In silence the paper stops.
+    s.due += dt * 24.0 * ramp(0.0, 0.05, now.loud)
     while s.due >= 1.0 {
         s.due -= 1.0
         s.head = (s.head + 1) % cols
@@ -84,12 +86,17 @@ pub fn Sheets.step(mut s: Sheets, now: Frame, dt: f32, mut f: Field) {
     let ease = toward(dt, 1.5)
     for k in 0..s.lanes {
         let x = s.height(k)
-        s.usual[2 * k] = s.usual[2 * k] + (now.ear(x, -1.0) - s.usual[2 * k]) * ease
-        s.usual[2 * k + 1] = s.usual[2 * k + 1] + (now.ear(x, 1.0) - s.usual[2 * k + 1]) * ease
+        let l = now.ear(x, -1.0)
+        let r = now.ear(x, 1.0)
+        s.usual[2 * k] = s.usual[2 * k] + (l - s.usual[2 * k]) * ease
+        s.usual[2 * k + 1] = s.usual[2 * k + 1] + (r - s.usual[2 * k + 1]) * ease
         // The low lanes carry the beat: they shine brightest and longest. The high ones only glint.
         let low = 1.0 - ramp(0.35, 0.75, x)
-        let bright = (0.50 + 0.50 * now.crest()) * (0.56 + 0.44 * low)
-        s.shine(k, bright, std.f32.exp(-dt / (0.14 + 0.22 * low)), mut f)
+        // The lamp behind the paper flares with every strike, and each lane is lit by what sounds in it now.
+        let flare = 0.80 + 0.35 * std.f32.max(low * now.low.pulse(0.10), (1.0 - low) * std.f32.max(now.mid.pulse(0.08), 0.8 * now.high.pulse(0.06)))
+        let bright = std.f32.min(1.0, (0.58 + 0.42 * now.crest()) * (0.62 + 0.38 * low) * flare)
+        let paper = notch(0.07 + 0.05 * now.crest() + 0.24 * std.f32.max(l, r), 14.0)
+        s.shine(k, bright, paper, std.f32.exp(-dt / (0.14 + 0.22 * low)), mut f)
     }
     // The small holes that carry the paper: above for one sheet, below for the other.
     for x in 0..cols {
@@ -101,7 +108,7 @@ pub fn Sheets.step(mut s: Sheets, now: Frame, dt: f32, mut f: Field) {
 }
 
 @overflow(wrap)
-priv fn Sheets.shine(mut s: Sheets, k: u64, bright: f32, fade: f32, mut f: Field) {
+priv fn Sheets.shine(mut s: Sheets, k: u64, bright: f32, paper: f32, fade: f32, mut f: Field) {
     let cols = f.cols
     let row = 2 * k * cols
     let both = std.simd.f32x8.splat(3.5)
@@ -116,14 +123,14 @@ priv fn Sheets.shine(mut s: Sheets, k: u64, bright: f32, fade: f32, mut f: Field
         let b = std.simd.f32x8.load_slice(s.b, row + s.head + 1 + from)
         let sum = a + b
         // Two strikes shine, a held note under one glows a little.
-        let shines = std.simd.f32x8.select(sum > both, one, std.simd.f32x8.select(sum > std.simd.f32x8.splat(2.5), std.simd.f32x8.splat(0.45), std.simd.f32x8.splat(0.28)))
+        let shines = std.simd.f32x8.select(sum > both, one, std.simd.f32x8.select(sum > std.simd.f32x8.splat(2.5), std.simd.f32x8.splat(0.54), std.simd.f32x8.splat(0.38)))
         let meet = std.simd.f32x8.select(a > zero, std.simd.f32x8.select(b > zero, shines, zero), zero) * std.simd.f32x8.splat(bright)
         let o = k * cols + from
         let v = std.simd.f32x8.max(std.simd.f32x8.load_slice(s.lit, o) * less, meet)
         std.simd.f32x8.store_slice(v, mut s.next, from)
         let hole = std.simd.f32x8.min(sum, one)
-        let size = std.simd.f32x8.splat(0.24) + std.simd.f32x8.splat(0.20) * hole
-        let light = std.simd.f32x8.splat(0.17) + std.simd.f32x8.splat(0.10) * hole
+        let size = std.simd.f32x8.splat(0.24) + std.simd.f32x8.splat(0.32) * hole
+        let light = std.simd.f32x8.splat(0.17) + std.simd.f32x8.splat(paper) * hole
         size = size + (one - size) * std.simd.f32x8.min(one, std.simd.f32x8.splat(1.5) * v)
         light = light + (one - light) * v
         let hue = std.simd.u32x8.select(v > std.simd.f32x8.splat(0.12), std.simd.u32x8.splat(0), std.simd.u32x8.splat(1))

@@ -18,6 +18,15 @@ pub fn ramp(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// The nearest of `n` notches to one. Light that moves a whole board goes in notches too small to see, or every dot
+/// would be drawn anew for nothing.
+@inline
+pub fn notch(x: f32, n: f32) -> f32 { std.f32.floor(x * n + 0.5) / n }
+
+/// `x`, unless it is so near to what was `held` that nobody would see the difference.
+@inline
+pub fn hold(held: f32, x: f32, near: f32) -> f32 { if std.f32.abs(x - held) > near { x } else { held } }
+
 /// A whole number to a chance of 0 up to 1, always the same for the same three numbers.
 @overflow(wrap)
 @inline

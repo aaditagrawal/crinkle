@@ -89,8 +89,8 @@ pub fn Screen.paint(mut s: Screen, f: Field, whole: bool) -> bool {
     let magic = std.simd.f32x8.splat(8388608.0)
     let low = std.simd.u32x8.splat(127)
     let ink = std.simd.u32x8.splat(if f.coloured { 16384 } else { 0 })
-    // A step more or less is not worth a drawing, on a large board not even two, except in the last picture.
-    let near = std.simd.u32x8.splat(if whole { 0 } else if half { 2 } else { 1 })
+    // Two steps more or less are not worth a drawing, except in the last picture.
+    let near = std.simd.u32x8.splat(if whole { 0 } else { 2 })
     let none = std.simd.u32x8.splat(0)
     let one8 = std.simd.u32x8.splat(1)
     let bits: [u8; 32] = [0; 32]

@@ -323,3 +323,118 @@ test "a cover of one colour, a broken one and none at all" {
         assert sound(d.field)
     }
 }
+
+/// What the eye gets from a dot.
+priv fn seen(f: Field, i: u64) -> f32 { std.f32.min(1.0, f.light[i]) * std.f32.min(1.0, f.size[i]) }
+
+/// Plays from the beginning and tells about the pictures from `start` to `end`: the mean light of a dot, how much of it
+/// changes from one to the next, the part of the dots that is nearly white, and the light that came with every picture.
+priv fn watch(k: Kind, cover: Cover, t: Tape, start: f64, end: f64) -> Seen fails { Deaf } {
+    let d = Deck.open(k, 344.0, 480.0, 1.0, 5, t.seconds())
+    d.dress(cover.clone(), false)
+    let e = Ear.open(t.rate)?
+    e.start(t.seconds())
+    let n = d.field.dots()
+    let past = plane(n, 0.0)
+    let s = Seen { came: [] }
+    let from: u64 = 0
+    let frames: u64 = 0
+    for i in 0..(end * 60.0).to_u64() {
+        let at = i.to_f64() / 60.0
+        let to = std.num.min(((at + 0.12) * t.rate.to_f64()).to_u64(), t.pcm.len() / 2)
+        e.push(t.pcm[2 * from..2 * to])
+        from = to
+        e.look(at)
+        d.step(e.now, 1.0 / 60.0)
+        if at < start - 0.03 { continue }
+        let came: f32 = 0.0
+        for j in 0..n {
+            let v = std.f32.min(1.0, d.field.light[j]) * std.f32.min(1.0, d.field.size[j])
+            let by = v - past[j]
+            past[j] = v
+            if at < start { continue }
+            s.light += v
+            s.moved += std.f32.abs(by)
+            if by > 0.0 { came += by }
+            if v > 0.7 { s.white += 1.0 }
+        }
+        if at >= start {
+            frames += 1
+            s.came.push(came)
+        }
+    }
+    let all = 1.0 / (n * frames).to_f32()
+    s.light *= all
+    s.moved *= all
+    s.white *= all
+    s
+}
+
+priv struct Seen { light: f32 = 0.0, moved: f32 = 0.0, white: f32 = 0.0, came: Vec<f32> }
+
+/// A few soft notes, one after the other, with nothing that strikes. The loudest of an ordinary song lies 20 dB higher.
+priv fn soft(seconds: f32) -> Tape {
+    let t = Tape.new(48000, seconds)
+    let notes: [f32; 6] = [220.0, 277.2, 329.6, 440.0, 293.7, 370.0]
+    for i in 0..(seconds / 0.5).to_u64() - 3 { t.note(0.5 * i.to_f32(), notes[i * 5 % 6], 1.8, 0.03, 0.0, 0.45, 0.02, 0.6) }
+    t
+}
+
+test "a soft passage still has something to look at" {
+    let t = soft(10.0)
+    for k in KINDS {
+        let w = watch(k, Cover.none(), t, 6.0, 9.0)?
+        // Light and movement of a dot, in thousandths and millionths.
+        let least: (f32, f32) = match k {
+            .Relief => (220.0, 600.0)
+            .Sheets => (52.0, 4000.0)
+            .Overstrike => (240.0, 700.0)
+            .Rooms => (82.0, 1500.0)
+            .Recall => (62.0, 1000.0)
+            .Strata => (43.0, 600.0)
+        }
+        assert w.light * 1000.0 > least.0 && w.moved * 1000000.0 > least.1
+    }
+}
+
+/// Strikes in a wall of noise and chords, all driven into full scale.
+priv fn wall(seconds: f32) -> Tape {
+    let t = Tape.new(48000, seconds)
+    t.groove(0.0, seconds, 150.0, 1.5, 0.0)
+    t.pink(0.0, seconds, 0.6, 8, true)
+    for x in mut t.pcm { x = std.f32.min(1.0, std.f32.max(-1.0, 2.0 * x)) }
+    t
+}
+
+test "a dense and loud song is no white block and still moves" {
+    let t = wall(13.0)
+    // The brightest cover there is.
+    let white: Vec<u8> = Vec.filled(64 * 64 * 4, 240)
+    let cover = Cover.from_rgba(white, 64, 64)
+    for k in KINDS {
+        let w = watch(k, cover, t, 10.0, 12.0)?
+        assert w.light < 0.28 && w.white < 0.05 && w.moved > 0.001
+    }
+}
+
+test "a strike is on the board within two pictures" {
+    let t = Tape.new(48000, 6.0)
+    t.note(0.0, 330.0, 6.0, 0.05, 0.0, 0.3, 0.3, 99.0)
+    for i in 1..6 { t.kick(i.to_f32(), 0.8) }
+    for k in KINDS {
+        // The kick falls into the tenth picture.
+        let w = watch(k, Cover.none(), t, 5.0 - 10.0 / 60.0, 5.0 + 10.0 / 60.0)?
+        let before = w.came[7] + w.came[8] + w.came[9]
+        assert w.came[10] + w.came[11] + w.came[12] > 1.5 * before
+    }
+}
+
+test "in silence nothing moves but the hand of the clock" {
+    let t = Tape.new(48000, 5.0)
+    t.groove(0.0, 1.5, 120.0, 0.9, 0.1)
+    for k in KINDS {
+        let w = watch(k, Cover.none(), t, 4.0, 4.8)?
+        // The head of the printer, the needle and the core go on with the song, the paper and the lamps rest.
+        assert w.moved < (if k == .Relief || k == .Sheets { 0.0001 } else { 0.0015 })
+    }
+}

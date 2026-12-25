@@ -27,6 +27,9 @@ pub struct Recall {
     wake: Vec<f32>
     ticks: u64
     due: f32
+    /// How high the sound has stood in the last second.
+    usual: f32
+    fade: [f32; 64]
 }
 
 pub fn Recall.open(cols: u64, rows: u64, length: f32) -> Recall {
@@ -42,9 +45,11 @@ pub fn Recall.open(cols: u64, rows: u64, length: f32) -> Recall {
     // A moment lasts at least 40 ms.
     let share = (0.04 / per).to_u64() + 1
     let m = eights((n + share - 1) / share)
+    let fade: [f32; 64] = [0.0; 64]
+    for r in 0..64 { fade[r] = std.f32.exp(-r.to_f32() / 22.0) }
     Recall {
         path: move path, heard: plane(n, -1.0), share, per, traits: plane(m * TRAITS, 0.0), alike: plane(m, 0.0), glow: plane(m, 0.0), at: 0, fresh: true
-        now: [0.0; 16], turn: move turn, wake: plane(WAKE, 0.0), ticks: 0, due: 0.0
+        now: [0.0; 16], turn: move turn, wake: plane(WAKE, 0.0), ticks: 0, due: 0.0, usual: 0.0, fade
     }
 }
 
@@ -94,7 +99,7 @@ pub fn Recall.step(mut s: Recall, now: Frame, dt: f32, mut f: Field) {
     }
     s.take(now)
     // The size of this part of the song, with the strikes in it.
-    let loud = unit(0.70 * std.f32.pow(now.stage, 1.5) + now.stage * (0.40 * now.low.pulse(0.06) + 0.20 * now.mid.pulse(0.05)))
+    let loud = unit(0.26 * now.loud + 0.44 * std.f32.pow(now.stage, 1.5) + (0.3 + 0.7 * now.stage) * (0.40 * now.low.pulse(0.06) + 0.20 * now.mid.pulse(0.05)))
     let hue = (now.section % 3).to_u32()
     s.keep(s.at, loud, hue, mut f)
     while s.at < want {
@@ -110,10 +115,14 @@ pub fn Recall.step(mut s: Recall, now: Frame, dt: f32, mut f: Field) {
     while s.due >= 1.0 {
         s.due -= 1.0
         s.ticks += 1
-        s.wake[s.ticks % WAKE] = unit(now.low.pulse(0.07) + 0.6 * now.mid.pulse(0.05)) * (0.3 + 0.7 * now.stage)
+        // Strikes, and between them every swell above what is usual.
+        let sound = 0.4 * now.bass + 0.6 * now.middle
+        s.usual += (sound - s.usual) * 0.012
+        s.wake[s.ticks % WAKE] = unit(unit(now.low.pulse(0.07) + 0.6 * now.mid.pulse(0.05)) * (0.4 + 0.6 * now.stage) + 3.0 * std.f32.max(0.0, sound - s.usual))
     }
-    let fade: [f32; 64] = [0.0; 64]
-    for r in 0..64 { fade[r] = std.f32.exp(-r.to_f32() / 22.0) }
+    // How far the wave of the strikes lifts each turn. It runs inwards from turn to turn, and gets lost.
+    let lift: [f32; 64] = [0.0; 64]
+    for r in 0..64 { lift[r] = notch(s.wake[(s.ticks + WAKE - 5 * r) % WAKE] * s.fade[r], 12.0) }
     let m: u64 = 0
     while m * s.share < n {
         let v = ramp(least, 0.80, s.alike[m])
@@ -121,13 +130,11 @@ pub fn Recall.step(mut s: Recall, now: Frame, dt: f32, mut f: Field) {
         s.glow[m] = if g < 0.002 { 0.0 } else { g }
         for k in m * s.share..std.num.min(n, (m + 1) * s.share) {
             let h = s.heard[k]
+            let v = lift[s.turn[k].to_u64()]
             if h >= 0.0 {
-                f.set(s.path[k].to_u64(), std.f32.min(1.0, 0.22 + 0.74 * h + 0.34 * g), std.f32.min(1.0, 0.28 + 0.30 * h + 0.66 * g))
+                f.set(s.path[k].to_u64(), std.f32.min(1.0, 0.34 + 0.56 * h + 0.34 * g + 0.20 * v), std.f32.min(1.0, 0.34 + 0.20 * h + 0.66 * g + 0.22 * v))
             } else {
-                // The bare groove trembles: every strike runs inwards from turn to turn, and gets lost.
-                let r = s.turn[k].to_u64()
-                let v = s.wake[(s.ticks + WAKE - 5 * r) % WAKE] * fade[r]
-                f.set(s.path[k].to_u64(), 0.28 + 0.42 * v, 0.30 + 0.36 * v)
+                f.set(s.path[k].to_u64(), 0.38 + 0.50 * v, 0.33 + 0.50 * v)
             }
         }
         m += 1

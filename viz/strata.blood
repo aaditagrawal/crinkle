@@ -38,12 +38,33 @@ pub struct Strata {
     /// What the slab on top has sounded like so far.
     chroma: [f32; 12]
     rank: Vec<f32>
+    /// How high the sound stood in the last seconds, one value for every 10 ms. The young slabs still have it in their
+    /// edges: they are soft, and set as they sink.
+    swell: Vec<f32>
+    /// How high it has stood on the whole.
+    usual: f32
+    ticks: u64
+    due: f32
+    /// Per row: how old its middle and its lower end are, how soft its edges, and the seam in it.
+    age: Vec<f32>
+    end: Vec<f32>
+    soft: Vec<f32>
+    cut: Vec<f32>
 }
 
+const SWELLS: u64 = 512
+/// Seconds after which an edge has set, and what a swell makes of it.
+const SETS: f32 = 2.0
+const SOFT: f32 = 0.55
+
 pub fn Strata.open(rows: u64, seed: u64, length: f32) -> Strata {
+    let press = rows.to_f32() / std.f32.ln(1.0 + std.f32.max(length, 60.0) / LOOSE)
+    let end = [LOOSE * (std.f32.exp((y + 1).to_f32() / press) - 1.0) for y in 0..rows]
     Strata {
-        slabs: Vec.filled(SLABS, Slab {}), count: 0, seams: Vec.filled(SEAMS, Seam {}), struck: 0, low: 1000.0, mid: 1000.0, clock: 0.0
-        press: rows.to_f32() / std.f32.ln(1.0 + std.f32.max(length, 60.0) / LOOSE), chroma: [0.0; 12], rank: ranks(seed)
+        age: [LOOSE * (std.f32.exp((y.to_f32() + 0.5) / press) - 1.0) for y in 0..rows], soft: [SOFT * std.f32.exp(-a / SETS) for a in end], end: move end
+        cut: plane(rows, 0.0), slabs: Vec.filled(SLABS, Slab {}), count: 0, seams: Vec.filled(SEAMS, Seam {}), struck: 0, low: 1000.0, mid: 1000.0, clock: 0.0
+        press, chroma: [0.0; 12], rank: ranks(seed)
+        swell: plane(SWELLS, 0.0), usual: 0.3, ticks: 0, due: 0.0
     }
 }
 
@@ -63,18 +84,29 @@ pub fn Strata.step(mut s: Strata, now: Frame, dt: f32, mut f: Field) {
         s.seams[s.struck % SEAMS] = Seam { at: s.clock, force: if low { now.low.force } else { 0.7 * now.mid.force } }
         s.struck += 1
     }
+    s.due += dt * 100.0
+    while s.due >= 1.0 {
+        s.due -= 1.0
+        s.ticks += 1
+        let high = 0.45 * now.bass + 0.40 * now.middle + 0.15 * now.treble + 0.25 * now.low.pulse(0.08)
+        s.usual += (high - s.usual) * 0.004
+        s.swell[s.ticks % SWELLS] = std.f32.min(1.6, high / std.f32.max(s.usual, 0.12))
+    }
     if s.count == 0 || s.is_other(now) { s.begin() }
     s.lay(now, dt)
     s.settle()
     s.draw(now, mut f)
 }
 
+/// How wide a slab this moment makes. A soft one still makes a slab and not a thread.
+priv fn heft(now: Frame) -> f32 { now.loud * (0.35 + 0.65 * now.loud) }
+
 /// Whether what sounds now is another chord, or much louder or quieter, than the slab on top.
 priv fn Strata.is_other(s: Strata, now: Frame) -> bool {
     let top = s.slabs[s.count - 1]
     if top.long < 0.6 { return false }
     if top.long > 8.0 { return true }
-    let loud = now.loud * now.loud
+    let loud = heft(now)
     if std.f32.abs(loud - 0.5 * (top.left + top.right)) > 0.34 { return true }
     let ab: f32 = 0.0
     let aa: f32 = 0.0001
@@ -99,7 +131,7 @@ priv fn Strata.lay(mut s: Strata, now: Frame, dt: f32) {
     let t = s.slabs[s.count - 1]
     t.long += dt
     let k = std.f32.min(1.0, dt / t.long)
-    let loud = now.loud * now.loud
+    let loud = heft(now)
     t.left += (loud * (1.0 - 0.6 * std.f32.max(0.0, now.balance)) - t.left) * k
     t.right += (loud * (1.0 + 0.6 * std.f32.min(0.0, now.balance)) - t.right) * k
     t.grain += (now.noise - t.grain) * k
@@ -112,7 +144,7 @@ priv fn Strata.lay(mut s: Strata, now: Frame, dt: f32) {
     let fifth = best * 7 % 12
     let ease = if t.long <= dt { 1.0 } else { toward(dt, 0.08) }
     t.shift += (fifth.to_f32() / 11.0 - 0.5 - t.shift) * ease
-    t.tone += ((0.30 + 0.42 * ((fifth * 5 % 12).to_f32() / 11.0)) * (0.62 + 0.55 * now.crest()) - t.tone) * ease
+    t.tone += ((0.30 + 0.42 * ((fifth * 5 % 12).to_f32() / 11.0)) * (0.78 + 0.39 * now.crest()) - t.tone) * ease
     t.hue = (fifth % 3).to_u32()
     s.slabs[s.count - 1] = t
 }
@@ -153,46 +185,62 @@ priv fn Strata.melt(mut s: Strata, i: u64) {
 }
 
 @overflow(wrap)
-priv fn Strata.draw(s: Strata, now: Frame, mut f: Field) {
+priv fn Strata.draw(mut s: Strata, now: Frame, mut f: Field) {
     let cols = f.cols
     let j = s.count - 1
     let half = cols.to_f32() * 0.5
     let was: u64 = SLABS
     let ended = false
+    let from: u64 = 0
+    flood(mut s.cut, 0.0)
+    for q in 0..SEAMS {
+        let k = s.seams[q]
+        let age = s.clock - k.at
+        if age >= 6.0 { continue }
+        let y = s.depth(age).to_u64()
+        if y < f.rows { s.cut[y] = std.f32.max(s.cut[y], k.force * std.f32.exp(-age / 2.2)) }
+    }
+    // The one on top is lit by every strike.
+    let flare = notch(0.80 + 0.40 * std.f32.max(now.low.pulse(0.12), 0.7 * now.mid.pulse(0.10)), 10.0)
     for y in 0..f.rows {
-        let t = s.clock - LOOSE * (std.f32.exp((y.to_f32() + 0.5) / s.press) - 1.0)
+        let t = s.clock - s.age[y]
         while j > 0 && t < s.slabs[j].born { j -= 1 }
         ended = ended || t < s.slabs[j].born
         let p = s.slabs[j]
-        // The one on top still gives way to every strike.
-        let live: f32 = if j + 1 == s.count { 0.86 + 0.20 * now.low.pulse(0.12) } else { 1.0 }
+        // Every row holds the mean of what it covers, so that nothing falls between two of them.
+        let live: f32 = 1.0
+        let to = std.num.max(from + 1, (s.end[y] * 100.0).to_u64())
+        if to < SWELLS {
+            let sum: f32 = 0.0
+            for q in from..to { sum += s.swell[(s.ticks + SWELLS - q) % SWELLS] }
+            live = 1.0 - s.soft[y] + s.soft[y] * sum / (to - from).to_f32()
+            from = to
+        }
         let mid = half * (1.0 + 0.26 * p.shift)
         let l = mid - half * (0.03 + 0.80 * p.left * live)
         let r = mid + half * (0.03 + 0.80 * p.right * live)
         // The joint between two slabs.
         let joint = j != was && was != SLABS
         was = j
-        let seam: f32 = 0.0
-        for k in s.seams {
-            let age = s.clock - k.at
-            if age < 6.0 && s.depth(age).to_u64() == y { seam = std.f32.max(seam, k.force * std.f32.exp(-age / 2.2)) }
+        let seam = s.cut[y]
+        let lamp = if j + 1 == s.count { flare } else { 1.0 }
+        // The dots whose middle lies in the slab, and none at a joint.
+        let x0 = std.num.min(std.f32.ceil(std.f32.max(l - 0.5, 0.0)).to_u64(), cols)
+        let x1 = if ended { x0 } else { std.num.min((std.f32.max(r - 0.5, -1.0) + 1.0).to_u64(), cols) }
+        let row = y * cols
+        for x in x0..x1 { f.hue[row + x] = p.hue }
+        if joint { x1 = x0 }
+        for x in 0..x0 { f.set(row + x, 0.16, 0.16) }
+        for x in std.num.max(x0, x1)..cols { f.set(row + x, 0.16, 0.16) }
+        let grain = 0.30 * p.grain * (1.0 - seam)
+        let tone = mix(p.tone * lamp, 1.0, seam) - 0.5 * grain
+        for x in x0..x1 {
+            let v = tone + grain * s.rank[(y & 31) * RANKS + (x & 31)]
+            f.set(row + x, 0.36 + 0.60 * v, 0.14 + 0.84 * v)
         }
-        for x in 0..cols {
-            let i = y * cols + x
-            let c = x.to_f32() + 0.5
-            if ended || c < l || c > r {
-                f.set(i, 0.16, 0.16)
-                continue
-            }
-            f.hue[i] = p.hue
-            if joint {
-                f.set(i, 0.16, 0.16)
-                continue
-            }
-            let g = p.grain * 0.30 * (s.rank[(y & 31) * RANKS + (x & 31)] - 0.5)
-            let v = p.tone + g + (if c - l < 1.0 || r - c < 1.0 { 0.16 } else { 0.0 })
-            v = mix(v, 1.0, seam)
-            f.set(i, 0.36 + 0.60 * v, 0.14 + 0.84 * v)
+        // Its rims catch the light.
+        if x1 > x0 {
+            for x in [x0, x1 - 1] { f.set(row + x, f.size[row + x] + 0.096 * (1.0 - seam), f.light[row + x] + 0.134 * (1.0 - seam)) }
         }
     }
 }

@@ -5,10 +5,14 @@
 ///     viz.sheet.main OUT --try TAPE ART [NAME...]      the same with other music (rubato, rock, drone) and cover (0 to 6)
 ///     viz.sheet.main OUT --at SECONDS NAME             one full picture
 ///     viz.sheet.main OUT --strip SECONDS NAME          eight pictures, one every 50 ms
+///     viz.sheet.main OUT --file PCM RGBA FROM TO COUNT [NAME...]     COUNT pictures of real music, on three boards
+///     viz.sheet.main OUT --follow PCM RGBA [NAME...]   what the board does in every frame, as a table
 ///     viz.sheet.main OUT --time                        milliseconds per frame
 ///     viz.sheet.main OUT --flash                       how much of the board jumps at once, and how often
 ///     viz.sheet.main OUT --pose                        the still pictures
 ///     viz.sheet.main OUT --ear                         what the ear says at the moments
+///
+/// Real music is `ffmpeg -i SONG -ar 48000 -ac 2 -f f32le PCM`, its cover 300 by 300 pixels of raw RGBA.
 namespace viz.sheet
 
 struct Tile { rgba: Vec<u8>, w: u64, h: u64 }
@@ -95,7 +99,18 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoErr
     let show = song_show()
     let first: u64 = 1
     let cover: Option<u64> = .None
+    let own: Vec<viz.Cover> = []
     let tag: str = ""
+    if mode == "--follow" {
+        let tape = tape_of(args[2])?
+        let dress = viz.Cover.from_rgba(std.sys.Fs.read(args[3])?, OWN_SIDE, OWN_SIDE)
+        std.sys.Fs.make_dir_all(out)?
+        for k in viz.KINDS {
+            if args.len() > 4 && !args.contains(k.name()) { continue }
+            std.sys.Fs.write("$out/${k.name()}.csv", follow(k, tape, dress)?.into_vec())?
+        }
+        return
+    }
     if mode == "--at" || mode == "--strip" {
         let t = std.num.parse_f64(args[2])?.to_f32()
         first = 3
@@ -109,6 +124,18 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoErr
         show = other_show(args[2])
         cover = .Some(std.num.parse_u64(args[3]) catch { std.Overflow => 0, _ => ? })
         tag = "-${args[2]}-${args[3]}"
+    } else if mode == "--file" {
+        first = 7
+        let from = std.num.parse_f64(args[4])?.to_f32()
+        let to = std.num.parse_f64(args[5])?.to_f32()
+        let count = std.num.parse_u64(args[6]) catch { std.Overflow => 1, _ => ? }
+        show = Show { tape: tape_of(args[2])?, times: [], names: [], paused: 0 }
+        for i in 0..count {
+            let t = from + (to - from) * i.to_f32() / std.num.max(count - 1, 1).to_f32()
+            show.times.push(t)
+            show.names.push("${(t * 10.0).to_u64() / 10}.${(t * 10.0).to_u64() % 10}")
+        }
+        own.push(viz.Cover.from_rgba(std.sys.Fs.read(args[3])?, OWN_SIDE, OWN_SIDE))
     }
     let decks: Vec<viz.Deck> = []
     let names: Vec<str> = []
@@ -117,12 +144,13 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoErr
         let wanted = args.len() <= first
         for i in first..args.len() { if args[i] == name { wanted = true } }
         if !wanted { continue }
-        for small in [false, true] {
-            if small && (mode == "--at" || mode == "--strip") { continue }
-            let deck = viz.Deck.open(viz.KINDS[k], if small { SMALL_W } else { LARGE_W }, if small { SMALL_H } else { LARGE_H }, 1.0, 77, show.tape.seconds())
-            deck.dress(viz.Cover.from_rgba(viz.art(cover ?? k, 300), 300, 300), true)
+        for p in 0..PLACES.len() {
+            if p > 0 && (mode == "--at" || mode == "--strip") { continue }
+            if p == 2 && own.is_empty() { continue }
+            let deck = viz.Deck.open(viz.KINDS[k], PLACES[p].0, PLACES[p].1, 1.0, 77, show.tape.seconds())
+            deck.dress(if own.is_empty() { viz.Cover.from_rgba(viz.art(cover ?? k, 300), 300, 300) } else { own[0].clone() }, true)
             decks.push(deck)
-            names.push("$name${if small { "-small" } else { "" }}")
+            names.push("$name${ENDINGS[p]}")
         }
     }
     let tiles = shoot(mut decks, show, mode != "--at")?
@@ -130,7 +158,7 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoErr
         for coloured in [false, true] {
             if coloured && mode == "--strip" { continue }
             let row = tiles[2 * d + (if coloured { 1 } else { 0 })].view_of()
-            save(out, "${names[d]}$tag${if coloured { "-colour" } else { "" }}", row, if decks[d].small() { 4 } else { 2 })?
+            save(out, "${names[d]}$tag${if coloured { "-colour" } else { "" }}", row, if own.is_empty() { if decks[d].small() { 4 } else { 2 } } else if decks[d].small() { 8 } else { 3 })?
         }
     }
 }
@@ -139,6 +167,56 @@ const LARGE_W: f32 = 1600.0
 const LARGE_H: f32 = 900.0
 const SMALL_W: f32 = 344.0
 const SMALL_H: f32 = 480.0
+/// The whole window, the right column, and the square of now playing.
+const PLACES: [(f32, f32); 3] = [(LARGE_W, LARGE_H), (SMALL_W, SMALL_H), (500.0, 500.0)]
+const ENDINGS: [str; 3] = ["", "-small", "-square"]
+/// The side of a cover that is handed over raw.
+const OWN_SIDE: u64 = 300
+
+/// Raw stereo music from a file: 32 bit floats, 48000 frames a second.
+fn tape_of(path: str) -> viz.Tape needs { std.sys.Fs } fails { std.sys.IoError } {
+    let raw = std.sys.Fs.read(path)?
+    let t = viz.Tape { pcm: Vec.with_capacity(raw.len() / 4), rate: 48000 }
+    for i in 0..raw.len() / 4 { t.pcm.push(std.f32.from_bits(std.bytes.load_u32_le(raw, i * 4))) }
+    t
+}
+
+/// A line for every picture of a small board: the light the eye gets from all dots, how much of it came and went since
+/// the last one, how many dots are nearly white, how many dark, and what the ear said.
+fn follow(kind: viz.Kind, tape: viz.Tape, dress: viz.Cover) -> std.bytes.Bytes fails { viz.Deaf } {
+    let deck = viz.Deck.open(kind, SMALL_W, SMALL_H, 1.0, 77, tape.seconds())
+    deck.dress(dress.clone(), true)
+    let ear = ear_for(tape)?
+    let n = deck.field.dots()
+    let past = viz.plane(n, 0.0)
+    let out = std.bytes.Bytes.new()
+    out.push_str("at,light,up,down,white,dark,loud,stage,bass,middle,treble,low,mid,high\n")
+    let from: u64 = 0
+    let i: u64 = 0
+    while i.to_f64() / 60.0 < tape.seconds().to_f64() - 0.2 {
+        let at = i.to_f64() / 60.0
+        hear(mut ear, tape, mut from, at)
+        deck.step(ear.now, 1.0 / 60.0)
+        let sum: [f32; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+        for j in 0..n {
+            let size = std.f32.min(1.0, deck.field.size[j])
+            let v = std.f32.min(1.0, deck.field.light[j]) * size
+            let d = v - past[j]
+            past[j] = v
+            sum[0] = sum[0] + v
+            if d > 0.0 { sum[1] = sum[1] + d } else { sum[2] = sum[2] - d }
+            if v > 0.7 { sum[3] = sum[3] + 1.0 }
+            if v < 0.12 { sum[4] = sum[4] + 1.0 }
+        }
+        out.push_str("$at")
+        for s in sum { out.push_str(",${s / n.to_f32()}") }
+        let e = ear.now.loud
+        out.push_str(",$e,${ear.now.stage},${ear.now.bass},${ear.now.middle},${ear.now.treble}")
+        out.push_str(",${if ear.now.low.fresh { ear.now.low.force } else { 0.0 }},${if ear.now.mid.fresh { ear.now.mid.force } else { 0.0 }},${if ear.now.high.fresh { ear.now.high.force } else { 0.0 }}\n")
+        i += 1
+    }
+    out
+}
 
 fn ear_for(t: viz.Tape) -> viz.Ear fails { viz.Deaf } {
     let e = viz.Ear.open(t.rate)?
@@ -179,8 +257,8 @@ fn shoot(mut decks: Vec<viz.Deck>, show: Show, halved: bool) -> Vec<Vec<Tile>> f
             for c in 0..2 {
                 decks[d].field.coloured = c == 1
                 let _ = decks[d].paint()
-                let small = decks[d].small()
-                out[2 * d + c].push(tile(decks[d], if small { SMALL_W.to_u64() } else { LARGE_W.to_u64() }, if small { SMALL_H.to_u64() } else { LARGE_H.to_u64() }, halved && !small, show.names[i]))
+                let place = PLACES[if !decks[d].small() { 0 } else if decks[d].wide < SMALL_W + 1.0 { 1 } else { 2 }]
+                out[2 * d + c].push(tile(decks[d], place.0.to_u64(), place.1.to_u64(), halved && !decks[d].small(), show.names[i]))
             }
         }
     }
@@ -305,45 +383,46 @@ fn chunk(mut png: std.bytes.Bytes, kind: str, data: [u8]) {
 
 const BOARDS: [str; 3] = ["the largest", "large", "small"]
 
-/// Plays 24 seconds from the build into the drop to a design and says what a frame costs.
+/// Plays two seconds after the drop to a design, again and again, and says what a frame costs: the mean over the frames,
+/// of each its fastest run, since other programs only ever make a frame slower.
 fn time(kind: viz.Kind, song: viz.Tape, size: u64) -> str fails { viz.Deaf } {
-    let deck = if size == 0 {
-        viz.Deck.of(kind, viz.MOST_COLS, viz.MOST_ROWS, 6, 77, song.seconds())
-    } else if size == 1 {
-        viz.Deck.open(kind, LARGE_W, LARGE_H, 1.0, 77, song.seconds())
-    } else {
-        viz.Deck.open(kind, SMALL_W, SMALL_H, 1.0, 77, song.seconds())
-    }
-    deck.dress(viz.Cover.from_rgba(viz.art(0, 300), 300, 300), true)
-    let ear = ear_for(song)?
+    let best: [Vec<u64>; 3] = [Vec.filled(TIMED, 1_000_000_000), Vec.filled(TIMED, 1_000_000_000), Vec.filled(TIMED, 1_000_000_000)]
     let start: f64 = 44.0
-    ear.seek(start)
-    let from = (start * song.rate.to_f64()).to_u64()
-    let spent: [Vec<u64>; 4] = [[], [], [], []]
-    for s in mut spent { s.reserve(1500) }
-    let at = start
+    let what: str = ""
     let allocs: u64 = 0
-    for i in 0..1440 {
-        let a = std.perf.heap_allocs()
-        let t0 = std.perf.now_ns()
-        hear(mut ear, song, mut from, at)
-        let t1 = std.perf.now_ns()
-        deck.step(ear.now, 1.0 / 60.0)
-        let t2 = std.perf.now_ns()
-        let _ = deck.paint()
-        let t3 = std.perf.now_ns()
-        at += 1.0 / 60.0
-        if i >= 60 {
+    for _ in 0..RUNS {
+        let deck = if size == 0 {
+            viz.Deck.of(kind, viz.MOST_COLS, viz.MOST_ROWS, 6, 77, song.seconds())
+        } else {
+            viz.Deck.open(kind, PLACES[size - 1].0, PLACES[size - 1].1, 1.0, 77, song.seconds())
+        }
+        deck.dress(viz.Cover.from_rgba(viz.art(0, 300), 300, 300), true)
+        what = "${deck.field.cols}x${deck.field.rows}, ${deck.screen.width}x${deck.screen.height} px"
+        let ear = ear_for(song)?
+        ear.seek(start)
+        let from = (start * song.rate.to_f64()).to_u64()
+        for i in 0..TIMED + 30 {
+            let a = std.perf.heap_allocs()
+            let t0 = std.perf.now_ns()
+            hear(mut ear, song, mut from, start + i.to_f64() / 60.0)
+            let t1 = std.perf.now_ns()
+            deck.step(ear.now, 1.0 / 60.0)
+            let t2 = std.perf.now_ns()
+            let _ = deck.paint()
+            let t3 = std.perf.now_ns()
+            if i < 30 { continue }
             allocs += std.perf.heap_allocs() - a
-            spent[0].push(t1 - t0)
-            spent[1].push(t2 - t1)
-            spent[2].push(t3 - t2)
-            spent[3].push(t3 - t0)
+            best[0][i - 30] = std.num.min(best[0][i - 30], t1 - t0)
+            best[1][i - 30] = std.num.min(best[1][i - 30], t2 - t1)
+            best[2][i - 30] = std.num.min(best[2][i - 30], t3 - t2)
         }
     }
-    for s in mut spent { s.sort() }
-    "${kind.name()} ${BOARDS[size]} ${deck.field.cols}x${deck.field.rows}, ${deck.screen.width}x${deck.screen.height} px: ear ${ms(spent[0], 50)}, step ${ms(spent[1], 50)}, draw ${ms(spent[2], 50)}, all ${ms(spent[3], 50)} ms (p10 ${ms(spent[3], 10)}, p95 ${ms(spent[3], 95)}), $allocs allocations\n"
+    "${kind.name()} ${BOARDS[size]} $what: ear ${ms(best[0])}, step ${ms(best[1])}, draw ${ms(best[2])} ms, $allocs allocations\n"
 }
+
+/// Frames that are timed, and how often.
+const TIMED: u64 = 120
+const RUNS: u64 = 30
 
 /// How large a part of the dots changed by more than 0.4 of the full light within a tenth of a second, at worst, and
 /// how many times in one second that was more than a quarter of the board, and when. Three is the limit that harms nobody.
@@ -395,8 +474,11 @@ fn flashes(kind: viz.Kind, song: viz.Tape, start: f64, end: f64) -> (f32, u64, f
 
 const BACK: u64 = 6
 
-fn ms(sorted: Vec<u64>, percent: u64) -> str {
-    let us = sorted[(sorted.len() - 1) * percent / 100] / 1000
+/// The mean of times in nanoseconds as milliseconds with three places.
+fn ms(times: [u64]) -> str {
+    let sum: u64 = 0
+    for t in times { sum += t }
+    let us = sum / times.len() / 1000
     let rest = us % 1000
     "${us / 1000}.${if rest < 100 { "0" } else { "" }}${if rest < 10 { "0" } else { "" }}$rest"
 }

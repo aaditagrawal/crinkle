@@ -47,6 +47,17 @@ Cover.from_rgba(px: [u8], w: u64, h: u64) -> Cover        Cover.none() -> Cover
 - `Deck.of(kind, cols, rows, cell, seed, length)` makes a board of so many dots, 8 by 8 up to 320 by 180. `open` picks the pitch.
 - `Cover.from_rgba` with a broken size gives `Cover.none()`, an even grey slope. 100 to 300 pixels a side are plenty.
 
+## Quiet and loud
+
+Judged on five real songs (dense and loud, soft piano, beats, voice, a film score with long quiet stretches), tested on made-up ones.
+
+- A soft passage keeps light and movement. Relief opens its eye in the dark and closes it in lasting brightness, over seconds, so a
+  strike or a drop still comes with all its force and a loud master is no white block.
+- A strike shows within two pictures on every design. Sheets: the lamp behind the paper flares. Overstrike: the print trembles with
+  the range of each pin. Recall: a wave runs inwards. Strata: the slab on top lights up, and the last seconds stay in its soft edges.
+- In silence the paper of Sheets and the lamps of Relief stand still. The head, the needle and the core go on with the song.
+- Light that moves a whole board goes in steps too small to see (`notch`, `hold`), or every dot would be drawn anew.
+
 ## What it needs from `sound`
 
 The tap of docs/interfaces/sound.md, as it is: a copy of the frames around what is **heard**, taken from the output ring without a
@@ -87,17 +98,19 @@ if deck.paint() { image = w.replace_image(image, deck.screen.pixels, deck.screen
 
 ## Costs
 
-Milliseconds per frame on the i5-10300H laptop, in colour, on a machine that was building other things (load 17). Fastest of 50
-runs of the same 40 frames, mean over the frames. The ear costs 0.03 to 0.05, once, whatever the size.
+Milliseconds per frame on the i5-10300H laptop, in colour, on a machine that was building other things (load 11), by
+`--time`: the fastest of 60 runs of each of 120 frames after a drop, mean over the frames. The ear costs 0.05, once, whatever the size.
 
 | step + draw | 344x480 | 1600x900 | 320x180 dots, 1920x1080 px |
 |---|---|---|---|
-| Relief | 0.02 + 0.11 | 0.06 + 0.38 | 0.12 + 0.77 |
-| Sheets | 0.01 + 0.03 | 0.01 + 0.05 | 0.08 + 0.16 |
-| Overstrike | 0.00 + 0.00 | 0.02 + 0.02 | 0.04 + 0.06 |
-| Rooms | 0.01 + 0.04 | 0.02 + 0.18 | 0.13 + 0.66 |
-| Recall | 0.02 + 0.03 | 0.05 + 0.12 | 0.10 + 0.26 |
-| Strata | 0.07 + 0.01 | 0.10 + 0.02 | 0.10 + 0.05 |
+| Relief | 0.01 + 0.04 | 0.06 + 0.21 | 0.10 + 0.38 |
+| Sheets | 0.01 + 0.04 | 0.01 + 0.08 | 0.04 + 0.13 |
+| Overstrike | 0.00 + 0.01 | 0.02 + 0.05 | 0.02 + 0.07 |
+| Rooms | 0.01 + 0.02 | 0.01 + 0.06 | 0.07 + 0.25 |
+| Recall | 0.01 + 0.03 | 0.04 + 0.09 | 0.06 + 0.19 |
+| Strata | 0.01 + 0.01 | 0.02 + 0.03 | 0.03 + 0.08 |
 
 Nothing is allocated between `start` and the next `start` (tested). Uploading the pixels is not in here.
 To look: `blood build viz.sheet.main -o sheet`, then `./sheet OUT` (`--time`, `--flash`, `--pose`, `--try rock 2`, `--strip 56 rooms`).
+Real music: `./sheet OUT --file PCM RGBA FROM TO COUNT` on the window, the right column and the square; `--follow PCM RGBA` writes
+light, movement, white and dark dots of every frame. PCM is `ffmpeg -i SONG -ar 48000 -ac 2 -f f32le`, RGBA a raw cover, 300 by 300.
