@@ -175,6 +175,7 @@ pub struct Visit {
     page: Page
     scroll: f32 = 0.0
     row: Option<u64> = .None
+    cell: u64 = 0
     sort: Option<Sort> = .None
 }
 
@@ -228,10 +229,14 @@ pub struct State {
     /// The keyboard moved last, so its cursor shows. The pointer hides it.
     pub keys: bool = false
     pub typing: bool = false
+    /// The search field was asked for by key and still shows an older search.
+    pub mark_query: bool = false
     pub peek: u32 = NONE
     /// The control that gets the keyboard once it is drawn.
     pub wish: ui.Id = ui.Id.none()
     pub rail_scroll: f32 = 0.0
+    /// The name of the playlist just made, until it takes its place in the rail and is brought into view.
+    pub made: str = ""
     /// How far Up next is scrolled, which holds while the song at `next_at` plays.
     pub next_scroll: f32 = 0.0
     pub next_at: u64 = 0

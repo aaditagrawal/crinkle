@@ -8,7 +8,8 @@ priv const QUIT_MOST_NS: u64 = 1_900_000_000
 
 pub fn main() -> u8 {
     // Before anything that starts a thread: it changes the environment.
-    let driver = provide { std.sys.Host, EnvSys } {
+    let driver = provide { std.sys.Host, EnvSys, KeySys } {
+        stand_in()
         keep_memory_small()
         choose_driver()
     }
@@ -81,13 +82,14 @@ priv fn play(driver: Option<str>) -> u8
         let card = fork { warm_driver(driver ?? "") }
         let player = fork { c.serve() }
         let desktop = fork { d.serve() }
-        let first = fork { shop.help(c, bell) }
-        let second = fork { shop.help(c, bell) }
+        let first = fork { shop.help(shop.jobs, c, bell) }
+        let second = fork { shop.help(shop.jobs, c, bell) }
+        let third = fork { shop.help(shop.waits, c, bell) }
         let painter = fork { shop.easel.paint(c.tap()) }
         let guard = fork { leave_in_time(leaving) }
         let tidier = fork { give_back(holes) }
         if !attend(c, d, shop, bell, leaving, holes, driver is .Some(_), line) { done = failed("no window can be opened here") }
-        shop.jobs.close()
+        shop.shut()
         shop.easel.stop()
         d.stop()
         faces.join_ok()
@@ -96,6 +98,7 @@ priv fn play(driver: Option<str>) -> u8
         desktop.join_ok()
         first.join_ok()
         second.join_ok()
+        third.join_ok()
         painter.join_ok()
         leaving.close()
         guard.join_ok()

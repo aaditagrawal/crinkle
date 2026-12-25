@@ -1,0 +1,161 @@
+/// Two things the window toolkit does not tell, heard on the way. On Linux it asks libxkbcommon what a key means and takes
+/// the X server's events from libxcb, through the three functions named here. This program has its own functions of those
+/// names, so the question comes here first and goes on to the library's own one, which the loader finds behind ours.
+///
+/// They have no argument to carry what we know, and Blood has no variable outside a function. So the two flags stand in the
+/// process's environment, as `putenv` allows: the text is our own memory, and changing it changes the environment. Both
+/// sides find it by name, a missing one reads as "no", and only the window's thread looks or writes.
+namespace app
+
+/// What the window's side calls: `stand_in` once, before there is a second thread.
+pub shareable extern service KeySys {
+    priv fn getenv(name: std.ffi.CStr) -> Option<std.ffi.Ptr<u8>> = "getenv"
+    priv fn putenv(text: std.ffi.Ptr<u8>) -> i32 = "putenv"
+    priv fn strdup(text: std.ffi.CStr) -> Option<std.ffi.Ptr<u8>> = "strdup"
+    priv fn atoi(text: std.ffi.Ptr<u8>) -> i32 = "atoi"
+    priv fn strnlen(text: std.ffi.Ptr<u8>, most: u64) -> u64 = "strnlen"
+    priv fn memset(at: std.ffi.Ptr<u8>, byte: i32, count: u64) -> std.ffi.Ptr<u8> = "memset"
+    // Only their addresses: with them asked for, the functions are in the program, and the toolkit's calls reach them.
+    @target(os: "linux")
+    @c_symbol("xkb_state_key_get_one_sym")
+    priv fn one_sym() -> std.ffi.CFn<fn(std.ffi.Ptr<()>, u32) -> u32>
+    @target(os: "linux")
+    @c_symbol("xkb_state_key_get_utf32")
+    priv fn utf32() -> std.ffi.CFn<fn(std.ffi.Ptr<()>, u32) -> u32>
+    @target(os: "linux")
+    @c_symbol("xcb_poll_for_event")
+    priv fn poll() -> std.ffi.CFn<fn(std.ffi.Ptr<()>) -> Option<std.ffi.Ptr<u8>>>
+}
+
+/// What the functions below need of the libraries beside the ones they stand in for.
+@target(os: "linux")
+priv extern service XkbSys {
+    fn next(from: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    fn to_utf32(sym: u32) -> u32 = "xkb_keysym_to_utf32"
+    fn keymap(state: std.ffi.Ptr<()>) -> Option<std.ffi.Ptr<()>> = "xkb_state_get_keymap"
+    fn layout(state: std.ffi.Ptr<()>, key: u32) -> u32 = "xkb_state_key_get_layout"
+    fn syms(map: std.ffi.Ptr<()>, key: u32, layout: u32, level: u32, mut syms: Option<std.ffi.Ptr<u32>>) -> i32 = "xkb_keymap_key_get_syms_by_level"
+    fn mod(state: std.ffi.Ptr<()>, name: std.ffi.CStr, kind: i32) -> i32 = "xkb_state_mod_name_is_active"
+}
+
+/// The libraries' own functions, by the address the loader gave.
+@target(os: "linux")
+priv extern service Behind {
+    @indirect
+    fn key(at: u64, state: std.ffi.Ptr<()>, key: u32) -> u32
+    @indirect
+    fn event(at: u64, connection: std.ffi.Ptr<()>) -> Option<std.ffi.Ptr<u8>>
+}
+
+/// `RTLD_NEXT` of <dlfcn.h>: search behind the program itself.
+priv const BEHIND: u64 = std.u64.MAX
+/// `XKB_STATE_MODS_EFFECTIVE`.
+priv const EFFECTIVE: i32 = 8
+
+priv const TYPING: std.ffi.CStr = c"CHILLIFRIES_TYPING"
+priv const HIDDEN: std.ffi.CStr = c"CHILLIFRIES_HIDDEN"
+
+/// Puts the functions below in front of the libraries' and lays out the flags. Call it before any thread starts.
+pub fn stand_in() needs { KeySys } {
+    if std.os.target() is .Linux {
+        let _ = (KeySys.one_sym(), KeySys.utf32(), KeySys.poll())
+        for text in [c"CHILLIFRIES_TYPING=0", c"CHILLIFRIES_HIDDEN=0"] {
+            if KeySys.strdup(text) is .Some(mine) { let _ = KeySys.putenv(mine) }
+        }
+    }
+}
+
+priv fn is_set(name: std.ffi.CStr) -> bool needs { KeySys } {
+    if KeySys.getenv(name) is .Some(text) { KeySys.atoi(text) != 0 } else { false }
+}
+
+priv fn set(name: std.ffi.CStr, on: bool) needs { KeySys } {
+    // The one letter that is there, never past the end.
+    if KeySys.getenv(name) is .Some(text) { let _ = KeySys.memset(text, if on { '1' } else { '0' }, KeySys.strnlen(text, 1)) }
+}
+
+/// Tells the keyboard whether letters are text now. Call it every turn; it costs nothing.
+pub fn tell_typing(on: bool) needs { KeySys } { if std.os.target() is .Linux { set(TYPING, on) } }
+
+/// Whether the window is minimised on X11. Wayland stops asking a hidden window for pictures; X11 goes on taking them.
+pub fn is_hidden() -> bool needs { KeySys } { if std.os.target() is .Linux { is_set(HIDDEN) } else { false } }
+
+/// Whether the layout this key is in writes Latin: most of the 26 places that are letters on a US keyboard are some here.
+priv fn is_latin(map: std.ffi.Ptr<()>, layout: u32) -> bool needs { XkbSys, std.Unsafe } {
+    let n: u32 = 0
+    for i in 0..PLACES.len() {
+        if !is_letter(PLACES.byte(i).to_u32()) { continue }
+        let syms: Option<std.ffi.Ptr<u32>> = .None
+        if XkbSys.syms(map, FIRST_PLACE + i.to_u32(), layout, 0, mut syms) != 1 { continue }
+        if syms is .Some(p) { if is_letter(XkbSys.to_utf32(p.read())) { n += 1 } }
+    }
+    n >= 13
+}
+
+/// What a shortcut means by this key where the layout says `c`, or 0 when it is what the layout says.
+priv fn meant(state: std.ffi.Ptr<()>, key: u32, c: u32) -> u32 needs { KeySys, XkbSys, std.Unsafe } {
+    let command = XkbSys.mod(state, c"Control", EFFECTIVE) > 0 || XkbSys.mod(state, c"Mod4", EFFECTIVE) > 0
+    if !command && is_set(TYPING) { return 0 }
+    let .Some(map) = XkbSys.keymap(state) else { return 0 }
+    let layout = XkbSys.layout(state, key)
+    if layout == std.u32.MAX { return 0 }
+    let shift = XkbSys.mod(state, c"Shift", EFFECTIVE) > 0
+    let to = by_place(key, c, is_latin(map, layout), command, shift)
+    if to != 0 { return to }
+    // Caps Lock makes capitals of what is typed, not of what is meant.
+    if !shift && c >= 'A' && c <= 'Z' { c + 32 } else { 0 }
+}
+
+@target(os: "linux")
+@c_fn("xkb_state_key_get_one_sym")
+pub fn on_one_sym(state: std.ffi.Ptr<()>, key: u32) -> u32 {
+    provide { std.Unsafe } {
+        provide { KeySys, XkbSys, Behind } {
+            let own = XkbSys.next(BEHIND, c"xkb_state_key_get_one_sym")
+            if own == 0 { return 0 }
+            let sym = Behind.key(own, state, key)
+            // A Latin sign's symbol has the number of its character.
+            let to = meant(state, key, XkbSys.to_utf32(sym))
+            if to != 0 { to } else { sym }
+        }
+    }
+}
+
+@target(os: "linux")
+@c_fn("xkb_state_key_get_utf32")
+pub fn on_utf32(state: std.ffi.Ptr<()>, key: u32) -> u32 {
+    provide { std.Unsafe } {
+        provide { KeySys, XkbSys, Behind } {
+            let own = XkbSys.next(BEHIND, c"xkb_state_key_get_utf32")
+            if own == 0 { return 0 }
+            let c = Behind.key(own, state, key)
+            // With Ctrl it is a control character, which nobody asks for.
+            if c != 0 && c < 32 { return c }
+            let to = meant(state, key, c)
+            if to != 0 { to } else { c }
+        }
+    }
+}
+
+/// `UnmapNotify` and `MapNotify` of <xcb/xproto.h>. The toolkit passes the first over.
+priv const UNMAPPED: u8 = 18
+priv const MAPPED: u8 = 19
+
+/// The window is the only one whose coming and going this connection hears of.
+@target(os: "linux")
+@c_fn("xcb_poll_for_event")
+pub fn on_poll(connection: std.ffi.Ptr<()>) -> Option<std.ffi.Ptr<u8>> {
+    provide { std.Unsafe } {
+        provide { KeySys, XkbSys, Behind } {
+            let own = XkbSys.next(BEHIND, c"xcb_poll_for_event")
+            if own == 0 { return .None }
+            let event = Behind.event(own, connection)
+            if event is .Some(e) {
+                // The highest bit says another program sent it.
+                let kind = e.read() & 127
+                if kind == UNMAPPED { set(HIDDEN, true) } else if kind == MAPPED { set(HIDDEN, false) }
+            }
+            event
+        }
+    }
+}

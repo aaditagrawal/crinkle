@@ -286,6 +286,17 @@ test "going back is remembered for 64 pages and no more" {
     assert s.back.len() == 63 && s.page == (.Album { ix: 198 % 30 })
 }
 
+test "going back finds the cursor on the album it left" {
+    let s = ready()
+    tell(mut s, .Open(.Albums))
+    s.cursor = .Some(1)
+    s.cell = 2
+    tell(mut s, .Open(.Album { ix: 6 }))
+    assert s.cursor is .None && s.cell == 0
+    tell(mut s, .Back)
+    assert s.page is .Albums && s.cursor == Option<u64>.Some(1) && s.cell == 2
+}
+
 test "the Songs page lists the library in its own order" {
     let s = ready()
     s.lib.order = [7, 3, 9]

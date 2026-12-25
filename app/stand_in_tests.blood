@@ -1,0 +1,110 @@
+namespace app
+
+/// The library's own calls the tests need to have a keyboard, and the calls the window toolkit makes. Those are the
+/// functions in `stand_in.blood`, as they are for the toolkit.
+priv extern service XkbTestSys {
+    @target(os: "linux")
+    fn context(flags: i32) -> Option<std.ffi.Ptr<()>> = "xkb_context_new"
+    @target(os: "linux")
+    fn keymap(context: std.ffi.Ptr<()>, text: std.ffi.CStr, format: i32, flags: i32) -> Option<std.ffi.Ptr<()>> = "xkb_keymap_new_from_string"
+    @target(os: "linux")
+    fn state(map: std.ffi.Ptr<()>) -> Option<std.ffi.Ptr<()>> = "xkb_state_new"
+    @target(os: "linux")
+    fn hold(state: std.ffi.Ptr<()>, down: u32, latched: u32, locked: u32, down_layout: u32, latched_layout: u32, layout: u32) -> i32 = "xkb_state_update_mask"
+    @target(os: "linux")
+    fn sym(state: std.ffi.Ptr<()>, key: u32) -> u32 = "xkb_state_key_get_one_sym"
+    @target(os: "linux")
+    fn utf32(state: std.ffi.Ptr<()>, key: u32) -> u32 = "xkb_state_key_get_utf32"
+    @target(os: "linux")
+    fn connect(fd: i32, auth: Option<std.ffi.Ptr<()>>) -> Option<std.ffi.Ptr<()>> = "xcb_connect_to_fd"
+    @target(os: "linux")
+    fn poll(connection: std.ffi.Ptr<()>) -> Option<std.ffi.Ptr<u8>> = "xcb_poll_for_event"
+}
+
+/// Two layouts, English and Russian, with the letters a shortcut is made of here and enough others to know them by.
+priv const TWO_LAYOUTS: std.ffi.CStr = c"xkb_keymap {
+xkb_keycodes { minimum = 8; maximum = 255;
+<Q>=24; <W>=25; <E>=26; <R>=27; <T>=28; <Y>=29; <U>=30; <I>=31; <O>=32; <P>=33; <A>=38; <S>=39; <D>=40; <F>=41; <CTL>=37; <SFT>=50; <CAP>=66; };
+xkb_types { virtual_modifiers None;
+type \"ONE\" { modifiers = none; map[none] = Level1; };
+type \"TWO\" { modifiers = Shift+Lock; map[Shift] = Level2; map[Lock] = Level2; }; };
+xkb_compatibility { };
+xkb_symbols { name[Group1]=\"English\"; name[Group2]=\"Russian\"; key.type = \"TWO\";
+key <Q> { [q, Q], [Cyrillic_shorti, Cyrillic_SHORTI] }; key <W> { [w, W], [Cyrillic_tse, Cyrillic_TSE] };
+key <E> { [e, E], [Cyrillic_u, Cyrillic_U] }; key <R> { [r, R], [Cyrillic_ka, Cyrillic_KA] };
+key <T> { [t, T], [Cyrillic_ie, Cyrillic_IE] }; key <Y> { [y, Y], [Cyrillic_en, Cyrillic_EN] };
+key <U> { [u, U], [Cyrillic_ghe, Cyrillic_GHE] }; key <I> { [i, I], [Cyrillic_sha, Cyrillic_SHA] };
+key <O> { [o, O], [Cyrillic_shcha, Cyrillic_SHCHA] }; key <P> { [p, P], [Cyrillic_ze, Cyrillic_ZE] };
+key <A> { [a, A], [Cyrillic_ef, Cyrillic_EF] }; key <S> { [s, S], [Cyrillic_yeru, Cyrillic_YERU] };
+key <D> { [d, D], [Cyrillic_ve, Cyrillic_VE] }; key <F> { [f, F], [Cyrillic_a, Cyrillic_A] };
+modifier_map Control { <CTL> }; modifier_map Shift { <SFT> }; modifier_map Lock { <CAP> };
+key <CTL> { type = \"ONE\", [Control_L] }; key <SFT> { type = \"ONE\", [Shift_L] }; key <CAP> { type = \"ONE\", [Caps_Lock] }; };
+};"
+
+priv const SHIFT: u32 = 1
+priv const LOCK: u32 = 2
+priv const CTRL: u32 = 4
+
+test "the toolkit's question about a key comes to us first and goes on to the library" {
+    if !(std.os.target() is .Linux) { return }
+    provide { KeySys, XkbTestSys } {
+        stand_in()
+        let .Some(context) = XkbTestSys.context(3) else { assert false; return }
+        let .Some(map) = XkbTestSys.keymap(context, TWO_LAYOUTS, 1, 0) else { assert false; return }
+        let .Some(state) = XkbTestSys.state(map) else { assert false; return }
+        // English says what it says, but Caps Lock does not change what a shortcut means.
+        assert XkbTestSys.sym(state, 24) == 'q' && XkbTestSys.utf32(state, 39) == 's'
+        let _ = XkbTestSys.hold(state, 0, LOCK, 0, 0, 0, 0)
+        assert XkbTestSys.utf32(state, 39) == 's'
+        // Russian: by the place, with Shift a capital, and Ctrl+Q is Ctrl+Q.
+        let _ = XkbTestSys.hold(state, 0, 0, 0, 0, 0, 1)
+        assert XkbTestSys.sym(state, 24) == 'q' && XkbTestSys.utf32(state, 39) == 's'
+        let _ = XkbTestSys.hold(state, SHIFT, 0, 0, 0, 0, 1)
+        assert XkbTestSys.utf32(state, 39) == 'S'
+        // In a field a letter is text, and Ctrl still means the place.
+        tell_typing(true)
+        let _ = XkbTestSys.hold(state, 0, 0, 0, 0, 0, 1)
+        assert XkbTestSys.utf32(state, 39) == 'ы' && XkbTestSys.utf32(state, 24) == 'й'
+        let _ = XkbTestSys.hold(state, CTRL, 0, 0, 0, 0, 1)
+        assert XkbTestSys.sym(state, 24) == 'q'
+        tell_typing(false)
+    }
+}
+
+/// An X server without a screen: hears the greeting out, accepts it by protocol 11, and says 32 bytes about itself.
+priv fn greet(server: std.os.Fd) needs { std.sys.Net, std.tasks.Tasks } {
+    let heard = std.bytes.Bytes.new()
+    while heard.len() < 12 {
+        if (try std.sys.Net.recv_upto(server, mut heard, 12)) is .Err(_) { let _ = try std.tasks.sleep(std.time.millis(1)) }
+    }
+    let hello: [u8; 40] = [0; 40]
+    hello[0] = 1
+    hello[2] = 11
+    hello[6] = 8
+    let _ = try std.sys.Net.send(server, hello)
+}
+
+test "a minimised window is known by the events on their way to the toolkit" {
+    if !(std.os.target() is .Linux) { return }
+    provide { KeySys, XkbTestSys, std.sys.Host, std.tasks.PoolTasks } {
+        stand_in()
+        let (ours, server): (std.os.Fd, std.os.Fd) = std.sys.Unix.pair_nonblocking() catch { _ => { assert false; return } }
+        let greeted: Option<std.ffi.Ptr<()>> = .None
+        scope {
+            let greeting = fork { greet(server) }
+            greeted = XkbTestSys.connect(ours.borrow().raw_fd(), .None)
+            greeting.join_ok()
+        }
+        let .Some(connection) = greeted else { assert false; return }
+        assert XkbTestSys.poll(connection) is .None && !is_hidden()
+        // Unmapped, exposed, mapped, and unmapped once more as another program would send it: all of them arrive.
+        for (kind, hidden) in [(18u8, true), (12u8, true), (19u8, false), (146u8, true), (19u8, false)] {
+            let event: [u8; 32] = [0; 32]
+            event[0] = kind
+            assert (try std.sys.Net.send(server, event)) is .Ok(_)
+            assert XkbTestSys.poll(connection).is_some() && is_hidden() == hidden
+        }
+        std.sys.Net.close_quiet(move server)
+        std.sys.Net.close_quiet(move ours)
+    }
+}

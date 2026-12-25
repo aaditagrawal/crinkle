@@ -38,8 +38,12 @@ pub const MAX_ART: u64 = 224
 pub const ART_BUDGET: u64 = 64 * 1024 * 1024
 /// What is kept in any case, so that a small window or a page of rows still finds the covers of the pages before it.
 priv const ART_LEAST: u64 = 8 * 1024 * 1024
-/// A cover that lost its colour drains away for half a second and is no longer asked for: this many frames.
-priv const DRAINS_FOR: u64 = 90
+/// A cover that lost its colour drains away for half a second, and is no longer asked for meanwhile.
+priv const DRAINS_NS: u64 = 1_000_000_000
+/// Larger ones, as now playing shows, are not kept for later at all: one takes as much as all of a page.
+priv const ART_LARGE: u64 = 2 * 1024 * 1024
+/// How long the fullest page is remembered.
+priv const RECALLS_NS: u64 = 20_000_000_000
 /// Covers come at most this many pixels wide from the server's 600; what is shown larger has no more in it.
 pub const ART_MOST: u32 = 1200
 priv const MAX_WANTS: u64 = 256
@@ -53,6 +57,8 @@ struct Held {
     bytes: u64
     /// The last frame that drew it. Written while drawing, when the state is only borrowed.
     seen: Atomic<u64>
+    /// Since when it is out of sight, 0 while it is shown.
+    gone_ns: u64
 }
 
 pub struct Covers {
@@ -65,8 +71,9 @@ pub struct Covers {
     priv want_n: Atomic<u64>
     priv frame: Atomic<u64>
     priv bytes: u64
-    /// The most that one frame showed, sinking slowly: a page that is left can come back whole.
+    /// The most that one frame of late showed, and when: a page that is left can come back whole.
     priv tide: u64
+    priv tide_ns: u64
 }
 
 /// What a picture takes on the graphics card: rows of whole tiles, 128 bytes by 32 lines, as Intel's cards lay them out.
@@ -75,7 +82,7 @@ priv fn weight(w: u32, h: u32) -> u64 { ((w.to_u64() * 4 + 127) / 128) * 128 * (
 pub fn Covers.new() -> Covers {
     let wants: Vec<Atomic<u64>> = Vec.with_capacity<Atomic<u64>>(MAX_WANTS)
     for _ in 0..MAX_WANTS { wants.push(Atomic.new(0)) }
-    Covers { held: [], index: Map.new(), pending: Set.new(), failed: Set.new(), wants, want_n: Atomic.new(0), frame: Atomic.new(1), bytes: 0, tide: 0 }
+    Covers { held: [], index: Map.new(), pending: Set.new(), failed: Set.new(), wants, want_n: Atomic.new(0), frame: Atomic.new(1), bytes: 0, tide: 0, tide_ns: 0 }
 }
 
 /// The picture for `a` if it is on the GPU. If not, it is noted as wanted and the slot stays empty this frame.
@@ -127,6 +134,12 @@ fn Covers.want_at(c: Covers, i: u64) -> u64 {
     std.sync.Atomic.load<u64>(wants[i], .Relaxed)
 }
 
+/// The last frame that drew the picture at `i`.
+fn Covers.seen_at(c: Covers, i: u64) -> u64 {
+    let held: [Held] = c.held.view_of()
+    std.sync.Atomic.load<u64>(held[i].seen, .Relaxed)
+}
+
 /// Whether pictures are being painted or wanted.
 pub fn Covers.busy(c: Covers) -> bool { c.pending.len() > 0 || c.want_n.load(.Relaxed) > 0 }
 
@@ -158,38 +171,50 @@ fn Covers.stalest(c: Covers, incoming: u64) -> Option<u64> {
     best
 }
 
-/// How much may stay: what the last frame showed and as much again above and below it, so that scrolling back finds
-/// every cover, or the largest page of late beside it.
-fn Covers.room(mut c: Covers) -> u64 {
-    let now = c.frame.load(.Relaxed)
+/// Notes which pictures the last frame did not show and since when, and says how much may stay: what it showed and as
+/// much again above and below, so that scrolling back finds every cover, or the fullest page of late and a few beside it.
+fn Covers.survey(mut c: Covers, now_ns: u64) -> u64 {
+    let frame = c.frame.load(.Relaxed)
     let shown: u64 = 0
-    let held: [Held] = c.held.view_of()
-    for i in 0..held.len() { if std.sync.Atomic.load<u64>(held[i].seen, .Relaxed) == now { shown += held[i].bytes } }
-    c.tide = std.num.max<u64>(shown, c.tide - c.tide / 512)
-    std.num.max<u64>(std.num.max<u64>(shown * 3, shown + c.tide), ART_LEAST)
+    for i in 0..c.held.len() {
+        if c.seen_at(i) == frame {
+            shown += c.held[i].bytes
+            c.held[i].gone_ns = 0
+        } else if c.held[i].gone_ns == 0 { c.held[i].gone_ns = now_ns }
+    }
+    if shown >= c.tide || now_ns - c.tide_ns > RECALLS_NS {
+        c.tide = shown
+        c.tide_ns = now_ns
+    }
+    std.num.max<u64>(std.num.max<u64>(shown * 3, shown + c.tide + ART_LEAST / 4), ART_LEAST)
 }
 
-/// The held picture there is no room for: the one unseen for longest, never one that is on screen or draining away.
-fn Covers.spare(c: Covers, room: u64) -> Option<u64> {
-    if c.bytes <= room { return .None }
-    let now = c.frame.load(.Relaxed)
+/// A held picture to let go: a large one out of use, or, when there is no room, the one unseen for longest. Never one
+/// that is on screen or draining away.
+fn Covers.spare(c: Covers, room: u64, now_ns: u64) -> Option<u64> {
     let best: Option<u64> = .None
-    let oldest: u64 = now
+    let oldest = c.frame.load(.Relaxed)
     let held: [Held] = c.held.view_of()
     for i in 0..held.len() {
-        let seen = std.sync.Atomic.load<u64>(held[i].seen, .Relaxed)
-        if seen >= oldest || (Art.unpack(held[i].key).look is .Colour && now - seen < DRAINS_FOR) { continue }
-        oldest = seen
-        best = .Some(i)
+        if held[i].gone_ns == 0 { continue }
+        let large = held[i].bytes > ART_LARGE
+        if large || Art.unpack(held[i].key).look is .Colour {
+            if now_ns - held[i].gone_ns < DRAINS_NS { continue }
+            if large { return .Some(i) }
+        }
+        let seen = c.seen_at(i)
+        if seen < oldest {
+            oldest = seen
+            best = .Some(i)
+        }
     }
-    best
+    if c.bytes > room { best } else { .None }
 }
 
 /// Once a turn: lets go of the covers that the pages of late have no use for.
-pub fn Covers.trim(mut c: Covers, mut w: ui.Window) needs { ui.WindowHost } {
-    if c.bytes <= ART_LEAST { return }
-    let room = c.room()
-    while c.spare(room) is .Some(at) { w.release_image(c.drop_at(at)) }
+pub fn Covers.trim(mut c: Covers, mut w: ui.Window, now_ns: u64) needs { ui.WindowHost } {
+    let room = c.survey(now_ns)
+    while c.spare(room, now_ns) is .Some(at) { w.release_image(c.drop_at(at)) }
 }
 
 /// Files an uploaded picture under its name.
@@ -198,7 +223,7 @@ pub fn Covers.keep(mut c: Covers, a: Art, image: ui.ImageId, bytes: u64) {
     let _ = c.pending.remove(key)
     if image.is_none() { return }
     c.index.insert(key, c.held.len())
-    c.held.push(Held { key, image, bytes, seen: Atomic.new(c.frame.load(.Relaxed)) })
+    c.held.push(Held { key, image, bytes, seen: Atomic.new(c.frame.load(.Relaxed)), gone_ns: 0 })
     c.bytes += bytes
 }
 

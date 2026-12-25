@@ -515,6 +515,36 @@ test "new playlists take the page, the way back and the source along" {
     assert s.page is .Home && s.source == NONE
 }
 
+/// Twenty playlists, `name` among them as the tenth when it is there.
+priv fn many_lists(name: str) -> Vec<core.Playlist> {
+    let out: Vec<core.Playlist> = []
+    for i in 0u64..20 {
+        if i == 9 && !name.is_empty() { out.push(core.Playlist { id: "new $name", name: name.clone() }) }
+        out.push(core.Playlist { id: "m$i", name: "Mix $i" })
+    }
+    out
+}
+
+test "a playlist just made comes into view, and one from elsewhere leaves the rail alone" {
+    let h = Host {}
+    let s = queued(mut h)
+    let _ = h.learns(mut s, .Playlists(many_lists("")))
+    s.rail_scroll = 0.0
+    s.made = "Night"
+    // Room for five rows.
+    s.h = TOP_H + PLAYER_H + RAIL_ROW_H * 6.0
+    let room = rail_room(s.grid())
+    assert h.learns(mut s, .Playlists(many_lists("Day")))
+    assert s.rail_scroll == 0.0
+    let _ = h.learns(mut s, .Playlists(many_lists("")))
+    assert h.learns(mut s, .Playlists(many_lists("Night")))
+    assert s.made.is_empty() && s.rail_scroll == RAIL_ROW_H * 10.0 - room && s.rail_scroll > 0.0
+    // A playlist opened while half of it is out of sight comes in whole.
+    s.rail_scroll = 100.0
+    do_all(mut s, [.Open(.Playlist { ix: 1 })])
+    assert s.rail_scroll == RAIL_ROW_H
+}
+
 test "after signing out nothing of the listener before comes back" {
     let h = Host {}
     let s = queued(mut h)
@@ -546,4 +576,21 @@ test "repeat goes both ways" {
     assert h.now_playing(s).repeat is .Track
     assert h.learns(mut s, .Music { obeyed: 1, now: core.Player { entry: 11, song: 0, playing: true, can_next: true } })
     assert !s.player.repeat && h.now_playing(s).can_next
+}
+
+test "a cover the server is slow with holds up no library" {
+    provide { std.sys.Host } {
+        let .Some(shop) = (move try Shop.new("nowhere")).ok() else {
+            assert false
+            return
+        }
+        shop.give(.Lay(3))
+        shop.give(.Dress(3))
+        let s = State {}
+        shop.take(mut s, .Shelve(core.Library {}))
+        assert shop.jobs.try_recv() is .Ok(.Shelve(_))
+        assert shop.waits.try_recv() is .Ok(.Lay(3))
+        assert shop.waits.try_recv() is .Ok(.Dress(3))
+        shop.close()
+    }
 }

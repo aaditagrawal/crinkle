@@ -56,7 +56,7 @@ priv fn held_song(page: Page) -> Rig {
 
 fn letter(c: str) -> ui.KeyIn { .Char { ch: c.byte(0).to_u32() } }
 
-test "a press that moves less than four points is a click, and one that moved further is never one" {
+test "a press that hardly moves is a click, and one that was carried away is never one" {
     let r = held_song(.Songs)
     let .Some(at) = r.w.rect_of(cell_id(3, 0)) else { assert false; return }
     let (x, y) = (at.x + 120.0, at.y + 20.0)
@@ -66,14 +66,39 @@ test "a press that moves less than four points is a click, and one that moved fu
     assert r.s.carried() is .None && r.s.asks.is_empty()
     r.put_down(x + 2.5, y - 2.5)
     assert r.s.press is .None && r.s.player.song == 2 && asked(mut r.s) == [Ask.Start]
-    // Four points lift it, and taking it back to where it was does not make it a click again.
+    // Four points lift it. Carried away and taken back to where it was, it is no click again.
     let queue = r.s.queue.clone()
     r.send(.Down { x, y })
     r.carry(x, y + 4.0)
     assert r.s.carried() is .Some(_)
+    r.carry(x, y + NEAR)
     r.carry(x, y)
     r.put_down(x, y)
     assert r.s.press is .None && r.s.asks.is_empty() && r.s.queue == queue && r.s.player.song == 2
+}
+
+test "a click counts when the hand slips a little, or is gone before the button is up" {
+    let r = held_song(.Songs)
+    let .Some(at) = r.w.rect_of(cell_id(3, 0)) else { assert false; return }
+    let (x, y) = (at.x + 120.0, at.y + 20.0)
+    r.carry(x, y)
+    r.send(.Down { x, y })
+    r.carry(x + 9.0, y + 5.0)
+    r.put_down(x + 9.0, y + 5.0)
+    assert r.s.press is .None && r.s.player.song == 2 && asked(mut r.s) == [Ask.Start]
+    // Even over something that would take it: nobody aims so fast.
+    let queue = r.s.queue.clone()
+    let (far_x, far_y) = gap_over(r.s, 1)
+    r.s.now_ns = 1_000_000_000
+    r.send(.Down { x, y })
+    r.s.now_ns += QUICK_NS - 1
+    r.put_down(far_x, far_y)
+    assert r.s.queue == queue && asked(mut r.s).len() == 1
+    r.send(.Down { x, y })
+    r.carry(far_x, far_y)
+    r.s.now_ns += QUICK_NS
+    r.put_down(far_x, far_y)
+    assert r.s.queue.len() == queue.len() + 1
 }
 
 test "the cover lies under the pointer, on the same frame, and whole at the window's edge" {
@@ -358,6 +383,22 @@ test "in the search field these keys only write" {
     r.key(.Delete)
     assert r.s.query == "no a" && r.s.queue == queue && !r.s.player.repeat && r.s.page is .Search
     for ask in asked(mut r.s) { assert ask is .Search }
+}
+
+test "searching again by key replaces the last search" {
+    let r = held_song(.Songs)
+    r.key(letter("/"))
+    r.type_in("low")
+    rest_focus(mut r.w, mut r.s)
+    r.type_in("er")
+    assert r.s.query == "lower" && !r.s.mark_query
+    r.say(.Open(.Songs))
+    r.key(.Escape)
+    let before = r.s.query.clone()
+    r.key(letter("/"))
+    rest_focus(mut r.w, mut r.s)
+    r.type_in("sun")
+    assert before == "lower" && r.s.query == "sun"
 }
 
 test "O repeats the song, and choosing another one ends it" {

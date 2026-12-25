@@ -125,6 +125,8 @@ pub struct Mind {
     priv sync_turn: u64 = 0
     /// Syncs that failed in a row, and whether one went well in this run.
     priv unsynced: u32 = 0
+    /// How often in a row the server did not take the queue.
+    priv unpushed: u32 = 0
     /// Another one fell due while one runs, which may have asked too early.
     priv sync_again: bool = false
     priv current: bool = false
@@ -332,6 +334,9 @@ pub fn Mind.tick(mut m: Mind, now: Now) {
     soak(mut m, now)
     settle(mut m)
 }
+
+/// How often the queue is offered again before the next change of it has to do.
+priv const PUSH_TRIES: u32 = 6
 
 /// Waits 1 s, 2 s, 4 s and so on up to a minute.
 priv fn backoff(tries: u32) -> u64 { std.num.min<u64>(1000 << std.num.min<u32>(tries, 6).to_u64(), 60_000) }
@@ -1096,7 +1101,12 @@ pub fn Mind.hear(mut m: Mind, move n: News, now: Now) {
         }
         .QueueSaved(ok) => wrote_queue(mut m, ok)
         .SettingsSaved(ok) => wrote_settings(mut m, ok)
-        .QueuePushed => m.owed.push = m.owed.push.saturating_sub(1)
+        .QueuePushed(ok) => {
+            m.owed.push = m.owed.push.saturating_sub(1)
+            m.unpushed = if ok { 0 } else { m.unpushed + 1 }
+            // The end of an outage sends it by itself.
+            if !ok && m.unpushed <= PUSH_TRIES && m.trouble is .None && !m.is_quitting() { m.push_at = soon(m, m.push_at, backoff(m.unpushed)) }
+        }
     }
     settle(mut m)
 }
@@ -1193,6 +1203,7 @@ priv fn settle(mut m: Mind) {
         m.seen_rev = m.queue.rev
         m.save_at = soon(m, m.save_at, 300)
         m.push_at = soon(m, m.push_at, 3000)
+        m.unpushed = 0
     }
     if (m.repeat != 0) != m.seen_repeat {
         m.seen_repeat = m.repeat != 0

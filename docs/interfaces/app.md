@@ -80,7 +80,8 @@ nothing plays: then there is no timer and no frame. Without the font files the s
 ## Songs under the hand (`carry.blood`, `order.blood`)
 
 `takes(v, load, tap)` after a control makes it something to take along. The press is kept in `s.press` and becomes a drag
-4 points on; let go before that it is the click `tap`, afterwards never. `State.goal(grid)` says what would take it, from
+4 points on. Let go before that it is the click `tap`; also within 0.2 s, wherever the hand is by then, and when it never was 16 points
+away and nothing there takes the load. `State.goal(grid)` says what would take it, from
 the pointer and the grid alone: `Next { place }`, `List { ix }` (not `fixed`), `NewList`, or `None`. The picture and the
 drop both ask it. While something is carried, rows show no tint and only Escape and quitting are bound. A list with
 something at its edge scrolls by itself (`EdgeTick`) and stops at its end.
@@ -119,7 +120,7 @@ pub fn Easel.show(e: Easel, mut s: State, mut slot) -> bool     // each turn: ha
 
 - One picture is under way at a time. The painter paints, rings a bell of its own, and waits until the window says that the
   screen took it. A window nobody sees never says so. Paused, calm (one still pose) or without a board nobody waits for a timer.
-  X11 does not tell a minimised window apart, so `board_linux.c` listens for it. A window merely covered under X11 goes on.
+  X11 does not tell a minimised window apart, so `stand_in.blood` listens for it (`is_hidden`). A window merely covered under X11 goes on.
 - A new picture replaces the image in the last frame and flushes it: nothing is declared, laid out or shaped.
 - It is drawn for the moment it will be seen: `SEEN_AFTER_S` and half the time it stays. A click track in the null output is seen
   within 20 ms of when it is heard, at both paces; the test is in `board_tests.blood`.
@@ -162,9 +163,9 @@ while one has the focus. Now playing: Left and Right move 5 seconds, Up and Down
 Ctrl/Cmd `+`, `-` and `0`: a larger, a smaller and the desktop's own interface, also while signing in.
 
 A letter goes by what the layout says, and by the key's place where the layout is not Latin (Russian, Greek, Hebrew, Arabic, Thai, Hindi).
-On Linux `keys_linux.blood` puts itself before the two xkbcommon calls with which `ui` reads a key, so all of `ui`'s own chords, Ctrl+Q first
+On Linux `stand_in.blood` puts itself before the two xkbcommon calls with which `ui` reads a key, so all of `ui`'s own chords, Ctrl+Q first
 among them, follow too. What is typed into a field stays as the layout has it: the host says each turn whether one has the caret
-(`tell_typing`). Elsewhere `same_place(mut v, letter, mods) { msg }` binds the letter and its neighbours in those layouts. Bind plain and
+(`tell_typing`). A `main` that opens a window calls `stand_in()` before anything starts a thread. Elsewhere `same_place(mut v, letter, mods) { msg }` binds the letter and its neighbours in those layouts. Bind plain and
 Ctrl/Cmd letters with it.
 
 ## Scale

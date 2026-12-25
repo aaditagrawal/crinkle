@@ -314,9 +314,6 @@ fn Easel.paint_as(e: Easel, move ears: sound.Tap, move by: Painter) needs { std.
 
 // ---- the window's side ----
 
-/// Whether the window is minimised, where nobody else would say so: `board_linux.c`.
-priv fn is_hidden() -> bool needs { KeySys } { if std.os.target() is .Linux { KeySys.hidden() != 0 } else { false } }
-
 /// The picture of the board on the GPU, and what it shows.
 @derive(Copy)
 pub struct Plate {

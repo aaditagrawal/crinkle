@@ -137,8 +137,8 @@ fn Core.talk(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Random, std.
             }
             .List { ticket, list, edit, before } => c.send_edit(mut tried, ticket, list, edit, before)
             .Push { songs, at, ms } => {
-                if !c.is_troubled() && !songs.is_empty() { let _ = c.ask({ s => try nav.save_queue(s, songs, at, ms) }) }
-                c.note(.Wrote(.QueuePushed))
+                let ok = songs.is_empty() || (!c.is_troubled() && !(answer_of(c.ask({ s => try nav.save_queue(s, songs, at, ms) })) is .Later))
+                c.note(.Wrote(.QueuePushed(ok)))
             }
         }
     }

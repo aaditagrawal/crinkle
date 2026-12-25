@@ -84,7 +84,7 @@ pub fn State.serve_covers(mut s: State, mut w: ui.Window, jobs: std.sync.Channel
         }
         sent += 1
     }
-    s.covers.trim(mut w)
+    s.covers.trim(mut w, std.perf.now_ns())
     let orders: Vec<Art> = []
     s.covers.take_wants(mut orders)
     for a in orders { let _ = jobs.try_send(a) }

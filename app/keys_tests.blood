@@ -1,9 +1,7 @@
 namespace app
 
 /// What a shortcut hears for the key at evdev's number `code`, whose layout says `says`.
-priv fn heard(code: u32, says: u32, latin: bool, command: bool, shift: bool = false) -> u32 {
-    place_of(code + 8, says, latin, command, shift)
-}
+priv fn heard(code: u32, says: u32, latin: bool, command: bool, shift: bool = false) -> u32 { by_place(code + 8, says, latin, command, shift) }
 
 test "a shortcut is found by the key's place on a layout without Latin letters" {
     // Q in Russian, Greek and Hebrew, whose own signs are shortcuts elsewhere.

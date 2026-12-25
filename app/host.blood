@@ -293,6 +293,15 @@ priv fn Host.take_lists(mut h: Host, mut s: State, move lists: Vec<core.Playlist
     for one in move lists { s.lib.playlists.push(playlist_of(move one)) }
     s.source = s.lib.source_row(h.source)
     s.refresh()
+    if !s.made.is_empty() {
+        for i in 0..s.lib.playlists.len() {
+            if s.lib.playlists[i].name == s.made && !rows.contains(i.to_u32()) {
+                s.made = ""
+                show_list(mut s, i.to_u32())
+                break
+            }
+        }
+    }
 }
 
 priv fn go_home(mut s: State) {
@@ -714,6 +723,8 @@ pub enum Job {
 /// What the window's thread shares with its helpers.
 pub struct Shop {
     pub jobs: std.sync.Channel<Job>
+    /// Jobs that may wait for the server. Behind them a new library, and all news after it, would wait as well.
+    pub waits: std.sync.Channel<Job>
     pub shelved: std.sync.Channel<Library>
     /// Faces for scripts that turned up, each before the library that needs it.
     pub families: std.sync.Channel<Family>
@@ -732,16 +743,17 @@ pub struct Shop {
 /// `cache` is a folder of the app's own. Panels read covers from files, one at a time, in a folder inside it.
 pub fn Shop.new(cache: str) -> Shop needs { std.sys.Unix } fails { std.sys.IoError } {
     let easel = Easel.new()?
-    Shop { easel: move easel, folder: std.path.join(cache, "panel"), laid: std.sync.Channel.new(0), jobs: std.sync.Channel.new(0), fields: std.sync.Channel.new(0), shelved: std.sync.Channel.new(0), families: std.sync.Channel.new(0), painted: std.sync.Channel.new(0), orders: std.sync.Channel.new(0) }
+    Shop { easel: move easel, folder: std.path.join(cache, "panel"), laid: std.sync.Channel.new(0), jobs: std.sync.Channel.new(0), waits: std.sync.Channel.new(0), fields: std.sync.Channel.new(0), shelved: std.sync.Channel.new(0), families: std.sync.Channel.new(0), painted: std.sync.Channel.new(0), orders: std.sync.Channel.new(0) }
 }
 
 pub fn Shop.close(move p: Shop) needs { std.sys.Net } {
-    let Shop { easel, jobs, shelved, painted, orders, laid, families, fields, .. } = move p
+    let Shop { easel, jobs, waits, shelved, painted, orders, laid, families, fields, .. } = move p
     std.sync.Channel.release(move fields)
     std.sync.Channel.release(move families)
     std.sync.Channel.release(move laid)
     easel.close()
     std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move waits)
     std.sync.Channel.release(move shelved)
     std.sync.Channel.release(move painted)
     std.sync.Channel.release(move orders)
@@ -758,11 +770,22 @@ priv fn Shop.lay(p: Shop, c: core.Core, cover: u32) -> str needs { http.Client, 
     path
 }
 
-/// Does jobs until `jobs` closes. Run two, each in its own fork.
-pub fn Shop.help(p: Shop, c: core.Core, bell: Bell) needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Random, std.tasks.Tasks, desk.FontSys } {
+/// Tells the helpers that no more jobs come.
+pub fn Shop.shut(p: Shop) {
+    p.jobs.close()
+    p.waits.close()
+}
+
+/// Hands over a job. What may wait for the server never holds up the rest.
+fn Shop.give(p: Shop, move job: Job) {
+    if job is .Lay(_) | .Dress(_) { let _ = p.waits.try_send(move job) } else { let _ = p.jobs.try_send(move job) }
+}
+
+/// Does jobs from `jobs` or `waits` until it closes. Run two on `jobs` and one on `waits`, each in its own fork.
+pub fn Shop.help(p: Shop, from: std.sync.Channel<Job>, c: core.Core, bell: Bell) needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Random, std.tasks.Tasks, desk.FontSys } {
     let known = Scripts {}
     loop {
-        let job = match move try p.jobs.recv() {
+        let job = match move try from.recv() {
             .Ok(job) => move job
             .Err(_) => return
         }
@@ -795,7 +818,7 @@ pub fn Shop.help(p: Shop, c: core.Core, bell: Bell) needs { http.Client, std.sys
 pub fn Covers.frames(c: Covers) -> u64 { c.frame.load(.Relaxed) }
 
 /// Hands an errand to the helpers.
-priv fn Shop.take(p: Shop, mut s: State, move e: Errand) {
+fn Shop.take(p: Shop, mut s: State, move e: Errand) {
     match move e {
         .None => {}
         .Shelve(l) => { let _ = p.jobs.try_send(.Shelve(move l)) }
@@ -893,7 +916,7 @@ priv fn Host.keep_art(mut h: Host, s: State, p: Shop) {
     if song.cover == h.art { return }
     h.art = song.cover
     h.art_file.clear()
-    if song.cover != 0 { let _ = p.jobs.try_send(.Lay(song.cover)) }
+    if song.cover != 0 { p.give(.Lay(song.cover)) }
 }
 
 /// Takes in all news there is. True when the window has something new to show.
@@ -940,7 +963,7 @@ priv fn Host.catch_keys(mut h: Host, mut s: State, c: core.Core, d: desk.Desk, m
 /// Shows the visualiser's next picture and tells its painter what the window wants. True when the window must be drawn.
 priv fn Host.keep_board(h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, p: Shop) -> bool needs { ui.WindowHost, std.sys.Net, KeySys } {
     if h.over { return false }
-    if p.easel.ask(mut s) is .Some(cover) { let _ = p.jobs.try_send(.Dress(cover)) }
+    if p.easel.ask(mut s) is .Some(cover) { p.give(.Dress(cover)) }
     let .Some(at) = r.find_slot(.Main) else { return false }
     let leased = r.take_slot(at)
     let anew = false

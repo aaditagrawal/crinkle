@@ -40,6 +40,8 @@ priv struct Sim {
     /// The queue as the disk has it, once it was written.
     disk: Option<Vec<u32>> = .None
     pushed: u64 = 0
+    /// The server does not take the queue.
+    push_fails: bool = false
     starred: Vec<bool> = []
     played: Vec<u32> = []
     byes: u64 = 0
@@ -263,7 +265,7 @@ priv fn work_all(mut s: Sim, mut t: std.Tape) {
             }
             .PushQueue => {
                 s.pushed += 1
-                if !s.dead_disk { post(mut s, lag(mut t, s), .QueuePushed) }
+                if !s.dead_disk { post(mut s, lag(mut t, s), .QueuePushed(!s.push_fails)) }
             }
             .Bye => s.byes += 1
         }

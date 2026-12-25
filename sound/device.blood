@@ -362,7 +362,7 @@ priv fn Device.rest(mut d: Device) needs { AlsaSys, QueueSys } {
         .Alsa(a) => a.rest()
         .Queue => {
             d.queues[0].rest()
-            for i in 0..d.parked.len() { d.parked[i].rest() }
+            for q in mut d.parked { q.rest() }
         }
         .Null { .. } => { d.line = .Null { began_ns: 0, sent: 0, running: false } }
         _ => {}

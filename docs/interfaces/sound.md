@@ -17,6 +17,7 @@ Engine.discard(move e: Engine)                                            // one
 
 Deck.share(d) -> Deck        Deck.close(move d)        Deck.quit(d)       // quit: fades out, `run` returns within 0.2 s
 Deck.load(d, move track: Track) -> u64                                    // replaces everything; answers the generation
+Deck.swap(d, move track: Track, play: bool) -> u64                        // `load`, then play or pause; nothing of the old song is heard on the way
 Deck.enqueue(d, move track: Track) -> u64                                 // what follows, gapless; replaces the earlier one
 Deck.unqueue(d)              Deck.stop(d)              Deck.seek(d, ms: u64)
 Deck.play(d)                 Deck.pause(d)             Deck.is_playing(d) -> bool
@@ -88,6 +89,8 @@ The worker's loop: `next` waits for an order; request `Range: bytes=<from>-`; `s
 - No length at all (transcode): just `done` at the end. With a known length, `done` too early counts as `lost`.
 - An error page needs no care: it fails as `NotAudio`. For a 404 or 403 call `refuse(code)`: `Failed { Refused { code } }`.
 - Closing a feed without `done` or `refuse` leaves the song starving for ever.
+- A song starts with 0.15 s decoded beyond the output's buffer. Run dry, it goes on with 0.4 s, and with twice as much each time it
+  happens again in the same song, up to 2 s.
 - With the 4 MB ring a song is decoded 8.9 s ahead at 44.1 kHz and 2 s at 192 kHz: have the next song's first bytes by then.
 ## Waveforms
 ```blood
@@ -141,6 +144,9 @@ if p.phase is .Playing { ear.look(p.now) } else { ear.rest(dt) }
 - Pause, seek and skip fade over 12 ms. A pause is heard after the device buffer, about 120 ms. A seek or skip takes back what the
   device has not played yet, all but a fifth of the buffer, so it is heard after about 40 ms; where the device can't take frames
   back, after the whole buffer. The buffer doubles up to 500 ms after two underruns. The device closes after 20 s of silence.
+- On a Mac the buffer is half of `buffer_ms`. A seek or skip fades out in the queue itself (8 ms), empties it and goes on in the
+  same queue, which is heard after about 27 ms. The queue of another rate opens beside the old one, 80 to 420 ms the first time;
+  up to three stay open without sound while music plays, so going back to a rate costs no more than any skip.
 - Playing through PipeWire: 0.7 % of one core at 16/44.1 and at 24/96. Memory: 4 MB ring (Chillifries asks for 2, 4.5 s ahead), plus the source windows,
   which are taken in 256 KB pieces that go back to the system when read past. A paused player whose bytes are all there wakes nothing.
 

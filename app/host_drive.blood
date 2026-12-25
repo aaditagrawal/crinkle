@@ -9,6 +9,7 @@
 namespace app.drive
 
 pub fn main() -> u8 {
+    provide { app.KeySys } { app.stand_in() }
     provide {
         ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, desk.Host, sound.Native, app.KeySys,
         http.DnsLookup, http.Client.Reactor(nav.network()), http.Client.DecompressWith(nav.unpacking()),
@@ -48,17 +49,19 @@ fn run() -> u8
     scope {
         let player = fork { c.serve() }
         let desktop = fork { d.serve() }
-        let first = fork { shop.help(c, bell) }
-        let second = fork { shop.help(c, bell) }
+        let first = fork { shop.help(shop.jobs, c, bell) }
+        let second = fork { shop.help(shop.jobs, c, bell) }
+        let third = fork { shop.help(shop.waits, c, bell) }
         let painter = fork { shop.easel.paint(c.tap()) }
         steps(args, c, d, shop, bell)
-        shop.jobs.close()
+        shop.shut()
         shop.easel.stop()
         d.stop()
         player.join_ok()
         desktop.join_ok()
         first.join_ok()
         second.join_ok()
+        third.join_ok()
         painter.join_ok()
     }
     say("ended")

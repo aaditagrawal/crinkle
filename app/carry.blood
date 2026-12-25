@@ -4,6 +4,10 @@ namespace app
 
 /// How far a press moves before it lifts what it holds. Less is a click.
 const LIFT: f32 = 4.0
+/// What is let go this close to where it was taken, and never was further away, was not carried anywhere.
+const NEAR: f32 = 16.0
+/// Nobody aims within this time: a hand that leaves while it still lets go of the button meant a click.
+const QUICK_NS: u64 = 200_000_000
 /// How close to an edge a list begins to scroll by itself, and how fast it goes at the very edge, in points a tick.
 const EDGE: f32 = 40.0
 const EDGE_SPEED: f32 = 14.0
@@ -39,6 +43,10 @@ pub struct Press {
     pub y: f32
     /// It has moved far enough to be a drag, and stays one.
     pub lifted: bool = false
+    /// It has been further away than `NEAR`.
+    strayed: bool = false
+    /// When it was taken.
+    since_ns: u64 = 0
     /// The song that lay at a `Load.Next`, to know the entry again after the queue moved on.
     song: u32 = NONE
 }
@@ -207,14 +215,15 @@ fn grab(mut s: State, load: Load, tap: Tap, x: f32, y: f32) {
     }
     s.keys = false
     s.next_focus = .None
-    s.press = .Some(Press { load, tap, from_x: x, from_y: y, x, y, song })
+    s.press = .Some(Press { load, tap, from_x: x, from_y: y, x, y, song, since_ns: s.now_ns })
 }
 
 fn carry(mut s: State, x: f32, y: f32, mut cmds: ui.Cmds<Msg>) {
     let .Some(p) = s.press else { return }
     let (dx, dy) = (x - p.from_x, y - p.from_y)
     let lifted = p.lifted || dx * dx + dy * dy >= LIFT * LIFT
-    s.press = .Some(Press { x, y, lifted, ..p })
+    let strayed = p.strayed || dx * dx + dy * dy >= NEAR * NEAR
+    s.press = .Some(Press { x, y, lifted, strayed, ..p })
     // Escape is a key too, and must not draw a frame around the row that was let go.
     if lifted && !p.lifted { cmds.focus(ui.Id.none()) }
     if lifted && !s.edging && edge_pull(s) != 0.0 {
@@ -223,13 +232,20 @@ fn carry(mut s: State, x: f32, y: f32, mut cmds: ui.Cmds<Msg>) {
     }
 }
 
-/// Lets go: a click when nothing was lifted, otherwise what lies under the hand takes it.
+/// Whether a press that is let go was no more than a click with an unsteady hand.
+fn Press.is_click(p: Press, goal: Goal, now_ns: u64) -> bool {
+    if !p.lifted { return true }
+    if p.tap is .None { return false }
+    (p.since_ns != 0 && now_ns - p.since_ns < QUICK_NS) || (!p.strayed && goal is .None)
+}
+
+/// Lets go: a click when nothing was carried, otherwise what lies under the hand takes it.
 fn let_go(mut s: State, mut cmds: ui.Cmds<Msg>) {
     let .Some(p) = s.press else { return }
     let g = s.grid()
     let goal = s.goal(g)
     s.press = .None
-    if !p.lifted {
+    if p.is_click(goal, s.now_ns) {
         match p.tap {
             .None => {}
             .Play { from, at } => on(mut s, .Play { from, at }, mut cmds)
@@ -282,6 +298,13 @@ fn scroll_rail(mut s: State, dy: f32) {
     s.rail_scroll = std.num.clamp<f32>(s.rail_scroll + dy, 0.0, most)
 }
 
+/// Scrolls the rail just so far that the playlist in row `ix` is seen whole.
+fn show_list(mut s: State, ix: u32) {
+    let top = ix.to_f32() * RAIL_ROW_H
+    let room = rail_room(s.grid())
+    if top < s.rail_scroll { s.rail_scroll = top } else if top + RAIL_ROW_H > s.rail_scroll + room { scroll_rail(mut s, top + RAIL_ROW_H - room - s.rail_scroll) }
+}
+
 fn scroll_next(mut s: State, dy: f32) {
     let y = s.next_y(s.grid()) + dy
     s.next_at = s.at
@@ -291,9 +314,19 @@ fn scroll_next(mut s: State, dy: f32) {
 
 /// What the pointer pressed does not keep the keyboard: otherwise the next key, whatever it does, would draw a frame
 /// around the last thing clicked. Fields keep it, and what the keyboard reached by itself.
+/// A search asked for by key marks what was searched for before, so that the next letter replaces it.
 pub fn rest_focus(mut w: ui.Scene<Msg>, mut s: State) {
+    if s.mark_query && w.focused() == search_id() {
+        s.mark_query = false
+        put_in(mut w, mut s, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+        return
+    }
     if w.focused().is_none() || w.focus_visible() || !w.pressed().is_none() || s.in_field() || !s.wish.is_none() { return }
-    w.input_with(mut s, .Focus { id: ui.Id.none() }, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+    put_in(mut w, mut s, .Focus { id: ui.Id.none() })
+}
+
+priv fn put_in(mut w: ui.Scene<Msg>, mut s: State, e: ui.Input) {
+    w.input_with(mut s, e, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
         on(mut s, move msg, mut cmds)
         cmds
     })
@@ -385,6 +418,7 @@ fn make_list(mut s: State, mut cmds: ui.Cmds<Msg>) {
     cmds.focus(ui.Id.none())
     let name = n.name.trim()
     if name.is_empty() { return }
+    s.made = name.clone()
     s.asks.push(.NewList { name, songs: n.songs.clone() })
 }
 

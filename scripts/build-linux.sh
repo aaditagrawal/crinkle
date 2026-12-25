@@ -86,15 +86,15 @@ WRAPPER
 chmod +x "$cc/bin/cc"
 
 # glibc gave these new versions lately, and a program built here would ask for the newest. Every x86-64 glibc has the old
-# ones, which compute the same.
+# ones, which compute the same. Each name becomes a jump to its old version.
 {
-  for f in fmod:2 hypot:2 cosh:1 sinh:1 fmodf:2 atan2f:2 acosf:1 asinf:1 coshf:1 sinhf:1; do
-    n=${f%:*} t=double; case $n in *f) t=float ;; esac
-    if [ "${f#*:}" = 2 ]; then p="$t a, $t b" c="a, b"; else p="$t a" c=a; fi
-    echo "__asm__(\".symver old_$n,$n@GLIBC_2.2.5\"); $t old_$n($p); __attribute__((visibility(\"hidden\"))) $t $n($p) { return old_$n($c); }"
+  echo .text
+  for f in fmod hypot cosh sinh fmodf atan2f acosf asinf coshf sinhf; do
+    printf '.symver old_%s,%s@GLIBC_2.2.5\n.globl %s\n.hidden %s\n.type %s,@function\n%s: jmp old_%s@PLT\n' $f $f $f $f $f $f $f
   done
-} > "$cc/old-libm.c"
-"$cc/bin/cc" -O2 -fPIC -fno-builtin -c "$cc/old-libm.c" -o "$cc/old-libm.o"
+  echo '.section .note.GNU-stack,"",@progbits'
+} > "$cc/old-libm.s"
+"$cc/bin/cc" -c "$cc/old-libm.s" -o "$cc/old-libm.o"
 
 # The new tree grows beside the old one and replaces it only when it is whole.
 work=$(mktemp -d "$OUT/.linux.XXXXXX")
@@ -120,7 +120,7 @@ if grep -q 'NEEDED.*wgpu' <<<"$dyn"; then die "the binary asks for a wgpu librar
 glibc=$(objdump -T "$tree/bin/chillifries" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
 
 if [ "$(printf '%s\n' GLIBC_2.39 "$glibc" | sort -V | tail -1)" != GLIBC_2.39 ]; then
-  echo "build-linux: this program needs ${glibc/_/ } and will not start on Ubuntu 24.04; see old-libm.c in scripts/build-linux.sh:" >&2
+  echo "build-linux: this program needs ${glibc/_/ } and will not start on Ubuntu 24.04; see old-libm.s in scripts/build-linux.sh:" >&2
   objdump -T "$tree/bin/chillifries" | grep -F "($glibc)" >&2
 fi
 

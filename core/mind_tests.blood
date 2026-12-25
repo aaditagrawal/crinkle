@@ -421,6 +421,24 @@ test "a star taken back while it was on its way is taken back at the server too,
     assert !other.starred[4] && !other.m.stars[4]
 }
 
+test "a queue the server did not take is offered again, but not for ever" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    s.push_fails = true
+    say(mut s, mut t, .Play { songs: row(0, 10), at: 0, source: "" })
+    say(mut s, mut t, .Pause)
+    pass(mut s, mut t, 60 * 60_000)
+    assert s.pushed == 1 + PUSH_TRIES.to_u64()
+    say(mut s, mut t, .Remove(s.m.queue.list[9].key))
+    pass(mut s, mut t, 3500)
+    s.push_fails = false
+    pass(mut s, mut t, 70_000)
+    let now = s.pushed
+    assert now == 3 + PUSH_TRIES.to_u64()
+    pass(mut s, mut t, 60 * 60_000)
+    assert s.pushed == now
+}
+
 test "a sync that fails while the server is well is tried again soon" {
     let t = std.tape.zeros()
     let s = ready_sim(60, calm(), mut t)

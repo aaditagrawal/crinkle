@@ -100,10 +100,12 @@ test "what is on screen is never dropped for something new" {
     for id in ids[1..] { assert !c.get(gray(id)).is_none() }
 }
 
+priv const FRAME: u64 = 16_666_667
+
 /// What `trim` does, without a GPU.
-priv fn tidy(mut c: Covers) {
-    let room = c.room()
-    while c.spare(room) is .Some(at) { let _ = c.drop_at(at) }
+priv fn tidy(mut c: Covers, now_ns: u64) {
+    let room = c.survey(now_ns)
+    while c.spare(room, now_ns) is .Some(at) { let _ = c.drop_at(at) }
 }
 
 test "a page that scrolled through a thousand covers keeps the screen and a screen above and below it" {
@@ -115,7 +117,7 @@ test "a page that scrolled through a thousand covers keeps the screen and a scre
         for i in 0u32..40 { ids.push(1 + top * 8 + i) }
         frame(c, ids.view_of())
         for id in ids { if c.get(gray(id)).is_none() { arrive(mut c, gray(id), one) } }
-        tidy(mut c)
+        tidy(mut c, 1 + top.to_u64() * FRAME)
         for id in ids { assert !c.get(gray(id)).is_none() }
         assert c.bytes <= one * 120
     }
@@ -130,33 +132,53 @@ test "a page that is left comes back whole, and is let go in the end" {
     for i in 1u32..41 { big.push(i) }
     for id in big { arrive(mut c, gray(id), 400_000) }
     frame(c, big.view_of())
-    tidy(mut c)
+    tidy(mut c, FRAME)
     // A page of rows for a while.
-    for i in 0u32..50 {
+    for i in 0u32..100 {
         frame(c, [1000 + i])
         arrive(mut c, gray(1000 + i), 16_384)
-        tidy(mut c)
+        tidy(mut c, FRAME * (2 + i.to_u64()))
     }
     frame(c, big.view_of())
     for id in big { assert !c.get(gray(id)).is_none() }
-    for _ in 0u64..2000 {
-        frame(c, [1049])
-        tidy(mut c)
-    }
+    // No more than a turn is needed once its time is over.
+    tidy(mut c, 2 * RECALLS_NS)
+    frame(c, [1049])
+    tidy(mut c, 2 * RECALLS_NS + FRAME)
+    tidy(mut c, 4 * RECALLS_NS)
     assert c.bytes <= ART_LEAST
 }
 
 test "a colour that drains away keeps its picture until it is gone" {
     let c = Covers.new()
     let lit = Art { cover: 7, px: 991, look: .Colour }
-    arrive(mut c, lit, 4_000_000)
+    arrive(mut c, lit, 9_000_000)
     c.begin_frame()
     assert !c.get(lit).is_none()
-    for n in 0u64..200 {
+    tidy(mut c, 1)
+    for n in 1u64..200 {
         frame(c, [1, 2])
-        for id in [1u32, 2] { if c.get(gray(id)).is_none() { arrive(mut c, gray(id), 3_000_000) } }
-        tidy(mut c)
-        assert c.index.contains(lit.pack()) == (n + 1 < DRAINS_FOR)
+        for id in [1u32, 2] { if c.get(gray(id)).is_none() { arrive(mut c, gray(id), 16_384) } }
+        tidy(mut c, n * FRAME)
+        assert c.index.contains(lit.pack()) == ((n - 1) * FRAME < DRAINS_NS)
+    }
+}
+
+test "a large cover goes once it is out of use, with room or without" {
+    let c = Covers.new()
+    let big = Art { cover: 3, px: 991, look: .Gray }
+    arrive(mut c, big, weight(991, 991))
+    frame(c, [])
+    let _ = c.get(big)
+    tidy(mut c, 1)
+    // The visualiser moves without a frame of the window: turns go by, and this picture is still on screen.
+    for n in 1u64..200 { tidy(mut c, n * FRAME) }
+    assert c.index.contains(big.pack())
+    // From here on nothing asks for it.
+    frame(c, [])
+    for n in 200u64..400 {
+        tidy(mut c, n * FRAME)
+        assert c.index.contains(big.pack()) == ((n - 200) * FRAME < DRAINS_NS)
     }
 }
 

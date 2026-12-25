@@ -1,21 +1,35 @@
 /// Shortcuts that work on every keyboard: letters go by the letter, and by the key's place where the layout has no Latin
-/// letters. On Linux `keys_linux.blood` stands between the window and libxkbcommon for that; on macOS the menu's shortcuts
-/// do it by themselves and [[same_place]] helps the letters that stand alone.
+/// letters. On Linux `stand_in.blood` asks [[by_place]] on the way between the window and libxkbcommon; on macOS the menu's
+/// shortcuts do it by themselves and [[same_place]] helps the letters that stand alone.
 namespace app
-
-pub shareable extern service KeySys {
-    @target(os: "linux")
-    fn typing(on: i32) = "chillifries_typing"
-    /// Whether the window is minimised, from `board_linux.c`.
-    @target(os: "linux")
-    fn hidden() -> i32 = "chillifries_hidden"
-}
 
 /// Whether a text field has the caret: its letters are text then and stay what the layout says.
 pub fn State.in_field(s: State) -> bool { s.typing || s.page is .SignIn }
 
-/// Tells the keyboard whether letters are text now. Call it every turn; it costs nothing.
-pub fn tell_typing(on: bool) needs { KeySys } { if std.os.target() is .Linux { KeySys.typing(if on { 1 } else { 0 }) } }
+/// What a US keyboard has at each place, from the key right of Escape's column on, with a blank where no sign is.
+priv const PLACES: str = "1234567890-=  qwertyuiop[]  asdfghjkl;'` \\zxcvbnm,./"
+/// The first one's keycode: evdev's number and 8.
+priv const FIRST_PLACE: u32 = 10
+
+priv fn is_letter(c: u32) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+/// The character a shortcut means by the key `key`, or 0 when it is what the layout says, which is `c`. With Ctrl or Super
+/// held, or while no text field has the caret, a key of a layout without Latin letters means what a US keyboard has in its
+/// place. A letter that is Latin stays that letter, wherever the layout puts it. What is typed into a field is never touched.
+priv fn by_place(key: u32, c: u32, latin: bool, command: bool, shift: bool) -> u32 {
+    if key < FIRST_PLACE || (key - FIRST_PLACE).to_u64() >= PLACES.len() { return 0 }
+    let place = PLACES.byte((key - FIRST_PLACE).to_u64()).to_u32()
+    if place == ' ' { return 0 }
+    let digit = place >= '0' && place <= '9'
+    if latin {
+        // French and Czech keyboards have their digits under Shift. The signs a shortcut is made of stay.
+        if !digit || shift || is_letter(c) || (c >= '0' && c <= '9') { return 0 }
+        return if c == '/' || (command && (c == '-' || c == '+' || c == '=')) { 0 } else { place }
+    }
+    // The Hebrew layout has a slash where Q is, and quitting goes before searching.
+    if (is_letter(c) || (digit && c == place) || c == '/') && !(command && c == '/') { return 0 }
+    if shift && place >= 'a' && place <= 'z' { place - 32 } else { place }
+}
 
 /// What the keys of the shortcuts type on a Mac in Russian, Greek, Hebrew, Arabic, Hindi, Thai and Korean.
 priv const ELSEWHERE: [[u32; 8]; 9] = [

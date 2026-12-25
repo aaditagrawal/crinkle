@@ -41,7 +41,8 @@ NewPlaylist AddToPlaylist RemoveFromPlaylist Covers Search Remember Refresh Slee
 
 - `Play { songs, at, source }`: `source` is any text of yours; it comes back in `Queue` events and after a restart.
 - `Insert { songs, to }`: before the entry at place `to`, never before the current song. One step to undo, like every edit.
-- Stars and playlist edits the server has not taken within a second go to the disk and are sent by the next run; each happens once.
+- Stars and playlist edits the server has not taken within a second go to the disk and are sent by the next run; each happens once. A new
+  playlist waits for the first sync of a run, and is told from the ones that were there before it was first sent; those ids are kept with it.
 - `Repeat(bool)`: the current song again and again, without a gap; `Player.repeat` says so. It ends by itself when another song is started by
   hand (Next, a click, Radio) and survives a restart.
 - `NewPlaylist { name, songs }`, `AddToPlaylist { list, songs }`, `RemoveFromPlaylist { list, at, song }`: `list` is `Playlist.id`, `at` and `song` as the
@@ -69,6 +70,7 @@ NewPlaylist AddToPlaylist RemoveFromPlaylist Covers Search Remember Refresh Slee
 | `Found { query, found }`, `Cover { ask, file }` | Answers. `file` is `.None` when there is none or the server is away: ask again after `Trouble(.None)`. |
 | `Door { door, fault }` | `Opening`, `Shut` (show sign in), `Knocking`, `Open`. |
 | `Trouble(t)` | The one connection line of COPY.md, `.None` when it is over. |
+| `Obeyed(n)` | So many commands are carried out, and all that came of them was told before this. |
 | `Over` | All is written; `serve` returns now. |
 
 `obeyed` counts the commands carried out when the event was made (`Covers` does not count, it takes a way of its own). A window that shows a click at
@@ -84,8 +86,8 @@ its row with `gone: true` and is in no list but playlists and the queue. Cover 0
 ## What it promises (`Mind.fault` in `sim_tests.blood` checks it after every step of the tests)
 
 One current entry at most, and what sounds is that entry. The queue never loses or doubles an entry; keys are never used again. An answer for an older
-command never wins over a newer one. A song that fails is marked and passed over; ten failures in a row stop the music. A play counts once, at half the
-song or 4 minutes of real listening, and is on the disk before it is sent. Losing the output pauses. Quit ends within 1.5 s: it waits for the disk, and for the
+command never wins over a newer one. A song that fails is marked and passed over; ten failures in a row stop the music and
+take those marks back, and so does the end of an outage. A play counts once, at half the song or 4 minutes of real listening, and is on the disk before it is sent. Losing the output pauses. Quit ends within 1.5 s: it waits for the disk, and for the
 server only that long.
 
 A song is given up only for a fault of its own. When a request fails, the server is asked something harmless too: if that fails as well (a page of a
@@ -97,7 +99,8 @@ Without a network the library, covers, search and every song that is wholly on t
 `Trouble(.Offline)`. After a seek or a change of song the place may be corrected once by less than 0.1 s when the sound itself begins.
 
 Times on the test machine (release build, 3251 songs, server 0.3 to 0.5 s away): library from the disk 3 to 18 ms after the start; on a first
-start the songs 0.5 to 0.75 s after `SignIn`, with the playlists in the same moment or 0.1 s later; click to sound 1 to 27 ms from the disk, 0.2 to 0.8 s from the server; seek on the disk 25 to 31 ms. Next, with the bytes here, 1 to 35 ms,
+start the songs 0.5 to 0.75 s after `SignIn`, with the playlists in the same moment or 0.1 s later; click to sound 1 to 27 ms from the disk, 0.2 to 0.8 s from the server; seek on the disk 25 to 31 ms
+as the engine tells it, 80 ms from the key to the ear with 20 to 25 ms of measuring in it. Next, with the bytes here, 1 to 35 ms,
 also at another sample rate: the engine opens the output at the new rate beside the one that still fades.
 
 ## How it is built

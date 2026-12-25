@@ -49,7 +49,7 @@ fn rail_row(mut v: ui.View<Msg>, s: State, g: Grid, i: u64, taking: bool) {
                 let w = g.rail - 84.0
                 v.col("names", ui.Box { w: .Fixed { pt: w }, h: .Hug, style: clipped(mut v) }) { mut v =>
                     line_in(mut v, "name", p.name, 14.0, MEDIUM, if turned { INK } else if lit { PAPER } else { TEXT }, w, 20.0, .Left)
-                    song_count(mut v, "count", p.songs.len(), 12.0, if turned { MUTE } else if lit { PAPER } else { MUTE }, 16.0)
+                    song_count(mut v, "count", p.songs.len(), 12.0, if turned { INK } else if lit { PAPER } else { MUTE }, 16.0)
                 }
             }
         }

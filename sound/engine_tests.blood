@@ -358,6 +358,33 @@ priv fn shaky_server(hand: std.sync.Channel<Feed>, file: Vec<u8>, dies: u64, bac
     orders
 }
 
+test "after running dry a song goes on with little, and with more each time it stumbles" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        let file = wav_of(wave_pcm(0, 44100 * 20, 44100, 16), 44100, 16)
+        let second: u64 = 44100 * 4
+        let (f, source) = Source.open(SourceOptions {})
+        assert with_engine(memory(44100 * 20), { d =>
+            let _ = d.load(Track.new(4, move source))
+            d.play()
+            let .Some(order) = f.next_within(5000) else {
+                assert false
+                return
+            }
+            f.size(order, file.len())
+            assert f.push(order, file.view_of()[0..second]) == .Taken
+            assert await(d, { e => e is .Starved { .. } })
+            assert f.push(order, file.view_of()[second..second * 3 / 2]) == .Taken
+            assert await(d, { e => e is .Recovered { .. } }, 3000)
+            assert await(d, { e => e is .Starved { .. } })
+            assert f.push(order, file.view_of()[second * 3 / 2..second * 2]) == .Taken
+            assert !await(d, { e => e is .Recovered { .. } }, 400)
+            assert f.push(order, file.view_of()[second * 2..second * 5 / 2]) == .Taken
+            assert await(d, { e => e is .Recovered { .. } }, 3000)
+        })
+        f.close()
+    }
+}
+
 test "the network dies mid-song: the music stops, comes back by itself and misses nothing" {
     provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
         let count: u64 = 300000

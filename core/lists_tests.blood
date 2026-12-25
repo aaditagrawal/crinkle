@@ -95,6 +95,14 @@ test "a library asked for before an edit does not take it back, a later one rule
     assert names_of(l) == "Ash zinc " && l.shown[0].songs == [1]
 }
 
+test "lists stand by name however the server sends them" {
+    let l = Lists {}
+    l.renew([Playlist { id: "z", name: "zinc" }, Playlist { id: "a", name: "Ash" }, Playlist { id: "m", name: "moss" }, Playlist { id: "b", name: "Birch" }], 0, [])
+    let names: Vec<str> = []
+    for p in l.shown { names.push(p.name.clone()) }
+    assert names == ["Ash", "Birch", "moss", "zinc"]
+}
+
 test "an edit is tried a few times and then taken back" {
     let facts = some_facts()
     let l = some_lists()

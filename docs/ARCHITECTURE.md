@@ -16,11 +16,17 @@ We call those through `extern service` from Blood; we add no C, no Objective-C, 
 | `mock`  | Test only: a Navidrome stand-in with an invented library, generated audio and faults on demand | http, flac |
 | `app`   | View state, messages, views, image pipeline, `main`. Talks to `core` only | core, viz, ui, image |
 
-**Open, and it blocks the release:** `app/keys_linux.c` and `app/board_linux.c` break the rule above. Both must become Blood
-(`@export("symbol") pub fn` for the functions the toolkit calls, `dlsym(RTLD_NEXT, ..)` with an `@indirect` extern service for the
-library's own ones, XCB calls through `extern service`), with the same tests and the same behaviour, and the `c_sources` lines go.
-Lane `port` is doing this since 05:41; the joining lane leaves it alone and picks up the result. `keys_linux.c` is done already: `app/keys_linux.blood`. If one of the two cannot be done in Blood, find another way to the same result
-and say why; no C file ships.
+**No C of ours.** `app/stand_in.blood` stands in for two functions of libxkbcommon and one of libxcb (keys by their place, the
+minimised window): `@c_fn("name")` with the library's name replaces the function for the whole program once its address is asked for with
+`@c_symbol` (`stand_in()`, the first thing each `main` does; without that Blood may leave the function out, and nothing complains). The
+library's own one is found with `dlsym(RTLD_NEXT)` and called through an `@indirect` operation. Blood refuses `-Wl,--wrap` in `ld_flags`.
+What they have to know from the window (is a letter text, is the window hidden) is two letters of our own memory that `putenv` made part of
+the environment, which POSIX allows to change in place: found by name, a missing one reads as "no", nothing unsafe, no number to guess.
+
+The C that is left in the shipped program is inside Blood's `ui` package, unchanged. Linux: `linux/shell_linux.c` (which takes in
+`x11_linux.c` and `wayland_linux.c`), `wgpu_linux.c`, `text_linux.c`, `a11y_linux.c`, `protocols_linux.c` (the tables wayland-scanner made) and
+`wayland_stubs.c`; the same file holds wgpu-native, which is Rust. macOS: `linux/wayland_stubs.c` and the Objective-C `mac/shell_mac.m`, `metal_mac.m`, `a11y_mac.m`.
+`scripts/build-linux.sh` adds ten jumps in assembler that pick the old versions of ten functions of libm.
 
 ## Polish still owed
 - Taken since 05:41, leave alone: player faults and seek speed (lane `truth`: `core/`, `app/host.blood`), graphics memory and heap growth (lane `graphics`:

@@ -54,7 +54,8 @@ namespace app.demo
 const PLACES: [str; 2] = ["app/assets/fonts", "../share/chillifries/fonts"]
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks } {
+    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, app.KeySys } {
+        app.stand_in()
         let code = try { run()?; 0u8 } catch {
             e => {
                 std.sys.Stdio.eprintln("${e}")
@@ -65,7 +66,7 @@ pub fn main() -> u8 {
     }
 }
 
-fn run() needs { ui.WindowHost, std.sys.Fs, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
+fn run() needs { ui.WindowHost, std.sys.Fs, std.sys.Unix, std.sys.Net, std.tasks.Tasks, app.KeySys } fails { std.sys.IoError } {
     let jobs: std.sync.Channel<app.Art> = std.sync.Channel.new<app.Art>(0)
     defer std.sync.Channel.release(move jobs)
     let done: std.sync.Channel<app.Painted> = std.sync.Channel.new<app.Painted>(0)
@@ -92,6 +93,7 @@ fn run() needs { ui.WindowHost, std.sys.Fs, std.sys.Unix, std.sys.Net, std.tasks
                 app.on(mut s, move msg, mut cmds)
             }) {
             bell.hush()
+            app.tell_typing(s.in_field())
             let changed = false
             let _ = r.with_window(.Main) { mut w => changed = s.serve_covers(mut w, jobs, done) }
             if s.asks.len() > 0 { changed = true }

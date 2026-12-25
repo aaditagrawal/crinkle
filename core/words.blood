@@ -299,5 +299,6 @@ pub enum News {
     /// Written down, or refused by the disk.
     QueueSaved(bool)
     SettingsSaved(bool)
-    QueuePushed
+    /// The server has the queue, or did not take it now.
+    QueuePushed(bool)
 }

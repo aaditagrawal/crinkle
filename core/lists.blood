@@ -127,6 +127,8 @@ pub fn Lists.renew(mut l: Lists, move lists: Vec<Playlist>, asked: u64, facts: [
         let .Some(ours) = place_of(l.server, f.id) else { continue }
         if place_of(now, f.id) is .Some(i) { now[i] = l.server[ours].clone() } else { put_by_name(mut now, l.server[ours].clone()) }
     }
+    // One of the two ways to ask the server for them keeps no order.
+    now.sort_by { a, b => std.text.ascii_lower_str(a.name).cmp(std.text.ascii_lower_str(b.name)) }
     l.server = move now
     lay_over(mut l, facts)
 }

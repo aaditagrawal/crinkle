@@ -132,6 +132,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Find => if !(s.page is .SignIn) {
             let hidden = s.page is .Playing
             if hidden { go_back(mut s) }
+            s.mark_query = !s.query.is_empty()
             focus_on(mut s, search_id(), hidden, mut cmds)
         }
         .Typing(on) => s.typing = on
@@ -206,7 +207,7 @@ fn open(mut s: State, page: Page) {
         return
     }
     if s.back.len() >= MAX_BACK && (try s.back.remove(0)) is .Err(_) { return }
-    s.back.push(Visit { page: s.page, scroll: s.scroll, row: s.cursor, sort: s.sort })
+    s.back.push(Visit { page: s.page, scroll: s.scroll, row: s.cursor, cell: s.cell, sort: s.sort })
     show(mut s, Visit { page })
 }
 
@@ -215,10 +216,11 @@ fn show(mut s: State, v: Visit) {
     s.page = v.page
     s.board.vast = false
     s.cursor = v.row
-    s.cell = 0
+    s.cell = v.cell
     s.jump += 1
     s.sort = v.sort
     fill_rows(mut s)
+    if v.page is .Playlist { ix } { show_list(mut s, ix) }
     s.scroll = v.scroll
     settle_scroll(mut s)
 }
@@ -250,6 +252,7 @@ fn sign_out(mut s: State) {
     s.press = .None
     s.typing = false
     s.rail_scroll = 0.0
+    s.made = ""
     show(mut s, Visit { page: .SignIn })
     s.asks.push(.SignOut)
 }

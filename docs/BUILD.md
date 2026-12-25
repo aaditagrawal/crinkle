@@ -25,6 +25,9 @@ The signature is ad hoc. The app opens on the Mac that built it. On another Mac 
 Gatekeeper until it is allowed under System Settings, Privacy & Security. Only a Developer ID signature and
 notarisation remove that step, and they need a paid Apple account.
 
+The bundle is about 8.7 MB and its zip 4.4 MB. Closing its window hides it, as Cmd+H does, and Cmd+Q quits. `pmset -g assertions`
+lists "Playing music" while it plays.
+
 ## Linux
 
 ```
@@ -55,7 +58,7 @@ share/applications, share/metainfo, share/icons, share/licenses
 Copy `bin` and `share` into `~/.local` or `/usr` to install it. The menu entry starts `chillifries` by name, so
 `bin` has to be on the session's `PATH`.
 
-The other machine needs glibc 2.38 (Ubuntu 24.04, Fedora 39), a Haswell or Zen processor (Blood compiles for x86-64-v3), a Vulkan driver, and
+The other machine needs glibc 2.34, a Haswell or Zen processor (Blood compiles for x86-64-v3), a Vulkan driver, and
 the libraries every desktop has: wayland-client, xkbcommon, xcb, xcb-randr, harfbuzz, fontconfig, freetype, asound.
 
 ### Why the script brings its own compiler wrapper

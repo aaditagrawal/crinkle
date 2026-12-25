@@ -369,7 +369,7 @@ priv fn Worker.place(mut w: Worker, c: Core, i: u64, first: u64) -> bool {
     }
     let rate = shape.rate.to_u64()
     c.start_at.store(rate * 3 / 20, .Relaxed)
-    c.again_at.store(rate, .Relaxed)
+    c.again_at.store(rate * 2 / 5, .Relaxed)
     c.put_row(w.songs[i].row(head, w.songs[i].begin() + first))
     let total = if shape.frames == 0 { 0 } else { w.songs[i].begin() + shape.frames }
     w.songs[i].sketch = Sketch.start(c, w.songs[i].key, total)
@@ -483,6 +483,8 @@ priv fn Worker.follow(mut w: Worker, c: Core) {
     let starved = if there { c.starved.load(.Acquire) != 0 } else { w.starved }
     if starved != w.starved && w.songs.len_linear() > 0 {
         w.starved = starved
+        // One hiccup is over after a short stop. Whoever stumbles again gets twice as much before going on.
+        if !starved { c.again_at.store(std.num.min(c.again_at.load(.Relaxed) * 2, w.rate.to_u64() * 2), .Relaxed) }
         let key = w.songs[0].key
         let generation = w.songs[0].generation
         w.say(if starved { .Starved { key, generation } } else { .Recovered { key, generation } })
