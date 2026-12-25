@@ -255,3 +255,24 @@ test "listening allocates nothing" {
     listen_warm(mut e, t)
     assert e.steps > 90
 }
+
+test "the true scale says 0 dB of a full tone and -20 of a tenth of it" {
+    for hz in [1000.0f32, 100.0, 6000.0] {
+        for quiet in [0.0f32, 20.0] {
+            let t = Tape.new(48000, 1.5)
+            let k = std.f32.pow(10.0, -quiet / 20.0)
+            for i in 0..t.pcm.len() / 2 {
+                let v = k * std.f64.sin(std.f64.TAU * hz.to_f64() * i.to_f64() / 48000.0).to_f32()
+                t.pcm[2 * i] = v
+                t.pcm[2 * i + 1] = v
+            }
+            let e = Ear.open(48000)?
+            e.push(t.pcm)
+            e.look(1.2)
+            let most: f32 = -120.0
+            for v in e.now.db { most = std.f32.max(most, v) }
+            assert std.f32.abs(most + quiet) < 1.6 && std.f32.abs(e.now.wave_db + quiet) < 1.0
+            assert std.f32.abs(e.now.pitch() - hz) < 0.05 * hz
+        }
+    }
+}

@@ -22,7 +22,11 @@ const LOUD: u64 = 143
 const STAGE: u64 = 144
 const NOISE: u64 = 145
 const BALANCE: u64 = 146
-const STEP: u64 = 147
+const TOP: u64 = 147
+const TRUE_DB: u64 = 148
+const STEP: u64 = 212
+/// What a band says of a sine at full scale on both sides.
+const FULL: f32 = 9.4
 
 pub struct Ear {
     plan: Plan
@@ -52,6 +56,7 @@ pub struct Ear {
     // Ballistics
     level: Vec<f32>
     glow: Vec<f32>
+    fall: Vec<f32>
     pan: Vec<f32>
     chroma: Vec<f32>
     // Strikes
@@ -249,7 +254,7 @@ priv fn Ear.new(rate: u32) -> Ear {
         plan: Plan.new(), rate, inner, halvers: move halvers, hop, need, rings: move rings, written: RING, start: 0.0,
         re: plane(N, 0.0), im: plane(N, 0.0), bank: bank_for(inner), pl: plane(BANDS, 0.0), pr: plane(BANDS, 0.0),
         db: plane(BANDS, -120.0), awake: 0, top: -40.0, usual: plane(BANDS, -40.0),
-        level: plane(BANDS, 0.0), glow: plane(BANDS, 0.0), pan: plane(BANDS, 0.0), chroma: plane(12, 0.0), past: plane(BANDS, 0.0),
+        level: plane(BANDS, 0.0), glow: plane(BANDS, 0.0), fall: plane(BANDS, -120.0), pan: plane(BANDS, 0.0), chroma: plane(12, 0.0), past: plane(BANDS, 0.0),
         past2: plane(BANDS, 0.0), now_e: plane(BANDS, 0.0), rush: plane(4 * 64, 0.0), crest: plane(4, 0.0),
         last: Vec.filled(4, 0), strikes: Vec.filled(4 * 16, Strike { at: -1000.0, force: 0.0 }), struck: Vec.filled(4, 0),
         power: plane(40, 0.0), most: USUAL_MOST, seen: -70.0, stage: 0.0, noise: 0.0, sl: 0.0, sr: 0.0
@@ -274,6 +279,7 @@ pub fn Ear.seek(mut e: Ear, at: f64) {
     e.steps = 0
     flood(mut e.rush, 0.0)
     flood(mut e.out, 0.0)
+    flood(mut e.fall, -120.0)
     for l in mut e.last { l = 0 }
     for s in mut e.strikes { s = Strike { at: -1000.0, force: 0.0 } }
 }
@@ -380,6 +386,11 @@ priv fn Ear.step(mut e: Ear) {
         e.out[s + LEVEL + b] = e.level[b]
         e.out[s + PAN + b] = e.pan[b]
     }
+    for b in 0..BANDS {
+        e.fall[b] = std.f32.max(e.db[b] - FULL, e.fall[b] - 110.0 * DT)
+        e.out[s + TRUE_DB + b] = std.f32.max(-120.0, e.fall[b])
+    }
+    e.out[s + TOP] = e.top - FULL
     for c in 0..12 { e.out[s + CHROMA + c] = e.chroma[c] }
     e.out[s + BASS] = mean(e.level, 1, 13)
     e.out[s + MIDDLE] = mean(e.level, 14, 44)
@@ -673,9 +684,11 @@ pub fn Ear.look(mut e: Ear, moment: f64) {
     let b = (j % KEEP) * STEP
     for k in 0..BANDS {
         e.now.level[k] = mix(e.out[a + LEVEL + k], e.out[b + LEVEL + k], f)
+        e.now.db[k] = mix(e.out[a + TRUE_DB + k], e.out[b + TRUE_DB + k], f)
         e.now.pan[k] = mix(e.out[a + PAN + k], e.out[b + PAN + k], f)
     }
     for k in 0..12 { e.now.chroma[k] = mix(e.out[a + CHROMA + k], e.out[b + CHROMA + k], f) }
+    e.now.top = mix(e.out[a + TOP], e.out[b + TOP], f)
     e.now.bass = mix(e.out[a + BASS], e.out[b + BASS], f)
     e.now.middle = mix(e.out[a + MIDDLE], e.out[b + MIDDLE], f)
     e.now.treble = mix(e.out[a + TREBLE], e.out[b + TREBLE], f)
@@ -729,7 +742,11 @@ priv fn Ear.trace(mut e: Ear, t: f64) {
         }
         was = now
     }
-    let k = 0.30 * std.f32.exp2(-e.most / 6.0206)
+    let k = 0.42 * std.f32.exp2(-e.most / 6.0206)
+    let high: f32 = 0.0
+    for i in 0..WAVE { high = std.f32.max(high, std.f32.max(std.f32.abs(l[from + i]), std.f32.abs(r[from + i]))) }
+    e.now.wave_db = 2.0 * db_of(high)
+    e.now.wave_ms = 4000.0 * WAVE.to_f32() / e.inner.to_f32()
     for i in 0..WAVE {
         e.now.wave_l[i] = soft_clip(k * l[from + i])
         e.now.wave_r[i] = soft_clip(k * r[from + i])
@@ -746,7 +763,7 @@ priv fn tail(l: [f32], r: [f32], i: u64) -> f32 {
 /// Straight in the middle, bent towards 1 at the ends.
 @inline
 priv fn soft_clip(x: f32) -> f32 {
-    let v = std.f32.min(3.0, std.f32.max(-3.0, x * 1.0))
+    let v = std.f32.min(3.0, std.f32.max(-3.0, x))
     v * (27.0 + v * v) / (27.0 + 9.0 * v * v)
 }
 
