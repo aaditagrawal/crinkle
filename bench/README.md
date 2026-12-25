@@ -77,7 +77,7 @@ Favours Crinkle:
 - Feishin's song list is switched from 33 pages to one endless one, which its users must do themselves to scroll it all. It then
   loads rows while scrolling; ours are all in memory.
 - Feishin's debugging port is open, which costs a little memory.
-- Its page area is half again as large as ours, and beside its lists of albums and songs it draws a column of filters.
+- Its page area is a fifth larger than ours, and beside its lists of albums and songs it draws a column of filters.
 
 Neither: the pages differ. At this size Crinkle shows 3 covers on Home, 6 on Albums, 9 on Artists and 12 small ones on Songs, and up to 6 in a search; Feishin
 1 on Home, 4 on Albums, 12 on Artists, 8 small ones on Songs and about 9 small ones in a search. Every one of them has to be there for `done`, and one not seen before comes from the server.
