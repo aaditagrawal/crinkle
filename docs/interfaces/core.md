@@ -29,6 +29,7 @@ Core.wake_fd(c) -> i32                                                    // rea
 Core.settings(c) -> view store.Settings                                   // as saved: window size, maximized, page, volume
 Core.account(c) -> (str, str)  needs { Fs, Random }                       // saved server and user, for the sign in page
 Core.load_cover(c, ask: CoverAsk) -> Option<Vec<u8>>                      // blocks: for a painter thread of yours
+Core.writes_finished(c) -> bool                                           // library and disk workers drained during quit
 Core.close(move c)                                                        // after serve returned
 clock_ms() -> u64  needs { Clock }                                        // the clock of Player.position
 ```
@@ -38,7 +39,7 @@ clock_ms() -> u64  needs { Clock }                                        // the
 Songs are rows of `Library.songs`, queue entries are `Entry.key`.
 `SignIn SignOut Play Shuffle SetShuffle Radio PlayNext Append Insert Jump Remove Move Undo Toggle Resume Pause Next Previous SeekTo SeekBy Volume Mute Repeat Star
 NewPlaylist AddToPlaylist RemoveFromPlaylist Covers Search Remember Refresh Sleep Wake Quit
-ClearNext RenamePlaylist DeletePlaylist RestorePlaylist MoveInPlaylist`
+ClearNext RenamePlaylist DeletePlaylist RestorePlaylist MoveInPlaylist RadioPreview LyricEdit SaveAlbum`
 
 - `Play { songs, at, source }`: `source` is any text of yours; it comes back in `Queue` events and after a restart.
 - `Insert { songs, to }`: before the entry at place `to`, never before the current song. One step to undo, like every edit.
@@ -58,10 +59,13 @@ ClearNext RenamePlaylist DeletePlaylist RestorePlaylist MoveInPlaylist`
 - `ClearNext` leaves the current song alone in the queue and fetches nothing to follow it. One step to undo.
 - `Covers([CoverAsk { cover, size }])`: the whole wish list, most urgent first, sent again whenever what is visible changes. What is not in the new
   list and has not begun is forgotten. Four at a time. Each asked-for cover ends as one `Event.Cover`.
-- `Search(text)`: of several waiting only the last is answered. An answer names its query.
+- `Search(text)` coalesces consecutive searches. A command between two queries preserves their order. Answers name their queries.
+- `RadioPreview { id, ticket }` asks for album or artist radio without changing the queue. The UI checks the ticket before showing the result.
+- `LyricEdit { song, edit }` supports Search, Select, Cancel, Shift and Reset. Searches and selections have request IDs.
+- `SaveAlbum { id, keep }` updates the offline set. Saving again retries missing tracks.
 - `Kin { artist, name }`: the best known songs of an artist (rows) and artists like that one (ids) come as `Event.Kin`. No event when the
   server can't be asked. It may take seconds and holds up nothing else. `Library.genres` and `Album.added` need no question.
-- `Remember(Look { width, height, maximized, page, scale, theme, lyric_sources })` saves the settings, also at quit. Changing sources cancels outstanding online work and clears those results.
+- `Remember(Look { width, height, maximized, page, scale, theme, lyric_sources, ending })` saves the settings, also at quit. Changing sources cancels outstanding online work and clears those results.
 - `RetryLyrics(song)` checks Navidrome again for the current song. When empty, it can start an online lookup even while paused.
 - `Rate { song, stars }`: 1 to 5, 0 for none. Kept over an outage and a restart like a star, and taken back when the server refuses.
 - `Doze(minutes)`: the sleep timer, 0 for none, `TO_SONG_END` for the end of the song. It fades for 8 s, pauses, and is in every `Player` as `doze` and `doze_until_ms`.
@@ -79,6 +83,10 @@ ClearNext RenamePlaylist DeletePlaylist RestorePlaylist MoveInPlaylist`
 | `Playlists(list)` | All playlists by name, after an edit of ours. Takes the place of `Library.playlists`; rows move. |
 | `Unsaved { queue, settings }` | `Can't save changes`: the disk refuses the queue (beside Up next) or the settings (beside the volume). All false when it is over. |
 | `Lyrics { song, lyrics }` | `pending` while checking sites. `source` is zero for Navidrome or the matching site's single bit. `checked` is the active mask for online requests. `failed` distinguishes an unavailable source from a completed search with no match. |
+| `RadioPreview { ticket, songs, failed }` | The rows in the returned radio selection. |
+| `LyricResults(results)` | The current song and request, ordered matches and selection or failure status. |
+| `Offline { albums, ready, failed }` | Chosen albums, ready song rows and any failure to save the choice. |
+| `OfflineSong { album, song }`, `OfflineDone { full }` | One track became available or the worker finished this pass. A full cache needs space before a retry. |
 | `Peaks { song, peaks }` | 512 bytes for the current song, initially what was heard and later the whole song. |
 | `Found { query, found }`, `Cover { ask, file }` | Answers. `file` is `.None` when there is none or the server is away: ask again after `Trouble(.None)`. |
 | `Here(Option<Vec<u32>>)` | Without the server: the songs that are on the disk. `.None` when all can play again. |

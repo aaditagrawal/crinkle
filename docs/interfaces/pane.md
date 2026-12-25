@@ -9,15 +9,16 @@ pub enum Native { None, X11 { window }, Wayland { display, surface }, Mac }     
 pub struct Spot { x, y, w, h, times }                                            // the window's pixels; `times` of them are a unit of the display
 pub struct Env { display, authority }                                            // how the X server is found
 
-Pane.open(window, grey: u8, env) -> Option<Pane>    // not to be seen yet; grey lies behind clear pixels. None: go on without one
-Pane.sit(mut p, spot, px) -> bool                   // up, with this picture; false: it can't be, and never will
+pub enum No { Never, NotNow }
+Pane.open(window, grey: u8, env) -> Pane fails { No }  // initially hidden, grey behind clear pixels
+Pane.sit(mut p, spot, px) fails { No }                // up, with this picture
 Pane.show(mut p, px, marks: [u64], side: u32)       // the same picture after changes: squares of `side` pixels, a bit for each
 Pane.is_seen(mut p) -> bool                         // the last one was on the screen: time for the next
 Pane.seen_ns(p) -> u64                              // when; 0 where nobody knows (the Mac)
 Pane.brace(mut p) -> i32    Pane.unbrace(mut p)     // around `wait`
 wait(display: i32, other: i32)                      // sleeps until the display speaks or `other` can be read
 Pane.hide(mut p)                                    // away together with the window's next frame, which must come
-Pane.covers(p, spot)   Pane.is_up(p)   Pane.is_broken(p)
+Pane.covers(p, spot)   Pane.is_up(p)   Pane.trouble(p) -> Option<No>
 Pane.rest(mut p)                                    // the memory back, while it is not up
 Pane.close(mut p)                                   // before the window and its display close
 ```
@@ -34,7 +35,8 @@ Pane.close(mut p)                                   // before the window and its
 | macOS (`mac.blood`) | a `CALayer` on the window's `CAMetalLayer` | three `IOSurface`s | the window server lets go of one; `occlusionState` | the layer goes 20 ms after the window drew |
 
 - Only changed squares are written (`ground.blood`), and a buffer that missed a picture copies those from the one before (`leaves.blood`).
-- An X server without MIT-SHM or Present, a compositor without subsurfaces, a remote display: `open` or `sit` say so, and nothing else happens.
+- A missing display capability returns `Never`. A temporary failure returns `NotNow`. The app keeps drawing in the window,
+  retries temporary failures after ten seconds and then once a minute, and stops retrying after five failures.
 - Fractional scales on Wayland: `ui` gives the compositor buffers of a whole scale and lets it make them smaller. The pane does the same and begins and
   ends on pixels that stay whole, or its edge would be mixed with what lies beside it.
 - A display that shows nothing (minimised, another workspace) never says "seen", so the painter sleeps. The Mac doesn't tell; there it looks

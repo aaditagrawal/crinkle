@@ -13,7 +13,8 @@ sudo dnf copr enable aaditagrawal/apps
 sudo dnf install crinkle
 ```
 
-Elsewhere, build it.
+[Download the latest release](https://github.com/aaditagrawal/crinkle/releases/latest) for Linux x86-64 or Apple silicon.
+The Mac app is ad hoc signed and has no Apple notarisation. For Linux, unpack the archive and run `bin/crinkle` inside the extracted directory.
 
 ## Build
 
@@ -54,8 +55,12 @@ Crinkle that runs. What else it keeps to is in [docs/STANDARDS.md](docs/STANDARD
 | Ctrl+click, Shift+click, Shift+Up, Shift+Down | choose several songs |
 | Ctrl+A, Esc | choose all, none |
 | R | radio from this song |
+| Shift+R | preview radio on an album or artist page |
+| J | jump to the playing song |
 | S | shuffle |
 | L | show Lyrics, or fold them when already open in the sidebar |
+| Shift+L | choose lyrics or adjust timing |
+| ? | keyboard shortcuts |
 | Ctrl+, or T | Settings (also the gear beside Search or the Crinkle logo below playlists) |
 | V | the next visualiser |
 | A | open the album |
@@ -67,14 +72,28 @@ On a Mac, Cmd takes the place of Ctrl. Drag songs onto Up next or onto a playlis
 Choose **Lyrics** or **Visualiser** below Up next or beside the cover in Now Playing.
 The four corners beside Visualiser open it fullscreen. Use **Esc** to return to the same page.
 
+## Your library
+
+- Open an album or artist and choose **Radio**. Preview the selection, then play it now, play it next or add it to the queue.
+- In **Settings → End of queue**, choose **For you**, **Library shuffle** or **Stop**. Press **Z** to set a sleep timer, including the end of this song.
+- Playlist names such as `Road/Summer` make collapsible folders in the sidebar. Open **Rules** on a smart playlist to see its conditions and the first songs in server order. Edit rules in Navidrome.
+- Choose **Save offline** on an album and confirm. Check the ticks beside the tracks before disconnecting. Interrupted saves resume on launch. Open **Settings → Offline albums** to review or remove them.
+
+Saved albums share the audio cache with playback. Removing an album lets Crinkle reclaim its space. Signing out clears local copies.
+Keep the original files on your server. System cache cleanup can also remove local audio.
+
 ## Lyrics
 
-Crinkle asks Navidrome first. If the playing song has no lyrics there, Crinkle searches LRCLIB and NetEase
+By default, Crinkle asks Navidrome first. If the playing song has no lyrics there, Crinkle searches LRCLIB and NetEase
 by title and lead artist. Album and track length help choose a match on your device. The Lyrics tab names
 the online source. Click a timed line to seek.
 
 Open **Settings → Online lyrics** to choose sources. SimpMusic and Genius are optional. Turn all four off
 for **Server only**. Restoring a paused queue won't search online until you play the song or click **Find online**.
+
+Press **Shift+L** or click the source in Lyrics to search by title and artist. Choose a result or adjust the timing in 100 ms steps.
+Crinkle remembers your choice for that recording on this account. Disabling a source suspends its saved choices.
+**Reset** restores automatic matching and the original timing.
 
 ## Read on
 
@@ -82,7 +101,7 @@ for **Server only**. Restoring a paused queue won't search online until you play
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the packages, and what each may know
 - [docs/FEDORA.md](docs/FEDORA.md): the Fedora package, and how a version is released
 - [docs/PERFORMANCE.md](docs/PERFORMANCE.md): measured beside Feishin, misses included
-- [How Crinkle finds lyrics and which Feishin features could come next](docs/FEISHIN.md)
+- [Lyric sources and features inspired by Feishin](docs/FEISHIN.md)
 - [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md): the checks, and where they stand
 - [bench/README.md](bench/README.md): how to measure again
 

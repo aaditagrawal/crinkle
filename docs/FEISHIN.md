@@ -1,7 +1,6 @@
-# What to borrow from Feishin
+# Features inspired by Feishin
 
-Compared against [Feishin 1.17.0](https://github.com/jeffvli/feishin/tree/v1.17.0). The notes below distinguish
-the lyric lookup that ships in Crinkle from ideas for later releases.
+Compared against [Feishin 1.17.0](https://github.com/jeffvli/feishin/tree/v1.17.0). These features ship in Crinkle 0.2.0.
 
 ## How the lyrics get here
 
@@ -13,12 +12,14 @@ and favours timed results. [SimpMusic](https://github.com/jeffvli/feishin/blob/v
 
 Crinkle implements that source selection and automatic matching in Blood. It makes a separate choice about
 when to send metadata. Feishin [starts an online promise before it finishes checking local lyrics](https://github.com/jeffvli/feishin/blob/v1.17.0/src/renderer/features/lyrics/api/lyrics-api.ts#L278-L332).
-Crinkle waits for Navidrome to return no usable words for the playing song. Upcoming songs can be
-prefetched from the music server. Only playback or an explicit **Find online** can start an external search.
+Automatic matching waits for Navidrome to return no usable words for the playing song. Upcoming songs and offline
+albums can be prefetched from the music server. Only playback or an explicit **Find online**, **Search** or result
+selection can contact an external source. A saved choice takes precedence on playback while its provider is enabled.
+If the chosen recording cannot be fetched, Crinkle can still show the server lyrics.
 
 | Source | What Crinkle requests |
 | --- | --- |
-| Navidrome | `getLyricsBySongId` with the library ID and enhanced word timing. Timed or plain server text wins. |
+| Navidrome | `getLyricsBySongId` with the library ID and enhanced word timing. Automatic matching prefers timed or plain server text. |
 | [LRCLIB](https://github.com/jeffvli/feishin/blob/v1.17.0/src/main/features/core/lyrics/lrclib.ts) | Title and lead artist. Use synced LRC or plain text in the result, or fetch a matched record by ID. |
 | [NetEase](https://github.com/jeffvli/feishin/blob/v1.17.0/src/main/features/core/lyrics/netease.ts) | Lead artist and title. Fetch the original lyric for a matched song ID. |
 | [SimpMusic](https://github.com/jeffvli/feishin/blob/v1.17.0/src/main/features/core/lyrics/simpmusic.ts) | Title. Check the artist locally. Use the supplied text or request the lyric by video ID. Off by default. |
@@ -28,7 +29,8 @@ Open **Settings → Online lyrics** to change providers. Turning all four off le
 The app sends no Navidrome credentials, library ID, server address, album or duration to outside services.
 A provider can see the request, the device's network address and its own result ID when Crinkle requests a match.
 The [HTTP client](../nav/lyric_sites.blood) uses fixed HTTPS origins, no redirects, a five-second limit per
-request and a 2 MiB response limit. No online lyric is saved to disk. Changing the selection clears the
+request and a 2 MiB response limit. Crinkle stores the chosen provider, its result ID and the timing adjustment
+privately per account and song. External lyric text stays in memory. Changing providers clears the
 in-memory results. Skipping or signing out cancels pending work.
 
 [Matching](../core/lyric_match.blood) uses folded text and bounded edit distance, checks numbers and short
@@ -42,22 +44,21 @@ cancellation, source changes, old settings files and timing. `blood run nav.lyri
 live network check using a fictional title and artist, with no account. It prints search counts or errors.
 A count of results is not evidence that any of them is the right recording.
 
-## What I would add next
-
-These are proposals. None requires a new top-level page.
+## How to use them
 
 1. **Album and artist radio.** Feishin has [artist](https://github.com/jeffvli/feishin/blob/v1.17.0/src/renderer/features/context-menu/actions/play-artist-radio-action.tsx) and [album](https://github.com/jeffvli/feishin/blob/v1.17.0/src/renderer/features/context-menu/actions/play-album-radio-action.tsx) queue actions.
-   Crinkle's [Navidrome client](../nav/calls.blood) already accepts those IDs. Put Radio beside Play on both
-   pages and offer Play now, Play next or Add to queue. Keep the existing queue intact on no results or error.
-2. **Per-song lyric corrections.** Let the source name open [a search picker](https://github.com/jeffvli/feishin/blob/v1.17.0/src/renderer/features/lyrics/components/lyrics-search-form.tsx)
-   and offer [a timing offset](https://github.com/jeffvli/feishin/blob/v1.17.0/src/renderer/features/lyrics/api/lyrics-api.ts#L84-L115). Save the chosen provider ID and
-   adjustment per server, account and recording. Include Reset. Turning off a provider should override that choice.
+   Open **Radio** on either page or press **Shift+R**. The [preview](../app/radio.blood) leaves the queue intact
+   until you choose Play now, Play next or Add to queue. Empty results and errors leave playback alone.
+2. **Per-song lyric corrections.** Click the source name or press **Shift+L** to open [a search picker](https://github.com/jeffvli/feishin/blob/v1.17.0/src/renderer/features/lyrics/components/lyrics-search-form.tsx)
+   with [a timing offset](https://github.com/jeffvli/feishin/blob/v1.17.0/src/renderer/features/lyrics/api/lyrics-api.ts#L84-L115). Use **Reset** to clear both the choice and
+   adjustment. Turning off a provider suspends that choice. Re-enabling it restores the selection.
 3. **Playlist folders.** Feishin [derives a tree from a name separator](https://github.com/jeffvli/feishin/blob/v1.17.0/src/renderer/features/sidebar/components/playlist-folder-tree.tsx#L60-L146).
-   Start with collapsible groups in the rail. Keep playlist IDs, order and drag targets stable. Grouping locally
-   should never rename a shared playlist on the server.
+   Crinkle groups names such as `Running/Morning/Short` locally. Collapse groups without renaming anything on
+   the server. Playlist actions and drag targets still refer to the original playlist IDs.
 4. **A choice at the end of the queue.** Feishin [offers similar or random selections](https://github.com/jeffvli/feishin/blob/v1.17.0/src/renderer/features/settings/components/playback/auto-dj-settings.tsx#L28-L102).
-   Keep Crinkle's [personalised continuation](../core/think.blood) as the default, with Stop and Library shuffle
-   as alternatives. An explicit queue edit or sleep timer should always win.
+   **Settings → End of queue** defaults to [For you](../core/think.blood). Library shuffle draws from the library.
+   Stop removes upcoming automatic picks and keeps songs you queued yourself. Sleep timers take priority.
 5. **Navidrome smart playlist rules.** Feishin has a [nested rule builder with limits and sorting](https://github.com/jeffvli/feishin/blob/v1.17.0/src/renderer/features/playlists/components/playlist-query-builder.tsx).
-   Crinkle already recognises smart lists and protects their contents from direct edits. Start with a read-only
-   rule summary and preview. Preserve unknown clauses and ordering before offering a save action.
+   Crinkle shows a [read-only summary](../app/rules.blood) of [Navidrome rules](https://www.navidrome.org/docs/usage/features/smart-playlists/)
+   and previews up to three results in server order. It keeps unfamiliar clauses in the original JSON and leaves
+   rule evaluation and editing to Navidrome.

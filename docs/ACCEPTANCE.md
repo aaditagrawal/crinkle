@@ -283,28 +283,30 @@ across all four trackers and include every request that touches the subject.
 | Sort Songs | Click a column. |
 | Sign out | Open Settings from the gear or the logo and confirm Sign out. |
 | Online lyrics | Prefer Navidrome, check selected sites for the playing song when empty, reject mismatched recordings and discard late answers. Turn off all sites in Settings for server only. |
+| Save offline | Save an album, interrupt a transfer, restart and finish it. Disconnect and play the whole album with its server lyrics. Remove it from Settings. |
+| Album views | Filter Albums by genre. Open a multi-disc album and check the disc labels where track numbers start again. |
+| Queue choices | Preview album and artist radio, then play now, next or last. Compare For you, Library shuffle and Stop after restarting. Use Z to stop after this song. |
+| Library navigation | J finds the playing row, including a second copy of a song in the queue. Open shortcuts with ? or Settings. Collapse nested playlist folders and check drag targets. |
+| Smart playlists | Inspect nested rules and a read-only preview in server order. Keep unknown clauses and check the cached copy offline. |
+| Lyric corrections | Choose a different recording, move words by 200 ms and restart paused. Play, disable the provider, re-enable it, then reset. |
+| Appearance | Change the palette and scale in Settings and verify both persist. |
 
 ### Nice
 
 | Missing | Why |
 | --- | --- |
-| Keep chosen albums for offline | The strongest wish anywhere: [F47](https://github.com/jeffvli/feishin/issues/47) with 130 votes, [S262](https://github.com/supersonic-app/supersonic/issues/262) with 28. Feishin lacks it too, so it wins people rather than keeps them. Our song cache is half of it. |
 | Star an album or an artist | Navidrome stores it, and Feishin users have such stars already. |
-| Disc lines in long albums | With track numbers as the index, a two-disc album shows two songs numbered 1. |
-| Browse by genre | 20 requests. The shuffle already knows genres; a search hit could be the way in. |
 | Choose the output device | People with a DAC want one device for music. The system setting covers most. |
 | Small window or mini player | [F1601](https://github.com/jeffvli/feishin/issues/1601) and [F347](https://github.com/jeffvli/feishin/issues/347), 51 votes. The media panel covers half. Lowering our 960 x 600 minimum would cover more. |
-| Stop after this song | Bedtime. Matters more here, because our music never ends by itself. |
 | Choose which libraries to use | [F715](https://github.com/jeffvli/feishin/issues/715), 29 votes. Only for servers with several. |
 | Extra request headers or a client certificate | For servers behind a login proxy ([F1995](https://github.com/jeffvli/feishin/issues/1995), [F1720](https://github.com/jeffvli/feishin/issues/1720)). Those people can't connect at all without it. |
-| Jump to the playing song in a long list; mouse back button | Small, and missed every day. The mouse button needs work in Blood's window host. |
+| Mouse back button | Small, and missed every day. The mouse button needs work in Blood's window host. |
 
 ### Deliberately not
 
 | Missing | Why |
 | --- | --- |
 | Equaliser, crossfade, speed | We play the record as it is. A system equaliser works for every app. |
-| Themes, accent colour, light mode, custom CSS | Colour means "playing". A theme would take that away. |
 | ReplayGain settings | Always on, always right. A switch would be an admission. |
 | Transcoding or quality menu | One path: the original. |
 | Internet radio and podcasts | Another product, and "radio" here already means songs that belong. |

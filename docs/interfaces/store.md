@@ -30,16 +30,27 @@ pub struct Session { pub server: str, pub user: str, pub user_id: str = "", pub 
 Home.save_session(h, s: Session)  fails        Home.load_session(h) -> Option<Session>        Home.forget_session(h)  fails
 pub struct Settings { pub volume: f32 = 1.0, pub muted = false, pub width: u32 = 1280, pub height: u32 = 800,
     pub maximized = false, pub page: str = "", pub scale: u32 = 0, pub theme: str = "", pub song_bytes: u64 = 4 GiB,
-    pub lyric_sources: u32 = 3 }  // 1 LRCLIB, 2 NetEase, 4 SimpMusic, 8 Genius. Zero keeps all requests on the music server.
+    pub ending: Ending = .Personal, pub lyric_sources: u32 = 3 }  // 1 LRCLIB, 2 NetEase, 4 SimpMusic, 8 Genius. Zero keeps all requests on the music server.
 Home.save_settings(h, s: Settings)  fails      Home.load_settings(h) -> Settings              // defaults when absent
 ```
 
 Session: mode 0600, no password field, no `Show`, so it can't be interpolated into a log line.
 
+## Per-account choices
+
+`Account.save_correction(song, Correction { source, id, offset_ms })` stores the provider bit, opaque record ID and
+timing shift with a limit of one minute either way. `load_correction(song)` returns the default when missing or
+damaged. No external lyric text or search query is stored.
+
+`Account.save_offline(albums)` replaces the album ID list atomically. `load_offline()` restores it. The catalog supplies
+the songs for each album. The song cache tracks completed audio and partially downloaded files.
+
 ## Queue
 
+`automatic` counts the trailing recommendations. Older queues default to zero so switching to Stop preserves user choices.
+
 ```blood
-pub struct Queue { pub songs: Vec<str> = [], pub index: u32 = 0, pub position_ms: u64 = 0, pub source: str = "", pub shuffled = false, pub repeat = false }
+pub struct Queue { pub songs: Vec<str> = [], pub index: u32 = 0, pub position_ms: u64 = 0, pub source: str = "", pub shuffled = false, pub repeat = false, pub automatic: u32 = 0 }
 QueueFile.open(a: Account) -> QueueFile  fails           // linear
 QueueFile.load(mut q) -> Option<Queue>
 QueueFile.save(mut q, queue: Queue)  fails               // flushes; when the list changes
@@ -129,6 +140,7 @@ Ask before every song: about 2 us. With `set_limit` and `start` or `trim` the so
 
 ```blood
 SongCache.open(a: Account, limit: u64) -> SongCache  fails                // nothing to close
+SongCache.reserve(mut c, move keys: Set<str>)                            // replace the songs protected by offline albums
 SongCache.pin(mut c, keys: [str])                                         // playing and next; replaces the pins before
 SongCache.has(c, key, tag: str) -> bool     SongCache.bytes(c) -> u64
 SongCache.open_song(mut c, key, tag: str, now_ms: i64) -> Option<SongFile>
