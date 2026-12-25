@@ -11,7 +11,7 @@ the media controls all match on that name.
 | `packaging/linux/crinkle.desktop` | `share/applications/crinkle.desktop` |
 | `packaging/linux/com.crinkle.player.metainfo.xml` | `share/metainfo/com.crinkle.player.metainfo.xml` |
 | `app/assets/icon/hicolor/` (the whole tree) | `share/icons/hicolor/` |
-| `packaging/licenses/`: Blood's licence and those of the Rust crates inside wgpu-native | `share/licenses/crinkle/` |
+| `packaging/licenses/`: the licences of Blood, of a Wayland protocol its `ui` contains, and of the Rust crates inside wgpu-native | `share/licenses/crinkle/` |
 
 `Exec=crinkle` needs `bin` on the session's PATH; for any other place write the absolute path into the installed copy.
 

@@ -11,9 +11,7 @@ import urllib.request
 
 import numpy as np
 
-SERVER = os.environ.get("BENCH_SERVER", "")
-USER = os.environ.get("BENCH_USER", "guest")
-PASSWORD = os.environ.get("BENCH_PASSWORD", "guest")
+SERVER, USER, PASSWORD = (os.environ.get(f"BENCH_{what}", "") for what in ("SERVER", "USER", "PASSWORD"))
 QUIET_BELOW = 1e-4  # -80 dBFS: quieter than this is silence, everywhere in this folder
 WORDS = "love night light heart fire dance river summer golden blue rain dream home world time dark moon star road girl".split()
 

@@ -1,4 +1,5 @@
-# Crinkle's own licence, as an SPDX expression. Not decided yet: scripts/copr-publish.py refuses while it says UNDECIDED.
+# Crinkle's own licence, as an SPDX expression; its text belongs in packaging/licenses/crinkle.txt. Not decided yet:
+# scripts/copr-publish.py refuses while the committed line says UNDECIDED or the text is missing.
 %global app_license LicenseRef-UNDECIDED
 # scripts/build-srpm.sh fills in these four.
 %global app_version 0
@@ -18,8 +19,8 @@ Name:           crinkle
 Version:        %{app_version}
 Release:        %{app_release}%{?dist}
 Summary:        Music player for Navidrome servers
-# After Crinkle itself: Blood's library, the crates in wgpu-native, and the fonts.
-License:        %{app_license} AND MIT AND Apache-2.0 AND (Apache-2.0 WITH LLVM-exception) AND BSD-3-Clause AND CC0-1.0 AND ISC AND OFL-1.1 AND SunPro AND Unicode-3.0 AND Zlib
+# After Crinkle itself: Blood's library, a Wayland protocol in it, the crates in wgpu-native, and the fonts.
+License:        %{app_license} AND MIT AND Apache-2.0 AND (Apache-2.0 WITH LLVM-exception) AND BSD-3-Clause AND CC0-1.0 AND HPND-sell-variant AND ISC AND OFL-1.1 AND SunPro AND Unicode-3.0 AND Zlib
 URL:            https://copr.fedorainfracloud.org/coprs/aaditagrawal/apps/
 Source0:        crinkle-%{version}.tar.gz
 Source1:        https://github.com/anomalyco/blood/releases/download/v%{blood_version}/blood-%{blood_version}-linux-x86_64.tar.gz
@@ -91,7 +92,8 @@ mkdir -p "$HOME"
 wgpu_install wgpu-native wgpu-native/target/release wgpu
 
 export PATH="$PWD/blood:$PATH" BLOOD_OFFLINE=1 BLOOD_PKG_CACHE="$PWD/blood-packages"
-export BLOOD_CPU=generic BLOOD_JOBS=%{_smp_build_ncpus}
+# rpm sets this number while it builds. Its macro for it would write the packing machine's into the source RPM.
+export BLOOD_CPU=generic BLOOD_JOBS="$RPM_BUILD_NCPUS"
 DISTRO=1 LDFLAGS="%{build_ldflags}" VERSION=%{version} DEV=/usr WGPU="$PWD/wgpu" scripts/build-linux.sh dist
 
 %install

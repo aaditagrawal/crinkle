@@ -1,10 +1,9 @@
 #!/bin/bash
 # Makes the source RPM that Fedora builds Crinkle from without a network: scripts/build-srpm.sh [OUTDIR]  (default build/srpm)
 # It holds a committed revision, the Blood compiler and packages, and wgpu-native with its crates; see docs/FEDORA.md.
-# Needs git, curl, xz, rpmbuild, and cargo with rustc (only to collect the crates).
+# Needs git, curl, xz, rpmbuild, and cargo with rustc (only to collect the crates, when CACHE does not have them).
 #   REF=HEAD              the revision; what is not committed stays out
 #   RELEASE=1             counts packages of the same version
-#   LICENSE=SPDX          Crinkle's own licence (default: `app_license` in packaging/rpm/crinkle.spec)
 #   CACHE=DIR             downloads and finished bundles (default ~/.cache/crinkle-rpm/sources)
 set -euo pipefail
 die() { echo "build-srpm: $*" >&2; exit 1; }
@@ -12,7 +11,7 @@ die() { echo "build-srpm: $*" >&2; exit 1; }
 mkdir -p "${1:-$(dirname "$0")/../build/srpm}"
 OUT=$(cd "${1:-$(dirname "$0")/../build/srpm}" && pwd)
 cd "$(dirname "$0")/.."
-for tool in git curl xz rpmbuild cargo rustc; do command -v $tool >/dev/null || die "no $tool"; done
+for tool in git curl xz rpmbuild; do command -v $tool >/dev/null || die "no $tool"; done
 RELEASE=${RELEASE:-1}
 [[ $RELEASE =~ ^[1-9][0-9]*$ ]] || die "RELEASE has to be a number"
 commit=$(git rev-parse --verify "${REF:-HEAD}^{commit}")
@@ -24,9 +23,12 @@ work=$(mktemp -d "$OUT/.srpm.XXXXXX")
 trap 'chmod -R u+w "$work"; rm -rf "$work"' EXIT
 mkdir "$work/sources" "$work/home"
 
-# Everything below follows the revision, not the folder this script lies in. Pictures of old screens and a program that
-# were committed once are no source.
-archive() { git archive --prefix="$1" "$commit" -- . ':(exclude)out2' ':(exclude)benchbin' ':(exclude)docs/pictures'; }
+# Everything below follows the revision, not the folder this script lies in. What the package does not need stays out: the
+# comparison with other players, and the pictures and a program that were committed once. LEFT_OUT in scripts/copr-publish.py
+# names the same.
+archive() {
+  git archive --prefix="$1" "$commit" -- . ':(exclude)bench' ':(exclude)benchbin' ':(exclude)out2' ':(exclude)docs/pictures'
+}
 archive "" | tar -x -C "$work" --one-top-level=tree
 tree=$work/tree
 version=$(sed -nE 's/^ *version: *"([0-9.]+)".*/\1/p' "$tree/app/package.blood" | head -1)
@@ -65,6 +67,7 @@ verify "$packages"
 
 wgpu=wgpu-native-${WGPU_TAG#v}.tar
 if ! checked "$wgpu"; then
+  for tool in cargo rustc; do command -v $tool >/dev/null || die "no $tool"; done
   git clone -q -c advice.detachedHead=false --depth 1 -b "$WGPU_TAG" https://github.com/gfx-rs/wgpu-native "$work/clone"
   [ "$(git -C "$work/clone" rev-parse HEAD)" = "$WGPU_COMMIT" ] || die "wgpu-native $WGPU_TAG is no longer $WGPU_COMMIT"
   git -C "$work/clone" submodule update -q --init --depth 1 ffi/webgpu-headers
@@ -104,7 +107,6 @@ fill app_version "$version"
 fill app_release "$RELEASE"
 fill commit "$commit"
 fill commit_day "$(LC_ALL=C date -u -d "@$epoch" '+%a %b %d %Y')"
-[ -z "${LICENSE:-}" ] || fill app_license "$LICENSE"
 touch -d "@$epoch" "$spec" "$work"/sources/*
 
 # In a user namespace the files belong to root, and neither the name of this user nor of this machine gets in.

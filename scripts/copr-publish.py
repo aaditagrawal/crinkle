@@ -1,8 +1,12 @@
-#!/usr/bin/env -S uv run --script
+#!/usr/bin/env -S uv run --locked --script
 # /// script
 # requires-python = ">=3.11"
 # dependencies = ["copr==2.10"]
+# [tool.uv]
+# no-build-isolation-package = ["copr"]
 # ///
+# copr comes as source only. Without isolation it is built with the setuptools from copr-publish.py.lock, not with the newest.
+# After a change above: uv lock --script scripts/copr-publish.py
 """Uploads one source RPM from scripts/build-srpm.sh to COPR, once: scripts/copr-publish.py SRPM [--submit]
 
 Without --submit it only checks the file and the project, and needs no credentials. With it, they come from the file
@@ -30,8 +34,13 @@ OWNER, PROJECT = "aaditagrawal", "apps"
 CHROOTS = ["fedora-43-x86_64", "fedora-44-x86_64", "fedora-45-x86_64"]
 FINISHED = {"succeeded", "failed", "canceled", "skipped", "forked"}
 REPO = Path(__file__).resolve().parent.parent
+SPEC = "packaging/rpm/crinkle.spec"
+# The text of Crinkle's own licence. Publishing under one cannot be taken back, so both it and the line in the spec are committed first.
+LICENCE = "packaging/licenses/crinkle.txt"
+# What scripts/build-srpm.sh keeps out of the source.
+LEFT_OUT = ("bench/", "benchbin", "out2/", "docs/pictures/")
 # The lines at the top of the spec that scripts/build-srpm.sh fills in.
-FILLED = re.compile(r"^%global (app_license|app_version|app_release|commit|commit_day) .*$", re.MULTILINE)
+FILLED = re.compile(r"^%global (app_version|app_release|commit|commit_day) .*$", re.MULTILINE)
 
 
 def need(condition, message):
@@ -55,7 +64,6 @@ def check_srpm(srpm, folder):
     name, version, release, is_source, licence = run("rpm", "-qp", "--qf", fields, srpm).decode().splitlines()
     need(name == "crinkle" and is_source == "1", "this is no source RPM of crinkle")
     need(re.fullmatch(r"\d+(\.\d+)+", version) and re.fullmatch(r"[1-9]\d*", release), "strange version or release")
-    need("UNDECIDED" not in licence, "Crinkle's own licence is not decided: app_license in packaging/rpm/crinkle.spec")
 
     with open(folder / "all.cpio", "wb") as out:
         subprocess.run(["rpm2cpio", srpm], stdout=out, check=True)
@@ -70,7 +78,10 @@ def check_srpm(srpm, folder):
     def committed(path):
         return run("git", "-C", REPO, "show", f"{commit}:{path}").decode()
 
-    need(FILLED.sub("", spec) == FILLED.sub("", committed("packaging/rpm/crinkle.spec")), "the spec is not the committed one")
+    in_git = committed(SPEC)
+    ours = re.search(r"^%global app_license (.+)$", in_git, re.MULTILINE)
+    need(ours and "UNDECIDED" not in ours[1], f"Crinkle's own licence is not decided: app_license in {SPEC} of {commit[:9]}")
+    need(FILLED.sub("", spec) == FILLED.sub("", in_git), "the spec is not the committed one")
     need(f'version: "{version}"' in committed("app/package.blood"), "app/package.blood has another version")
     source = f"crinkle-{version}.tar.gz"
     pins = {}
@@ -86,17 +97,22 @@ def check_srpm(srpm, folder):
     blobs = {}
     for line in run("git", "-C", REPO, "ls-tree", "-rz", commit).decode().split("\0")[:-1]:
         about, path = line.split("\t", 1)
-        blobs[path] = about.split()
+        if not path.startswith(LEFT_OUT):
+            blobs[path] = about.split()
+    need(LICENCE in blobs and committed(LICENCE).strip(), f"the commit lacks the text of Crinkle's own licence, {LICENCE}")
+    seen = set()
     with tarfile.open(folder / source) as tar:
         for member in tar:
             if member.isdir():
                 continue
             path = member.name.removeprefix(f"crinkle-{version}/")
-            need(member.isfile() and path in blobs, f"{path} is not in the commit")
+            need(member.isfile() and path in blobs, f"{path} is not in the commit, or does not belong in the source")
             mode, _, blob = blobs[path]
             data = tar.extractfile(member).read()
             same = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() == blob
             need(same and bool(member.mode & 0o100) == (mode == "100755"), f"{path} differs from the commit")
+            seen.add(path)
+    need(seen == set(blobs), f"files of the commit are missing: {', '.join(sorted(set(blobs) - seen))}")
     with open(srpm, "rb") as file:
         print(f"crinkle {version}-{release} from {commit}\nlicence {licence}\nsha256  {sha256(file)}")
     return f"{version}-{release}"
