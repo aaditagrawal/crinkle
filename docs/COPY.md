@@ -11,21 +11,21 @@ No other headings, hints, captions, tooltips, banners, confirmations or status m
 | --- | --- |
 | Top bar | Mark, then `Home`, `Albums`, `Artists`, `Songs`. Search field shows a magnifier and `Search` until typed into. |
 | Rail | Playlist cover, name and song count. Nothing above the list. Below 1100 pt, cover only until hover or focus reveals the name. |
-| Hero | Collection name, album artist and year when applicable, song count and total duration. An empty collection has no duration. Icon only for play and shuffle. |
+| Top of a page | An album's artist over its title, any other collection its name alone. Under it one line: year when applicable, song count, total duration, with a middle dot between, as in `2016 · 10 songs · 35 min`. An empty collection has no duration. Icon only for play and shuffle. |
 | Table header | Nothing over index or cover. `Song`, `Album`, `Plays`, then clock icon only for duration. |
 | Song row | Index, cover, title over artist, album, play count, duration. On an album omit cover and album, and the artist where it is the album's. Replace the index with a speaker while playing or pause bars while paused. |
 | Next | `Up next`, then covers and titles over artists in play order. Hide the whole section when empty. |
 | Lyrics | `Lyrics` with a disclosure arrow, then the supplied lines. A pause of 5 s or more is a row of dots without a word or a name. Nothing when absent. Give the space to Up next. |
 | Player bar | Cover, title over artist, elapsed time, duration, stream format. Icon only for star, previous, play or pause, next, repeat, radio and mute. Below 1100 pt leave out repeat; its key still works. Waveform and volume slider have no text. |
-| Home | `Shuffle all` beside crossed arrows. Rings, then `Recently played` and `Recently added` over album covers with titles and artists. Omit empty shelves. |
-| Rings | `Starred`, `Played`, `New`, `Unplayed`. Each has a song count without the note icon. Nothing above them. |
-| Open ring | Its label as the hero title, then the song table. |
+| Home | `Shuffle all` over the count of all songs, with crossed arrows in a round button. The four sets, then `Recently played` and `Recently added` over album covers with titles and artists. Omit empty shelves. |
+| The four sets | `Starred`, `Played`, `New`, `Unplayed`, each over its number. The number stands alone, without `songs`. Nothing above them. |
+| Open set | Its label as the title of the page, then the song table. |
 | Albums | Cover, album title and artist. Nothing above the grid. |
-| Artists | Artist name per row. Nothing above the list. |
+| Artists | Cover and artist name. Nothing above the grid. |
 | Songs | Song table only. |
-| Album | Hero and song table. Use track numbers for the index. |
-| Artist | Hero, then `Albums` and `Songs` over their respective groups. Omit empty groups. |
-| Playlist | Hero and song table. Use playlist order for the index. |
+| Album | Top of the page and song table. Use track numbers for the index. |
+| Artist | Top of the page, then `Albums` and `Songs` over their respective groups. Omit empty groups. |
+| Playlist | Top of the page and song table. Use playlist order for the index. |
 | Search | Query stays in the field. `Artists`, `Albums`, `Songs`, `Playlists` only above groups with matches. Use rail entries for playlists. Show `No results` only for a completed search with no matches. |
 | Now playing | Cover, title, artist, lyrics and the player bar controls and values, repeat at every width. Show each once. A long title takes up to three lines. Icon only for return. |
 | Sign in | Persistent field labels `Server address`, `Username`, `Password`. One button, `Sign in`. Nothing else. |
@@ -42,10 +42,10 @@ Expose selection, disabled state, keyboard shortcuts and slider values through a
 | --- | --- |
 | Search field | `Search` even when filled. The magnifier is decorative. |
 | Playlist cover in collapsed rail | `Open playlist {name}` |
-| Hero triangle | `Play {name}` |
-| Hero crossed arrows | `Shuffle {name}` |
+| Triangle at the top of a page | `Play {name}` |
+| Crossed arrows there | `Shuffle {name}` |
 | Clock header | `Duration` |
-| Note and count | `1 song` or `{count} songs` |
+| Count | Spoken as it is written: `1 song` or `{count} songs` |
 | Row speaker, pause bars, slashed speaker | `Playing`, `Paused`, `Unavailable` respectively. These are indicators. |
 | Song row, including Up next | `Play {title} by {artist}` |
 | Player cover | `Open now playing` |
@@ -95,13 +95,15 @@ with no row in view, show the line in the player's artist slot until the next so
 
 ## Numbers and dates
 
-Use tabular figures. Use Geist Mono for times and stream formats. Keep a space between a number and its unit.
+Figures are set in Geist and end on one line at the right of their column. Geist Mono is for the stream format alone.
+Keep a space between a number and its unit, and a middle dot with a space on either side between facts on one line.
 
 | Value | Format | Example |
 | --- | --- | --- |
-| Song count | Note icon followed by a grouped integer everywhere but in the rings. Speak the unit with singular or plural. | `3,400` |
-| Duration or elapsed time below one hour | Minutes and two-digit seconds. Drop fractional seconds. | `3:07` |
-| Duration or elapsed time from one hour | Hours, two-digit minutes and two-digit seconds. Hours can exceed 23. | `27:04:09` |
+| Song count | Grouped integer and `song` or `songs`, no icon. In the four sets the integer alone. | `67 songs`, `1 song`, `3,400 songs` |
+| Length of a collection | Whole minutes, rounded, at least 1. From one hour hours and minutes, and no minutes when there are none. No seconds. | `35 min`, `2 h 31 min`, `4 h` |
+| Length of a song or elapsed time below one hour | Minutes and two-digit seconds. Drop fractional seconds. | `3:07` |
+| Length of a song or elapsed time from one hour | Hours, two-digit minutes and two-digit seconds. Hours can exceed 23. | `27:04:09` |
 | Plays | Grouped integer, including zero. | `1,024` |
 | Bit depth and sample rate | Stream codec, bits, slash, kHz. Keep significant decimals. Omit the pair if either value is unknown. | `FLAC 24/44.1` |
 | Year | Four digits. | `2025` |
@@ -109,12 +111,12 @@ Use tabular figures. Use Geist Mono for times and stream formats. Keep a space b
 
 ## Remove the need for instructions
 
-- Give each song one ring. Take starred songs first, then songs with plays, then unheard songs added within
+- Give each song one of the four sets. Take starred songs first, then songs with plays, then unheard songs added within
   45 days, then all remaining unheard songs. Put frequent plays first in Played. A filled star always means a user star.
-- Draw each ring as its share of the library. Open the matching list on activation. Keep zero counts visible and disabled,
+- Draw each set's share of the library as an arc beside its number. Open the matching list on activation. Keep zero counts visible and disabled,
   but leave every count out, and its place empty, until the library is known.
-- Keep Shuffle all above the rings. Inside a collection the hero buttons act on that collection. Use the same crossed arrows.
-- Use a speaker to identify the playing row even when the original art is grayscale. Swap it for pause bars on pause.
+- Keep Shuffle all above the four sets. Inside a collection the round buttons at its top act on that collection. Use the same crossed arrows.
+- Use a speaker to identify the playing row. Swap it for pause bars on pause.
 - Open now playing from the player cover. Give it a focus outline and a pointer cursor. A down chevron returns to the prior view.
 - Give the waveform a playhead and a drag cursor. Show the target time in the elapsed slot while dragging.
 - Highlight a timed line on hover or focus. Give plain lyrics a text cursor. Make the Lyrics heading toggle the lines with
