@@ -602,7 +602,7 @@ priv fn any_list(mut t: std.Tape, m: Mind) -> str {
 }
 
 priv fn any_command(mut t: std.Tape, s: Sim) -> Command {
-    match t.pick(31) {
+    match t.pick(37) {
         0 => .Play { songs: any_songs(mut t, s.songs), at: t.pick(14).to_u32(), source: "p" }
         1 => .Shuffle { songs: any_songs(mut t, s.songs), source: "s" }
         2 => .SetShuffle(t.bool())
@@ -635,8 +635,8 @@ priv fn any_command(mut t: std.Tape, s: Sim) -> Command {
             .RemoveFromPlaylist { list, at, song }
         }
         26 => .Insert { songs: any_songs(mut t, s.songs), to: t.pick(20) }
-        27 => .Rate { song: t.pick(s.songs.to_u64() + 2).to_u32(), stars: t.pick(7).to_u8() }
-        28 | 29 => .Doze(match t.pick(4) { 0 => 0, 1 => 1, 2 => 15, _ => TO_SONG_END })
+        33 => .Rate { song: t.pick(s.songs.to_u64() + 2).to_u32(), stars: t.pick(7).to_u8() }
+        34 | 35 => .Doze(match t.pick(4) { 0 => 0, 1 => 1, 2 => 15, _ => TO_SONG_END })
         28 => .ClearNext
         29 => .RenamePlaylist { list: any_list(mut t, s.m), name: "List ${t.pick(4)}" }
         30 => .DeletePlaylist(any_list(mut t, s.m))

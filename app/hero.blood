@@ -275,7 +275,7 @@ pub fn rings(mut v: ui.View<Msg>, s: State, g: Grid, h: f32) {
         let thick: f32 = if roomy { 12.0 } else if w < 200.0 { 6.0 } else { 8.0 }
         let on = n > 0
         let pale = k == 0 && on
-        let (ink, soft, track) = if pale { (INK, INK.with_alpha(0.84), INK.with_alpha(0.16)) } else { (if on { PAPER } else { MUTE }, if on { SOFT } else { MUTE }, LINE) }
+        let (ink, soft, track) = if pale { (INK, MUTE_ON_PAPER, INK.with_alpha(0.16)) } else { (if on { PAPER } else { MUTE }, if on { SOFT } else { MUTE }, LINE) }
         if k > 0 { gap(mut v, "gut${k}", GUT) }
         let st = v.style(panel_look(if pale { PALE } else { PANEL }, g.panel_r()))
         v.stack_ix(k, ui.Box { style: st, ..fixed(w, h) }) { mut v =>
