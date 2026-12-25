@@ -83,9 +83,14 @@ pub enum Msg {
     Star
     Radio
     FoldLyrics
+    /// Pick what stands beside the music even if the server has no lyrics.
+    ShowLyrics
+    ShowVisualiser
+    LyricSite(u32)
+    RetryLyrics
     /// The next visualiser, and in now playing the cover after the last.
     NextBoard
-    /// The visualiser takes the whole window, or gives it back.
+    /// Enter or leave the dedicated fullscreen visualiser.
     VastBoard
     /// Puts the caret in the search field.
     Find
@@ -190,6 +195,7 @@ pub enum Ask {
     /// Shuffle these songs into the queue and start.
     Shuffle { songs: Vec<u32> }
     Radio { song: u32 }
+    RetryLyrics(u32)
     /// The query changed; fill `State.found`.
     Search
     SignIn
@@ -245,6 +251,7 @@ pub struct State {
     pub lib: Library = Library {}
     pub player: Player = Player {}
     pub lyrics: Lyrics = Lyrics {}
+    pub lyric_sources: u32 = store.DEFAULT_LYRIC_SOURCES
     /// Song indexes in play order, and which of them plays. Changed only by the host and by skipping.
     pub queue: Vec<u32> = []
     pub at: u64 = 0

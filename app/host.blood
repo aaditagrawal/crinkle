@@ -55,6 +55,7 @@ pub struct Host {
     priv kept_scale: u32 = 0
     /// The colours the player last heard of.
     priv kept_palette: Palette = Palette {}
+    priv kept_lyric_sources: u32 = store.DEFAULT_LYRIC_SOURCES
     /// The visualiser it was chosen last, as the player last heard it.
     priv noted: str = ""
     /// The cover media panels show, and the file it lies in once there is one.
@@ -115,6 +116,7 @@ pub fn Host.obey(mut h: Host, mut s: State, mut out: Vec<core.Command>) {
             }
             .Shuffle { songs } => out.push(.Shuffle { songs: move songs, source: s.lib.source_id(s.source) })
             .Radio { song } => out.push(.Radio(song))
+            .RetryLyrics(song) => out.push(.RetryLyrics(song))
             .Search => {
                 if out.len() > before && out[out.len() - 1] is .Search(_) { out.truncate(out.len() - 1) }
                 out.push(.Search(s.query.clone()))
@@ -574,8 +576,11 @@ priv fn Host.accept(mut h: Host, mut s: State, move e: core.Event) -> bool {
         }
         .Lyrics { song, lyrics } => {
             if song != s.player.song { return false }
-            let core.Lyrics { synced, lines } = move lyrics
-            s.lyrics = Lyrics { synced, lines: Vec.with_capacity(lines.len()) }
+            // A setting can change after the worker posts its answer and before this frame.
+            if lyrics.checked != 0 && lyrics.checked != s.lyric_sources { return false }
+            if lyrics.source != 0 && (s.lyric_sources & lyrics.source) == 0 { return false }
+            let core.Lyrics { synced, lines, source, checked, failed, pending } = move lyrics
+            s.lyrics = Lyrics { synced, source, checked, failed, lines: Vec.with_capacity(lines.len()) }
             for one in move lines {
                 let core.Line { at_ms, end_ms, text, cues: sung } = move one
                 let cues: Vec<Sung> = []
@@ -583,7 +588,7 @@ priv fn Host.accept(mut h: Host, mut s: State, move e: core.Event) -> bool {
                 s.lyrics.lines.push(Line { at_ms, text: move text, end_ms, cues })
             }
             s.lyric_shift = 0.0
-            s.board.wordless = s.lyrics.lines.is_empty()
+            s.board.wordless = !pending && s.lyrics.lines.is_empty()
             true
         }
         .Peaks { song, peaks } => {
@@ -943,18 +948,20 @@ priv fn Host.keep_size(mut h: Host, s: State, c: core.Core) {
 
 /// How the window looks now, when that is news for the player.
 fn Host.new_look(mut h: Host, s: State) -> Option<core.Look> {
-    let (w, tall) = (s.w.to_u32(), s.h.to_u32())
+    // The screen's size should never become the size of the next window.
+    let (w, tall) = if s.is_vast() || s.board.native_full { (h.w, h.h) } else { (s.w.to_u32(), s.h.to_u32()) }
     let note = s.board.note()
-    if (w == h.w && tall == h.h && note == h.noted && s.chosen_scale == h.kept_scale && s.worn() == h.kept_palette) || w == 0 || tall == 0 { return .None }
+    if (w == h.w && tall == h.h && note == h.noted && s.chosen_scale == h.kept_scale && s.worn() == h.kept_palette && s.lyric_sources == h.kept_lyric_sources) || w == 0 || tall == 0 { return .None }
     let first = h.w == 0
     h.w = w
     h.h = tall
     h.noted = note.clone()
     h.kept_scale = s.chosen_scale
     h.kept_palette = s.worn()
+    h.kept_lyric_sources = s.lyric_sources
     if first { return .None }
     h.sent += 1
-    .Some(core.Look { width: w, height: tall, page: note, scale: s.chosen_scale, theme: s.worn().text() })
+    .Some(core.Look { width: w, height: tall, page: note, scale: s.chosen_scale, theme: s.worn().text(), lyric_sources: s.lyric_sources })
 }
 
 /// Gives the window a size in points and tells its own view of it. On Linux nothing else does: on Wayland a program that
@@ -1130,7 +1137,10 @@ pub fn Host.turn(mut h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, c: c
                 let _ = h.catch_up(mut s, c, p)
                 h.catch_keys(mut s, c, d, mut cmds)
             }
-            if msg is .Window(info) { h.front = info.focused }
+            if msg is .Window(info) {
+                h.front = info.focused
+                if desk.Panel.fullscreen() is .Some(full) { s.board.window_changed(full) }
+            }
             on(mut s, move msg, mut cmds)
         })
     if !more { return false }

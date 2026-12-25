@@ -152,6 +152,25 @@ test "lyrics and peaks of another song are dropped" {
     assert s.player.peaks.is_empty() && s.lyrics.lines.is_empty()
 }
 
+test "lyrics arriving after a source was disabled, or the song changed, are discarded" {
+    let h = Host {}
+    let s = a_state()
+    let _ = h.learns(mut s, .Music { obeyed: 0, now: core.Player { entry: 1, song: 0, playing: true } })
+    assert h.learns(mut s, .Lyrics { song: 0, lyrics: core.Lyrics { source: 1, checked: 3, synced: true, lines: [core.Line { at_ms: 110, text: "Row" }] } })
+    assert s.lyrics.source == 1 && s.lyrics.synced && s.lyrics.lines[0].at_ms == 110
+    do_all(mut s, [.LyricSite(1)])
+    assert s.lyrics.lines.is_empty() && s.lyric_sources == 2
+    assert !h.learns(mut s, .Lyrics { song: 0, lyrics: core.Lyrics { source: 1, checked: 3, lines: [core.Line { text: "Old" }] } })
+    assert !h.learns(mut s, .Lyrics { song: 1, lyrics: core.Lyrics { source: 2, checked: 2, lines: [core.Line { text: "Other" }] } })
+    assert h.learns(mut s, .Lyrics { song: 0, lyrics: core.Lyrics { checked: 2, failed: true } })
+    assert s.board.wordless && s.lyrics.failed
+    assert h.learns(mut s, .Lyrics { song: 0, lyrics: core.Lyrics { checked: 2, pending: true } })
+    assert !s.board.wordless && !s.lyrics.failed && s.lyrics.lines.is_empty()
+    assert h.learns(mut s, .Lyrics { song: 0, lyrics: core.Lyrics { checked: 2, failed: true } })
+    let out = told(mut h, mut s, [.RetryLyrics, .RetryLyrics])
+    assert out.len() == 1 && out[0] is .RetryLyrics(0) && !s.board.wordless
+}
+
 test "a new library keeps faults, the open page and the source" {
     let h = Host {}
     let s = a_state()

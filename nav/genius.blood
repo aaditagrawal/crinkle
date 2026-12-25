@@ -1,0 +1,106 @@
+/// Genius supplies plain text inside lyric containers. Read text only, with no browser, links,
+/// active content, annotations, advertisements or embedded media.
+namespace nav
+
+priv fn entity_code(name: str) -> u32 {
+    match name {
+        "amp" => 38
+        "lt" => 60
+        "gt" => 62
+        "quot" => 34
+        "apos" => 39
+        "nbsp" => 32
+        "rsquo" => 8217
+        "lsquo" => 8216
+        "rdquo" => 8221
+        "ldquo" => 8220
+        "hellip" => 8230
+        "mdash" => 8212
+        "ndash" => 8211
+        _ => {
+            if !name.starts_with("#") || name.len() > 9 { return 0 }
+            let hex = name.starts_with("#x") || name.starts_with("#X")
+            let n: u32 = 0
+            let from: u64 = if hex { 2 } else { 1 }
+            for i in from..name.len() {
+                let b = name.byte(i)
+                let d: u32 = if b >= '0' && b <= '9' { (b - '0').to_u32() }
+                    else if hex && b >= 'a' && b <= 'f' { (b - 'a').to_u32() + 10 }
+                    else if hex && b >= 'A' && b <= 'F' { (b - 'A').to_u32() + 10 }
+                    else { return 0 }
+                n = n * (if hex { 16 } else { 10 }) + d
+                if n > 0x10ffff { return 0 }
+            }
+            if n < 32 || (n >= 0xd800 && n <= 0xdfff) { 0 } else { n }
+        }
+    }
+}
+
+priv fn lyric_fragment(mut out: str, fragment: str) {
+    let from: u64 = 0
+    while from < fragment.len() {
+        let i = from + (fragment[from..].find("&") ?? fragment.len() - from)
+        out.push(fragment[from..i])
+        if i == fragment.len() { break }
+        let j = i + 1
+        while j < fragment.len() && j - i <= 12 && fragment.byte(j) != ';' { j += 1 }
+        let code: u32 = if j < fragment.len() && fragment.byte(j) == ';' { entity_code(fragment[i + 1..j]) } else { 0 }
+        if code > 0 { out.push_char(std.text.Char(code)); from = j + 1 } else { out.push("&"); from = i + 1 }
+    }
+}
+
+priv fn void_tag(name: str) -> bool {
+    name == "br" || name == "hr" || name == "img" || name == "input" || name == "source" || name == "wbr" || name == "link" || name == "meta"
+}
+
+priv fn genius_lyrics(html: str) -> Lyrics {
+    let out: str = ""
+    let at: u64 = 0
+    let depth: u64 = 0
+    let hidden: u64 = 0
+    while at < html.len() {
+        let i = at + (html[at..].find("<") ?? html.len() - at)
+        if depth != 0 && hidden == 0 {
+            if i - at > WORD_BYTES { return Lyrics {} }
+            lyric_fragment(mut out, html[at..i])
+            if out.len() > WORD_BYTES { return Lyrics {} }
+        }
+        if i == html.len() { break }
+        if html[i..].starts_with("<!--") {
+            let close = html[i..].find("-->") ?? 0
+            if close == 0 { break }
+            at = i + close + 3
+            continue
+        }
+        let n = html[i..].find(">") ?? 0
+        if n == 0 { break }
+        let tag = html[i + 1..i + n].trim()
+        at = i + n + 1
+        if tag.is_empty() || tag.starts_with("!") { continue }
+        let end = tag.find(" ") ?? tag.len()
+        let name: view str = tag[..end]
+        if name == "script" || name == "style" || name == "noscript" {
+            let close = "</$name>"
+            let next = html[at..].find(close) ?? html.len()
+            if next == html.len() { break }
+            at += next + close.len()
+            continue
+        }
+        if depth == 0 {
+            if name == "div" && (tag.contains("data-lyrics-container=\"true\"") || tag.contains("class=\"lyrics\"")) { depth = 1 }
+            continue
+        }
+        if tag.starts_with("/") {
+            if depth == hidden { hidden = 0 }
+            depth -= 1
+            if depth == 0 { out.push("\n") }
+        } else if name == "br" || name == "br/" {
+            if hidden == 0 { out.push("\n") }
+        } else if !tag.ends_with("/") && !void_tag(name) {
+            depth += 1
+            if hidden == 0 && tag.contains("data-exclude-from-selection=\"true\"") { hidden = depth }
+        }
+    }
+    if depth != 0 { return Lyrics {} }
+    parse_lyric_text(out)
+}

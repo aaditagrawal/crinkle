@@ -253,7 +253,8 @@ test "a line the edge would cut goes out, and every other one stands whole" {
             let (above, below) = (line.y - box_.y, line.y + line.h - box_.y)
             let near = i + 1 >= at && i <= at + 1
             if i >= whole.0 && i < whole.1 { assert near || (above > 0.0 && below < box_.h) } else {
-                assert above < CLEAR || below > box_.h - CLEAR
+                // Test the edges of the ink. The bottom fade reserves a full line of type.
+                assert above + set.air * 0.5 < CLEAR || below - set.air * 0.5 > box_.h - std.num.max<f32>(CLEAR, set.pitch)
                 if below > CLEAR && above < box_.h - CLEAR { cut += 1 }
             }
         }

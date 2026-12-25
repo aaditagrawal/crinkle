@@ -1,0 +1,31 @@
+namespace nav
+
+test "LRC decimals, offset, out of order verses, repeated starts and rests" {
+    let l = parse_lyric_text("﻿[ar:Fixture]\r\n[00:12.3456]Last line\r\n[00:01.2][00:05.02]Again\n[00:03]\n[00:00.05]First\n[offset:+150]")
+    assert l.timed && l.lines.len() == 5
+    assert l.lines[0].at == 0 && l.lines[0].text == "First"
+    assert l.lines[1].at == 1050 && l.lines[1].text == "Again"
+    assert l.lines[2].at == 2850 && l.lines[2].text.is_empty()
+    assert l.lines[3].at == 4870 && l.lines[3].text == "Again"
+    assert l.lines[4].at == 12195 && l.lines[4].text == "Last line"
+    assert l.line_at(1200) == Option<u64>.Some(1)
+}
+
+test "enhanced LRC cues name only whole letters and follow repeated lines" {
+    let l = parse_lyric_text("[offset:-50]\n[00:02][00:06]<00:02>戸 <00:02.33>é<00:03.1>")
+    assert l.timed && l.lines.len() == 2 && l.lines[1].text == "戸 é"
+    assert l.lines[0].cues.len() == 2 && l.lines[0].cues[0] == Cue { from: 0, to: 4, at: 2050, end: 2380 }
+    assert l.lines[1].cues[1] == Cue { from: 4, to: 6, at: 6380, end: 7150 }
+    assert l.lines[1].end == 7150
+}
+
+test "plain text needs no timestamps, and metadata alone never counts as lyrics" {
+    let l = parse_lyric_text("  \r\n[Chorus]\r\nInvented line\n\n  Another one  ")
+    assert !l.timed && l.lines.len() == 3 && l.lines[0].text == "[Chorus]" && l.lines[2].text == "Another one"
+    assert parse_lyric_text("[ti:Only metadata]\n[00:00]\n[ar:Test]").lines.is_empty()
+    assert parse_lyric_text("[00:99.1]Not a time").timed == false
+    assert parse_lyric_text("[00:01.34]2 < 3").lines[0].text == "2 < 3"
+    let many: str = ""
+    for _ in 0u64..50 { many.push("[00:01]") }
+    assert parse_lyric_text("$many word").lines.is_empty()
+}

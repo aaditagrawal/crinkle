@@ -170,25 +170,27 @@ priv fn Spectrum.paper(s: Spectrum, mut f: Field) {
 
 const MARKS: [(f32, str); 8] = [(50.0, "50"), (100.0, "100"), (200.0, "200"), (500.0, "500"), (1000.0, "1K"), (2000.0, "2K"), (5000.0, "5K"), (10000.0, "10K")]
 
-/// The loudest band: its frequency and its height, read five times a second.
+/// The strongest peak and its level, read five times a second.
 priv fn Spectrum.tell(mut s: Spectrum, now: Frame, dt: f32, mut f: Field) {
     if s.top < 8 { return }
+    if now.pitch() == 0.0 { s.read = 0.0; s.hz = 0.0; s.db = -120.0; return }
     s.read -= dt
     if s.read <= 0.0 {
         s.read = 0.2
-        s.db = -120.0
-        for v in now.db { s.db = std.f32.max(s.db, v) }
+        s.db = now.tone_db
         s.hz = now.pitch()
     }
-    if s.db < -90.0 { return }
     f.reads(s.right, s.top - 9, s.hz, s.db)
 }
 
 /// Two true figures that end at the column `x`.
 pub fn Field.reads(mut f: Field, x: u64, y: u64, hz: f32, db: f32) {
     if x < 52 { return }
-    f.signs(x - 7, y, "DB", FIGURE_TONE)
-    let _ = f.figure(x - 9, y, (db - 0.5).to_i64(), 0.86)
-    f.signs(x - 32, y, "HZ", FIGURE_TONE)
-    let _ = f.figure(x - 34, y, hz.to_i64(), 0.86)
+    let extra: u64 = if x >= 60 { 8 } else { 0 }
+    f.signs(x - 7 - extra, y, if extra > 0 { "DBFS" } else { "DB" }, FIGURE_TONE)
+    let _ = f.figure(x - 9 - extra, y, std.f32.round(db).to_i64(), 0.86)
+    // Keep room for all five digits, even in the smallest layout that has numbers.
+    let edge = std.num.max<u64>(20, x - 34 - extra)
+    f.signs(edge + 2, y, "HZ", FIGURE_TONE)
+    let _ = f.figure(edge, y, hz.to_i64(), 0.86)
 }

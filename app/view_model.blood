@@ -197,6 +197,9 @@ pub fn Line.voice_beat(l: Line, ms: u64, step: u64) -> Option<u64> {
 pub struct Lyrics {
     pub synced: bool = false
     pub lines: Vec<Line> = []
+    pub source: u32 = 0
+    pub checked: u32 = 0
+    pub failed: bool = false
 }
 
 /// The line being sung at `ms`: the last one that has begun, or `None` before the first.

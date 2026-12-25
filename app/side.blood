@@ -8,10 +8,9 @@ pub const SIDE_IN: f32 = INSET + MARGIN_SIDE
 /// The air around the visualiser in its tile.
 pub const SLOT_PAD: f32 = 18.0
 
-/// Two tiles: Up next, and under it the words, or the visualiser for a song without any.
+/// Up next and, while a song is selected, a choice of lyrics or a visualiser.
 pub fn side(mut v: ui.View<Msg>, s: State, g: Grid) {
     let ahead = s.ahead()
-    let words = !s.lyrics.lines.is_empty()
     // While something is held over it the whole column belongs to Up next.
     let reaching = s.reaching(g)
     v.stack("side", wide(g.side)) { mut v =>
@@ -25,28 +24,27 @@ pub fn side(mut v: ui.View<Msg>, s: State, g: Grid) {
                 }
                 left -= h + GUT
             }
-            if words && !reaching { words_tile(mut v, s, g, left) }
-            // A song without words leaves the place to the visualiser.
-            let slot = s.slot_height(g)
-            if slot > 0.0 && !reaching {
-                let look = v.style(ui.Style { pad: ui.Insets.xy(SLOT_PAD, SLOT_PAD), ..panel_look(BOARD, g.panel_r()) })
-                v.stack("slot", ui.Box { h: .Fixed { pt: slot }, style: look }) { mut v => board(mut v, s, g.side - SLOT_PAD * 2.0, slot - SLOT_PAD * 2.0) }
-            }
+            if s.player.song != NONE && !reaching { words_tile(mut v, s, g, left) }
         }
     }
 }
 
-/// The words as a tile set into a dark one, under the head that folds them away.
+/// Keep both tabs available when a request is pending or comes back empty.
 fn words_tile(mut v: ui.View<Msg>, s: State, g: Grid, h: f32) {
     let folded = s.lyrics_folded
     v.col("lyrics", ui.Box { h: .Fixed { pt: if folded { SIDE_HEAD_H } else { h } }, style: v.style(panel_look(PANEL, g.panel_r())) }) { mut v =>
-        lyrics_head(mut v, s)
-        if !folded {
+        lyrics_head(mut v, s, false)
+        if !folded && s.show_board() {
+            let slot = h - SIDE_HEAD_H
+            let look = v.style(ui.Style { bg: .Some(BOARD) })
+            v.stack("slot", ui.Box { h: .Fixed { pt: slot }, pad: ui.Insets.xy(SLOT_PAD, SLOT_PAD), style: look }) { mut v =>
+                board(mut v, s, g.side - SLOT_PAD * 2.0, slot - SLOT_PAD * 2.0)
+            }
+        } else if !folded {
             let (w, room) = (g.side - INSET * 2.0, h - SIDE_HEAD_H - INSET)
             v.row("low", tall(room)) { mut v =>
                 gap(mut v, "left", INSET)
-                let st = v.style(ui.Style { bg: .Some(s.accent()), radius: g.panel_r() - INSET, clip_children: true })
-                v.stack("stage", ui.Box { w: .Fixed { pt: w }, h: .Fill, style: st }) { mut v => lyrics(mut v, s, w, room, if g.compact { 20.0 } else { 22.0 }, if g.compact { 27.0 } else { 29.0 }, SIDE_IN - INSET) }
+                v.stack("stage", wide(w)) { mut v => lyrics(mut v, s, w, room, if g.compact { 20.0 } else { 22.0 }, if g.compact { 27.0 } else { 29.0 }, SIDE_IN - INSET) }
             }
         }
     }
@@ -172,15 +170,35 @@ fn next_row(mut v: ui.View<Msg>, s: State, g: Grid, place: u64) {
     }
 }
 
-fn lyrics_head(mut v: ui.View<Msg>, s: State) {
-    v.stack("lyrics head", tall(SIDE_HEAD_H)) { mut v =>
-        v.row("in", ui.Box.fill()) { mut v =>
-            v.decorative()
-            gap(mut v, "in", SIDE_IN)
-            line(mut v, "text", "Lyrics", 16.0, MEDIUM, PAPER, SIDE_HEAD_H)
-            sign(mut v, if s.lyrics_folded { .Unfold } else { .Fold }, 16.0, SOFT, SIDE_HEAD_H, SIDE_HEAD_H)
+fn lyrics_head(mut v: ui.View<Msg>, s: State, whole: bool) {
+    let board_on = s.show_board()
+    let edge: f32 = if whole { 0.0 } else { INSET }
+    v.row("lyrics head", ui.Box { h: .Fixed { pt: SIDE_HEAD_H }, align: .Center, pad: ui.Insets.xy(edge, 0.0) }) { mut v =>
+        let credit = !board_on && s.lyrics.source != 0 && (whole || !s.lyrics_folded)
+        let tight = credit && !whole && s.grid().compact
+        companion_tab(mut v, "lyrics", "Lyrics", if tight { 66.0 } else { 74.0 }, !board_on, .ShowLyrics)
+        companion_tab(mut v, "visualiser", "Visualiser", if tight { 96.0 } else { 104.0 }, board_on, .ShowVisualiser)
+        v.spacer("air", .Fill, .Fill)
+        if credit {
+            line_in(mut v, "source", core.lyric_source_name(s.lyrics.source), if tight { 11.0 } else { 13.0 }, MEDIUM, SOFT, if tight { 72.0 } else { 88.0 }, ROUND, .Right)
         }
-        act_round(mut v, "Lyrics", .Dark, PANEL_R, .FoldLyrics)
-        v.describe(if s.lyrics_folded { 0 } else { ui.EXPANDED }, "")
+        if s.has_board() {
+            round_button(mut v, "full", "Fullscreen visualiser", ROUND, Sign { icon: .Expand, side: 18.0, ink: PAPER }, .VastBoard)
+        }
+        if whole {
+            round_button(mut v, "close", "Close now playing", ROUND, Sign { icon: .Down, ink: PAPER, rest: RAISED }, .Back)
+        } else {
+            let name = if s.lyrics_folded { "Expand panel" } else { "Collapse panel" }
+            round_button(mut v, "fold", name, ROUND, Sign { icon: if s.lyrics_folded { .Unfold } else { .Fold }, side: 16.0, ink: SOFT }, .FoldLyrics)
+        }
+    }
+}
+
+fn companion_tab(mut v: ui.View<Msg>, key: str, name: str, w: f32, on: bool, move msg: Msg) {
+    v.stack(key, fixed(w, ROUND)) { mut v =>
+        if on { bed_round(mut v, RAISED, ROUND * 0.5) }
+        line_in(mut v, "text", name, 14.0, MEDIUM, if on { PAPER } else { SOFT }, w, ROUND, .Center)
+        act_round(mut v, name, .Dark, ROUND * 0.5, move msg)
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
     }
 }

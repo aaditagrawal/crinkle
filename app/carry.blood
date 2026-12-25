@@ -114,9 +114,8 @@ pub fn State.next_room(s: State, g: Grid) -> f32 { s.next_tile(g) - SIDE_HEAD_H 
 
 /// How tall the tile of Up next is, for when there is one.
 pub fn State.next_tile(s: State, g: Grid) -> f32 {
-    let words = !s.lyrics.lines.is_empty()
-    if s.reaching(g) || (!words && s.slot_height(g) == 0.0) { return g.body }
-    if words && s.lyrics_folded { return g.body - GUT - SIDE_HEAD_H }
+    if s.reaching(g) || s.player.song == NONE { return g.body }
+    if s.lyrics_folded { return g.body - GUT - SIDE_HEAD_H }
     next_tile_of(s.next_rows(g))
 }
 

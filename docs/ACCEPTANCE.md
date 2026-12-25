@@ -281,7 +281,8 @@ across all four trackers and include every request that touches the subject.
 | Go to the album or the artist from a song | Click the name, in a row or in the player bar. |
 | Repeat this song | O, or the mark in the player bar. |
 | Sort Songs | Click a column. |
-| Sign out | The door under the rail. |
+| Sign out | Open Settings from the gear or the logo and confirm Sign out. |
+| Online lyrics | Prefer Navidrome, check selected sites for the playing song when empty, reject mismatched recordings and discard late answers. Turn off all sites in Settings for server only. |
 
 ### Nice
 
@@ -289,7 +290,6 @@ across all four trackers and include every request that touches the subject.
 | --- | --- |
 | Keep chosen albums for offline | The strongest wish anywhere: [F47](https://github.com/jeffvli/feishin/issues/47) with 130 votes, [S262](https://github.com/supersonic-app/supersonic/issues/262) with 28. Feishin lacks it too, so it wins people rather than keeps them. Our song cache is half of it. |
 | Star an album or an artist | Navidrome stores it, and Feishin users have such stars already. |
-| Lyrics from outside the server | Feishin can look them up online, so some songs will lose their lyrics here. Better solved on the server. If we do it, only when asked for: it tells strangers what you hear. |
 | Disc lines in long albums | With track numbers as the index, a two-disc album shows two songs numbered 1. |
 | Browse by genre | 20 requests. The shuffle already knows genres; a search hit could be the way in. |
 | Choose the output device | People with a DAC want one device for music. The system setting covers most. |

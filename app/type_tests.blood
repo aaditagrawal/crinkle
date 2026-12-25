@@ -177,14 +177,19 @@ test "text is cut into other faces wherever the family of the window ends" {
     for t in TYPES {
         for text in ["Tide Tables", "Déjà vu — No. 2 ‘live’…", "Привет, мир", "Lodz Łódź İzmir", "Việt Nam", "", "∞"] { assert is_plain(text, t) }
         for text in ["Tide 東京", "Ωδή", "한강", "🌊", "★", "سلام", "नदी", "น้ำ", "1️⃣"] { assert !is_plain(text, t) }
-        // Three pieces, whichever the family: the mixed line keeps its other scripts.
-        let faces: Vec<u8> = []
+        // Core Text supplies the Japanese glyphs in the first run. Linux needs a separate face.
+        let text = "Tide 東京 🌊"
+        let pieces: Vec<(str, u8)> = []
         let at: u64 = 0
-        while next_piece("Tide 東京 🌊", at, MEDIUM, false, t) is .Some(p) {
-            faces.push(p.face)
+        while next_piece(text, at, MEDIUM, false, t) is .Some(p) {
+            pieces.push((text[p.from..p.to].clone(), p.face))
             at = p.to
         }
-        assert faces.len() == 3 && faces[0] == MEDIUM && faces[2] == EMOJI
+        if std.os.target() is .MacOs {
+            assert pieces == [("Tide 東京", MEDIUM), ("🌊", EMOJI)]
+        } else {
+            assert pieces == [("Tide", MEDIUM), ("東京", foreign_face(.Japanese, 1)), ("🌊", EMOJI)]
+        }
     }
     // What only one of them has stays with it.
     assert Type.Mono.has(0x2588) && !Type.Geist.has(0x2588) && !Type.Round.has(0x2588)

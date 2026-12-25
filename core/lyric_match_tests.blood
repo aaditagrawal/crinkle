@@ -1,0 +1,124 @@
+namespace core
+
+priv fn query_song() -> Recording {
+    Recording { title: "Painted Window", artist: "Lake Test", album: "Suite 3", duration_ms: 192000 }
+}
+
+priv fn sample_hit() -> nav.LyricHit {
+    nav.LyricHit { site: .LrcLib, id: "315", title: "Painted Window", artist: "Lake Test", album: "Suite 3", duration_ms: 192000, plain: "Fixture line" }
+}
+
+test "the lead artist and recording must both match and another version is rejected" {
+    let q = identity(query_song())
+    assert match_cost(q, sample_hit()) is .Some(_)
+    assert match_cost(q, nav.LyricHit { title: "Painted Windows", artist: "Laké Test feat. Anon", ..sample_hit() }) is .Some(_)
+    assert match_cost(q, nav.LyricHit { artist: "Unrelated group", ..sample_hit() }) is .None
+    assert match_cost(q, nav.LyricHit { title: "Painted Window (Live)", ..sample_hit() }) is .None
+    assert match_cost(q, nav.LyricHit { duration_ms: 182000, ..sample_hit() }) is .None
+    assert match_cost(q, nav.LyricHit { title: "Painted window 2", ..sample_hit() }) is .None
+    assert match_cost(q, nav.LyricHit { title: "", ..sample_hit() }) is .None
+    assert main_credit("A test (feat. Someone)") == "A test"
+    assert main_credit("Same Song (Remix)") == "Same Song (Remix)"
+    assert name_penalty(taste.folded("星"), taste.folded("雪")) is .None
+    assert name_penalty(taste.folded("शाम"), taste.folded("शाम")) == Option<u64>.Some(0)
+    assert name_penalty(taste.folded("Fig. 1728"), taste.folded("Fig 1729")) is .None
+}
+
+test "synced results win, using the album and length to choose the right release" {
+    let q = query_song()
+    let opts = Choices {}
+    consider_hits(mut opts, identity(q), .Ok([
+        sample_hit(),
+        nav.LyricHit { album: "Compilation", synced: "[00:01]Other album", ..sample_hit() },
+        nav.LyricHit { duration_ms: 194000, synced: "[00:02]Longer", ..sample_hit() },
+        nav.LyricHit { synced: "[00:03.10]Current album", ..sample_hit() },
+    ]))
+    provide { http.Client.Stub(http.ClientStubConfig {}) } {
+        let chosen = choose_lyrics(mut opts, q)
+        assert chosen.source == 1 && chosen.synced && chosen.lines[0].text == "Current album"
+        assert chosen.lines[0].at_ms == 3100 && http.ClientStubCtrl.requests().is_empty()
+    }
+}
+
+test "a bad result cannot hide a useful second choice" {
+    let q = query_song()
+    let opts = Choices {}
+    consider_hits(mut opts, identity(q), .Err(.Offline))
+    consider_hits(mut opts, identity(q), .Ok([
+        nav.LyricHit { synced: "[35:02.10]Past the end", ..sample_hit() },
+        nav.LyricHit { site: .NetEase, id: "481", plain: "", ..sample_hit() },
+        nav.LyricHit { site: .SimpMusic, plain: "Usable", ..sample_hit() },
+    ]))
+    provide { http.Client.Stub(http.ClientStubConfig { default_reply: .Some(.Ok { status: 404, body: [] }) }) } {
+        let l = choose_lyrics(mut opts, q)
+        assert !l.failed && !l.synced && l.source == 4 && l.lines[0].text == "Usable"
+        assert http.ClientStubCtrl.requests().len() == 1
+    }
+}
+
+test "only enabled sites can receive a search and neither the album nor duration is sent" {
+    let response = r#"[{"id":14,"name":"Painted Window","artistName":"Lake Test","syncedLyrics":"[00:13.8]From the stub"}]"#
+    let stub = http.ClientStubConfig { default_reply: .Some(.Ok { status: 200, body: std.bytes.of_str(response) }) }
+    provide { std.tasks.Tasks.Deterministic, http.Client.Stub(move stub) } {
+        let q = query_song()
+        assert online_lyrics(q, 0).lines.is_empty()
+        assert online_lyrics(Recording { artist: "", ..query_song() }, 15).lines.is_empty()
+        assert http.ClientStubCtrl.requests().len() == 0
+        let l = online_lyrics(q, 1)
+        assert l.synced && l.lines[0].text == "From the stub" && !l.failed
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 1 && requests[0].url == "https://lrclib.net/api/search?q=Painted+Window+Lake+Test"
+        assert online_lyrics(q, ALL_LYRIC_SITES).synced
+        assert http.ClientStubCtrl.requests().len() == 5
+    }
+}
+
+test "a network cut and a forbidden source cannot hide a matched lyric" {
+    let data = r#"[{"id":12,"trackName":"Painted Window","artistName":"Lake Test","syncedLyrics":"[00:01.23]Sample"}]"#
+    let stub = http.ClientStubConfig {
+        routes: [
+            http.StubRoute { matcher: .Exact("/api/search"), reply: .Ok { status: 200, body: std.bytes.of_str(data) } },
+            http.StubRoute { matcher: .Exact("/api/search/get"), reply: .Err(.Transport("reset")) },
+        ],
+        default_reply: .Some(.Ok { status: 403 })
+    }
+    provide { std.tasks.PoolTasks, http.Client.Stub(move stub) } {
+        let l = online_lyrics(query_song(), ALL_LYRIC_SITES)
+        assert l.synced && !l.failed && l.source == 1 && l.lines[0].at_ms == 1230
+        assert http.ClientStubCtrl.requests().len() == 4
+        let missing = online_lyrics(query_song(), 6)
+        assert missing.failed && missing.lines.is_empty()
+    }
+}
+
+priv layer SlowSite: http.Client needs { http.Client, std.tasks.Tasks } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        std.tasks.sleep(std.time.millis(2000)) ?? ()
+        http.Client.open(req)?
+    }
+    ..
+}
+
+test "a skip while multiple lyric services are in flight cancels the search cleanly" {
+    provide { std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig {}), SlowSite } {
+        let stop = nav.Stop.new()
+        defer stop.drop()
+        let other = stop.share()
+        defer other.drop()
+        scope {
+            let skip = fork {
+                std.tasks.sleep(std.time.millis(30)) ?? ()
+                other.now()
+            }
+            let _result: Result<Lyrics, nav.Error> = try stop.run({ => .Ok(online_lyrics(query_song(), ALL_LYRIC_SITES)) })
+            skip.join_ok()
+        }
+        assert stop.is_set()
+    }
+}
+
+test "whitespace, blank cues and server metadata alone allow fallback" {
+    assert song_words(nav.Lyrics { timed: true, lines: [nav.Line { text: "  " }] }, 0).lines.is_empty()
+    let l = song_words(nav.Lyrics { lines: [nav.Line { text: "Server line" }] }, 0)
+    assert !l.synced && !l.failed && l.source == 0 && l.lines[0].text == "Server line"
+}

@@ -20,11 +20,14 @@ pub struct Look {
     pub scale: u32 = 0
     /// The colours of the window, in the app's own spelling.
     pub theme: str = ""
+    pub lyric_sources: u32 = store.DEFAULT_LYRIC_SOURCES
 }
 
 priv struct Near {
     song: u32
+    ticket: u64
     lyrics: Option<Lyrics> = .None
+    online: Option<Lyrics> = .None
     /// Asked for since this song came near.
     asked: bool = false
     peaks: Vec<u8> = []
@@ -47,6 +50,7 @@ priv linear struct Runner {
     /// Songs that could not be decoded: what is kept of them is not used again.
     spoilt: Vec<u32> = []
     near: Vec<Near> = []
+    words: LyricState = LyricState {}
     told: Player = Player {}
     told_rev: u64 = 0
     told_obeyed: u64 = 0
@@ -106,6 +110,7 @@ pub fn Core.serve(c: Core) needs {
         let disk = fork { c.write_down() }
         let talk = fork { c.talk() }
         let look = fork { c.look_up() }
+        let words = fork { c.find_lyrics() }
         let brain = fork { c.think() }
         let waves = fork { c.draw_waves() }
         let watch = fork { c.watch_server() }
@@ -126,6 +131,7 @@ pub fn Core.serve(c: Core) needs {
         std.sync.Channel.close(c.disk_jobs)
         std.sync.Channel.close(c.talk_jobs)
         std.sync.Channel.close(c.look_jobs)
+        std.sync.Channel.close(c.lyric_jobs)
         std.sync.Channel.close(c.taste_jobs)
         std.sync.Channel.close(c.wave_jobs)
         std.sync.Channel.close(c.watch_jobs)
@@ -138,6 +144,7 @@ pub fn Core.serve(c: Core) needs {
         disk.join_ok()
         talk.join_ok()
         look.join_ok()
+        words.join_ok()
         brain.join_ok()
         waves.join_ok()
         watch.join_ok()
@@ -161,6 +168,7 @@ pub fn clock_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_0
 
 priv fn Core.run_mind(c: Core, move deck: sound.Deck) needs { std.sys.Clock, std.sys.Net } {
     let r = Runner { mind: Mind.new(now_is()), deck: move deck }
+    r.words.sources = c.settings.lyric_sources & ALL_LYRIC_SITES
     c.hand_out(mut r)
     while !r.mind.over {
         let nap: u64 = match r.mind.wake_at() {
@@ -184,7 +192,8 @@ priv fn Core.run_mind(c: Core, move deck: sound.Deck) needs { std.sys.Clock, std
         c.hand_out(mut r)
         c.tell_window(mut r)
     }
-    let Runner { deck: ours, tokens, warming, .. } = move r
+    let Runner { deck: ours, tokens, warming, words, .. } = move r
+    words.close()
     for t in move tokens { t.drop() }
     if move warming is .Some(w) {
         w.now()
@@ -230,8 +239,16 @@ priv fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock
                 .Search(q) => { let _ = c.taste_jobs.try_send(.Search(q.clone())) }
                 .Kin { artist, name } => { let _ = c.kin_jobs.try_send(KinJob { artist: artist.clone(), name: name.clone() }) }
                 .Remember(look) => {
-                    r.look = .Some(Look { width: look.width, height: look.height, maximized: look.maximized, page: look.page.clone(), scale: look.scale, theme: look.theme.clone() })
+                    let sources = look.lyric_sources & ALL_LYRIC_SITES
+                    if sources != r.words.sources {
+                        r.words.cancel()
+                        r.words.sources = sources
+                        r.words.dirty = true
+                        for x in mut r.near { x.online = .None }
+                    }
+                    r.look = .Some(Look { width: look.width, height: look.height, maximized: look.maximized, page: look.page.clone(), scale: look.scale, theme: look.theme.clone(), lyric_sources: sources })
                 }
+                .RetryLyrics(song) => if song == r.mind.song() { c.retry_lyrics(mut r, song) }
                 _ => {}
             }
             r.mind.obey(move cmd, now)
@@ -239,6 +256,7 @@ priv fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock
         .Hear(news) => {
             if news is .Stranger {
                 // Rows of songs mean others now.
+                r.words.cancel()
                 r.near.clear()
                 r.plays.clear()
                 r.looked = false
@@ -276,9 +294,22 @@ priv fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock
                 let _ = c.look_jobs.try_send(.Queue)
             }
         }
-        .Words { song, lyrics } => {
-            if song == r.mind.song() && r.told_song == song { c.post.tell(.Lyrics { song, lyrics: copy_lyrics(lyrics) }) }
-            for x in mut r.near { if x.song == song { x.lyrics = .Some(copy_lyrics(lyrics)) } }
+        .Words { song, ticket, lyrics } => {
+            for x in mut r.near {
+                if x.song != song || x.ticket != ticket { continue }
+                x.lyrics = .Some(move lyrics)
+                if song == r.mind.song() { r.words.dirty = true }
+                break
+            }
+        }
+        .OnlineWords { song, ticket, lyrics } => {
+            if song == r.mind.song() && r.words.accepts(ticket, song) {
+                r.words.cancel()
+                for x in mut r.near {
+                    if x.song == song { x.online = .Some(move lyrics); break }
+                }
+                r.words.dirty = true
+            }
         }
         .Peaks { song, peaks } => {
             for x in mut r.near {
@@ -301,7 +332,7 @@ priv fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock
 }
 
 fn copy_lyrics(l: Lyrics) -> Lyrics {
-    let out = Lyrics { synced: l.synced }
+    let out = Lyrics { synced: l.synced, source: l.source, failed: l.failed, checked: l.checked, pending: l.pending }
     for x in l.lines { out.lines.push(Line { at_ms: x.at_ms, end_ms: x.end_ms, text: x.text.clone(), cues: x.cues.clone() }) }
     out
 }
@@ -333,6 +364,7 @@ priv fn Core.do_work(c: Core, mut r: Runner, move w: Work) needs { std.sys.Clock
         }
         .Forget => {
             c.key.with_mutex({ mut k => k.stop.now() })
+            r.words.cancel()
             r.plays.clear()
             r.near.clear()
             r.looked = false
@@ -589,9 +621,11 @@ priv fn Runner.keep_first(mut r: Runner) {
 /// A song plays now or next: its words and its shape are wanted.
 priv fn Core.come_near(c: Core, mut r: Runner, song: u32) {
     for x in r.near { if x.song == song { return } }
-    if r.near.len() >= NEAR_SONGS { let _ = r.near.try_remove(0) }
-    r.near.push(Near { song })
-    let _ = c.look_jobs.try_send(.Lyrics { song })
+    // Editing Up next repeatedly can replace the preloaded song while the same one plays.
+    if r.near.len() >= NEAR_SONGS { let _ = r.near.try_remove(if r.near[0].song == r.mind.song() { 1 } else { 0 }) }
+    let ticket = r.words.ticket()
+    r.near.push(Near { song, ticket })
+    let _ = c.look_jobs.try_send(.Lyrics { song, ticket })
     let _ = c.disk_jobs.try_send(.Peaks { song })
 }
 
@@ -609,7 +643,14 @@ priv fn Core.tell_window(c: Core, mut r: Runner) needs { std.sys.Net } {
         r.told_trouble = m.trouble
         c.post.tell(.Trouble(m.trouble))
         // What could not be had while the server was away.
-        if m.trouble is .None { for x in r.near { if x.lyrics is .None { let _ = c.look_jobs.try_send(.Lyrics { song: x.song }) } } }
+        if m.trouble is .None {
+            for x in mut r.near {
+                if x.lyrics is .None || (x.lyrics is .Some(l) && l.failed) {
+                    x.ticket = r.words.ticket()
+                    let _ = c.look_jobs.try_send(.Lyrics { song: x.song, ticket: x.ticket })
+                }
+            }
+        }
     }
     if m.queue.rev != r.told_rev {
         r.told_rev = m.queue.rev
@@ -625,18 +666,22 @@ priv fn Core.tell_window(c: Core, mut r: Runner) needs { std.sys.Net } {
         c.post.tell(.Unsaved(m.unsaved))
     }
     let p = m.player()
+    if p.playing && !r.told.playing && r.words.wait_play { r.words.dirty = true }
     if says_more(r.told, p) {
         r.told = p
         c.post.tell(.Music { obeyed: m.obeyed, now: p })
     }
     if p.song != r.told_song {
+        r.words.cancel()
+        r.words.dirty = true
+        r.words.explicit = false
         r.told_song = p.song
         for x in r.near {
             if x.song != p.song { continue }
-            if x.lyrics is .Some(l) { c.post.tell(.Lyrics { song: p.song, lyrics: copy_lyrics(l) }) }
             if x.peaks.len() > 0 { c.post.tell(.Peaks { song: p.song, peaks: x.peaks.clone() }) }
         }
     }
+    if r.words.dirty { c.offer_lyrics(mut r.words, r.near, p) }
     // Last: a window that ignored something older than its last click takes it now, if that click changed nothing.
     if m.obeyed != r.told_obeyed {
         r.told_obeyed = m.obeyed

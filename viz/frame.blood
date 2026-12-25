@@ -34,6 +34,16 @@ pub struct Frame {
     /// Milliseconds from its first point to its last, and the highest sample of these 40 ms in dB below full scale.
     pub wave_ms: f32 = 42.7
     pub wave_db: f32 = -120.0
+    /// Strongest resolved peak, before animation, in Hz and dBFS relative to a full-scale
+    /// sine in both channels. Zero Hz means no measurement (including a still illustration).
+    pub tone_hz: f32 = 0.0
+    pub tone_db: f32 = -120.0
+    /// Actual signal statistics over the same interval as wave_db. The displayed waveform
+    /// is decimated for drawing and loses the upper octaves.
+    pub sampled: bool = false
+    pub left_power: f32 = 0.0
+    pub right_power: f32 = 0.0
+    pub cross_power: f32 = 0.0
     /// Per band, as it is: dB below a sine at full scale. At once up, 110 dB a second down.
     pub db: Vec<f32>
     /// The band that has been the loudest lately, in the same dB. It takes seconds to change.

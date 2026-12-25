@@ -1,0 +1,129 @@
+/// Plain lyrics, LRC and enhanced LRC share the same line and cue model as OpenSubsonic.
+/// Provider text is untrusted. Limit both input and expanded text (one line can have many times).
+namespace nav
+
+priv const WORD_BYTES: u64 = 262_144
+priv const WORD_ROWS: u64 = 4096
+
+priv fn decimal_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }
+    true
+}
+
+/// Minutes, seconds and optional decimal fractions. Discard digits below a millisecond.
+priv fn stamp(tag: str) -> Option<i64> {
+    if tag.len() > 16 { return .None }
+    let colon = tag.find(":") ?? 0
+    if colon == 0 || colon > 4 || !decimal_digits(tag[..colon]) { return .None }
+    let time: view str = tag[colon + 1..]
+    let dot = time.find(".") ?? time.len()
+    if dot != 2 || !decimal_digits(time[..dot]) { return .None }
+    let sec = std.num.parse_i64(time[..dot]) ?? 60
+    if sec >= 60 { return .None }
+    let fraction: i64 = 0
+    if dot < time.len() {
+        let tail: view str = time[dot + 1..]
+        if !decimal_digits(tail) { return .None }
+        for i in 0u64..3 {
+            fraction *= 10
+            if i < tail.len() { fraction += (tail.byte(i) - '0').to_i64() }
+        }
+    }
+    .Some((std.num.parse_i64(tag[..colon]) ?? 0) * 60_000 + sec * 1000 + fraction)
+}
+
+/// Enhanced LRC places a timestamp before each syllable. A final mark closes the last cue.
+/// Ordinary angle brackets in the lyrics are left alone.
+priv fn sung_text(raw: str, at: i64, shift: i64) -> Line {
+    if !raw.contains("<") { return Line { at, text: raw.clone() } }
+    let l = Line { at }
+    let cursor: u64 = 0
+    let start = at
+    let from: u32 = 0
+    while cursor < raw.len() {
+        let left = cursor + (raw[cursor..].find("<") ?? raw.len() - cursor)
+        l.text.push(raw[cursor..left])
+        if left == raw.len() { break }
+        let n = raw[left..].find(">") ?? 0
+        if n < 2 || n > 17 { return Line { at, text: raw.clone() } }
+        let .Some(ms) = stamp(raw[left + 1..left + n]) else { return Line { at, text: raw.clone() } }
+        let end = std.num.max<i64>(0, ms + shift)
+        let to = l.text.len().to_u32()
+        if to > from && end > start {
+            l.cues.push(Cue { from, to, at: start, end })
+            l.end = end
+        }
+        start = end
+        from = to
+        cursor = left + n + 1
+    }
+    // An open-ended final word gets no invented duration. It lights with the end of the previous cue.
+    if from < l.text.len().to_u32() { l.end = 0 }
+    if !are_sound(l.cues, l.text) { l.cues.clear(); l.end = 0 }
+    l
+}
+
+priv fn metadata(row: str) -> bool {
+    for tag in ["[ar:", "[al:", "[ti:", "[by:", "[re:", "[ve:", "[au:", "[length:", "[la:", "[offset:", "[id:"] {
+        if row.starts_with(tag) && row.ends_with("]") { return true }
+    }
+    false
+}
+
+/// Read time tags only from the start of a line. An unsynchronised chorus label is still text.
+pub fn parse_lyric_text(body: str) -> Lyrics {
+    if body.is_empty() || body.len() > WORD_BYTES { return Lyrics {} }
+    let out = Lyrics {}
+    let plain: Vec<Line> = []
+    let words = false
+    let offset: i64 = 0
+    let used: u64 = 0
+    for part in body.split("\n") {
+        let trimmed = part.trim()
+        let row: view str = if trimmed.starts_with("﻿") { trimmed[3..] } else { trimmed }
+        if row.is_empty() { continue }
+        if row.len() > 8192 { return Lyrics {} }
+        if metadata(row) {
+            if row.starts_with("[offset:") {
+                let ms = row[8..row.len() - 1].trim()
+                let sign: u64 = if ms.starts_with("+") { 1 } else { 0 }
+                let value = std.num.parse_i64(ms[sign..]) ?? 0
+                if value >= -600_000 && value <= 600_000 { offset = value }
+            }
+            continue
+        }
+        let cursor: u64 = 0
+        let times: Vec<i64> = []
+        while cursor < row.len() && row.byte(cursor) == '[' {
+            let close = row[cursor..].find("]") ?? 0
+            if close < 2 || close > 17 { break }
+            let .Some(ms) = stamp(row[cursor + 1..cursor + close]) else { break }
+            if times.len() >= 32 { return Lyrics {} }
+            times.push(ms)
+            cursor += close + 1
+        }
+        if times.is_empty() {
+            if plain.len() >= WORD_ROWS { return Lyrics {} }
+            plain.push(Line { text: row.to_owned() })
+            continue
+        }
+        let text_ = row[cursor..].trim()
+        for at in times {
+            used += text_.len()
+            if out.lines.len() >= WORD_ROWS || used > WORD_BYTES { return Lyrics {} }
+            let line = sung_text(text_, at, at - times[0])
+            if !line.text.is_empty() { words = true }
+            out.lines.push(move line)
+        }
+    }
+    if !words { return Lyrics { lines: move plain } }
+    out.timed = true
+    out.lines.sort_by { a, b => a.at.cmp(b.at) }
+    for line in mut out.lines {
+        line.at = sooner(line.at, offset)
+        if line.end != 0 { line.end = sooner(line.end, offset) }
+        for c in mut line.cues { c.at = sooner(c.at, offset); c.end = sooner(c.end, offset) }
+    }
+    out
+}

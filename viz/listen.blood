@@ -25,7 +25,12 @@ const BALANCE: u64 = 146
 const TOP: u64 = 147
 const TRUE_DB: u64 = 148
 const PEAK: u64 = 212
-const STEP: u64 = 213
+const TONE_HZ: u64 = 213
+const TONE_DB: u64 = 214
+const LEFT_POWER: u64 = 215
+const RIGHT_POWER: u64 = 216
+const CROSS_POWER: u64 = 217
+const STEP: u64 = 218
 /// Brings a sine at full scale on both sides to 0 dB.
 const FULL: f32 = 0.9
 
@@ -249,7 +254,9 @@ priv fn Ear.new(rate: u32) -> Ear {
         inner = inner / 2
     }
     let hop = std.num.max((inner / 100).to_u64(), 1)
-    let need: u64 = 0
+    // Even when every FFT window ends early, the sample peak and both channel powers
+    // need the entire current block. Unwritten ring slots contain an older block.
+    let need = hop
     for t in 0..TIERS {
         let n = (512 * SPAN[t]).to_f32() - BEHIND[t] * inner.to_f32()
         if n > 0.0 { need = std.num.max(need, n.to_u64() + 12) }
@@ -283,6 +290,13 @@ pub fn Ear.seek(mut e: Ear, at: f64) {
     e.start = at
     e.looked = at
     e.steps = 0
+    e.now.tone_hz = 0.0
+    e.now.tone_db = -120.0
+    e.now.wave_db = -120.0
+    e.now.sampled = false
+    e.now.left_power = 0.0
+    e.now.right_power = 0.0
+    e.now.cross_power = 0.0
     flood(mut e.rush, 0.0)
     flood(mut e.out, 0.0)
     flood(mut e.fall, -120.0)
@@ -401,11 +415,24 @@ priv fn Ear.step(mut e: Ear) {
     }
     if top > -80.0 { e.crown += if top > e.crown { 12.0 * DT } else { -DT } }
     e.out[s + TOP] = e.crown
-    // The highest point of the 10 ms, of all the sound there is.
+    // Peak, mean squares and cross product before the waveform is reduced to drawing size.
     let high: f32 = 0.0
     let o = (RING + n * e.hop) & 4095
-    for i in o..o + std.num.min(e.hop, RING) { high = std.f32.max(high, std.f32.max(std.f32.abs(e.rings[0][i]), std.f32.abs(e.rings[1][i]))) }
+    let ll: f32 = 0.0
+    let lr: f32 = 0.0
+    let rr: f32 = 0.0
+    for i in o..o + std.num.min(e.hop, RING) {
+        let l = e.rings[0][i]
+        let r = e.rings[1][i]
+        high = std.f32.max(high, std.f32.max(std.f32.abs(l), std.f32.abs(r)))
+        ll += l * l
+        lr += l * r
+        rr += r * r
+    }
     e.out[s + PEAK] = high
+    e.out[s + LEFT_POWER] = ll / e.hop.to_f32()
+    e.out[s + RIGHT_POWER] = rr / e.hop.to_f32()
+    e.out[s + CROSS_POWER] = lr / e.hop.to_f32()
     for c in 0..12 { e.out[s + CHROMA + c] = e.chroma[c] }
     e.out[s + BASS] = mean(e.level, 1, 13)
     e.out[s + MIDDLE] = mean(e.level, 14, 44)
@@ -417,11 +444,69 @@ priv fn Ear.step(mut e: Ear) {
 @inline
 priv fn db_of(p: f32) -> f32 { 3.0103 * std.f32.log2(p + 0.000000000001) }
 
+/// Opposite bins of one complex transform contain both real channels. Summing their
+/// powers preserves a tone even when left and right have opposite polarity.
+@inline
+priv fn Ear.bin_power(e: Ear, i: u64) -> f32 {
+    let j = N - i
+    e.re[i] * e.re[i] + e.im[i] * e.im[i] + e.re[j] * e.re[j] + e.im[j] * e.im[j]
+}
+
+/// Amplitude response of the rate reductions used by this tier, at one frequency.
+/// Account for the small roll-off only in the readout. The samples stay untouched.
+priv fn Ear.response(e: Ear, hz: f32, d: u64) -> f32 {
+    let gain: f32 = 1.0
+    let rate = e.rate.to_f32()
+    for h in e.halvers {
+        let a: f32 = 0.5
+        let w = std.f32.TAU * hz / rate
+        for k in 0..h.taps.len() { a += 2.0 * h.taps[k] * std.f32.cos(w * (2 * k + 1).to_f32()) }
+        gain *= a
+        rate *= 0.5
+    }
+    let x = std.f32.PI * hz / rate
+    if d == 2 {
+        let c = std.f32.cos(x)
+        gain *= c * c * c * c
+    } else if d == 4 {
+        let c = std.f32.cos(x) * std.f32.cos(2.0 * x)
+        gain *= c * c * c
+    }
+    gain
+}
+
+/// Measure the strongest spectral peak before band averaging, gain and peak holds.
+/// The two adjacent magnitudes of a periodic Hann window locate a sine between bins.
+priv fn Ear.measure(e: Ear, bin: u64, df: f32, d: u64) -> (f32, f32) {
+    if bin < 2 { return (0.0, 0.0) }
+    let i = bin
+    // At 400 Hz and 2.5 kHz the nearest bin can be just across a tier boundary.
+    if i > 2 && e.bin_power(i - 1) > e.bin_power(i) { i -= 1 }
+    else if i + 1 < N / 2 && e.bin_power(i + 1) > e.bin_power(i) { i += 1 }
+    let l = e.bin_power(i - 1)
+    let m = e.bin_power(i)
+    let r = e.bin_power(i + 1)
+    if m <= 0.0 || m < l || m < r { return (0.0, 0.0) }
+    let left = std.f32.sqrt(l)
+    let right = std.f32.sqrt(r)
+    let shift = 2.0 * (right - left) / (left + 2.0 * std.f32.sqrt(m) + right)
+    let hz = (i.to_f32() + shift) * df
+    if hz < 31.5 || hz >= 16000.5 { return (0.0, 0.0) }
+    // Hann amplitude at an offset of x bins is sinc(x)/(1 - x²). A bin-centred
+    // full-scale stereo sine contributes N²/4 in the packed pair.
+    let w = std.f32.PI * shift
+    let hann = if std.f32.abs(w) < 0.0001 { 1.0 } else { std.f32.sin(w) / (w * (1.0 - shift * shift)) }
+    let scale = 0.5 * N.to_f32() * hann * e.response(hz, d)
+    (hz, m / (scale * scale))
+}
+
 /// The three transforms and the sums over them. Gives back the power the ear hears.
 @overflow(wrap)
 priv fn Ear.spectra(mut e: Ear, n: u64) -> f32 {
     let c0 = RING + n * e.hop
     let heard: f32 = 0.0
+    let strongest: f32 = 0.0
+    let frequency: f32 = 0.0
     for t in 0..TIERS {
         let d = SPAN[t]
         let end = (c0 - (BEHIND[t] * e.inner.to_f32()).to_u64()) / d + N / 2
@@ -450,15 +535,26 @@ priv fn Ear.spectra(mut e: Ear, n: u64) -> f32 {
             e.pr[b] = r2
         }
         let base = t * N / 2
+        let df = e.inner.to_f32() / (d * N).to_f32()
+        let low = std.num.max<u64>(2, (32.0 / df + 0.5).to_u64())
+        let high = (16000.0 / df + 0.5).to_u64()
+        let winner: u64 = 0
+        let most: f32 = 0.0
         for i in 1..N / 2 {
             let w = e.bank.heard[base + i]
             if w > 0.0 {
-                let j = N - i
-                heard += w * (e.re[i] * e.re[i] + e.im[i] * e.im[i] + e.re[j] * e.re[j] + e.im[j] * e.im[j])
+                let power = e.bin_power(i)
+                heard += w * power
+                if power > most && i >= low && i <= high { most = power; winner = i }
             }
         }
+        let (hz, power) = e.measure(winner, df, d)
+        if power > strongest { strongest = power; frequency = hz }
         if t == 0 { e.pitch() }
     }
+    let s = (n % KEEP) * STEP
+    e.out[s + TONE_HZ] = frequency
+    e.out[s + TONE_DB] = db_of(strongest)
     for b in 0..BANDS { e.db[b] = db_of(e.pl[b] + e.pr[b]) }
     heard
 }
@@ -698,6 +794,10 @@ pub fn Ear.look(mut e: Ear, moment: f64) {
     let f = unit((p - i.to_f64()).to_f32())
     let a = (i % KEEP) * STEP
     let b = (j % KEEP) * STEP
+    // Interpolating two different peaks would invent a frequency between them.
+    let nearest = if f < 0.5 { a } else { b }
+    e.now.tone_hz = e.out[nearest + TONE_HZ]
+    e.now.tone_db = e.out[nearest + TONE_DB]
     for k in 0..BANDS {
         e.now.level[k] = mix(e.out[a + LEVEL + k], e.out[b + LEVEL + k], f)
         e.now.db[k] = mix(e.out[a + TRUE_DB + k], e.out[b + TRUE_DB + k], f)
@@ -713,7 +813,23 @@ pub fn Ear.look(mut e: Ear, moment: f64) {
     e.now.noise = mix(e.out[a + NOISE], e.out[b + NOISE], f)
     e.now.balance = mix(e.out[a + BALANCE], e.out[b + BALANCE], f)
     let high: f32 = 0.0
-    for k in (if i > oldest + 1 { i - 2 } else { oldest })..std.num.min(last, i + 1) + 1 { high = std.f32.max(high, e.out[(k % KEEP) * STEP + PEAK]) }
+    let first = if i > oldest + 1 { i - 2 } else { oldest }
+    let end = std.num.min(last, i + 1) + 1
+    let ll: f32 = 0.0
+    let lr: f32 = 0.0
+    let rr: f32 = 0.0
+    for k in first..end {
+        let slot = (k % KEEP) * STEP
+        high = std.f32.max(high, e.out[slot + PEAK])
+        ll += e.out[slot + LEFT_POWER]
+        lr += e.out[slot + CROSS_POWER]
+        rr += e.out[slot + RIGHT_POWER]
+    }
+    let count = (end - first).to_f32()
+    e.now.sampled = true
+    e.now.left_power = ll / count
+    e.now.right_power = rr / count
+    e.now.cross_power = lr / count
     e.now.wave_db = 2.0 * db_of(high)
     e.now.section = e.sections[i % KEEP]
     e.now.low = e.hit(0, t)

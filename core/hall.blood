@@ -21,7 +21,8 @@ enum Note {
     Opened { signed: bool, volume: f32, muted: bool, plays: Vec<store.Play> }
     /// The songs in `Core.songs` are new.
     Shelf { turn: u64, library: Library, facts: Vec<Fact> }
-    Words { song: u32, lyrics: Lyrics }
+    Words { song: u32, ticket: u64, lyrics: Lyrics }
+    OnlineWords { song: u32, ticket: u64, lyrics: Lyrics }
     /// The whole song's peaks.
     Peaks { song: u32, peaks: Vec<u8> }
     /// All of the song is on this disk.
@@ -63,6 +64,7 @@ pub struct Core {
     settled: std.sync.Channel<u8>
     talk_jobs: std.sync.Channel<TalkJob>
     look_jobs: std.sync.Channel<LookJob>
+    lyric_jobs: std.sync.Channel<LyricJob>
     taste_jobs: std.sync.Channel<TasteJob>
     kin_jobs: std.sync.Channel<KinJob>
     wave_jobs: std.sync.Channel<u32>
@@ -109,6 +111,7 @@ pub fn open(move o: Options) -> Core needs { std.sys.Fs, std.sys.Unix } fails { 
         cover_bell: std.sync.Channel.new(0)
         library_jobs: std.sync.Channel.new(0), disk_jobs: std.sync.Channel.new(0), settled: std.sync.Channel.new(0), talk_jobs: std.sync.Channel.new(0)
         look_jobs: std.sync.Channel.new(0), taste_jobs: std.sync.Channel.new(0), kin_jobs: std.sync.Channel.new(0), wave_jobs: std.sync.Channel.new(0)
+        lyric_jobs: std.sync.Channel.new(0)
         watch_jobs: std.sync.Channel.new(0), feed_jobs: std.sync.Channel.new(0)
         engine: move engines, decks: move decks, tap: Shared.new_mutex(move tap)
         troubled: Shared.new_atomic<u64>(0), closing: Shared.new_atomic<u64>(0)
@@ -171,7 +174,7 @@ pub fn Core.account(c: Core) -> (str, str) needs { std.sys.Fs, std.sys.Random } 
 /// Gives everything back. Call it after `serve` has returned.
 pub fn Core.close(move c: Core) needs { std.sys.Fs, std.sys.Net } {
     let Core {
-        inbox, post, lock, vault, key, songs, names, wishes, heads, cover_bell, library_jobs, disk_jobs, settled, talk_jobs, look_jobs
+        inbox, post, lock, vault, key, songs, names, wishes, heads, cover_bell, library_jobs, disk_jobs, settled, talk_jobs, look_jobs, lyric_jobs
         taste_jobs, kin_jobs, wave_jobs, watch_jobs, feed_jobs, engine, decks, tap, troubled, closing, ..
     } = move c
     std.sync.Channel.release(move inbox)
@@ -181,6 +184,7 @@ pub fn Core.close(move c: Core) needs { std.sys.Fs, std.sys.Net } {
     std.sync.Channel.release(move settled)
     std.sync.Channel.release(move talk_jobs)
     std.sync.Channel.release(move look_jobs)
+    lyric_jobs.close_drain({ move j => j.drop() })
     std.sync.Channel.release(move taste_jobs)
     std.sync.Channel.release(move kin_jobs)
     std.sync.Channel.release(move wave_jobs)

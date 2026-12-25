@@ -14,7 +14,14 @@ const LEAVE_MS: i64 = 3_000
 
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let had = s.asks.len()
+    let full = s.is_vast()
     hear(mut s, move msg, mut cmds)
+    if s.player.song == NONE || s.page is .SignIn { s.board.vast = false }
+    if full != s.is_vast() {
+        if s.is_vast() { s.board.owns_full = !s.board.native_full }
+        if s.board.owns_full { cmds.fullscreen() }
+        if !s.is_vast() { s.board.owns_full = false }
+    }
     note_edits(mut s, had)
     keep_place(mut s, mut cmds)
 }
@@ -83,7 +90,7 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.asks.push(.Quit)
         }
         .Open(page) => open(mut s, page)
-        .Back => if s.press is .Some(_) { s.press = .None } else if s.dressing { open_wardrobe(mut s, false, mut cmds) } else if s.renaming is .Some(_) { end_name(mut s, false, mut cmds) } else if s.naming is .Some(_) {
+        .Back => if s.press is .Some(_) { s.press = .None } else if s.dressing { open_wardrobe(mut s, false, mut cmds) } else if s.is_vast() { s.board.vast = false } else if s.renaming is .Some(_) { end_name(mut s, false, mut cmds) } else if s.naming is .Some(_) {
             // Nothing is made, and the caret leaves.
             s.naming = .None
             scroll_rail(mut s, 0.0)
@@ -93,7 +100,7 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             // The first Escape only gives the keys back to the player.
             s.typing = false
             cmds.focus(ui.Id.none())
-        } else if !s.picks.is_empty() { s.picks.clear() } else if s.is_vast() { s.board.vast = false } else { go_back(mut s) }
+        } else if !s.picks.is_empty() { s.picks.clear() } else { go_back(mut s) }
         .Scroll(dy) => {
             // What is held must not slide away from the row it came from.
             if s.carried() is .Some(_) { return }
@@ -184,12 +191,42 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Radio => if s.player.song != NONE { s.asks.push(.Radio { song: s.player.song }) }
         .FoldLyrics => s.lyrics_folded = !s.lyrics_folded
+        .ShowLyrics => {
+            s.board.vast = false
+            s.board.companion = .Lyrics
+            s.lyrics_folded = false
+        }
+        .ShowVisualiser => {
+            s.board.companion = .Visualiser
+            s.board.up = false
+            s.lyrics_folded = false
+        }
+        .LyricSite(site) => {
+            s.leaving = false
+            s.lyric_sources = s.lyric_sources ^ (site & core.ALL_LYRIC_SITES)
+            if s.lyrics.source != 0 || s.lyrics.lines.is_empty() {
+                s.lyrics = Lyrics {}
+                s.board.wordless = false
+                s.lyric_shift = 0.0
+            }
+        }
+        .RetryLyrics => if s.player.song != NONE && s.board.wordless {
+            s.board.wordless = false
+            s.lyrics = Lyrics {}
+            s.asks.push(.RetryLyrics(s.player.song))
+        }
         .NextBoard => s.step_board()
-        .VastBoard => if s.page is .Playing && s.board.up { s.board.vast = !s.board.vast }
+        .VastBoard => if s.is_vast() || s.has_board() {
+            s.board.vast = !s.board.vast
+            s.typing = false
+            s.wish = ui.Id.none()
+            cmds.focus(ui.Id.none())
+        }
         .Find => if !(s.page is .SignIn) {
-            s.dressing = false
-            let hidden = s.page is .Playing
-            if hidden { go_back(mut s) }
+            let hidden = s.dressing || s.page is .Playing || s.is_vast()
+            s.board.vast = false
+            if s.dressing { open_wardrobe(mut s, false, mut cmds) }
+            if s.page is .Playing { go_back(mut s) }
             s.mark_query = !s.query.is_empty()
             focus_on(mut s, search_id(), hidden, mut cmds)
         }
@@ -252,7 +289,7 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .StayIn => s.leaving = false
         .Wardrobe => open_wardrobe(mut s, !s.dressing, mut cmds)
         .Reach { rows, cells } => reach(mut s, rows, cells, mut cmds)
-        .Wear(p) => s.wear(p)
+        .Wear(p) => { s.leaving = false; s.wear(p) }
         .BeginName => begin_name(mut s, mut cmds)
         .NameTo(text) => if s.renaming is .Some(_) { s.renaming = .Some(move text) }
         .KeepName => end_name(mut s, true, mut cmds)
@@ -344,6 +381,8 @@ fn forget_listener(mut s: State) {
     s.lib = Library {}
     s.player = Player { volume: s.player.volume, muted: s.player.muted }
     s.lyrics = Lyrics {}
+    s.board.wordless = false
+    s.board.companion = .Automatic
     s.queue.clear()
     s.at = 0
     s.auto = 0
@@ -648,7 +687,7 @@ priv fn State.next_tick(s: State) -> Option<u64> {
     if ms >= s.player.length_ms { return .None }
     let next = (ms / 1000 + 1) * 1000
     // Folded away in the side column they still show in now playing.
-    if (!s.lyrics_folded || s.page is .Playing) && s.lyrics.synced {
+    if !s.is_vast() && !s.show_board() && (!s.lyrics_folded || s.page is .Playing) && s.lyrics.synced {
         let i: u64 = match s.lyrics.at(ms) {
             .Some(line) => line + 1
             .None => 0

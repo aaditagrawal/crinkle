@@ -27,7 +27,7 @@ enum TalkJob {
 /// Small questions.
 @derive(Copy)
 enum LookJob {
-    Lyrics { song: u32 }
+    Lyrics { song: u32, ticket: u64 }
     /// What the server thinks goes with a song, for the taste.
     Similar { song: u32 }
     Probe
@@ -61,6 +61,7 @@ fn Core.write_down(c: Core) needs { std.sys.Fs } {
                     set.page = l.page.clone()
                     set.scale = l.scale
                     set.theme = l.theme.clone()
+                    set.lyric_sources = l.lyric_sources
                 }
                 let ok = (try c.home.save_settings(set)).is_ok()
                 c.note(.Wrote(.SettingsSaved(ok)))
@@ -192,18 +193,16 @@ fn Core.look_up(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Random, s
             .Err(_) => return
         }
         match move job {
-            .Lyrics { song } => {
+            .Lyrics { song, ticket } => {
                 let id = c.id_of(song)
-                if id.is_empty() || c.is_troubled() { continue }
-                if move c.ask({ s => try nav.load_lyrics(s, id) }) is .Ok(l) {
-                    let out = Lyrics { synced: l.timed }
-                    for line in l.lines {
-                        let cues: Vec<Cue> = []
-                        for q in line.cues { cues.push(Cue { to: q.to, at_ms: ms_of(q.at), end_ms: ms_of(q.end) }) }
-                        out.lines.push(Line { at_ms: ms_of(line.at), end_ms: ms_of(line.end), text: line.text.clone(), cues })
+                let lyrics = if id.is_empty() || c.is_troubled() { Lyrics { failed: true } } else {
+                    match move c.ask({ s => try nav.load_lyrics(s, id) }) {
+                        .Ok(l) => song_words(l, 0)
+                        .Err(.NotFound) | .Err(.Refused(_)) => Lyrics {}
+                        .Err(_) => Lyrics { failed: true }
                     }
-                    c.note(.Words { song, lyrics: move out })
                 }
+                c.note(.Words { song, ticket, lyrics: move lyrics })
             }
             .Similar { song } => {
                 let id = c.id_of(song)

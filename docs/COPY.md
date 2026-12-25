@@ -1,7 +1,7 @@
 # Crinkle copy
 
 Only text in backticks in the surface and error tables appears verbatim. The format table governs numbers.
-Names, titles, search input, credentials and lyrics come from the user or server. Preserve their spelling and case.
+Names, titles, search input, credentials and lyrics come from the user, the server or a selected lyric provider. Preserve their spelling and case.
 Mask the password. Omit missing metadata and its separators. Clip long names at the edge. Reveal the full name on focus.
 No other headings, hints, captions, tooltips, banners, confirmations or status messages.
 
@@ -9,13 +9,15 @@ No other headings, hints, captions, tooltips, banners, confirmations or status m
 
 | Surface | Allowed content |
 | --- | --- |
-| Top bar | Mark, then `Home`, `Albums`, `Artists`, `Songs`. Search field shows a magnifier and `Search` until typed into. |
-| Rail | Playlist cover, name and song count. Nothing above the list. Below 1100 pt, cover only until hover or focus reveals the name. |
+| Top bar | `Home`, `Albums`, `Artists`, `Songs`, then a gear with `Settings` where room permits. Search field shows a magnifier and `Search` until typed into. |
+| Rail | Playlist cover, name and song count. Crinkle mark for Settings and plus for new playlist at the foot. Below 1100 pt, cover only until hover or focus reveals the name. |
 | Top of a page | An album's artist over its title, any other collection its name alone. Under it one line: year when applicable, song count, total duration, with a middle dot between, as in `2016 · 10 songs · 35 min`. An empty collection has no duration. Icon only for play and shuffle. |
 | Table header | Nothing over index or cover. `Song`, `Album`, `Plays`, then a star icon for the rating and a clock icon for duration. |
 | Song row | Index, cover, title over artist, album, play count, rating as five small stars while hovered or rated, duration. On an album omit cover and album, and the artist where it is the album's. Replace the index with a speaker while playing or pause bars while paused. |
 | Next | `Up next`, then covers and titles over artists in play order. Hide the whole section when empty. |
-| Lyrics | `Lyrics` with a disclosure arrow, then the supplied lines. A pause of 5 s or more is a row of dots without a word or a name. Nothing when absent. Give the space to Up next. |
+| Lyrics | `Lyrics` and `Visualiser` tabs with a disclosure arrow. A pause of 5 s or more is a row of dots. Keep both tabs available while looking up lyrics and when no lyrics are available. |
+| Lyrics status | Name the online source beside the tabs. `Looking for lyrics…`, `No lyrics on Navidrome`, `No matching lyrics` or `Couldn’t load lyrics`. Offer `Find online`, `Lyrics settings` or `Try again` as appropriate. |
+| Settings | `Theme`, `Accent`, `Glow`, `Font`, `Interface size`, `Online lyrics`. Independent `LRCLIB`, `NetEase`, `SimpMusic` and `Genius` buttons. `Shares title and artist when Navidrome has no lyrics.` or `Server only`. |
 | Player bar | Cover, title over artist, elapsed time, duration, stream format. Icon only for star, previous, play or pause, next, repeat, radio, sleep timer and mute. Below 1100 pt leave out repeat; its key still works. Waveform and volume slider have no text. |
 | Home | `Shuffle all` over the count of all songs, with crossed arrows in a round button. The four sets, then `Recently played` and `Recently added` over album covers with titles and artists. Omit empty shelves. |
 | The four sets | `Starred`, `Played`, `New`, `Unplayed`, each over its number. The number stands alone, without `songs`. Nothing above them. |
@@ -29,7 +31,7 @@ No other headings, hints, captions, tooltips, banners, confirmations or status m
 | Search | Query stays in the field. `Artists`, `Albums`, `Songs`, `Playlists` only above groups with matches. Use rail entries for playlists. Show `No results` only for a completed search with no matches. |
 | Now playing | Cover, title, artist, lyrics and the player bar controls and values, repeat at every width. Show each once. A long title takes up to three lines. Icon only for return. |
 | Sign in | The greeting `Hello.` over persistent field labels `Server address`, `Username`, `Password`. One button, `Sign in`. The crew beside it says nothing, and screen readers pass over it. |
-| Offline or connection trouble | One connection error from the list below, beside the mark, below 1100 pt at the far end of the tabs, or under the server field at sign in. |
+| Offline or connection trouble | One connection error from the list below, before the tabs, below 1100 pt at the far end of the tabs, or under the server field at sign in. |
 | Song that can't play | Slashed speaker icon only in the index slot or over the cover in Up next. One playback error in place of the artist. |
 | Window title | `Crinkle` in every state. |
 
@@ -64,17 +66,17 @@ Expose selection, disabled state, keyboard shortcuts and slider values through a
 | Cross on a hovered row | `Remove {title}` |
 | Repeat mark | `Repeat this song` or `Stop repeating` |
 | Plus at the foot of the rail, or at its end below 1100 pt | `New playlist`. Its field is named `Playlist name`; nothing is visible but what is typed. |
-| Door at the foot of the rail | `Sign out`. The visible sign is the door alone, inverted while it waits for the second click. |
+| Account control in Settings | `Sign out`, then `Confirm sign out` for three seconds. Closing Settings cancels confirmation. |
 | Sorted header | The visible label with `ascending` or `descending`. A 5 pt triangle shows the way. |
-| Half a disc beside the search | `Colours`. The tile it opens has no visible words but the samples of the typefaces; around it lies `Close colours`. |
+| Gear beside Search and logo below playlists | `Settings`. The panel names each control and shows its value. The cross and the surrounding shade both say `Close settings`. |
 | Swatches of the body | `Black`, `Graphite`, `Paper`, with selection |
 | Swatches of the accent | `Colour of the cover`, `No colour`, `Ember`, `Sun`, `Leaf`, `Sea`, `Iris`, with selection |
 | Swatches of the light | `Light of the cover`, `Light of the colour`, `No light`, with selection |
 | Swatches of the typeface | `Geist`, `Rounded`, `Monospaced`, with selection. On each stands `Aa` in its own face |
-| Visualiser | `Next visualiser`. The field itself is decorative. No visualiser has a visible name. |
+| Visualiser | `Next visualiser`. The four corners say `Fullscreen visualiser` or `Exit fullscreen`. |
 | Speaker or muted speaker | `Mute` or `Unmute` |
 | Volume slider | `Volume` with percentage |
-| Lyrics heading and arrow | One button named `Lyrics` with expanded or collapsed state. |
+| Lyrics heading and arrow | Two selectable buttons and an independent `Collapse panel` or `Expand panel`. |
 | Synced lyric line | `Seek to {time}` with the line as its description. Plain lyrics are text. |
 | Down chevron in now playing | `Close now playing` |
 
@@ -100,7 +102,7 @@ This list is closed. Show one line at the failure. Clear it on recovery. Never d
 | Genre over the albums, order beside it | The visible label, selected when chosen; the chosen order with `ascending` or `descending`. |
 | `+{count}` and `–` behind the genres | `More genres`, `Fewer genres` |
 
-Show nothing for an empty collection, missing art or lyrics, a cleared query, loading, buffering or a successful action.
+Show nothing for an empty collection, missing art, a cleared query, loading the library, buffering or a successful action.
 Disabled controls, cover slots, the waveform and the changed selection already show these states.
 Keep retries, token renewal, pending play counts, cache misses and background sync silent. If renewal fails because
 credentials expired, show sign in. For a shared outage show the connection line once and leave song rows unmarked.
@@ -133,7 +135,7 @@ Keep a space between a number and its unit, and a middle dot with a space on eit
 - Use a speaker to identify the playing row. Swap it for pause bars on pause.
 - Open now playing from the player cover. Give it a focus outline and a pointer cursor. A down chevron returns to the prior view.
 - Give the waveform a playhead and a drag cursor. Show the target time in the elapsed slot while dragging.
-- Highlight a timed line on hover or focus. Give plain lyrics a text cursor. Make the Lyrics heading toggle the lines with
-  the same action as L. Keep the heading when folded and expose its expanded state.
+- Highlight a timed line on hover or focus. Give plain lyrics a text cursor. L opens the words from the visualiser.
+  Keep both tabs when folded and let a click on either unfold the panel.
 - Put the radio action beside transport so R has a visible equivalent. Show automatic continuation as ordinary upcoming songs.
 - Show the format of the stream received. A server conversion to FLAC says nothing about the original file's quality.

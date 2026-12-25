@@ -1,6 +1,62 @@
 /// The Mac's side against the system itself, without a window and without a song in the panel.
 namespace desk
 
+@target(os: "macos")
+extern service MenuSys {
+    @objc_class("NSApplication")
+    fn applications() -> objc.ObjcClass
+    @objc("sharedApplication")
+    fn shared_application(c: objc.ObjcClass) -> Obj
+    @objc("setMainMenu:")
+    fn set_main_menu(app: Obj, menu: Option<Obj>)
+    @objc_class("NSMenu")
+    fn menus() -> objc.ObjcClass
+    @objc("initWithTitle:")
+    fn menu_from(m: Obj, title: Obj) -> Obj
+    @objc("setSubmenu:")
+    fn set_submenu(item: Obj, menu: Obj)
+    @objc("addItemWithTitle:action:keyEquivalent:")
+    fn add_item(menu: Obj, title: Obj, action: Option<Sel>, key: Obj) -> Obj
+    @objc_class("NSMenuItem")
+    fn menu_items() -> objc.ObjcClass
+    @objc("separatorItem")
+    fn separator(c: objc.ObjcClass) -> Obj
+    @objc("addItem:")
+    fn add_made(menu: Obj, item: Obj)
+}
+
+/// The headless renderer has no menu bar. Give this process a real one without opening a window.
+@target(os: "macos")
+test "a menu separator and an item without an action do not stop Close from hiding the app" {
+    provide { MediaSys, MenuSys, objc.Runtime, objc.DarwinAutoreleasePool } {
+        objc.with_autorelease_pool() {
+            let app = MenuSys.shared_application(MenuSys.applications())
+            let old = MediaSys.main_menu(app)
+            if old is .Some(menu) { let _ = MediaSys.retain(menu) }
+            let bar = MenuSys.menu_from(MediaSys.alloc(MenuSys.menus()), mac_string(""))
+            let menu = MenuSys.menu_from(MediaSys.alloc(MenuSys.menus()), mac_string("Crinkle"))
+            let empty = mac_string("")
+            MenuSys.set_submenu(MenuSys.add_item(bar, mac_string("Crinkle"), .None, empty), menu)
+            let separator = MenuSys.separator(MenuSys.menu_items())
+            MenuSys.add_made(menu, separator)
+            let label = MenuSys.add_item(menu, mac_string("Heading"), .None, empty)
+            let close = MenuSys.add_item(menu, mac_string("Close"), .Some(MediaSys.selector(c"performClose:")), mac_string("w"))
+            let quit = MenuSys.add_item(menu, mac_string("Quit"), .Some(MediaSys.selector(c"cmdQuit:")), mac_string("q"))
+            MenuSys.set_main_menu(app, .Some(bar))
+            defer {
+                MenuSys.set_main_menu(app, old)
+                if old is .Some(previous) { MediaSys.release(previous) }
+                MediaSys.release(menu)
+                MediaSys.release(bar)
+            }
+            mac_hide_on_close()
+            assert MediaSys.action(separator) is .None && MediaSys.action(label) is .None
+            assert MediaSys.action(close) == .Some(MediaSys.selector(c"hide:"))
+            assert MediaSys.action(quit) == .Some(MediaSys.selector(c"cmdQuit:"))
+        }
+    }
+}
+
 /// Whether this process holds the wish to stay awake.
 priv fn is_held() -> bool needs { MediaSys } { MediaSys.tied(MediaSys.this_process(MediaSys.processes()), ACTIVITY) is .Some(_) }
 

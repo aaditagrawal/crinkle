@@ -115,7 +115,7 @@ pub fn Phase.step(mut s: Phase, now: Frame, dt: f32, mut f: Field) {
     s.tube.fade(dt, 0.26, 13.0)
     s.trace(now, dt)
     s.show(now, mut f)
-    s.scale(mut f)
+    s.scale(now.sampled && now.wave_db > -90.0, mut f)
     for side in 0..2 { s.column(side, now, mut f) }
 }
 
@@ -135,6 +135,13 @@ priv fn Phase.measure(mut s: Phase, now: Frame, dt: f32) {
     let high = std.f32.sqrt((ll + rr) / WAVE.to_f32())
     s.reach += (high - s.reach) * toward(dt, if high > s.reach { 0.10 } else { 1.2 })
     s.gain = std.f32.min(7.0, std.f32.max(1.0, std.f32.sqrt(0.80 / std.f32.max(0.01, s.reach))))
+    // The trace is drawn from the small waveform. Read the actual broadband signal for
+    // correlation and levels, including tones above that waveform's Nyquist frequency.
+    if now.sampled {
+        ll = now.left_power * WAVE.to_f32()
+        lr = now.cross_power * WAVE.to_f32()
+        rr = now.right_power * WAVE.to_f32()
+    }
     let k = toward(dt, 0.25)
     s.lr += (lr - s.lr) * k
     s.ll += (ll - s.ll) * k
@@ -145,8 +152,8 @@ priv fn Phase.measure(mut s: Phase, now: Frame, dt: f32) {
     s.corr += (agree - s.corr) * toward(dt, 0.08)
     let power: [f32; 2] = [ll, rr]
     for c in 0..2 {
-        // The waveform is stretched, its highest point is known: decibels below full scale, a full sine being 0.
-        let db = 10.0 * std.f32.log10(std.f32.max(0.0000001, 2.0 * power[c] / WAVE.to_f32()) / std.f32.max(0.0000001, top * top)) + std.f32.min(0.0, now.wave_db)
+        let db = if now.sampled { db_of(2.0 * power[c] / WAVE.to_f32()) }
+            else { 10.0 * std.f32.log10(std.f32.max(0.0000001, 2.0 * power[c] / WAVE.to_f32()) / std.f32.max(0.0000001, top * top)) + std.f32.min(0.0, now.wave_db) }
         s.level[c] = if db > s.level[c] { mix(s.level[c], db, toward(dt, 0.012)) } else { std.f32.max(db, s.level[c] - 70.0 * dt) }
         s.peak[c] = std.f32.max(s.level[c], s.peak[c] - (if s.level[c] < -60.0 { 40.0 } else { 9.0 }) * dt)
     }
@@ -237,7 +244,7 @@ priv fn Phase.show(s: Phase, now: Frame, mut f: Field) {
 }
 
 /// From -1 to +1, with a needle.
-priv fn Phase.scale(s: Phase, mut f: Field) {
+priv fn Phase.scale(s: Phase, sampled: bool, mut f: Field) {
     let y = (s.cy + s.r).to_u64() + (if s.figures { 8 } else { 6 })
     let half = std.f32.floor(s.r)
     if y + 2 >= f.rows || half < 4.0 { return }
@@ -279,7 +286,7 @@ priv fn Phase.scale(s: Phase, mut f: Field) {
             }
         }
     }
-    if !s.figures || y + 10 >= f.rows { return }
+    if !sampled || !s.figures || y + 10 >= f.rows { return }
     let _ = f.write(x0, y + 5, "-1", 0.60, 0.52, 0)
     let _ = f.write(end - 6, y + 5, "+1", 0.60, 0.52, 0)
     let c = (std.f32.abs(s.told) * 100.0 + 0.5).to_u64()
@@ -356,8 +363,8 @@ priv fn Phase.column(s: Phase, side: u64, now: Frame, mut f: Field) {
             let _ = f.mark(std.num.max(c, 1) - 1, foot + 4, '0' + (k % 10).to_u8(), 0.60, 0.52, 0)
         }
         let a = if side == 0 { mid - first - 9 } else { first - 2 }
-        let v = std.f32.max(-60.0, s.told_db[side])
+        let v = s.told_db[side]
         for j in foot + 4..foot + 9 { for q in a..a + 11 { f.set(j * f.cols + q, 0.0, 0.0) } }
-        let _ = f.number(a, foot + 4, (v - 0.5).to_i64(), 3, 0.70, 0.80, 0)
+        if now.sampled && v > -90.0 { let _ = f.number(a, foot + 4, std.f32.round(v).to_i64(), 3, 0.70, 0.80, 0) }
     }
 }

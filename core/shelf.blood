@@ -66,7 +66,7 @@ priv fn Core.settle_disk(c: Core) {
     if c.disk_jobs.try_send(.Settle) is .Ok(_) { let _ = c.settled.recv_timeout(3_000_000_000) }
 }
 
-priv fn Core.swap_songs(c: Core, move s: Option<Shared<Catalog>>) {
+fn Core.swap_songs(c: Core, move s: Option<Shared<Catalog>>) {
     let old = c.songs.with_mutex { mut slot => std.mem.replace(mut slot, move s) }
     if move old is .Some(o) { Shared.release(move o) }
 }

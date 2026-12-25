@@ -1,0 +1,195 @@
+/// Match a recording before asking for its words. Only title and lead artist leave the machine.
+namespace core
+
+pub const LYRIC_SITES: [u32; 4] = [1, 2, 4, 8]
+pub const ALL_LYRIC_SITES: u32 = 15
+
+pub fn lyric_source_name(source: u32) -> str {
+    match source {
+        1 => "LRCLIB"
+        2 => "NetEase"
+        4 => "SimpMusic"
+        8 => "Genius"
+        _ => "Navidrome"
+    }
+}
+
+priv fn site_bit(site: nav.LyricSite) -> u32 {
+    match site { .LrcLib => 1, .NetEase => 2, .SimpMusic => 4, .Genius => 8 }
+}
+
+priv struct Recording {
+    title: str = ""
+    artist: str = ""
+    album: str = ""
+    duration_ms: u64 = 0
+}
+
+/// Prefer the first credited artist over a display name with all guests.
+priv fn recording(c: Catalog, i: u64) -> Recording {
+    if i >= c.len() { return Recording {} }
+    let artist = c.artist(i).to_owned()
+    for credit in c.credits(i) {
+        if credit.role is .Artist && !credit.name.is_empty() { artist = c.get(credit.name).to_owned(); break }
+    }
+    Recording { title: main_credit(c.title(i)), artist: main_credit(artist), album: c.album(i).to_owned(), duration_ms: c.list[i].duration_ms.to_u64() }
+}
+
+/// A guest often lives in the title on one service and the credits on another.
+/// Keep version names such as live, acoustic and remix.
+priv fn main_credit(name: str) -> str {
+    let ascii = std.text.ascii_lower_str(name)
+    let end = name.len()
+    for mark in [" (feat.", " (feat ", " (ft.", " (featuring ", " [feat.", " feat. ", " feat ", " ft. ", " featuring "] {
+        end = std.num.min(end, ascii.find(mark) ?? end)
+    }
+    name[..end].trim()
+}
+
+priv struct Identity {
+    title: Vec<u16>
+    artist: Vec<u16>
+    album: Vec<u16>
+    ms: u64
+}
+
+priv fn identity(q: Recording) -> Identity {
+    Identity { title: taste.folded(q.title), artist: taste.folded(q.artist), album: taste.folded(q.album), ms: q.duration_ms }
+}
+
+/// A slight spelling difference is OK in a long name. Short names and numbers must agree.
+/// Bounded edit distance over the same folded text as library search, including non-Latin scripts.
+priv fn name_penalty(a: [u16], b: [u16]) -> Option<u64> {
+    let n = std.num.min(a.len(), b.len())
+    if n == 0 { return .None }
+    if a == b { return .Some(0) }
+    let limit = std.num.min<u64>(n / 8, 3)
+    if limit == 0 || n > 128 || std.num.max(a.len(), b.len()) > n + limit { return .None }
+    let j: u64 = 0
+    for side in a {
+        if side < 48 || side > 57 { continue }
+        while j < b.len() && (b[j] < 48 || b[j] > 57) { j += 1 }
+        if j == b.len() || side != b[j] { return .None }
+        j += 1
+    }
+    while j < b.len() {
+        if b[j] >= 48 && b[j] <= 57 { return .None }
+        j += 1
+    }
+    let cost: Vec<u64> = []
+    for k in 0..b.len() + 1 { cost.push(k) }
+    for i in 0..a.len() {
+        let diagonal = cost[0]
+        cost[0] = i + 1
+        for k in 0..b.len() {
+            let last = cost[k + 1]
+            cost[k + 1] = if a[i] == b[k] { diagonal } else { 1 + std.num.min(diagonal, std.num.min(last, cost[k])) }
+            diagonal = last
+        }
+    }
+    if cost[b.len()] > limit { .None } else { .Some(cost[b.len()]) }
+}
+
+/// Lower scores win. Check both fields independently. Duration and release break ties locally.
+/// A confident synced result takes priority over plain text.
+priv fn match_cost(q: Identity, hit: nav.LyricHit) -> Option<u64> {
+    let .Some(title) = name_penalty(q.title, taste.folded(main_credit(hit.title))) else { return .None }
+    let artist = main_credit(hit.artist)
+    let artist_cost = name_penalty(q.artist, taste.folded(artist))
+    if artist_cost is .None {
+        let comma = artist.find(", ") ?? artist.len()
+        if comma < artist.len() { artist_cost = name_penalty(q.artist, taste.folded(artist[..comma])) }
+    }
+    let .Some(who) = artist_cost else { return .None }
+    let distance: u64 = 5000
+    if q.ms > 0 && hit.duration_ms > 0 {
+        distance = std.num.max(q.ms, hit.duration_ms) - std.num.min(q.ms, hit.duration_ms)
+        if distance > std.num.clamp<u64>(q.ms / 50, 2500, 6000) { return .None }
+    }
+    let album_cost: u64 = if !q.album.is_empty() && q.album == taste.folded(hit.album) { 0 } else { 7000 }
+    let sync_cost: u64 = if !hit.synced.trim().is_empty() { 0 } else { 1_000_000 }
+    .Some(sync_cost + (title + who) * 20_000 + album_cost + distance)
+}
+
+/// The same conversion for the server's structured responses and the internet's LRC files.
+fn song_words(l: nav.Lyrics, source: u32) -> Lyrics {
+    let out = Lyrics { synced: l.timed, source }
+    let words = false
+    for line in l.lines {
+        let cues: Vec<Cue> = []
+        for q in line.cues { cues.push(Cue { to: q.to, at_ms: ms_of(q.at), end_ms: ms_of(q.end) }) }
+        if !line.text.trim().is_empty() { words = true }
+        out.lines.push(Line { at_ms: ms_of(line.at), end_ms: ms_of(line.end), text: line.text.clone(), cues })
+    }
+    if words { out } else { Lyrics {} }
+}
+
+priv struct Ranked {
+    cost: u64
+    hit: nav.LyricHit
+}
+
+priv struct Choices {
+    ranked: Vec<Ranked> = []
+    failed: bool = false
+}
+
+fn consider_hits(mut opts: Choices, q: Identity, move answer: Result<Vec<nav.LyricHit>, nav.Error>) {
+    match move answer {
+        .Err(e) => if !(e is .NotFound) { opts.failed = true }
+        .Ok(hits) => for hit in move hits {
+            if hit.instrumental { continue }
+            if match_cost(q, hit) is .Some(cost) { opts.ranked.push(Ranked { cost, hit: move hit }) }
+        }
+    }
+}
+
+fn choose_lyrics(mut opts: Choices, q: Recording) -> Lyrics needs { http.Client } {
+    opts.ranked.sort_by { a, b => a.cost.cmp(b.cost) }
+    // A dead link or an instrumental result must not eclipse a usable second choice.
+    let extra: u64 = 0
+    let plain: Option<Lyrics> = .None
+    for row in opts.ranked {
+        let hit = row.hit
+        if hit.plain.is_empty() && hit.synced.is_empty() {
+            if extra >= 2 || (plain is .Some(_) && hit.site is .Genius) { continue }
+            extra += 1
+        }
+        match move try nav.words_of(hit) {
+            .Err(e) => if !(e is .NotFound) { opts.failed = true }
+            .Ok(sheet) => {
+                if sheet.lines.is_empty() { continue }
+                if sheet.timed {
+                    let last = sheet.lines[sheet.lines.len() - 1].at
+                    if q.duration_ms > 0 && last > q.duration_ms.to_i64() + 3000 { continue }
+                    return song_words(sheet, site_bit(hit.site))
+                }
+                if plain is .None { plain = .Some(song_words(sheet, site_bit(hit.site))) }
+            }
+        }
+    }
+    if move plain is .Some(found) { found } else { Lyrics { failed: opts.failed } }
+}
+
+priv fn candidates(q: Recording, sources: u32, site: nav.LyricSite) -> Result<Vec<nav.LyricHit>, nav.Error> needs { http.Client } {
+    if (sources & site_bit(site)) == 0 { return .Ok([]) }
+    try nav.lyric_hits(site, q.title, q.artist)
+}
+
+/// Run the enabled searches concurrently. Keep provider order deterministic regardless of reply order.
+fn online_lyrics(q: Recording, sources: u32) -> Lyrics needs { std.tasks.Tasks, http.Client } {
+    let names = identity(q)
+    if names.title.is_empty() || names.artist.is_empty() || sources == 0 { return Lyrics {} }
+    let opts = Choices {}
+    scope {
+        let netease = fork { candidates(q, sources, .NetEase) }
+        let simp = fork { candidates(q, sources, .SimpMusic) }
+        let genius = fork { candidates(q, sources, .Genius) }
+        consider_hits(mut opts, names, candidates(q, sources, .LrcLib))
+        // A skip can cancel this scope while any of the child tasks is waiting for a reply.
+        consider_hits(mut opts, names, std.tasks.Task.join(move netease).ok() ?? .Err(nav.Error.Stopped))
+        consider_hits(mut opts, names, std.tasks.Task.join(move simp).ok() ?? .Err(nav.Error.Stopped))
+        consider_hits(mut opts, names, std.tasks.Task.join(move genius).ok() ?? .Err(nav.Error.Stopped))
+    }
+    choose_lyrics(mut opts, q)
+}

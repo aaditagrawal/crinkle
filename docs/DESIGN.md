@@ -37,19 +37,19 @@ Colour never works alone: the playing row also shows a moving sign where its num
 Keyboard = a 2 pt frame in paper, or on a pale block one in ink inside it. A name that is a link is underlined instead.
 
 ## Layout (1280 x 800 reference, min 960 x 600)
-- **Top**, on the body: mark, the four pages as pills in one tile, search as a pill over the right column.
-- **Rail**, a tile: playlists with cover, name and count. Collapses to covers below 1100 wide. At its foot the door, and at the
+- **Top** holds the four pages, Settings and Search. Leave the Mac window buttons clear at every zoom level.
+- **Rail** lists playlists with cover, name and count. Collapses to covers below 1100 wide. At its foot the Crinkle logo, and at the
   right end the `+` for a new playlist. Collapsed, the `+` is the last cell of the list.
 - **Centre**: a hero in the light of its cover, then a table or shelves.
   An album stands there with its sleeve, sharp and in its margin; its artist over the title, then year, songs and length.
   Table: index, cover, title over artist, album, plays, time. The head is sticky. Virtualised. The title is never wider than
   640, so in a wide window the album stands close to its song. An album's own table has no covers, and an artist only under a
   song that isn't by the album's.
-- **Right**, two tiles: *Up next*, five rows, and *Lyrics*, a tile in the colour of the music set into a dark one, filling
-  everything below. The current line at full strength, the others fainter; it glides to keep its place.
+- **Right** has *Up next* above the *Lyrics* and *Visualiser* tabs. The selected tab fills the remaining height.
+  The lyrics use the colour of the cover. The current line is bright, the others fainter. It glides to keep its place.
   Past four lines (a seek) the words are at the new place at once.
   Five seconds or more with nothing sung, in the song or before its first line: dots that fill in turn.
-  Click a line to seek. Unsynced: plain scroll. A song without words leaves the tile to the visualiser.
+  Click a timed line to seek or scroll through plain text. Missing lyrics open the visualiser automatically until the listener chooses a tab.
   With nothing playing and nothing queued there is no column, and the page has its room. The first song brings it in one
   frame, and so does anything carried: then it lies over the page, which does not move.
 - **Player**, a tile along the foot: cover, title, artist, star, previous, play, next, the **bars**, elapsed and length,
@@ -103,11 +103,11 @@ block, and the light sinks under the words. Collections keep the light of their 
 ## Visualisers
 Grids of dots that feel like old hardware remembered well: fluorescent hi-fi displays, flip dots, punched paper, halftone print,
 phosphor that lingers. Original designs, drawn by our own maths. No copies of known visualisers, skins or characters.
-They live in now playing (key V, or a click on the cover, steps through them) and as a small one in place of the lyrics when a song has none.
+They live beside the lyrics tab in both views. V or a click steps through the designs. In Now Playing with Lyrics selected, clicking the cover shows a visualiser beside the words.
 They must be understood within a second: the kick, the voice and the loudness are seen, not guessed. Black ground, dots in the
 colours of the playing cover.
-A board always stands in a tile with a margin, 18 to 36 pt by its size, also when it has the page to itself (key F): then the tile
-lies over the player, which stays.
+The four corners open the visualiser fullscreen with a 36 pt margin. Hide the player and keep a small exit button.
+Escape returns to the same page and L goes straight to lyrics.
 They follow what is heard, not what is decoded. On pause the dots settle and then nothing is drawn. One that is opened while paused is a single clear picture. Reduced motion shows a still field.
 Few and excellent: ship only those that still look good after ten minutes.
 
@@ -136,7 +136,8 @@ No menus, no right click (the toolkit never hears one on Linux), no dialogs. Thi
 | Do it to all that is chosen | drag any of them; the pile shows its number | N, Shift+N, F, Shift+0 to Shift+5, Delete |
 | Sleep timer | the moon in the player: 15, 30, 45, 60 minutes, end of the song, off; the minutes left stand in it. Below 1100 pt it takes the place of the radio mark while it runs | Z |
 | Open the artist or the album | click the name, in any row, in the player bar, in now playing | A opens the album |
-| Sign out | the door at the foot of the rail: the first click inverts it, the second within 3 s does it | |
+| Settings | gear beside Search or the Crinkle logo below playlists | Ctrl/Cmd+, or T |
+| Sign out | at the bottom of Settings, confirm within 3 s | |
 
 A dragged song is its cover, lifted by nothing but an ink edge, beside the pointer so that what is under the hand can be read; what would take it inverts.
 Chosen rows are raised blocks, and neighbours are one block. They are let go with their page, a new order, a plain click or a plain arrow.

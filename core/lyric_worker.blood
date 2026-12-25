@@ -1,0 +1,146 @@
+/// Only the current song may use online providers. Navidrome prefetch stays on the existing
+/// server worker. Online timeouts never block the queue, library, sound or desktop controls.
+namespace core
+
+linear struct LyricJob {
+    song: u32
+    ticket: u64
+    sources: u32
+    stop: nav.Stop
+}
+
+fn LyricJob.drop(move job: LyricJob) {
+    let LyricJob { stop, .. } = move job
+    stop.drop()
+}
+
+priv struct LiveLookup {
+    song: u32
+    ticket: u64
+    stop: nav.Stop
+}
+
+struct LyricState {
+    sources: u32 = 0
+    next: u64 = 0
+    active: Option<LiveLookup> = .None
+    dirty: bool = false
+    /// A saved song restored paused must not cause an online search at startup.
+    wait_play: bool = false
+    explicit: bool = false
+}
+
+fn LyricState.ticket(mut w: LyricState) -> u64 {
+    w.next += 1
+    w.next
+}
+
+priv fn end_lookup(move active: Option<LiveLookup>) {
+    if move active is .Some(one) {
+        let LiveLookup { stop, .. } = move one
+        stop.now()
+        stop.drop()
+    }
+}
+
+fn LyricState.close(move w: LyricState) {
+    let LyricState { active, .. } = move w
+    end_lookup(move active)
+}
+
+fn LyricState.cancel(mut w: LyricState) {
+    end_lookup(w.active.take())
+    w.wait_play = false
+}
+
+fn LyricState.begin(mut w: LyricState, song: u32, stop: nav.Stop) -> u64 {
+    let ticket = w.ticket()
+    let next = LiveLookup { song, ticket, stop: stop.share() }
+    end_lookup(std.mem.replace(mut w.active, .Some(move next)))
+    ticket
+}
+
+fn LyricState.accepts(w: LyricState, ticket: u64, song: u32) -> bool {
+    w.active is .Some(one) && one.ticket == ticket && one.song == song
+}
+
+/// A fresh local check also picks up a sidecar or embedded lyric added while the song is playing.
+fn Core.retry_lyrics(c: Core, mut r: Runner, song: u32) {
+    r.words.cancel()
+    r.words.explicit = true
+    for x in mut r.near {
+        if x.song != song { continue }
+        x.ticket = r.words.ticket()
+        x.online = .None
+        x.lyrics = .None
+        let _ = c.look_jobs.try_send(.Lyrics { song, ticket: x.ticket })
+        break
+    }
+}
+
+@derive(Copy, Eq)
+priv enum LyricChoice { Pending, Server, Cached, Wait, Find }
+
+priv fn lyric_choice(x: Near, sources: u32, can_search: bool) -> LyricChoice {
+    let .Some(server) = x.lyrics else { return .Pending }
+    if !server.lines.is_empty() || sources == 0 { return .Server }
+    if x.online is .Some(l) && l.checked == sources { return .Cached }
+    if server.failed { return .Server }
+    if !can_search { return .Wait }
+    .Find
+}
+
+fn Core.offer_lyrics(c: Core, mut w: LyricState, near: [Near], p: Player) needs { std.sys.Net } {
+    w.dirty = false
+    w.wait_play = false
+    if p.song == NO_SONG { return }
+    let song = p.song
+    for x in near {
+        if x.song != song { continue }
+        match lyric_choice(x, w.sources, p.playing || w.explicit) {
+            .Pending => return
+            .Server => if x.lyrics is .Some(l) { c.post.tell(.Lyrics { song, lyrics: copy_lyrics(l) }) }
+            .Cached => if x.online is .Some(l) { c.post.tell(.Lyrics { song, lyrics: copy_lyrics(l) }) }
+            .Wait => {
+                w.wait_play = true
+                c.post.tell(.Lyrics { song, lyrics: Lyrics {} })
+            }
+            .Find => {
+                if w.active is .Some(one) && one.song == song { return }
+                let stop = nav.Stop.new()
+                let ticket = w.begin(song, stop)
+                let job = LyricJob { song, ticket, sources: w.sources, stop: move stop }
+                match move c.lyric_jobs.try_send(move job) {
+                    .Ok(_) => c.post.tell(.Lyrics { song, lyrics: Lyrics { checked: w.sources, pending: true } })
+                    .Err(.Full { item }) => { item.drop(); w.cancel() }
+                    .Err(.Closed { item }) => { item.drop(); w.cancel() }
+                }
+            }
+        }
+        w.explicit = false
+        return
+    }
+}
+
+fn Core.find_lyrics(c: Core) needs { std.tasks.Tasks, http.Client } {
+    loop {
+        let job = match move try c.lyric_jobs.recv() {
+            .Ok(j) => move j
+            .Err(_) => return
+        }
+        let LyricJob { song, ticket, sources, stop } = move job
+        defer stop.drop()
+        if stop.is_set() || c.is_closing() { continue }
+        let q = c.songs.with_mutex { mut held =>
+            if held is .Some(all) { all.with({ lib => recording(lib, song.to_u64()) }) } else { Recording {} }
+        }
+        let result: Result<Lyrics, nav.Error> = try stop.run({ => .Ok(online_lyrics(q, sources)) })
+        if stop.is_set() || c.is_closing() { continue }
+        let lyrics = match move result {
+            .Ok(l) => move l
+            .Err(_) => Lyrics { failed: true }
+        }
+        lyrics.checked = sources
+        c.note(.OnlineWords { song, ticket, lyrics: move lyrics })
+    }
+}

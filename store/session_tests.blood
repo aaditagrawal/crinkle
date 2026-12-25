@@ -82,7 +82,7 @@ test "settings come back, and defaults when there are none" {
         let h = mem_home()?
         let first = h.load_settings()
         assert first.volume == 1.0 && first.width == 1280 && first.song_bytes == 4_294_967_296
-        let s = Settings { volume: 0.5, muted: true, width: 1500, height: 900, page: "albums", song_bytes: 7, scale: 1250, theme: "paper+sea+off" }
+        let s = Settings { volume: 0.5, muted: true, width: 1500, height: 900, page: "albums", song_bytes: 7, scale: 1250, theme: "paper+sea+off", lyric_sources: 0 }
         h.save_settings(s)?
         assert h.load_settings() == s
         std.sys.Fs.write("/config/settings", [1, 2, 3])?
@@ -96,12 +96,26 @@ test "settings from before there were colours still load" {
         let s = Settings { volume: 0.5, width: 1500, page: "albums", scale: 1250 }
         h.save_settings(s)?
         let file = std.sys.Fs.read("/config/settings")?
-        // An empty text at the end is only its length.
+        // Remove the provider mask and the empty theme's length.
         let b = std.bytes.Bytes.new()
-        b.push_bytes(file[..file.len() - 4])
+        b.push_bytes(file[..file.len() - 8])
         seal_frame(mut b, .Settings, SETTINGS_VERSION)
         std.sys.Fs.write("/config/settings", std.bytes.Bytes.into_vec(move b))?
         assert h.load_settings() == s
+    }
+}
+
+test "adding lyric sources preserves themes and old window settings" {
+    provide { std.sys.MemFs } {
+        let h = mem_home()?
+        let s = Settings { width: 1440, scale: 1250, theme: "graphite+sea+off" }
+        h.save_settings(s)?
+        let file = std.sys.Fs.read("/config/settings")?
+        let old = std.bytes.Bytes.new()
+        old.push_bytes(file[..file.len() - 4])
+        seal_frame(mut old, .Settings, SETTINGS_VERSION)
+        std.sys.Fs.write("/config/settings", std.bytes.Bytes.into_vec(move old))?
+        assert h.load_settings() == s && h.load_settings().lyric_sources == DEFAULT_LYRIC_SOURCES
     }
 }
 

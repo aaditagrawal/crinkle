@@ -686,7 +686,7 @@ pub fn Mind.obey(mut m: Mind, move c: Command, now: Now) {
             let ticket = turn(mut m)
             if m.door is .Open && m.lists.reorder(ticket, list, from, to, song, m.facts) { edited(mut m) }
         }
-        .Kin { .. } => {}
+        .Kin { .. } | .RetryLyrics(_) => {}
         .Rate { song, stars } => wish_for(mut m, .Rating, song, std.num.min<u8>(stars, 5))
         .Doze(minutes) => doze(mut m, minutes)
     }

@@ -8,15 +8,15 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let g = s.grid_of(v.width(), v.height())
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: v.style(ground_look(s.worn().face)) }) { mut v =>
         mark_frames(mut v, s.framing)
-        match s.page {
+        if s.is_vast() { vast(mut v, s, g) } else { match s.page {
             .SignIn => sign_in(mut v, s, g)
             .Playing => now_playing(mut v, s, g)
             _ => browse(mut v, s, g)
-        }
+        } }
         crew_off(mut v, s, g)
         if s.dressing && !(s.page is .SignIn) { wardrobe(mut v, s, g) }
     }
-    keys(mut v, s, g)
+    if !s.dressing || s.page is .SignIn { keys(mut v, s, g) }
     s.dye(mut v)
 }
 
@@ -55,6 +55,7 @@ fn keys(mut v: ui.View<Msg>, s: State, g: Grid) {
     v.key(.Escape, plain, .Back)
     // With something in the hand only quitting and letting go make sense.
     if s.carried() is .Some(_) { return }
+    v.key(char_key(","), cmd, .Wardrobe)
     v.key(char_key("f"), cmd, .Find)
     if s.dressing {
         wardrobe_keys(mut v)
@@ -64,6 +65,18 @@ fn keys(mut v: ui.View<Msg>, s: State, g: Grid) {
     v.key(.Left, cmd, .Previous)
     v.key(.Up, cmd, .VolumeBy(VOLUME_STEP))
     v.key(.Down, cmd, .VolumeBy(-VOLUME_STEP))
+    if s.is_vast() {
+        v.key(.Space, plain, .Toggle)
+        v.key(.Left, plain, .SeekBy { ms: -SEEK_STEP_MS })
+        v.key(.Right, plain, .SeekBy { ms: SEEK_STEP_MS })
+        v.key(.Up, plain, .VolumeBy(VOLUME_STEP))
+        v.key(.Down, plain, .VolumeBy(-VOLUME_STEP))
+        same_place(mut v, 'f', plain) { .VastBoard }
+        same_place(mut v, 'v', plain) { .NextBoard }
+        same_place(mut v, 'l', plain) { .ShowLyrics }
+        same_place(mut v, 'm', plain) { .Mute }
+        return
+    }
     if !(s.page is .Playing) {
         v.key(.Down, plain, .Step { rows: 1, cells: 0 })
         v.key(.Up, plain, .Step { rows: -1, cells: 0 })
@@ -93,11 +106,11 @@ fn keys(mut v: ui.View<Msg>, s: State, g: Grid) {
         same_place(mut v, 'a', cmd) { .PickAll }
     }
     v.key(char_key("/"), plain, .Find)
-    same_place(mut v, 'l', plain) { .FoldLyrics }
+    same_place(mut v, 'l', plain) { if s.show_board() || s.lyrics_folded || s.page is .Playing { .ShowLyrics } else { .FoldLyrics } }
     same_place(mut v, 's', plain) { .ShufflePage }
     same_place(mut v, 'r', plain) { .Radio }
-    // Over a visualiser F is for the whole window; the star has its button.
-    same_place(mut v, 'f', plain) { if s.page is .Playing && s.board.up { .VastBoard } else if !s.picks.is_empty() { .PicksStar } else { .Star } }
+    // Preserve F for starring songs while browsing unless the listener chose the visualiser.
+    same_place(mut v, 'f', plain) { if !s.picks.is_empty() { .PicksStar } else if s.has_board() && (s.page is .Playing || s.board.companion is .Visualiser) { .VastBoard } else { .Star } }
     if s.page is .Playing || s.slot_height(s.grid()) > 0.0 { same_place(mut v, 'v', plain) { .NextBoard } }
     same_place(mut v, 'm', plain) { .Mute }
     same_place(mut v, 'o', plain) { .Repeat }
@@ -108,25 +121,48 @@ fn keys(mut v: ui.View<Msg>, s: State, g: Grid) {
 
 fn char_key(c: str) -> ui.KeyIn { .Char { ch: c.byte(0).to_u32() } }
 
+/// The right edge of the Mac's third window button, in native points.
+const MAC_BUTTONS_RIGHT: f32 = 69.0
+
+/// Mac buttons keep their size when the interface shrinks. Leave a gap before the first
+/// tab on a narrow window, or the connection warning on a wide one.
+fn header_inset(s: State) -> f32 {
+    if !(std.os.target() is .MacOs) { return MARGIN_SIDE }
+    let clear = std.f32.ceil((MAC_BUTTONS_RIGHT + 12.0) * 1000.0 / s.zoom().to_f32())
+    clear - BRINK
+}
+
+/// Long connection warnings can wrap beside the Mac window controls.
+fn header_notice(mut v: ui.View<Msg>, text: str, align: ui.TextAlign) {
+    let wrap = std.os.target() is .MacOs
+    let st = v.style(ui.Style {
+        font: font_to(v, 13.0, MEDIUM, align), color: .Some(TEXT), text_trim: if wrap { .None } else { .Cap }
+    })
+    v.text_box("trouble", text, .Fill, if wrap { .Hug } else { .Fixed { pt: TOP_H } }, st)
+}
+
 fn top_bar(mut v: ui.View<Msg>, s: State, g: Grid) {
     let why = if s.trouble is .NoLibrary { "" } else { s.trouble.line() }
+    let inset = header_inset(s)
+    let lead = std.num.max(g.rail + GUT, inset)
     v.stack("top", tall(TOP_H)) { mut v =>
         v.row("in", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(BRINK, 0.0) }) { mut v =>
-            v.row("home", ui.Box { w: .Fixed { pt: g.rail + GUT }, h: .Fill, align: .Center }) { mut v =>
-                gap(mut v, "in", MARGIN_SIDE)
-                mark(mut v, "mark", 2.0)
-                if !g.compact {
-                    gap(mut v, "gap", 16.0)
-                    line(mut v, "trouble", why, 13.0, MEDIUM, TEXT, TOP_H)
+            if !g.compact && !why.is_empty() {
+                v.row("home", ui.Box { w: .Fixed { pt: lead }, h: .Fill, align: .Center }) { mut v =>
+                    gap(mut v, "in", inset)
+                    header_notice(mut v, why, .Left)
+                    gap(mut v, "end", MARGIN_SIDE)
                 }
-            }
+            } else { gap(mut v, "lead", lead) }
             tabs(mut v, s, g)
-            gap(mut v, "gap", 16.0)
             // At the far end of the row, or it would read as a fifth tab.
-            let far = v.style(ui.Style { font: font_to(v, 13.0, MEDIUM, .Right), color: .Some(TEXT), text_trim: .Cap })
-            v.text_box("trouble", if g.compact { why } else { "" }, .Fill, .Fixed { pt: TOP_H }, far)
-            gap(mut v, "far", 16.0)
-            wardrobe_button(mut v, s)
+            let crowded = g.compact && !why.is_empty()
+            if crowded {
+                gap(mut v, "gap", 16.0)
+                header_notice(mut v, why, .Right)
+                gap(mut v, "far", 16.0)
+            } else { v.spacer("space", .Fill, .Fill) }
+            wardrobe_button(mut v, s, crowded)
             gap(mut v, "by", GUT)
             find(mut v, s, g)
         }
@@ -141,7 +177,7 @@ const TAB_H: f32 = BAR_PILL - TAB_EDGE * 2.0
 
 /// Four words. The open one is a paper pill that slides to where it is wanted.
 fn tabs(mut v: ui.View<Msg>, s: State, g: Grid) {
-    let air: f32 = if g.compact { 16.0 } else { 20.0 }
+    let air: f32 = if g.w < 1160.0 { 16.0 } else { 20.0 }
     let w: [f32; 4] = [0.0; 4]
     let x: [f32; 5] = [0.0; 5]
     for i in 0u64..4 {

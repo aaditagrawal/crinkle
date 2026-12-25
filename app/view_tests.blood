@@ -77,6 +77,74 @@ priv fn in_use(page: Page) -> Rig {
 
 const PAGES: [Page; 9] = [.Home, .Albums, .Artists, .Songs, .Album { ix: 1 }, .Artist { ix: 2 }, .Playlist { ix: 0 }, .Ring { ring: .Played }, .Playing]
 
+test "the header leaves the window controls alone at every zoom" {
+    let top = body_id().child("top").child("in")
+    for width in [MIN_W, COMPACT_BELOW - 1.0, COMPACT_BELOW, 1280.0] {
+        for zoom in SCALES {
+            let r = Rig.new(State { w: width, chosen_scale: zoom })
+            let g = r.s.grid()
+            assert r.w.rect_of(top.child("home").child("mark")) is .None
+            let .Some(tabs) = r.w.rect_of(top.child("tabs")) else { assert false; return }
+            let .Some(find) = r.w.rect_of(top.child("find")) else { assert false; return }
+            assert find.x == g.side_x()
+            if std.os.target() is .MacOs {
+                assert tabs.x * zoom.to_f32() / 1000.0 >= 69.0 + 12.0
+            }
+            if !g.compact || std.os.target() is .Linux { assert tabs.x == g.centre_x() }
+        }
+    }
+}
+
+test "the mark opens settings from the foot of either rail even before the library arrives" {
+    let foot = body_id().child("mid").child("rail").child("foot").child("low").child("in")
+    for width in [MIN_W, COMPACT_BELOW, 1280.0] {
+        for empty in [true, false] {
+            let s = State { w: width }
+            if !empty { s.lib = fixture_library(12) }
+            let r = Rig.new(move s)
+            let g = r.s.grid()
+            assert r.w.rect_of(foot.child("door")) is .None
+            let brand = foot.child("brand")
+            let mark = brand.child("in").child("mark")
+            let .Some(logo) = r.w.rect_of(mark) else { assert false; return }
+            let .Some(hit) = r.w.rect_of(brand.child("act")) else { assert false; return }
+            assert hit.w == ROUND && hit.h == ROUND && hit.y > TOP_H + g.body - RAIL_ROW_H - MARGIN_SIDE
+            assert logo.x + logo.w * 0.5 == hit.x + hit.w * 0.5
+            assert logo.y + logo.h * 0.5 == hit.y + hit.h * 0.5
+            if !empty {
+                if !g.compact {
+                    let .Some(plus) = r.w.rect_of(rail_plus_id()) else { assert false; return }
+                    assert hit.x + hit.w < plus.x
+                }
+                r.say(.ScrollRail(10000.0))
+                assert r.w.rect_of(mark) == .Some(logo)
+            }
+            r.click_on(mark)
+            assert r.s.dressing && !r.s.leaving && r.s.naming is .None
+            r.key(.Escape)
+            assert !r.s.dressing && r.s.asks.is_empty()
+        }
+    }
+}
+
+test "the longest connection warning fits inside the header at the smallest zoom" {
+    let top = body_id().child("top").child("in")
+    for width in [MIN_W, COMPACT_BELOW] {
+        let s = State { w: width, trouble: .Insecure, chosen_scale: SCALE_LEAST }
+        s.wear(Palette { face: .Mono })
+        let r = Rig.new(move s)
+        let parent = if r.s.grid().compact { top } else { top.child("home") }
+        let .Some(note) = r.w.rect_of(parent.child("trouble")) else { assert false; return }
+        assert note.y >= 0.0 && note.y + note.h <= TOP_H
+        if std.os.target() is .MacOs {
+            assert note.x * SCALE_LEAST.to_f32() / 1000.0 >= 69.0 + 12.0
+            assert note.h > 0.0 && note.h <= TOP_H
+        } else {
+            assert note.h == TOP_H
+        }
+    }
+}
+
 test "Ctrl+Q quits from every page, and before anything else" {
     for page in PAGES {
         let r = in_use(page)
@@ -145,7 +213,7 @@ test "the player's keys work from every page" {
         r.key(.Char { ch: 115 })
         assert asked(mut r.s)[0] is .Shuffle { .. }
         r.key(.Char { ch: 108 })
-        assert r.s.lyrics_folded
+        if page is .Playing { assert r.s.board.companion is .Lyrics } else { assert r.s.lyrics_folded }
     }
 }
 
@@ -585,6 +653,29 @@ test "the sign in page opens with the caret in its first empty line, once" {
         assert r.s.server.len() + r.s.user.len() + r.s.password.value.len() == server.len() + user.len() + 1
         assert !give_caret(mut r.w, mut r.s)
     }
+}
+
+test "typing a server address and tabbing through sign in keeps every edit in its own field" {
+    let r = Rig.new(State { page: .SignIn })
+    assert give_caret(mut r.w, mut r.s)
+    r.send(.Commit { text: "h" })
+    r.frame()
+    r.type_in("ttps://music.example:4533")
+    assert r.s.server == "https://music.example:4533"
+    r.key(.Tab)
+    assert r.w.focused() == form_id(.User)
+    r.send(.Commit { text: "René", composed: true })
+    r.frame()
+    r.key(.Tab)
+    assert r.w.focused() == form_id(.Password)
+    r.type_in("q")
+    r.send(.Commit { text: "🌊" })
+    r.frame()
+    assert r.s.server == "https://music.example:4533" && r.s.user == "René"
+    assert r.s.password.value == "q🌊" && r.s.password.field.value == "••"
+    assert !r.s.quitting && !r.s.signing_in && asked(mut r.s).is_empty()
+    r.cmd("q")
+    assert r.s.quitting && asked(mut r.s) == [Ask.Quit]
 }
 
 test "a line clicked before the caret is given keeps it" {

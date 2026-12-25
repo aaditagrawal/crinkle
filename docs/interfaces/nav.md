@@ -65,6 +65,9 @@ top_songs(s, artist_id, artist, count = 20) -> Songs  net
 similar_artists(s, id, count = 20) -> Vec<str>  net   // ids, only artists in the library
 random_songs(s, count, genre = "", from_year = 0, to_year = 0) -> Songs  net
 load_lyrics(s, song) -> Lyrics  net          Lyrics.line_at(l, ms: i64) -> Option<u64>   // Lyrics { timed, language, lines: [Line { at, text }] }
+lyric_hits(site: LyricSite, title, artist) -> Vec<LyricHit>   // unsigned, fixed HTTPS host, no session
+words_of(hit: LyricHit) -> Lyrics            // inline text or a validated, provider-specific lyric ID
+parse_lyric_text(body: str) -> Lyrics        // plain, timed LRC and enhanced LRC with word cues
 load_cover(s, id, size) -> Vec<u8>  net      // WebP, JPEG or PNG bytes
 load_queue(s) -> QueueState  net             // { songs, current, position_ms, changed, changed_by }; current is always valid
 library_mark(s) -> Option<Mark>  net         // .None: scanning. Unequal marks: load again

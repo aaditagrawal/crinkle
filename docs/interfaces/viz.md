@@ -8,19 +8,40 @@ From another package write every name in full: `viz.Deck.open(..)`, `viz.KINDS`.
 
 | `Kind` | The idea | Made from |
 |---|---|---|
-| `Spectrum` | The front of a good amplifier: 64 bands (fewer on a narrow board) over a true scale of dB and Hz, caps that hang and fall, the image on the shelf below. Above, the loudest frequency and its height. | song, two colours of the cover |
-| `Scope` | An oscilloscope with a slow phosphor: the bass alone is a hatched swell in the cover's colour, the whole sound a thin white line riding on it, over milliseconds. A kick heaves both, a voice is the fine writing. | song, one colour of the cover |
-| `Phase` | A goniometer: left against right turned by 45 degrees on a tube that goes on shining; the correlation from -1 to +1 under it, the level of each side in dB below full scale beside it, and the last seconds of both outwards from there. The way out from the middle is bent and opens slowly for soft passages; the direction, the correlation and the levels are true. | song |
-| `Network` | The twelve notes on the circle of fifths: as large as they sound, tied the thicker the more they sound together, a chord hatched and named, a kick running out along the ties from the strongest note, and the last seconds of every note beside it. | song |
+| `Spectrum` | Up to 64 bands with a falling cap on each. The numbers above the bars show the strongest spectral peak and its level. | song, two cover colours |
+| `Scope` | The waveform, a slower bass trace, the strongest frequency and the recent sample peak. | song, one cover colour |
+| `Waterfall` | A spectrogram with time running to the left. The standing spectrum and strongest frequency sit on the right. | song |
+| `Recorder` | A strip chart of treble, voice, bass and overall levels relative to the loudest part heard. | song |
+| `Phase` | A stereo trace, correlation from −1 to +1 and each channel's level. The trace has a variable gain so quiet passages remain visible. | song |
+| `Network` | The circle of fifths, connections between simultaneous notes and an estimated chord. | song |
+| `Tide` | The last few seconds of frequency and stereo information form a moving landscape. | song, cover colours |
+| `Globe` | A rotating field with bass at the south pole and a ring for each kick. | song, cover colours |
 
-They are instruments: a faint graticule, figures and units in dots, one bright trace, and every figure is true.
-| `Waterfall` | A spectrogram: time to the left, 40 Hz to 14 kHz upwards, brightness and size are level; the spectrum of this instant stands at the right edge with its peaks. | song |
-| `Recorder` | A strip chart: treble, voice, bass and all of it (hatched) in decibels, each with a pen and its figure, and the strikes of three ranges on the paper's edge. | song |
+## Reading the meters
+
+The audio tap follows ReplayGain and precedes volume and fades. The numbers describe that digital signal.
+They cannot tell you how loud the room is. The steady illustration used for reduced motion or before the first
+sample hides the live readouts. Pausing a running design freezes its last frame and dims it.
+
+- Every 10 ms the analyser reuses three 1,024-point Hann transforms. It combines both channels by power,
+  estimates the strongest peak between bins, and accounts for the analysis filters and window response.
+  The range is 32 Hz to 16 kHz, limited by the sample rate. The display updates five times a second and
+  suppresses frequencies below the −90 dBFS threshold. The bars have separate smoothing and peak holds.
+- A full-scale sine in both channels reads 0 dBFS on Spectrum. The same sine on just one side reads −3 dBFS.
+  Opposite polarity keeps the same power. A chord or noise can have several competing peaks. The readout
+  can switch between them and need not be the fundamental of the note being sung.
+- Scope reports sample peaks. Phase uses per-channel mean squares and cross products over about 40 ms
+  of the analysis stream before the waveform is reduced for drawing. Its levels use a full-scale sine as reference.
+- `blood test viz --timeout 150` includes [the calibration sweeps](../../viz/meter_tests.blood).
+  One covers 23 tones at 44.1, 48, 96 and 192 kHz, each at 0, −20 and −60 dBFS. Another checks
+  39 tones per rate near the edges and the 400 Hz and 2.5 kHz crossovers. They drive the real meter
+  at 60 frames per second with 120 ms of audio ahead. Tests also cover silence, a seek, two tones,
+  inverted channels, one-sided audio and a partial input block.
 
 ## Calls
 
 ```blood
-pub enum Kind { Spectrum, Scope, Phase, Network }                            pub const KINDS: [Kind; 4]
+pub enum Kind { Spectrum, Scope, Waterfall, Recorder, Phase, Network, Tide, Globe }  pub const KINDS: [Kind; 8]
 Kind.name(k) -> str                                                          // for settings; the app shows no names
 
 Ear.open(rate: u32, channels: u64 = 2) -> Ear fails { Deaf }                 // 8 to 768 kHz, 1 or 2 channels
@@ -43,8 +64,9 @@ Cover.from_rgba(px: [u8], w: u64, h: u64) -> Cover        Cover.none() -> Cover
   `w.replace_image`. Show the image `deck.wide` by `deck.tall` points large, in the middle of its place; the ground shows through.
 - `seed` is the song's own number: the same song always looks the same. Two boards of one song need only one ear.
 - A design is chosen by opening another `Deck`; the ear goes on.
-- `Frame` has for new designs: `db` (64 bands, dB below a sine at full scale), `top` (the loudest of them lately), `pitch()` (Hz),
-  `wave_l` and `wave_r` (512 points, `wave_ms` long, begun so that a held tone stands still) and `wave_db` (its highest point).
+- `Frame.db` and `top` drive the animated bars. `tone_hz` and `tone_db` describe one peak. `pitch()` rounds to
+  whole Hz for display. `wave_l` and `wave_r` have 512 points. `wave_db` is the sample peak. When `sampled`,
+  `left_power`, `right_power` and `cross_power` carry the broadband channel statistics.
 - `field.glow = true` lets dots with more than half light shine into their gaps. `Field.figure`, `signs` and `reads` write figures.
 - `Deck.of(kind, cols, rows, cell, seed, length)` makes a board of so many dots, 8 by 8 up to 320 by 180. `open` picks the pitch.
 - `Cover.from_rgba` with a broken size gives `Cover.none()`, an even grey slope. 100 to 300 pixels a side are plenty.

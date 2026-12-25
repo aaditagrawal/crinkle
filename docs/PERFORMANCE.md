@@ -75,3 +75,15 @@ Measured before the redesign and not repeated.
   Not compared with Feishin.
 - **100,000 songs:** usable about 2 s after signing in, 168 MB, and 1.25 ms to build a frame of the song table. Measured on a busy machine.
 - **Many scripts at once:** a page of titles in ten scripts takes about 1.5 times as long to build as one in Latin letters.
+
+## Visualiser calibration
+
+Separate from the playback benchmarks above. On 26 December 2026 the Linux spectrum readout matched
+the input frequency and level, rounded to whole Hz and dBFS, on all 276 steady stereo sine cases and all
+156 additional checks near the edges and crossovers. Both sweeps also passed on Apple silicon.
+These are checks of digital tones. With several instruments playing, the highest spectral peak may be a
+harmonic or change rapidly. It does not identify a unique musical note or measure room loudness.
+
+Run `blood test viz --timeout 150` with Blood 0.0.22. [The tests](../viz/meter_tests.blood) generate the
+samples in memory and check the display as well as the underlying readings to 0.1 Hz and 0.1 dB.
+See [the meter definitions](interfaces/viz.md#reading-the-meters) for levels and analysis windows.

@@ -476,7 +476,8 @@ test "the names of the artist and the song in the player lead to their pages" {
 
 test "the door asks once, forgets the question after three seconds, and the second click goes out" {
     let r = held_song(.Songs)
-    let door = body_id().child("mid").child("rail").child("foot").child("low").child("in").child("door").child("act")
+    r.cmd(",")
+    let door = settings_tile_id().child("account").child("leave").child("act")
     r.send(.Tick { now_ns: r.now })
     r.click_on(door)
     assert r.s.leaving && r.s.asks.is_empty() && r.s.page is .Songs

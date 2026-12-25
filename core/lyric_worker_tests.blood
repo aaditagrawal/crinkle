@@ -1,0 +1,70 @@
+namespace core
+
+test "server words take precedence, the queue waits, and only the same set of providers can reuse a result" {
+    let x = Near { song: 4, ticket: 2 }
+    assert lyric_choice(x, 3, true) is .Pending
+    x.lyrics = .Some(Lyrics {})
+    assert lyric_choice(x, 0, true) is .Server
+    assert lyric_choice(x, 3, false) is .Wait
+    assert lyric_choice(x, 3, true) is .Find
+    x.online = .Some(Lyrics { checked: 3, source: 1, lines: [Line { text: "Online sample" }] })
+    assert lyric_choice(x, 3, false) is .Cached
+    assert lyric_choice(x, 2, true) is .Find
+    assert lyric_choice(x, 0, true) is .Server
+    x.lyrics = .Some(Lyrics { lines: [Line { text: "Local plain text" }] })
+    assert lyric_choice(x, 3, true) is .Server
+    x.lyrics = .Some(Lyrics { failed: true })
+    assert lyric_choice(x, 3, true) is .Cached && lyric_choice(x, 1, true) is .Server
+}
+
+test "skipping, changing providers and leaving invalidate even a late answer for the same song" {
+    let w = LyricState { sources: 1 }
+    defer w.close()
+    for _ in 0u64..3 {
+        let stop = nav.Stop.new()
+        let first = w.begin(7, stop)
+        assert w.accepts(first, 7) && !w.accepts(first, 6) && !w.accepts(first - 1, 7)
+        w.cancel()
+        assert !w.accepts(first, 7) && stop.is_set()
+        stop.drop()
+    }
+}
+
+test "the actual lyric worker sees the playing song only, cancels old work and gives back timed words" {
+    let lib = Catalog {}.renew(sent(r#"{"id":"a","title":"First Song","artist":"Lake Test"},{"id":"b","title":"Painted Window","artist":"Lake Test","album":"Suite 3","duration":192}"#)?)
+    let data = r#"[{"id":7,"trackName":"Painted Window","artistName":"Lake Test","syncedLyrics":"[00:12]Invented row\n[00:13]Second row"}]"#
+    let stub = http.ClientStubConfig { default_reply: .Some(.Ok { status: 200, body: std.bytes.of_str(data) }) }
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.tasks.PoolTasks, http.Client.Stub(move stub) } {
+        let folder = std.r#test.TempDir.new_in("/tmp", "crinkle-lyrics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path()
+        let places = store.Places { config: "$root/config", cache: "$root/cache", state: "$root/state" }
+        let c = open(Options { places, output: .Null })?
+        defer c.close()
+        c.swap_songs(.Some(Shared.new(move lib)))
+        let near: Vec<Near> = [
+            Near { song: 0, ticket: 1, lyrics: .Some(Lyrics {}) },
+            Near { song: 1, ticket: 2, lyrics: .Some(Lyrics {}) },
+        ]
+        let w = LyricState { sources: 1 }
+        defer w.close()
+        c.offer_lyrics(mut w, near, Player { song: 0 })
+        assert w.wait_play && w.active is .None
+        assert c.next() is .Some(.Lyrics { song: 0, .. })
+        c.offer_lyrics(mut w, near, Player { song: 0, playing: true })
+        assert c.next() is .Some(.Lyrics { song: 0, lyrics: l }) && l.pending && l.checked == 1
+        w.cancel()
+        c.offer_lyrics(mut w, near, Player { song: 1, playing: true })
+        std.sync.Channel.close(c.lyric_jobs)
+        c.find_lyrics()
+        let reply = c.inbox.try_recv()
+        let accepted = false
+        if move reply is .Ok(.OnlineWords { song, ticket, lyrics }) {
+            accepted = w.accepts(ticket, song) && song == 1 && lyrics.source == 1 && lyrics.checked == 1 && lyrics.synced && lyrics.lines.len() == 2 && lyrics.lines[0].at_ms == 12000
+        }
+        w.cancel()
+        assert accepted && c.inbox.try_recv() is .Err(_)
+        let req = http.ClientStubCtrl.requests()
+        assert req.len() == 1 && req[0].url == "https://lrclib.net/api/search?q=Painted+Window+Lake+Test"
+    }
+}

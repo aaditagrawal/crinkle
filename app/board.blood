@@ -362,14 +362,22 @@ pub struct Plate {
     pub of: Wish = Wish {}
 }
 
+/// Automatic follows the track. An explicit choice lasts until the listener switches back.
+@derive(Copy, Eq)
+pub enum Companion { Automatic, Lyrics, Visualiser }
+
 /// The board's part of the window's state.
 pub struct Board {
     /// The design, by its place in `viz.KINDS`.
     pub kind: u64 = 0
     /// Now playing shows the board and not the cover.
     pub up: bool = false
-    /// The board has the whole window to itself.
+    pub companion: Companion = .Automatic
+    /// Fullscreen is independent of the page underneath.
     pub vast: bool = false
+    /// If the window was already full, leave it that way on return.
+    pub native_full: bool = false
+    pub owns_full: bool = false
     /// Reduced motion.
     pub calm: bool = false
     /// The current song has no words, and nobody expects some to come.
@@ -399,7 +407,13 @@ fn Board.hush(mut b: Board, still: bool, now_ns: u64) {
     b.quiet = still && now_ns < b.asked_ns + 1_000_000_000
 }
 
-pub fn State.is_vast(s: State) -> bool { s.page is .Playing && s.board.up && s.board.vast }
+pub fn State.is_vast(s: State) -> bool { s.board.vast }
+
+/// Leaving a fullscreen space via the window manager needs no second toggle.
+fn Board.window_changed(mut b: Board, full: bool) {
+    if b.native_full && !full { b.vast = false; b.owns_full = false }
+    b.native_full = full
+}
 
 /// Whether the song has no words and the board may stand where they would. A song that was never started since the
 /// program began shows no dead board.
@@ -407,19 +421,33 @@ pub fn State.lacks_words(s: State) -> bool {
     s.board.wordless && s.player.song != NONE && s.lyrics.lines.is_empty() && (s.player.playing || s.board.plate.of.song == s.player.song)
 }
 
+pub fn State.show_board(s: State) -> bool {
+    match s.board.companion {
+        .Automatic => s.lacks_words()
+        .Lyrics => false
+        .Visualiser => s.player.song != NONE
+    }
+}
+
+fn State.has_board(s: State) -> bool {
+    if s.player.song == NONE { return false }
+    if s.page is .Playing { s.board.up || s.show_board() } else { !s.lyrics_folded && s.show_board() }
+}
+
 /// The height the board has in the right column under the songs that come next, 0 for none.
 pub fn State.slot_height(s: State, g: Grid) -> f32 {
-    if s.lyrics_folded || !s.lacks_words() { return 0.0 }
+    if s.lyrics_folded || !s.show_board() || s.reaching(g) { return 0.0 }
     let n = s.next_rows(g)
-    g.body - (if n > 0 { next_tile_of(n) + GUT } else { 0.0 })
+    g.body - SIDE_HEAD_H - (if n > 0 { next_tile_of(n) + GUT } else { 0.0 })
 }
 
 /// The place for the board on this page, in points; zeros where there is none.
 pub fn State.board_place(s: State) -> (f32, f32) {
     let g = s.grid()
+    if s.is_vast() { return vast_place(g) }
     match s.page {
         .SignIn => (0.0, 0.0)
-        .Playing => if s.player.song == NONE { (0.0, 0.0) } else if s.is_vast() { vast_place(g) } else if s.lacks_words() { words_place(s, g) } else if s.board.up { (art_side(g) - SLEEVE_IN * 2.0, art_side(g) - SLEEVE_IN * 2.0) } else { (0.0, 0.0) }
+        .Playing => if s.player.song == NONE { (0.0, 0.0) } else if s.show_board() { words_place(s, g) } else if s.board.up { (art_side(g) - SLEEVE_IN * 2.0, art_side(g) - SLEEVE_IN * 2.0) } else { (0.0, 0.0) }
         _ => {
             let h = s.slot_height(g)
             if h < 96.0 { (0.0, 0.0) } else { (g.side - SLOT_PAD * 2.0, h - SLOT_PAD * 2.0) }
@@ -446,13 +474,11 @@ pub fn State.board_wish(s: State) -> Wish {
 /// The next design; in now playing the cover stands before the first and after the last.
 fn State.step_board(mut s: State) {
     let n = viz.KINDS.len()
-    if !(s.page is .Playing) { s.board.kind = (s.board.kind + 1) % n } else if !s.board.up {
+    if s.is_vast() || s.show_board() || !(s.page is .Playing) { s.board.kind = (s.board.kind + 1) % n } else if !s.board.up {
         s.board.up = true
-        // Without words a board is on the page already, and this is the one after it.
-        s.board.kind = if s.lacks_words() { (s.board.kind + 1) % n } else { 0 }
+        s.board.kind = 0
     } else if s.board.kind + 1 < n { s.board.kind += 1 } else {
         s.board.up = false
-        s.board.vast = false
         s.board.kind = 0
     }
 }

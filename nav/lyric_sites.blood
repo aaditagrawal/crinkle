@@ -1,0 +1,202 @@
+/// External lyric providers. Never use signed(), marked(), a Session or a returned host here.
+/// Each request has a fixed HTTPS origin, independent limits and no automatic redirects.
+namespace nav
+
+@derive(Copy, Eq, Show)
+pub enum LyricSite { LrcLib, NetEase, SimpMusic, Genius }
+
+/// A search result. LRCLIB and SimpMusic can include the entire lyric in search results.
+pub struct LyricHit {
+    pub site: LyricSite
+    pub id: str = ""
+    pub title: str = ""
+    pub artist: str = ""
+    pub album: str = ""
+    pub duration_ms: u64 = 0
+    pub synced: str = ""
+    pub plain: str = ""
+    pub instrumental: bool = false
+}
+
+priv const LRC_HOST: str = "https://lrclib.net/api"
+priv const NET_HOST: str = "https://music.163.com/api"
+priv const SIMP_HOST: str = "https://api-lyrics.simpmusic.org/v1"
+priv const GENIUS_HOST: str = "https://genius.com/"
+priv const LYRIC_LIMIT: u64 = 2_097_152
+
+priv fn lyric_request(url: str) -> http.ClientRequest fails { Error } {
+    let deadline = http.ClientTimeout { connect_ms: 2000, headers_ms: 3500, idle_ms: 2500, total_ms: 5000 }
+    try {
+        http.ClientRequest.get(url).with_header("user-agent", "Crinkle/0.1.0")?
+            .with_timeout(deadline).with_max_response_bytes(LYRIC_LIMIT)
+    } catch { _ => fail Error.BadAddress }
+}
+
+priv fn lyric_bytes(url: str) -> Vec<u8> needs { http.Client } fails { Error } {
+    let req = lyric_request(url)?
+    let r = http.Client.execute(req) catch { e => fail fault(e) }
+    if r.status != 200 { fail status_fault(r.status) }
+    if r.body.len() > LYRIC_LIMIT { fail Error.TooLarge }
+    let http.ClientResponse { body, .. } = move r
+    body
+}
+
+priv fn search_link(site: LyricSite, title: str, artist: str) -> str {
+    let url = match site {
+        .LrcLib => "$LRC_HOST/search?q="
+        .NetEase => "$NET_HOST/search/get?type=1&offset=0&limit=5&s="
+        .SimpMusic => "$SIMP_HOST/search?q="
+        .Genius => "${GENIUS_HOST}api/search/song?per_page=5&q="
+    }
+    let query = match site {
+        .LrcLib => "$title $artist"
+        .SimpMusic => title.clone()
+        _ => "$artist $title"
+    }
+    std.url.encode_form(mut url, query)
+    url
+}
+
+priv fn hex_letter(b: u8) -> bool { (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') }
+
+/// Only opaque ids or a single Genius song slug are accepted, even from a successful search.
+priv fn safe_id(site: LyricSite, id: str) -> bool {
+    if id.is_empty() || id.len() > 512 { return false }
+    if site is .LrcLib | .NetEase { return id.len() <= 20 && decimal_digits(id) }
+    let from = if site is .Genius { GENIUS_HOST.len() } else { 0u64 }
+    if site is .Genius && (!id.starts_with(GENIUS_HOST) || !id.ends_with("-lyrics")) { return false }
+    if site is .SimpMusic && id.len() > 64 { return false }
+    for i in from..id.len() {
+        let b = id.byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' { continue }
+        // International slugs may contain percent-encoded UTF-8 bytes. Encoded ASCII,
+        // including separators, dots and another percent escape, is never needed here.
+        if site is .Genius && b == '%' && i + 2 < id.len() {
+            let a = id.byte(i + 1)
+            let z = id.byte(i + 2)
+            if ((a >= '8' && a <= '9') || hex_letter(a)) && ((z >= '0' && z <= '9') || hex_letter(z)) { continue }
+        }
+        return false
+    }
+    true
+}
+
+priv fn result_link(site: LyricSite, id: str) -> str fails { Error } {
+    if !safe_id(site, id) { fail Error.BadAddress }
+    match site {
+        .LrcLib => "$LRC_HOST/get/$id"
+        .NetEase => "$NET_HOST/song/lyric?id=$id&lv=-1&kv=-1&tv=-1"
+        .SimpMusic => "$SIMP_HOST/$id"
+        .Genius => id.clone()
+    }
+}
+
+/// Read a single text field from an independent subtree, so siblings remain readable.
+priv fn lyric_field(raw: [u8], name: str) -> str fails { std.json.Bad } {
+    let p = std.json.Pull.new(raw)
+    if step_into(mut p, name)? { text(mut p)? } else { "" }
+}
+
+priv fn first_credit(mut p: std.json.Pull) -> str fails { std.json.Bad } {
+    if !(p.peek_kind()? is .Array) { p.skip_value()?; return "" }
+    let first: str = ""
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(kind) {
+        if first.is_empty() && kind is .Object { first = lyric_field(p.read_raw()?, "name")? } else { p.skip_value()? }
+    }
+    first
+}
+
+priv fn lyric_hit(site: LyricSite, raw: [u8]) -> LyricHit fails { std.json.Bad } {
+    let hit = LyricHit { site }
+    let p = std.json.Pull.new(raw)
+    if site is .Genius && !step_into(mut p, "result")? { return hit }
+    if !(p.peek_kind()? is .Object) { return hit }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if is_key(k, "id") && site is .LrcLib | .NetEase { hit.id = text(mut p)? }
+        else if is_key(k, "videoId") && site is .SimpMusic { hit.id = text(mut p)? }
+        else if is_key(k, "url") && site is .Genius { hit.id = text(mut p)? }
+        else if is_key(k, "name") && hit.title.is_empty() { hit.title = text(mut p)? }
+        else if is_key(k, "trackName") || is_key(k, "songTitle") || is_key(k, "title") { hit.title = text(mut p)? }
+        else if is_key(k, "primary_artist") && site is .Genius { hit.artist = lyric_field(p.read_raw()?, "name")? }
+        else if is_key(k, "artistName") || (is_key(k, "artist_names") && hit.artist.is_empty()) { hit.artist = text(mut p)? }
+        else if is_key(k, "artists") && site is .NetEase { hit.artist = first_credit(mut p)? }
+        else if is_key(k, "albumName") { hit.album = text(mut p)? }
+        else if is_key(k, "album") && site is .NetEase { hit.album = lyric_field(p.read_raw()?, "name")? }
+        else if is_key(k, "duration") && site is .NetEase { hit.duration_ms = num_u64(mut p)? }
+        else if is_key(k, "duration") || is_key(k, "durationSeconds") { hit.duration_ms = seconds(mut p)? }
+        else if is_key(k, "instrumental") { hit.instrumental = flag(mut p)? }
+        else if is_key(k, "syncedLyrics") { hit.synced = text(mut p)? }
+        else if is_key(k, "plainLyrics") || is_key(k, "plainLyric") { hit.plain = text(mut p)? }
+        else { p.skip_value()? }
+    }
+    hit
+}
+
+priv fn read_hits(site: LyricSite, body: [u8]) -> Vec<LyricHit> fails { std.json.Bad } {
+    let p = std.json.Pull.new(body)
+    let hits: Vec<LyricHit> = []
+    match site {
+        .LrcLib => {}
+        .NetEase => if !step_into(mut p, "result")? || !step_into(mut p, "songs")? { return hits }
+        .SimpMusic => if !step_into(mut p, "data")? { return hits }
+        .Genius => {
+            if !step_into(mut p, "response")? || !step_into(mut p, "sections")? || !(p.peek_kind()? is .Array) { return hits }
+            p.enter_array()?
+            if !(p.next_elem_kind()? is .Some(.Object)) || !step_into(mut p, "hits")? { return hits }
+        }
+    }
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(kind) {
+        if hits.len() >= 32 { break }
+        if !(kind is .Object) { p.skip_value()?; continue }
+        let hit = lyric_hit(site, p.read_raw()?)?
+        if hit.instrumental || hit.title.is_empty() || hit.artist.is_empty() { continue }
+        if hit.title.len() > 1024 || hit.artist.len() > 1024 || hit.album.len() > 1024 || hit.synced.len() > WORD_BYTES || hit.plain.len() > WORD_BYTES { continue }
+        if !safe_id(site, hit.id) { continue }
+        hits.push(move hit)
+    }
+    hits
+}
+
+/// Look up a recording by name. Never send the album, duration, library id, server address or credentials.
+pub fn lyric_hits(site: LyricSite, title: str, artist: str) -> Vec<LyricHit> needs { http.Client } fails { Error } {
+    if title.trim().is_empty() || artist.trim().is_empty() || title.len() > 512 || artist.len() > 512 { return [] }
+    let body = lyric_bytes(search_link(site, title, artist))?
+    read_hits(site, body) catch { _ => fail Error.Garbled }
+}
+
+priv fn hit_words(hit: LyricHit) -> Lyrics {
+    let timed = parse_lyric_text(hit.synced)
+    if timed.timed || hit.plain.trim().is_empty() { return timed }
+    parse_lyric_text(hit.plain)
+}
+
+priv fn lyric_detail(site: LyricSite, body: [u8]) -> Lyrics fails { std.json.Bad } {
+    match site {
+        .LrcLib => hit_words(lyric_hit(site, body)?)
+        .NetEase => {
+            let p = std.json.Pull.new(body)
+            if step_into(mut p, "lrc")? { parse_lyric_text(lyric_field(p.read_raw()?, "lyric")?) } else { Lyrics {} }
+        }
+        .SimpMusic => {
+            let p = std.json.Pull.new(body)
+            // The by-ID response can be a direct record or a data envelope.
+            if !step_into(mut p, "data")? { return hit_words(lyric_hit(site, body)?) }
+            if p.peek_kind()? is .Object { return hit_words(lyric_hit(site, p.read_raw()?)?) }
+            if !(p.peek_kind()? is .Array) { return Lyrics {} }
+            p.enter_array()?
+            if p.next_elem_kind()? is .Some(.Object) { hit_words(lyric_hit(site, p.read_raw()?)?) } else { Lyrics {} }
+        }
+        .Genius => genius_lyrics(std.bytes.to_str(body) ?? "")
+    }
+}
+
+/// Fetch only an accepted match. Some providers already supplied lyrics with the search.
+pub fn words_of(hit: LyricHit) -> Lyrics needs { http.Client } fails { Error } {
+    if hit.instrumental { return Lyrics {} }
+    if !hit.synced.trim().is_empty() || !hit.plain.trim().is_empty() { return hit_words(hit) }
+    let body = lyric_bytes(result_link(hit.site, hit.id)?)?
+    lyric_detail(hit.site, body) catch { _ => fail Error.Garbled }
+}

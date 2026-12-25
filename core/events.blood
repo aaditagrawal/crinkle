@@ -23,6 +23,14 @@ pub struct Lyrics {
     /// The lines carry times and follow the music.
     pub synced: bool = false
     pub lines: Vec<Line> = []
+    /// Zero is the music server. Other values are a single bit in the online source selection.
+    pub source: u32 = 0
+    /// Which sites were searched, also on an empty result.
+    pub checked: u32 = 0
+    /// A restored song just started playing, or a new set of sites is being checked.
+    pub pending: bool = false
+    /// No words because one of the selected sources could not answer.
+    pub failed: bool = false
 }
 
 /// What a search found, as rows of the library, the best first.

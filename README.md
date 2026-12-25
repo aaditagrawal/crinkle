@@ -42,7 +42,7 @@ What each system needs is in [docs/BUILD.md](docs/BUILD.md). To install on Linux
 | Delete | remove from Up next or from your playlist |
 | F2 | rename your playlist |
 | Ctrl+Z | take the last queue edit back, or bring a deleted playlist back |
-| F | star; over the visualiser, fill the window with it |
+| F | star, or toggle fullscreen in the selected visualiser |
 | O | repeat this song |
 | Shift+1 to Shift+5, Shift+0 | rate the song, take the rating away |
 | Z | sleep timer: 15, 30, 45, 60 minutes, end of the song, off |
@@ -50,8 +50,8 @@ What each system needs is in [docs/BUILD.md](docs/BUILD.md). To install on Linux
 | Ctrl+A, Esc | choose all, none |
 | R | radio from this song |
 | S | shuffle |
-| L | lyrics |
-| T | colours and typeface |
+| L | show Lyrics, or fold them when already open in the sidebar |
+| Ctrl+, or T | Settings (also the gear beside Search or the Crinkle logo below playlists) |
 | V | the next visualiser |
 | A | open the album |
 | Ctrl `+` `-` `0` | size of everything |
@@ -59,12 +59,25 @@ What each system needs is in [docs/BUILD.md](docs/BUILD.md). To install on Linux
 
 On a Mac, Cmd takes the place of Ctrl. Drag songs onto Up next or onto a playlist, or to another place in your own; click a column to sort.
 
+Choose **Lyrics** or **Visualiser** below Up next or beside the cover in Now Playing.
+The four corners beside Visualiser open it fullscreen. Use **Esc** to return to the same page.
+
+## Lyrics
+
+Crinkle asks Navidrome first. If the playing song has no lyrics there, Crinkle searches LRCLIB and NetEase
+by title and lead artist. Album and track length help choose a match on your device. The Lyrics tab names
+the online source. Click a timed line to seek.
+
+Open **Settings → Online lyrics** to choose sources. SimpMusic and Genius are optional. Turn all four off
+for **Server only**. Restoring a paused queue won't search online until you play the song or click **Find online**.
+
 ## Read on
 
 - [docs/DESIGN.md](docs/DESIGN.md): what it should be, and what was decided
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the packages, and what each may know
 - [docs/FEDORA.md](docs/FEDORA.md): the Fedora package, and how a version is released
 - [docs/PERFORMANCE.md](docs/PERFORMANCE.md): measured beside Feishin, misses included
+- [How Crinkle finds lyrics and which Feishin features could come next](docs/FEISHIN.md)
 - [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md): the checks, and where they stand
 - [bench/README.md](bench/README.md): how to measure again
 

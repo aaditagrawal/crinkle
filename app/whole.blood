@@ -1,13 +1,8 @@
 /// The page that takes the whole window: now playing.
 namespace app
 
-/// Two tiles over the player: the cover with its names in its own light, and the words on its colour. A song without
-/// words has the visualiser there, and one that shows neither has the whole width for its cover.
+/// The record and the same two choices as the sidebar, both above the player.
 pub fn now_playing(mut v: ui.View<Msg>, s: State, g: Grid) {
-    if s.is_vast() {
-        vast(mut v, s, g)
-        return
-    }
     let h = stage_h(g)
     let alone = s.stands_alone()
     let left = if alone { g.w - BRINK * 2.0 } else { art_tile(g) }
@@ -16,12 +11,18 @@ pub fn now_playing(mut v: ui.View<Msg>, s: State, g: Grid) {
             panel(mut v, "art", ui.Box { w: .Fixed { pt: left }, h: .Fixed { pt: h } }, PANEL, g.panel_r()) { mut v => art_side_of(mut v, s, g, left, h, alone) }
             if !alone {
                 let w = words_w(g)
-                let dark = s.lacks_words()
-                let fill = if dark { BOARD } else { s.accent() }
-                panel(mut v, "words", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }, fill, g.panel_r()) { mut v =>
+                let st = v.style(panel_look(PANEL, g.panel_r()))
+                let pad = ui.Insets { left: INSET, right: INSET, bottom: INSET }
+                v.col("words", ui.Box { style: st, pad, ..fixed(w, h) }) { mut v =>
+                    lyrics_head(mut v, s, true)
                     let m = stage_margin(g)
-                    if dark { board_tile(mut v, s, BOARD_IN, BOARD_TOP, w - BOARD_IN * 2.0, h - BOARD_IN - BOARD_TOP) } else { lyric_stage(mut v, s, w, h, m, m + 20.0) }
-                    close_button(mut v, w, if dark { CHALK } else { s.on_accent() }, if dark { CHALK_BED } else { fill }, dark)
+                    if s.show_board() {
+                        let (bw, bh) = words_place(s, g)
+                        let inside = ui.Insets { left: BOARD_IN - INSET, right: BOARD_IN - INSET, top: BOARD_TOP - SIDE_HEAD_H, bottom: BOARD_IN - INSET }
+                        v.stack("instead", ui.Box { pad: inside, style: round_tone(mut v, BOARD, g.panel_r() - INSET), ..ui.Box.fill() }) { mut v =>
+                            board(mut v, s, bw, bh)
+                        }
+                    } else { lyric_stage(mut v, s, w - INSET * 2.0, h - SIDE_HEAD_H - INSET, m, m + 20.0) }
                 }
             }
         }
@@ -38,8 +39,7 @@ fn art_tile(g: Grid) -> f32 { std.f32.floor((g.w - BRINK * 2.0 - GUT) * 0.4) }
 /// From the edge of the words' tile to the words: it grows with them.
 fn stage_margin(g: Grid) -> f32 { std.f32.round(std.num.clamp<f32>(g.w * 0.028, g.margin(), 72.0)) }
 
-/// Nothing stands beside the cover: no words, and no visualiser, which only comes for a song that has been started.
-pub fn State.stands_alone(s: State) -> bool { s.player.song == NONE || (s.lyrics.lines.is_empty() && s.board.wordless && !s.lacks_words()) }
+pub fn State.stands_alone(s: State) -> bool { s.player.song == NONE }
 
 /// Round, in the ink of the tile with a sign in its fill.
 fn close_button(mut v: ui.View<Msg>, w: f32, ink: ui.Color, fill: ui.Color, quiet: bool) {
@@ -73,7 +73,7 @@ fn art_side_of(mut v: ui.View<Msg>, s: State, g: Grid, w: f32, h: f32, alone: bo
         let y = if alone { std.num.max<f32>(std.f32.floor((h - side - COVER_AIR - n.h) * 0.5), m) } else { m }
         let foot = if alone { y + side + COVER_AIR } else { h - m - n.h + BY_AIR }
         v.col("place", ui.Box { pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
-            if s.board.up && !s.lacks_words() {
+            if s.board.up && !s.show_board() {
                 let in_ = side - SLEEVE_IN * 2.0
                 panel(mut v, "board", fixed(side, side), BOARD, SLEEVE_BIG_R) { mut v => board_tile(mut v, s, SLEEVE_IN, SLEEVE_IN, in_, in_) }
             } else { board_cover(mut v, s, id, side) }
@@ -226,16 +226,16 @@ pub fn art_side(g: Grid) -> f32 {
 }
 
 /// The place of the visualiser that has the page to itself.
-pub fn vast_place(g: Grid) -> (f32, f32) { (g.w - (BRINK + VAST_IN) * 2.0, stage_h(g) - VAST_IN * 2.0) }
+pub fn vast_place(g: Grid) -> (f32, f32) { (g.w - VAST_IN * 2.0, g.h - VAST_IN * 2.0) }
 
-/// The visualiser alone: one tile over the player, with air on all sides.
+/// The player and its background stay out of the fullscreen canvas.
 fn vast(mut v: ui.View<Msg>, s: State, g: Grid) {
-    let h = stage_h(g)
     let (w, tall_) = vast_place(g)
-    v.col("vast", ui.Box.fill()) { mut v =>
-        v.row("mid", ui.Box { h: .Fixed { pt: h + BRINK }, pad: ui.Insets { left: BRINK, top: BRINK, right: BRINK, bottom: 0.0 } }) { mut v =>
-            panel(mut v, "tile", ui.Box { w: .Fill, h: .Fixed { pt: h } }, BOARD, g.panel_r()) { mut v => board_tile(mut v, s, VAST_IN, VAST_IN, w, tall_) }
+    v.stack("vast", ui.Box { style: tone(mut v, BOARD), ..ui.Box.fill() }) { mut v =>
+        board_tile(mut v, s, VAST_IN, VAST_IN, w, tall_)
+        v.row("top", ui.Box { pad: ui.Insets.xy(BRINK, BRINK), h: .Hug }) { mut v =>
+            v.spacer("air", .Fill, .Hug)
+            round_button(mut v, "exit", "Exit fullscreen", ROUND, Sign { icon: .Contract, side: 18.0, ink: CHALK, rest: CHALK_BED }, .VastBoard)
         }
-        player_bar(mut v, s, g, true)
     }
 }

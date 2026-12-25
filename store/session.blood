@@ -79,9 +79,14 @@ pub struct Settings {
     pub scale: u32 = 0
     /// The colours of the window, in the app's own spelling.
     pub theme: str = ""
+    /// Optional lyric sites, one bit per provider. Zero keeps all requests on the server.
+    pub lyric_sources: u32 = DEFAULT_LYRIC_SOURCES
     /// How many bytes of songs to keep on this disk.
     pub song_bytes: u64 = 4_294_967_296
 }
+
+/// LRCLIB and NetEase. Never used while Navidrome has lyrics.
+pub const DEFAULT_LYRIC_SOURCES: u32 = 3
 
 priv fn settings_path(h: Home) -> str { std.path.join(h.config, "settings") }
 
@@ -96,6 +101,7 @@ pub fn Home.save_settings(h: Home, s: Settings) needs { std.sys.Fs } fails { std
     put_text(mut b, s.page)
     b.push_u32_le(s.scale)
     put_text(mut b, s.theme)
+    b.push_u32_le(s.lyric_sources)
     write_frame(settings_path(h), mut b, .Settings, SETTINGS_VERSION)?
 }
 
@@ -123,5 +129,6 @@ priv fn parse_settings(file: [u8]) -> Settings fails { Damaged } {
         scale: if r.is_empty() { 0 } else { get_u32(mut r)? }
         // And those from before there were colours, here.
         theme: if r.is_empty() { "" } else { get_text(mut r)? }
+        lyric_sources: if r.is_empty() { DEFAULT_LYRIC_SOURCES } else { get_u32(mut r)? }
     }
 }

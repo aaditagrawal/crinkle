@@ -1,0 +1,114 @@
+/// Calibration uses invented signals only. Runs through the same streaming analyser and
+/// five-readings-per-second display as the player. No device, network or music files.
+namespace viz
+
+priv fn steady_tone(rate: u32, hz: f64, amp: f32, right: f32 = 1.0) -> Tape {
+    let t = Tape.new(rate, 0.6)
+    for i in 0..t.pcm.len() / 2 {
+        let v = amp * std.f64.sin(std.f64.TAU * hz * i.to_f64() / rate.to_f64()).to_f32()
+        t.pcm[2 * i] = v
+        t.pcm[2 * i + 1] = v * right
+    }
+    t
+}
+
+priv fn check_meter(rate: u32, hz: f64, quiet: f32) fails { Deaf } {
+    let t = steady_tone(rate, hz, std.f32.pow(10.0, -quiet / 20.0))
+    let e = Ear.open(rate)?
+    e.start(t.seconds())
+    let s = Spectrum.open(104, 108)
+    let f = Field.new(104, 108, .Disc)
+    let from: u64 = 0
+    for j in 0u64..29 {
+        let at = j.to_f64() / 60.0
+        let to = std.num.min(((at + 0.12) * rate.to_f64()).to_u64(), t.pcm.len() / 2)
+        e.push(t.pcm[2 * from..2 * to])
+        from = to
+        e.look(at)
+        s.step(e.now, 1.0 / 60.0, mut f)
+    }
+    assert s.hz == hz.to_f32() && std.f32.round(s.db) == -quiet
+    assert std.f32.abs(e.now.tone_hz - hz.to_f32()) < 0.1
+    assert std.f32.abs(s.db + quiet) < 0.1
+}
+
+test "spectrum readout across 276 combinations of sample rate, tone and level" {
+    for rate in [44100u32, 48000, 96000, 192000] {
+        for hz in [32.0f64, 40.0, 50.0, 60.0, 80.0, 90.0, 100.0, 123.0, 220.0, 400.0, 440.0, 880.0, 1000.0, 1600.0, 2500.0, 3000.0, 6000.0, 8000.0, 10000.0, 12000.0, 14000.0, 15500.0, 16000.0] {
+            for quiet in [0.0f32, 20.0, 60.0] { check_meter(rate, hz, quiet)? }
+        }
+    }
+}
+
+test "the peak survives the edges of the range and both changes of resolution" {
+    for rate in [44100u32, 48000, 96000, 192000] {
+        for hz in [32.0f64, 37.0, 53.0, 177.0, 275.0, 365.0, 390.0, 395.0, 399.0, 400.0, 401.0, 404.0, 407.0, 410.0, 422.0, 442.0, 997.0, 1757.0, 2020.0, 2250.0, 2300.0, 2350.0, 2400.0, 2450.0, 2485.0, 2495.0, 2500.0, 2504.0, 2518.0, 2521.0, 2600.0, 3050.0, 6077.0, 10233.0, 13579.0, 15000.0, 15980.0, 15999.0, 16000.0] {
+            check_meter(rate, hz, 20.0)?
+        }
+    }
+}
+
+test "a strong tone and a weaker one do not average into an imaginary note" {
+    let t = steady_tone(48000, 440.0, 0.5)
+    let other = steady_tone(48000, 12000.0, 0.1)
+    for i in 0..t.pcm.len() { t.pcm[i] += other.pcm[i] }
+    let e = Ear.open(48000)?
+    e.push(t.pcm)
+    e.look(0.52)
+    assert e.now.pitch() == 440.0 && std.f32.abs(e.now.tone_db + 6.02) < 0.1
+    let s = Spectrum.open(104, 108)
+    let f = Field.new(104, 108, .Disc)
+    s.step(e.now, 0.01, mut f)
+    assert s.hz == 440.0
+    e.seek(2.0)
+    e.look(2.0)
+    s.step(e.now, 0.01, mut f)
+    assert s.hz == 0.0
+    assert !e.now.sampled && e.now.pitch() == 0.0 && e.now.wave_db <= -120.0
+    let quiet = Tape.new(48000, 0.6)
+    e.push(quiet.pcm)
+    e.look(2.54)
+    assert e.now.sampled && e.now.pitch() == 0.0 && e.now.tone_db < -110.0
+}
+
+test "broadband phase and channel levels include treble above the drawing waveform" {
+    for right in [-1.0f32, 0.0, 1.0] {
+        let t = steady_tone(48000, 12000.0, 0.1, right)
+        let e = Ear.open(48000)?
+        e.push(t.pcm)
+        e.look(0.54)
+        let p = Phase.open(228, 128)
+        let f = Field.new(228, 128, .Disc)
+        for _ in 0..40 { p.step(e.now, 0.016, mut f) }
+        assert std.f32.abs(p.corr - right) < 0.02
+        assert std.f32.abs(p.level[0] + 20.0) < 0.1 && e.now.pitch() == 12000.0
+        if right == 0.0 {
+            assert p.level[1] < -60.0 && std.f32.abs(e.now.tone_db + 23.01) < 0.1
+        } else {
+            assert std.f32.abs(p.level[1] + 20.0) < 0.1 && std.f32.abs(e.now.tone_db + 20.0) < 0.1
+        }
+        let w = Waterfall.open(228, 128)
+        w.step(e.now, 0.016, mut f)
+        assert w.tone == 12000.0
+    }
+}
+
+test "a partial block never reads a peak from the previous turn of the ring" {
+    let e = Ear.open(48000)?
+    let pcm = plane(960, 0.0)
+    pcm[958] = 1.0
+    e.push(pcm[..958])
+    assert e.steps == 0
+    e.push(pcm[958..])
+    e.look(0.0)
+    assert e.steps == 1 && e.now.wave_db > -0.001 && e.now.right_power == 0.0
+}
+
+test "the paused illustration never reports a made up frequency" {
+    let s = Deck.of(.Spectrum, 104, 108, 3, 4, 20.0)
+    s.pose(3)
+    assert s.spectrum[0].hz == 0.0
+    let w = Deck.of(.Waterfall, 228, 128, 3, 4, 20.0)
+    w.pose(3)
+    assert w.waterfall[0].tone == 0.0
+}

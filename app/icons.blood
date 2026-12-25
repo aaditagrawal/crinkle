@@ -23,9 +23,13 @@ pub enum Icon {
     Unfold
     Queue
     Plus
+    Minus
     Close
     Repeat
     Door
+    Settings
+    Expand
+    Contract
     /// A 5 point triangle beside the word a table is sorted by.
     Rising
     Falling
@@ -202,6 +206,24 @@ pub fn draw_icon(mut c: ui.canvas.Ctx, icon: Icon, side: f32, w: f32, ink: ui.Co
             p.path(mut c, [(5.8, 12.45), (3.0, 15.25), (5.8, 18.05)], false)
             p.line(mut c, 9.75, 7.75, 9.75, 12.25)
         }
+        .Minus => p.line(mut c, 3.5, 10.0, 16.5, 10.0)
+        .Settings => {
+            p.path(mut c, [
+                (8.6, 1.4), (11.4, 1.4), (12.0, 3.6), (13.2, 4.1), (15.2, 3.0), (17.0, 4.8), (15.9, 6.8), (16.4, 8.0),
+                (18.6, 8.6), (18.6, 11.4), (16.4, 12.0), (15.9, 13.2), (17.0, 15.2), (15.2, 17.0), (13.2, 15.9), (12.0, 16.4),
+                (11.4, 18.6), (8.6, 18.6), (8.0, 16.4), (6.8, 15.9), (4.8, 17.0), (3.0, 15.2), (4.1, 13.2), (3.6, 12.0),
+                (1.4, 11.4), (1.4, 8.6), (3.6, 8.0), (4.1, 6.8), (3.0, 4.8), (4.8, 3.0), (6.8, 4.1), (8.0, 3.6)
+            ], true)
+            c.arc(p.at(10.0, 10.0), 2.8 * p.k, 0.0, TURN, p.style())
+        }
+        .Expand | .Contract => {
+            let (edge, end) = if icon is .Expand { (2.5f32, 7.5f32) } else { (7.5f32, 2.5f32) }
+            for (x, dx) in [(edge, end), (20.0 - edge, 20.0 - end)] {
+                for (y, dy) in [(edge, end), (20.0 - edge, 20.0 - end)] {
+                    p.path(mut c, [(x, dy), (x, y), (dx, y)], false)
+                }
+            }
+        }
         .Door => {
             // The doorway stands open to the right, and the arrow goes through it.
             p.path(mut c, [(9.0, 3.5), (3.5, 3.5), (3.5, 16.5), (9.0, 16.5)], false)
@@ -245,8 +267,9 @@ const FRIES: [(f32, f32); 5] = [(1.0, 7.0), (4.0, 9.0), (0.0, 9.0), (3.0, 9.0), 
 const MARK: f32 = 14.0
 
 /// `unit` points to a step of the field. Whole ones keep every edge sharp.
-pub fn mark(mut v: ui.View<Msg>, key: str, unit: f32) {
-    v.canvas_static(key, ui.Size { w: MARK * unit, h: MARK * unit }) { mut c => draw_mark(mut c, unit, 0.0, MARK * unit, PAPER, MUTE) }
+pub fn mark(mut v: ui.View<Msg>, key: str, unit: f32, ink: ui.Color = PAPER) {
+    v.canvas_static(key, ui.Size { w: MARK * unit, h: MARK * unit }) { mut c => draw_mark(mut c, unit, 0.0, MARK * unit, ink, MUTE) }
+    v.decorative()
 }
 
 /// The mark from `top` to `end`, `unit` points to a step: its box goes down as far as there is room.

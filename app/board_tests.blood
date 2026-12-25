@@ -41,7 +41,7 @@ test "the visualiser takes the page to itself, keeps its margin, and leaves agai
     assert !s.is_vast()
     press(mut s, .NextBoard)
     press(mut s, .VastBoard)
-    assert s.is_vast() && s.board_wish().w == s.w - (BRINK + VAST_IN) * 2.0 && s.board_wish().h < s.h - PLAYER_H
+    assert s.is_vast() && s.board_wish().w == s.w - VAST_IN * 2.0 && s.board_wish().h == s.h - VAST_IN * 2.0
     press(mut s, .Back)
     assert !s.is_vast() && s.board.up && s.page is .Playing
     press(mut s, .VastBoard)
@@ -49,6 +49,108 @@ test "the visualiser takes the page to itself, keeps its margin, and leaves agai
     press(mut s, .Open(.Home))
     press(mut s, .Open(.Playing))
     assert s.board.up && !s.board.vast
+}
+
+priv fn fullscreen_commands(mut cmds: ui.Cmds<Msg>) -> u64 {
+    let count: u64 = 0
+    while move cmds.pop() is .Some(effect) { if effect is .Fullscreen { count += 1 } }
+    count
+}
+
+test "fullscreen uses one native transition in each direction and keeps the normal window size" {
+    let s = fixture_state(40)
+    let h = Host {}
+    let _ = h.new_look(s)
+    let (width, height) = (h.w, h.h)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .ShowVisualiser, mut cmds)
+    on(mut s, .VastBoard, mut cmds)
+    assert s.is_vast() && fullscreen_commands(mut cmds) == 1
+    s.w = 2560.0
+    s.h = 1440.0
+    for _ in 0..viz.KINDS.len() { on(mut s, .NextBoard, mut cmds) }
+    assert s.is_vast() && fullscreen_commands(mut cmds) == 0
+    let _ = h.new_look(s)
+    assert h.w == width && h.h == height
+    on(mut s, .ShowLyrics, mut cmds)
+    assert !s.is_vast() && !s.show_board() && fullscreen_commands(mut cmds) == 1
+}
+
+test "both panels switch without navigation and their fullscreen controls return to the same page" {
+    for page in [Page.Songs, .Album { ix: 1 }, .Playing] {
+        let s = fixture_state(120)
+        s.w = MIN_W
+        s.h = MIN_H
+        let r = rig_of(move s, page)
+        let here = if page is .Playing { body_id().child("mid").child("words") } else { body_id().child("mid").child("side").child("in").child("lyrics") }
+        let head = here.child("lyrics head")
+        let history = r.s.back.len()
+        let played = r.s.player.song
+        r.click_on(head.child("visualiser").child("act"))
+        assert r.s.show_board() && r.s.board_wish().w > 0.0
+        let tile = if page is .Playing { "instead" } else { "slot" }
+        let .Some(bounds) = r.w.rect_of(here.child(tile).child("board")) else { assert false; return }
+        assert bounds.w == r.s.board_wish().w && bounds.h == r.s.board_wish().h
+        r.click_on(head.child("full").child("act"))
+        assert r.s.is_vast() && r.w.rect_of(body_id().child("player")) is .None
+        r.key(.Char { ch: 118 })
+        assert r.s.is_vast() && r.s.board.kind == 1
+        r.key(.Escape)
+        assert !r.s.is_vast() && r.s.show_board() && r.s.page == page && r.s.back.len() == history
+        r.key(.Char { ch: 102 })
+        assert r.s.is_vast()
+        r.click_on(root_id().child("vast").child("top").child("exit").child("act"))
+        assert !r.s.is_vast() && r.s.player.song == played
+        r.click_on(head.child("lyrics").child("act"))
+        assert !r.s.show_board() && r.s.board_wish() == Wish {}
+        r.click_on(head.child("visualiser").child("act"))
+        r.key(.Char { ch: 108 })
+        assert !r.s.show_board() && !r.s.lyrics_folded
+        r.click_on(head.child("visualiser").child("act"))
+        r.click_on(head.child("full").child("act"))
+        r.cmd("q")
+        assert r.s.quitting
+    }
+}
+
+test "the visualiser can borrow a fullscreen window and follows a native exit" {
+    let s = watching()
+    s.board.window_changed(true)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .ShowVisualiser, mut cmds)
+    on(mut s, .VastBoard, mut cmds)
+    assert s.is_vast() && fullscreen_commands(mut cmds) == 0
+    on(mut s, .Back, mut cmds)
+    assert !s.is_vast() && s.board.native_full && fullscreen_commands(mut cmds) == 0
+    s.board.window_changed(false)
+    on(mut s, .VastBoard, mut cmds)
+    assert s.is_vast() && fullscreen_commands(mut cmds) == 1
+    s.board.window_changed(true)
+    s.board.window_changed(false)
+    on(mut s, .Wake, mut cmds)
+    assert !s.is_vast() && !s.board.owns_full && fullscreen_commands(mut cmds) == 0
+}
+
+test "a missing lyric can be inspected, folded and reopened while the song plays" {
+    let s = fixture_state(120)
+    s.lyrics = Lyrics {}
+    s.board.wordless = true
+    let r = Rig.new(move s)
+    let tile = body_id().child("mid").child("side").child("in").child("lyrics")
+    let head = tile.child("lyrics head")
+    assert r.s.show_board()
+    r.click_on(head.child("lyrics").child("act"))
+    assert !r.s.show_board() && r.w.rect_of(tile.child("low").child("stage").child("status")) is .Some(_)
+    r.click_on(head.child("fold").child("act"))
+    assert r.s.lyrics_folded
+    r.click_on(head.child("visualiser").child("act"))
+    assert !r.s.lyrics_folded && r.s.show_board()
+    r.s.lyrics = fixture_lyrics(120)
+    r.w.invalidate()
+    r.frame()
+    assert r.s.show_board()
+    r.key(.Char { ch: 108 })
+    assert !r.s.show_board() && !r.s.lyrics_folded
 }
 
 test "a song without words shows a small visualiser, one with words does not" {

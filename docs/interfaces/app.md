@@ -117,11 +117,10 @@ use. `colour_cover` lets the gray one go once the colour has flooded in. A faile
 
 ## The visualiser (`board.blood`)
 
-`V` or a click steps cover, `viz.KINDS` in order, cover; `F` gives the board the window; the choice is saved as the `page` of
-`core.Look` (`cover:NAME`, `board:NAME`). `State.board_place` says where it stands: the cover's square, the whole window, under
-Up next, or under title and artist in now playing; the last two only for a song known to have no words (`board.wordless`).
-There the cover moves to that place while the board has the square. `words_place` follows the height of title and artist,
-which `State.names_h` keeps from the last frame, so a long title makes the board lower.
+`V` or a click advances through `viz.KINDS`. The cover choice and design are saved as the `page` of
+`core.Look` (`cover:NAME`, `board:NAME`). `State.board_place` gives the exact canvas in the sidebar, the cover square,
+the right panel of Now Playing or the full screen. `Board.companion` selects Lyrics or Visualiser explicitly, or follows
+the song automatically. Fullscreen leaves the current page in place, so returning requires no navigation.
 
 ```blood
 pub fn Easel.new() -> Easel;  Easel.stop(e);  Easel.close(move e)

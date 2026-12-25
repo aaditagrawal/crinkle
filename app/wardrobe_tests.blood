@@ -18,7 +18,7 @@ test "each part of the palette changes on its own" {
 }
 
 test "the tile opens by key and button, and closes with T, Escape and a click beside it" {
-    let button = body_id().child("top").child("in").child("colours").child("act")
+    let button = body_id().child("top").child("in").child("settings").child("act")
     for page in PAGES {
         let r = in_use(page)
         r.key(T_KEY)
@@ -38,6 +38,80 @@ test "the tile opens by key and button, and closes with T, Escape and a click be
             assert !r.s.dressing
         }
     }
+}
+
+test "the settings shortcut works from search and closing forgets sign out" {
+    let r = in_use(.Songs)
+    r.cmd("f")
+    r.type_in("river")
+    r.cmd(",")
+    assert r.s.dressing && !r.s.typing && r.s.query == "river"
+    let panel = settings_tile_id()
+    let signout = panel.child("account").child("leave").child("act")
+    r.click_on(signout)
+    assert r.s.leaving && r.s.dressing
+    r.click_on(panel.child("title").child("close").child("act"))
+    assert !r.s.dressing && !r.s.leaving
+    r.cmd(",")
+    r.click_on(signout)
+    assert r.s.leaving && r.s.dressing && !(r.s.page is .SignIn)
+    r.cmd(",")
+    assert !r.s.dressing && !r.s.leaving
+}
+
+test "changing the interface size in settings can be undone without leaving it" {
+    let r = in_use(.Albums)
+    r.cmd(",")
+    let z = settings_tile_id().child("zoom")
+    r.click_on(z.child("less").child("act"))
+    assert r.s.zoom() == 920 && r.s.dressing
+    r.click_on(z.child("more").child("act"))
+    assert r.s.zoom() == 1000
+    r.click_on(z.child("reset").child("act"))
+    assert r.s.chosen_scale == 0 && r.s.dressing
+    r.cmd("q")
+    assert r.s.quitting
+}
+
+test "sources can be turned off individually without replacing Navidrome lyrics" {
+    let r = in_use(.Songs)
+    let h = Host {}
+    let before = r.s.lyrics.lines.len()
+    assert before > 0 && r.s.lyric_sources == 3 && h.new_look(r.s) is .None
+    r.cmd(",")
+    let sites = settings_tile_id().child("sources").child("sites")
+    let lrc = sites.index(0).child("act")
+    let netease = sites.index(1).child("act")
+    r.click_on(lrc)
+    assert r.s.lyric_sources == 2 && r.s.lyrics.lines.len() == before
+    r.click_on(netease)
+    assert r.s.lyric_sources == 0 && r.s.lyrics.lines.len() == before
+    assert h.new_look(r.s) is .Some(look) && look.lyric_sources == 0
+    r.click_on(sites.index(2).child("act"))
+    r.click_on(sites.index(3).child("act"))
+    assert r.s.lyric_sources == 12 && r.s.dressing && !r.s.leaving
+    r.cmd("q")
+    assert r.s.quitting
+}
+
+test "empty lyrics offer a retry or take the listener to the disabled providers" {
+    let r = in_use(.Songs)
+    r.s.board.companion = .Lyrics
+    r.s.lyrics = Lyrics { checked: 3 }
+    r.s.board.wordless = true
+    r.w.invalidate()
+    r.frame()
+    let act = body_id().child("mid").child("side").child("in").child("lyrics").child("low").child("stage").child("status").child("retry").child("act")
+    let _ = asked(mut r.s)
+    r.click_on(act)
+    assert !r.s.board.wordless && asked(mut r.s) == [Ask.RetryLyrics(r.s.player.song)]
+    r.s.lyric_sources = 0
+    r.s.lyrics = Lyrics {}
+    r.s.board.wordless = true
+    r.w.invalidate()
+    r.frame()
+    r.click_on(act)
+    assert r.s.dressing && r.s.asks.is_empty()
 }
 
 test "every swatch is reached by arrows, and Enter puts it on" {

@@ -188,12 +188,13 @@ priv fn unit2(x: f32) -> f32 { std.f32.min(1.0, std.f32.max(-1.0, x)) }
 priv fn Scope.tell(mut s: Scope, now: Frame, dt: f32, mut f: Field) {
     if s.foot == 0 { return }
     s.read -= dt
-    if s.read <= 0.0 {
+    if now.pitch() == 0.0 { s.read = 0.0; s.hz = 0.0; s.db = -120.0 }
+    else if s.read <= 0.0 {
         s.read = 0.2
         s.db = now.wave_db
         s.hz = now.pitch()
     }
-    if s.db > -90.0 { f.reads(f.cols - (if f.cols >= 120 { 5 } else { 3 }), s.head - 9, s.hz, s.db) }
+    if s.hz > 0.0 && s.db > -90.0 { f.reads(f.cols - (if f.cols >= 120 { 5 } else { 3 }), s.head - 9, s.hz, s.db) }
     let y = f.rows - (if f.rows >= 100 { 8 } else { 6 })
     let one = f.cols.to_f32() / s.ms
     let every: u64 = if one * 5.0 >= 15.0 { 5 } else { 10 }

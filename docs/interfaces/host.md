@@ -22,6 +22,7 @@ thread never decodes, reads a file or waits for a lock held during I/O.
   Open album, artist and playlist pages are found again by id.
   The one it replaces goes back to a helper, which frees it.
 - **Start.** `Host.settle_in` waits at most 300 ms for the saved session and library, so the first frame shows them.
+- **Lyrics.** Ignore answers for a different song or a superseded selection of sites. Keep the Lyrics tab available during lookup, on failure and when no match was found.
 - **Raise.** A second launch or a media panel brings the window forward. The toolkit has no call for that, and on Linux mapping a mapped
   window does nothing, so a window that is not in front is unmapped and mapped again: X11 and GNOME on Wayland both activate it.
 - **Visualiser.** `Host.keep_board` runs `Easel.ask` and `Easel.show` once a turn; the painter is a fork of its own beside the helpers.

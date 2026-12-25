@@ -5,11 +5,11 @@ namespace viz
 const LINE_TONE: f32 = 0.24
 const FIGURE_TONE: f32 = 0.48
 
-const SIGNS: str = "0123456789-.HZDBKMSLR"
+const SIGNS: str = "0123456789-.HZDBKMSLRF"
 /// The upper left dot is the highest of 15 bits.
-const SHAPES: [u64; 21] = [
+const SHAPES: [u64; 22] = [
     0o75557, 0o26227, 0o71747, 0o71717, 0o55711, 0o74717, 0o74757, 0o71122, 0o75757, 0o75717, 0o00700, 0o00002,
-    0o55755, 0o71247, 0o65556, 0o65656, 0o55655, 0o57755, 0o74717, 0o44447, 0o65655
+    0o55755, 0o71247, 0o65556, 0o65656, 0o55655, 0o57755, 0o74717, 0o44447, 0o65655, 0o74644
 ]
 
 /// One sign with its left upper dot at `x`, `y`. What lies beside the board is left out.
@@ -72,14 +72,7 @@ priv fn dip_ramp(c: Cover, mut f: Field) {
     f.dip(inks)
 }
 
-/// The frequency that is loudest, between the bands: the top of the curve through the highest one and its neighbours.
+/// Frequency of the strongest spectral peak, rounded only for the display.
 pub fn Frame.pitch(f: Frame) -> f32 {
-    let b: u64 = 1
-    for i in 1..BANDS - 1 { if f.db[i] > f.db[b] { b = i } }
-    let den = f.db[b - 1] - 2.0 * f.db[b] + f.db[b + 1]
-    let off = if den < -0.001 { std.f32.min(0.5, std.f32.max(-0.5, 0.5 * (f.db[b - 1] - f.db[b + 1]) / den)) } else { 0.0 }
-    let hz = 32.0 * std.f32.pow(500.0, (b.to_f32() + off) / 63.0)
-    // As exact as it is known: two figures, or three.
-    let step: f32 = if hz < 200.0 { 1.0 } else if hz < 1000.0 { 5.0 } else { 50.0 }
-    std.f32.floor(hz / step + 0.5) * step
+    if f.tone_db < -90.0 { 0.0 } else { std.f32.round(f.tone_hz) }
 }

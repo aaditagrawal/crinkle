@@ -61,7 +61,8 @@ ClearNext RenamePlaylist DeletePlaylist RestorePlaylist MoveInPlaylist`
 - `Search(text)`: of several waiting only the last is answered. An answer names its query.
 - `Kin { artist, name }`: the best known songs of an artist (rows) and artists like that one (ids) come as `Event.Kin`. No event when the
   server can't be asked. It may take seconds and holds up nothing else. `Library.genres` and `Album.added` need no question.
-- `Remember(Look { width, height, maximized, page, scale })`: saved with the settings, also at quit.
+- `Remember(Look { width, height, maximized, page, scale, theme, lyric_sources })` saves the settings, also at quit. Changing sources cancels outstanding online work and clears those results.
+- `RetryLyrics(song)` checks Navidrome again for the current song. When empty, it can start an online lookup even while paused.
 - `Rate { song, stars }`: 1 to 5, 0 for none. Kept over an outage and a restart like a star, and taken back when the server refuses.
 - `Doze(minutes)`: the sleep timer, 0 for none, `TO_SONG_END` for the end of the song. It fades for 8 s, pauses, and is in every `Player` as `doze` and `doze_until_ms`.
 - Media keys and sleep: `command_of(e: desk.Event) -> Option<Command>` (`core/desk.blood`); `.None` for `Raise` and `Quit`, which are the window's.
@@ -77,7 +78,8 @@ ClearNext RenamePlaylist DeletePlaylist RestorePlaylist MoveInPlaylist`
 | `Star { song, on }`, `Rate { song, stars }`, `Marked { song, fault }`, `Plays { song, plays }` | One song changed. `Star` also takes back a star the server refused. |
 | `Playlists(list)` | All playlists by name, after an edit of ours. Takes the place of `Library.playlists`; rows move. |
 | `Unsaved { queue, settings }` | `Can't save changes`: the disk refuses the queue (beside Up next) or the settings (beside the volume). All false when it is over. |
-| `Lyrics { song, lyrics }`, `Peaks { song, peaks }` | For the current song, once known. Peaks: 512 bytes; first what was heard, later the whole song. |
+| `Lyrics { song, lyrics }` | `pending` while checking sites. `source` is zero for Navidrome or the matching site's single bit. `checked` is the active mask for online requests. `failed` distinguishes an unavailable source from a completed search with no match. |
+| `Peaks { song, peaks }` | 512 bytes for the current song, initially what was heard and later the whole song. |
 | `Found { query, found }`, `Cover { ask, file }` | Answers. `file` is `.None` when there is none or the server is away: ask again after `Trouble(.None)`. |
 | `Door { door, fault }` | `Opening`, `Shut` (show sign in), `Knocking`, `Open`. |
 | `Trouble(t)` | The one connection line of COPY.md, `.None` when it is over. |

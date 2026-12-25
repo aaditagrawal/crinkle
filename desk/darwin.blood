@@ -112,6 +112,10 @@ pub extern service MediaSys {
     fn selector(name: std.ffi.CStr) -> Sel = "sel_registerName"
     @objc("windows")
     fn windows(app: Obj) -> Obj
+    @objc("mainWindow")
+    fn main_window(app: Obj) -> Option<Obj>
+    @objc("styleMask")
+    fn style_mask(window: Obj) -> u64
     @objc("mainMenu")
     fn main_menu(app: Obj) -> Option<Obj>
     @objc("count")
@@ -124,8 +128,9 @@ pub extern service MediaSys {
     fn items(menu: Obj) -> Obj
     @objc("submenu")
     fn submenu(item: Obj) -> Option<Obj>
+    /// Separators and other non-interactive menu items have no action.
     @objc("action")
-    fn action(control: Obj) -> Sel
+    fn action(control: Obj) -> Option<Sel>
     @objc("setAction:")
     fn set_action(control: Obj, what: Sel)
     @objc("setTarget:")
@@ -198,6 +203,8 @@ pub service Panel {
     fn load_font(path: str) -> bool
     /// Makes closing the window hide the program. See [[hide_on_close]].
     fn hide_on_close()
+    /// AppKit can switch spaces independently of the player, for example via the green button.
+    fn fullscreen() -> Option<bool>
 }
 
 pub layer Panel.Live: Panel needs { MediaSys, objc.BlockRuntime, objc.AutoreleasePool } {
@@ -211,6 +218,17 @@ pub layer Panel.Live: Panel needs { MediaSys, objc.BlockRuntime, objc.Autoreleas
     fn end(w: Watch) { if std.os.target() is .MacOs { mac_end(w) } }
     fn load_font(path: str) -> bool { std.os.target() is .MacOs && mac_load_font(path) }
     fn hide_on_close() { if std.os.target() is .MacOs { mac_hide_on_close() } }
+    fn fullscreen() -> Option<bool> {
+        if !(std.os.target() is .MacOs) { return .None }
+        let .Some(app) = mac_held(MediaSys.application()) else { return .None }
+        objc.with_autorelease_pool() {
+            match MediaSys.main_window(app) {
+                // NSWindowStyleMaskFullScreen.
+                .Some(w) => Option<bool>.Some((MediaSys.style_mask(w) & (1u64 << 14)) != 0)
+                .None => .None
+            }
+        }
+    }
 }
 
 /// Everything from here that `main` has to provide, next to `std.sys.Host` and
@@ -444,7 +462,7 @@ priv fn mac_hide_on_close() needs { MediaSys, objc.AutoreleasePool } {
             let items = MediaSys.items(menu)
             for k in 0..MediaSys.count(items) {
                 let item = MediaSys.at(items, k)
-                if MediaSys.action(item) == close { mac_let_hide(item, app) }
+                if MediaSys.action(item) == .Some(close) { mac_let_hide(item, app) }
             }
         }
     }

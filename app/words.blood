@@ -38,12 +38,36 @@ fn stage_setting(s: State, w: f32, h: f32, pad: f32, right: f32) -> VerseLook {
 }
 
 fn set_lyrics(mut v: ui.View<Msg>, s: State, w: f32, h: f32, t: VerseLook) {
-    if h < t.pitch || s.lyrics.lines.is_empty() { return }
+    if h < t.pitch { return }
+    if s.lyrics.lines.is_empty() {
+        lyric_status(mut v, s, w, h)
+        return
+    }
     if s.lyrics.synced { timed_lines(mut v, s, w, h, t) } else { plain_lines(mut v, s, w, h, t) }
 }
 
+fn lyric_status(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
+    let text = if !s.board.wordless { "Looking for lyrics…" } else if s.lyrics.failed { "Couldn’t load lyrics" }
+        else if s.lyrics.checked == 0 { "No lyrics on Navidrome" } else { "No matching lyrics" }
+    let action = s.board.wordless && h >= 96.0
+    let top = std.num.max<f32>(0.0, (h - (if action { 88.0 } else { ROUND })) * 0.5)
+    v.col("status", ui.Box { align: .Center, pad: ui.Insets { top }, ..fixed(w, h) }) { mut v =>
+        line_in(mut v, "note", text, 15.0, REGULAR, SOFT, w, ROUND, .Center)
+        if action {
+            let settings = s.lyric_sources == 0 && !s.lyrics.failed
+            let label = if settings { "Lyrics settings" } else if s.lyrics.checked == 0 && !s.lyrics.failed { "Find online" } else { "Try again" }
+            pill(mut v, "retry", label, ROUND, false, if settings { .Wardrobe } else { .RetryLyrics })
+        }
+    }
+}
+
+fn lyric_paper(mut v: ui.View<Msg>, s: State, w: f32, h: f32, t: VerseLook) -> ui.Box {
+    let style = v.style(ui.Style { bg: .Some(t.fill), radius: s.grid().panel_r() - INSET, clip_children: true })
+    ui.Box { style, ..fixed(w, h) }
+}
+
 fn plain_lines(mut v: ui.View<Msg>, s: State, w: f32, h: f32, t: VerseLook) {
-    v.stack("words", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: clipped(mut v) }) { mut v =>
+    v.stack("words", lyric_paper(mut v, s, w, h, t)) { mut v =>
         // Room under the last line, so that it can be scrolled out of the fade.
         let pads = ui.Insets { left: t.pad, top: t.pad, right: t.right, bottom: std.num.max<f32>(t.pitch * 2.0, 72.0) }
         v.scroll("plain", ui.Box { w: .Fill, h: .Fill, pad: pads, gap: std.f32.round(t.air * 0.5) }) { mut v =>
@@ -168,7 +192,7 @@ fn timed_lines(mut v: ui.View<Msg>, s: State, w: f32, h: f32, t: VerseLook) {
     let first = if anchor > up { anchor - up } else { 0 }
     let end = std.num.min<u64>(anchor + down, count)
     let whole = if held { (first, end) } else { whole_lines(mut v, s, anchor, first, end, top, opening, w, h, t) }
-    v.stack("words", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: clipped(mut v) }) { mut v =>
+    v.stack("words", lyric_paper(mut v, s, w, h, t)) { mut v =>
         v.list("lines", ui.Box.fill(), ui.ListAt { first, end, anchor, top, sticky: .None, count }) { mut v =>
             for i in first..end { timed_line(mut v, s, i, now, i >= whole.0 && i < whole.1, if i == 0 { opening } else { 0 }, move_, w, t) }
         }

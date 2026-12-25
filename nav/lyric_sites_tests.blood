@@ -1,0 +1,94 @@
+namespace nav
+
+priv fn unsigned_requests() needs { http.ClientStubCtrl } {
+    for r in http.ClientStubCtrl.requests() {
+        assert r.method is .Get && r.url.starts_with("https://") && r.body.is_empty()
+        assert r.headers.get("authorization") is .None && r.headers.get("cookie") is .None
+        assert r.headers.get("x-nd-client-unique-id") is .None && r.headers.get("x-nd-authorization") is .None
+        assert r.headers.get("user-agent") is .Some(name) && name.starts_with("Crinkle")
+        assert r.timeout.total_ms <= 5000 && r.max_response_bytes == LYRIC_LIMIT
+    }
+}
+
+test "LRCLIB keeps the best timed text in the search response without a second request" {
+    let response = r#"[{"id":1,"artistName":"A+B","trackName":"Tea & Rain","instrumental":true},{"id":2,"name":"Tea & Rain","artistName":"A+B","albumName":"Foil","duration":190.25,"syncedLyrics":"[00:01.52]Trial line\n[00:05.5]Trial two","plainLyrics":"unused"}]"#
+    provide { http.Client.Stub(http.ClientStubConfig {}), Script([text_reply(200, response)]) } {
+        let hits = lyric_hits(.LrcLib, "Tea & Rain", "A+B")?
+        assert hits.len() == 1 && hits[0].album == "Foil" && hits[0].duration_ms == 190250
+        let text_ = words_of(hits[0])?
+        assert text_.timed && text_.lines.len() == 2 && text_.lines[1].at == 5500
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1 && sent[0].url == "https://lrclib.net/api/search?q=Tea+%26+Rain+A%2BB"
+        unsigned_requests()
+    }
+}
+
+test "NetEase searches by artist and song and uses the original timed words" {
+    let list = r#"{"result":{"songs":[{"name":"A tune","artists":[{"name":"One"},{"name":"More"}],"album":{"name":"Another"},"duration":178123,"id":622}]},"code":200}"#
+    let found = r#"{"code":200,"tlyric":{"lyric":"translated"},"lrc":{"lyric":"[00:02.6]Test one\n[00:03]Test two"}}"#
+    provide { http.Client.Stub(http.ClientStubConfig {}), Script([text_reply(200, list), text_reply(200, found)]) } {
+        let hits = lyric_hits(.NetEase, "A tune", "One")?
+        assert hits.len() == 1 && hits[0].artist == "One" && hits[0].album == "Another" && hits[0].duration_ms == 178123
+        let l = words_of(hits[0])?
+        assert l.timed && l.lines[0].text == "Test one" && l.lines[0].at == 2600
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 2 && sent[0].url.ends_with("&s=One+A+tune") && sent[1].url.starts_with("https://music.163.com/api/song/lyric?id=622&")
+        unsigned_requests()
+    }
+}
+
+test "SimpMusic uses a video id only for lyrics and accepts its singular plainLyric field" {
+    let list = r#"{"success":true,"data":[{"videoId":"A-b_3","songTitle":"Echo","artistName":"Δ","durationSeconds":100,"syncedLyrics":null}]}"#
+    let found = r#"{"data":[{"plainLyric":"Testing one\nTesting two"}]}"#
+    provide { http.Client.Stub(http.ClientStubConfig {}), Script([text_reply(200, list), text_reply(200, found)]) } {
+        let hits = lyric_hits(.SimpMusic, "Echo", "Δ")?
+        assert hits.len() == 1 && hits[0].duration_ms == 100000 && hits[0].artist == "Δ"
+        let l = words_of(hits[0])?
+        assert !l.timed && l.lines[1].text == "Testing two"
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 2 && sent[1].url == "https://api-lyrics.simpmusic.org/v1/A-b_3"
+        unsigned_requests()
+    }
+}
+
+test "a direct SimpMusic record and an international Genius slug stay on their own origins" {
+    let direct = r#"{"videoId":"u_7","syncedLyrics":"[00:01.23]Sample"}"#
+    let songs = r#"{"response":{"sections":[{"hits":[{"result":{"url":"https://genius.com/Caf%C3%A9-Test-lyrics","title":"Test","artist_names":"Café & Guest","primary_artist":{"name":"Café"}}}]}]}}"#
+    provide { http.Client.Stub(http.ClientStubConfig {}), Script([text_reply(200, direct), text_reply(200, songs)]) } {
+        let l = words_of(LyricHit { site: .SimpMusic, id: "u_7" })?
+        assert l.timed && l.lines[0].at == 1230
+        let hits = lyric_hits(.Genius, "Test", "Café")?
+        assert hits.len() == 1 && hits[0].artist == "Café"
+        unsigned_requests()
+    }
+}
+
+test "Genius keeps only lyric text, decodes entities and never follows an untrusted result" {
+    let list = r#"{"response":{"sections":[{"hits":[{"result":{"url":"https://evil.example/Echo-lyrics","title":"Echo","artist_names":"Wind"}},{"result":{"url":"https://genius.com/Wind-Echo-lyrics","title":"Echo","artist_names":"Wind"}}]}]}}"#
+    let page = r#"<head><script>fake</script></head><div data-lyrics-container="true"><a href="fake">Δ &amp; ☼</a><br/><span data-exclude-from-selection="true"><i>ad</i></span>Row &#50;</div><b>other</b><div data-lyrics-container="true">It&#x27;s over</div>"#
+    provide { http.Client.Stub(http.ClientStubConfig {}), Script([text_reply(200, list), text_reply(200, page)]) } {
+        let hits = lyric_hits(.Genius, "Echo", "Wind")?
+        assert hits.len() == 1
+        let l = words_of(hits[0])?
+        assert !l.timed && l.lines.len() == 3
+        assert l.lines[0].text == "Δ & ☼" && l.lines[1].text == "Row 2" && l.lines[2].text == "It's over"
+        assert http.ClientStubCtrl.requests().len() == 2
+        unsigned_requests()
+    }
+}
+
+test "missing names, redirects, malformed data and unsafe ids never produce a follow-up request" {
+    let redirect = rich_reply(302, "", [("location", "http://127.0.0.1/private")])?
+    provide { http.Client.Stub(http.ClientStubConfig {}), Script([move redirect, text_reply(200, "<html>no results</html>")]) } {
+        assert lyric_hits(.LrcLib, "", "Nobody")?.is_empty()
+        assert lyric_hits(.Genius, "Track", "")?.is_empty()
+        assert (try words_of(LyricHit { site: .Genius, id: "https://genius.com.evil.example/fake-lyrics" })) is .Err(.BadAddress)
+        assert (try words_of(LyricHit { site: .Genius, id: "https://genius.com/A%2fB-lyrics" })) is .Err(.BadAddress)
+        assert (try words_of(LyricHit { site: .Genius, id: "https://genius.com/A%FG-lyrics" })) is .Err(.BadAddress)
+        assert (try words_of(LyricHit { site: .SimpMusic, id: "../a" })) is .Err(.BadAddress)
+        assert (try words_of(LyricHit { site: .NetEase, id: "1&private=true" })) is .Err(.BadAddress)
+        assert (try lyric_hits(.LrcLib, "Track", "Nobody")) is .Err(.Downgrade)
+        assert (try lyric_hits(.LrcLib, "Track", "Nobody")) is .Err(.Garbled)
+        assert http.ClientStubCtrl.requests().len() == 2
+    }
+}

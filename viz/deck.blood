@@ -160,6 +160,9 @@ priv fn Deck.redress(mut d: Deck) {
 pub fn Deck.pose(mut d: Deck, seed: u64) {
     let length: f32 = 6.0
     d.start(seed, length)
+    // Don't leave a reading from live playback under the illustration.
+    flood(mut d.field.light, 0.0)
+    flood(mut d.field.size, 0.0)
     let now = Frame.new()
     now.length = length
     now.noise = 0.3

@@ -24,7 +24,8 @@ Account.erase(move a: Account)  fails                                     // eve
 pub struct Session { pub server: str, pub user: str, pub user_id: str = "", pub jwt: str, pub salt: str, pub token: str }
 Home.save_session(h, s: Session)  fails        Home.load_session(h) -> Option<Session>        Home.forget_session(h)  fails
 pub struct Settings { pub volume: f32 = 1.0, pub muted = false, pub width: u32 = 1280, pub height: u32 = 800,
-    pub maximized = false, pub page: str = "", pub scale: u32 = 0, pub song_bytes: u64 = 4 GiB }   // scale: thousandths, 0 is the desktop's
+    pub maximized = false, pub page: str = "", pub scale: u32 = 0, pub theme: str = "", pub song_bytes: u64 = 4 GiB,
+    pub lyric_sources: u32 = 3 }  // 1 LRCLIB, 2 NetEase, 4 SimpMusic, 8 Genius. Zero keeps all requests on the music server.
 Home.save_settings(h, s: Settings)  fails      Home.load_settings(h) -> Settings              // defaults when absent
 ```
 

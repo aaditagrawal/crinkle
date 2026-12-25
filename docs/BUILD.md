@@ -28,6 +28,23 @@ notarisation remove that step, and they need a paid Apple account.
 The bundle is about 8.7 MB and its zip 4.4 MB. Closing its window hides it, as Cmd+H does, and Cmd+Q quits. `pmset -g assertions`
 lists "Playing music" while it plays.
 
+### Checking a Mac build
+
+`--headless-render` skips the native menu bar. The desktop tests exercise AppKit with a real menu, including
+separators. To check the complete launch as well, run the bundle in a Mac desktop session with an empty profile.
+
+```sh
+blood --db .blood-macos test app desk
+(
+    profile=$(mktemp -d) || exit 1
+    trap 'rm -rf -- "$profile"' EXIT
+    HOME="$profile" CRINKLE_OUTPUT=null build/Crinkle.app/Contents/MacOS/crinkle
+)
+```
+
+Type in the server field and use Tab to reach the other fields. Cmd+W should hide the window. Reopen it from
+the Dock and press Cmd+Q with the caret in a field. The command should return with exit status 0.
+
 ## Linux
 
 ```

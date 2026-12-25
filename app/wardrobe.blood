@@ -1,18 +1,20 @@
-/// The look of the window, chosen from a small tile: four rows of round swatches, one for each part of a [[Palette]].
-/// A click changes the whole window at once, and the tile stays.
+/// Settings. Changes to the palette and size take effect while the panel is open.
 namespace app
 
 /// A swatch with its ring, and the disc of colour in it.
 const SWATCH: f32 = 44.0
 const DISC: f32 = 34.0
 const SWATCH_GAP: f32 = 4.0
-const WARDROBE_PAD: f32 = 16.0
-const ROW_AIR: f32 = 8.0
+const WARDROBE_PAD: f32 = 24.0
+const ROW_AIR: f32 = 12.0
+const WARDROBE_LABEL: f32 = 128.0
 const SAMPLE_PT: f32 = 17.0
-const WARDROBE_W: f32 = SWATCH * 7.0 + SWATCH_GAP * 6.0 + WARDROBE_PAD * 2.0
+const WARDROBE_W: f32 = WARDROBE_LABEL + SWATCH * 7.0 + SWATCH_GAP * 7.0 + WARDROBE_PAD * 2.0
 /// Base, tint, glow and typeface.
 const PARTS: u64 = 4
-const WARDROBE_H: f32 = SWATCH * 4.0 + ROW_AIR * 3.0 + WARDROBE_PAD * 2.0
+const LYRIC_NOTE_H: f32 = 24.0
+const WARDROBE_H: f32 = SWATCH * 8.0 + ROW_AIR * 8.0 + WARDROBE_PAD * 2.0 + LYRIC_NOTE_H + 1.0
+const SETTING_NAMES: [str; 4] = ["Theme", "Accent", "Glow", "Font"]
 
 /// The row of swatches `row`, from the top: how many it has.
 fn swatches(row: u64) -> u64 { if row == 1 { 7 } else { 3 } }
@@ -27,7 +29,7 @@ fn Palette.with_part(p: Palette, row: u64, cell: u64) -> Palette {
     }
 }
 
-/// What a swatch is called aloud. Nothing of it is written.
+/// What a swatch is called aloud.
 const SPOKEN: [[str; 7]; 4] = [
     ["Black", "Graphite", "Paper", "", "", "", ""],
     ["Colour of the cover", "No colour", "Ember", "Sun", "Leaf", "Sea", "Iris"],
@@ -50,6 +52,7 @@ fn chosen_cell(p: Palette, row: u64) -> u64 {
 /// Opens the tile with the keyboard on the base in use, or closes it.
 fn open_wardrobe(mut s: State, open: bool, mut cmds: ui.Cmds<Msg>) {
     if open && (s.page is .SignIn || s.carried() is .Some(_)) { return }
+    s.leaving = false
     s.dressing = open
     s.typing = false
     if open { focus_on(mut s, swatch_id(0, chosen_cell(s.worn(), 0)), true, mut cmds) } else {
@@ -79,42 +82,118 @@ fn wardrobe_keys(mut v: ui.View<Msg>) {
     same_place(mut v, 't', plain) { .Wardrobe }
 }
 
-/// Opens the tile: a disc, half of it full.
-pub fn wardrobe_button(mut v: ui.View<Msg>, s: State) {
-    let ink = if s.dressing { INK } else { SOFT }
-    v.stack("colours", fixed(BAR_PILL, BAR_PILL)) { mut v =>
+/// Keep the gear beside Search even when a warning needs the rest of the space.
+pub fn wardrobe_button(mut v: ui.View<Msg>, s: State, crowded: bool) {
+    let ink = if s.dressing { INK } else { TEXT }
+    let w: f32 = if crowded { BAR_PILL } else { 112.0 }
+    v.stack("settings", fixed(w, BAR_PILL)) { mut v =>
         bed_round(mut v, if s.dressing { PAPER } else { PANEL }, BAR_PILL * 0.5)
-        v.canvas_static("sign", ui.Size { w: BAR_PILL, h: BAR_PILL }) { mut c =>
-            let at = ui.canvas.Pt.new(BAR_PILL * 0.5, BAR_PILL * 0.5)
-            c.arc(at, 7.5, 0.0, TURN, ui.canvas.StrokeStyle { width: 1.5, ink })
-            // Half a disc is a thick half ring that reaches its middle.
-            c.arc(at, 3.5, TURN * 0.25, TURN * 0.75, ui.canvas.StrokeStyle { width: 7.0, ink })
+        v.row("in", ui.Box.fill()) { mut v =>
+            v.decorative()
+            sign(mut v, .Settings, 18.0, ink, BAR_PILL, BAR_PILL)
+            if !crowded { line(mut v, "label", "Settings", 14.0, MEDIUM, ink, BAR_PILL) }
         }
-        act_round(mut v, "Colours", if s.dressing { .Paper } else { .Dark }, BAR_PILL * 0.5, .Wardrobe)
+        act_round(mut v, "Settings", if s.dressing { .Paper } else { .Dark }, BAR_PILL * 0.5, .Wardrobe)
     }
 }
 
-/// The tile, under its button and in line with the edge of the centre. Everything around it closes it.
+fn settings_tile_id() -> ui.Id { wardrobe_id().child("at").child("edge").child("tile") }
+
+/// The same panel opens from either corner of the window, or from the keyboard.
 pub fn wardrobe(mut v: ui.View<Msg>, s: State, g: Grid) {
-    let r = g.panel_r()
-    v.stack("wardrobe", ui.Box.fill()) { mut v =>
+    let shade = v.style(ui.Style { bg: .Some(BOARD.with_alpha(0.55)), overlay: true, blocks_input: true })
+    v.stack("wardrobe", ui.Box { style: shade, ..ui.Box.fill() }) { mut v =>
+        // The modal blocks shortcuts underneath it, including Quit. Bind them inside it.
+        keys(mut v, s, g)
         let clear = ui.Color.clear()
         let shut = v.style(ui.Style { font: ui.Font.sized(0.0, REGULAR), pad: ui.Insets.zero(), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear) })
-        v.button_box("away", "Close colours", .Fill, .Fill, shut, .Wardrobe)
-        let left = std.f32.floor(g.side_x() - GUT * 2.0 - WARDROBE_W)
-        v.col("at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left, top: TOP_H - GUT, right: 0.0, bottom: 0.0 } }) { mut v =>
-            // The gap between tiles goes all the way round it.
-            v.stack("edge", ui.Box { style: round_tone(mut v, GROUND, r + GUT), pad: ui.Insets.xy(GUT, GUT), ..fixed(WARDROBE_W + GUT * 2.0, WARDROBE_H + GUT * 2.0) }) { mut v =>
-                let look = v.style(panel_look(RAISED, r))
-                v.col("tile", ui.Box { h: .Fill, gap: ROW_AIR, style: look, pad: ui.Insets.xy(WARDROBE_PAD, WARDROBE_PAD) }) { mut v =>
+        v.button_box("away", "Close settings", .Fill, .Fill, shut, .Wardrobe)
+        let left = std.f32.floor((g.w - WARDROBE_W) * 0.5)
+        let top = std.f32.floor((g.h - WARDROBE_H) * 0.5)
+        v.col("at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left, top } }) { mut v =>
+            let tile = v.style(ui.Style { blocks_input: true, ..panel_look(PANEL, g.panel_r()) })
+            v.stack("edge", ui.Box { style: tile, ..fixed(WARDROBE_W, WARDROBE_H) }) { mut v =>
+                v.describe_dialog()
+                v.col("tile", ui.Box { h: .Fill, gap: ROW_AIR, pad: ui.Insets.xy(WARDROBE_PAD, WARDROBE_PAD) }) { mut v =>
+                    v.row("title", tall(SWATCH)) { mut v =>
+                        line(mut v, "text", "Settings", 24.0, MEDIUM, PAPER, SWATCH)
+                        round_button(mut v, "close", "Close settings", SWATCH, Sign { icon: .Close, side: 18.0, ink: TEXT, rest: RAISED }, .Wardrobe)
+                    }
                     for row in 0..PARTS {
                         v.row_ix(row, ui.Box { h: .Fixed { pt: SWATCH }, gap: SWATCH_GAP }) { mut v =>
+                            setting_name(mut v, s, row)
                             for cell in 0..swatches(row) { swatch(mut v, s, row, cell) }
+                        }
+                    }
+                    zoom_row(mut v, s)
+                    source_row(mut v, s)
+                    v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: tone(mut v, LINE) })
+                    v.row("account", tall(SWATCH)) { mut v =>
+                        let name = if s.leaving { "Confirm sign out" } else { "Sign out" }
+                        let w = text_width(mut v, name, 14.0, MEDIUM) + SWATCH + 16.0
+                        let ink = if s.leaving { INK } else { SOFT }
+                        v.stack("leave", fixed(w, SWATCH)) { mut v =>
+                            if s.leaving { bed_round(mut v, PAPER, SWATCH * 0.5) }
+                            v.row("in", ui.Box.fill()) { mut v =>
+                                v.decorative()
+                                sign(mut v, .Door, 18.0, ink, SWATCH, SWATCH)
+                                line(mut v, "label", name, 14.0, MEDIUM, ink, SWATCH)
+                            }
+                            act_round(mut v, name, if s.leaving { .Paper } else { .Dark }, SWATCH * 0.5, .SignOut)
                         }
                     }
                 }
             }
         }
+    }
+}
+
+fn setting_name(mut v: ui.View<Msg>, s: State, row: u64) {
+    let i = chosen_cell(s.worn(), row)
+    let value = match row {
+        1 if i == 0 => "Cover"
+        1 if i == 1 => "None"
+        2 => ["Cover", "Accent", "Off"][i]
+        _ => SPOKEN[row][i]
+    }
+    v.col("name", wide(WARDROBE_LABEL)) { mut v =>
+        line(mut v, "label", SETTING_NAMES[row], 14.0, MEDIUM, PAPER, 24.0)
+        line(mut v, "value", value, 13.0, REGULAR, SOFT, 18.0)
+    }
+}
+
+fn zoom_row(mut v: ui.View<Msg>, s: State) {
+    v.row("zoom", ui.Box { h: .Fixed { pt: SWATCH }, gap: SWATCH_GAP }) { mut v =>
+        line_in(mut v, "name", "Interface size", 14.0, MEDIUM, PAPER, WARDROBE_LABEL, SWATCH, .Left)
+        round_button(mut v, "less", "Zoom out", SWATCH, Sign { icon: .Minus, ink: TEXT, rest: RAISED }, .Rescale(-1))
+        v.stack("reset", fixed(68.0, SWATCH)) { mut v =>
+            line_in(mut v, "scale", "${s.zoom() / 10}%", 14.0, MEDIUM, TEXT, 68.0, SWATCH, .Center)
+            act_round(mut v, "Reset interface size", .Dark, ROW_R, .Rescale(0))
+        }
+        round_button(mut v, "more", "Zoom in", SWATCH, Sign { icon: .Plus, ink: TEXT, rest: RAISED }, .Rescale(1))
+    }
+}
+
+/// Independent choices. Turn all four off to keep every request on the music server.
+fn source_row(mut v: ui.View<Msg>, s: State) {
+    v.col("sources", tall(SWATCH + LYRIC_NOTE_H)) { mut v =>
+        v.row("sites", ui.Box { h: .Fixed { pt: SWATCH }, gap: SWATCH_GAP }) { mut v =>
+            line_in(mut v, "name", "Online lyrics", 14.0, MEDIUM, PAPER, WARDROBE_LABEL, SWATCH, .Left)
+            for i in 0..core.LYRIC_SITES.len() {
+                let bit = core.LYRIC_SITES[i]
+                let selected = (s.lyric_sources & bit) != 0
+                let name = core.lyric_source_name(bit)
+                let w = [72.0f32, 80.0, 94.0, 72.0][i]
+                v.stack_ix(i, fixed(w, SWATCH)) { mut v =>
+                    bed_round(mut v, if selected { PAPER } else { RAISED }, SWATCH * 0.5)
+                    line_in(mut v, "site", name, 13.0, MEDIUM, if selected { INK } else { TEXT }, w, SWATCH, .Center)
+                    act_round(mut v, name, if selected { .Paper } else { .Dark }, SWATCH * 0.5, .LyricSite(bit))
+                    v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                }
+            }
+        }
+        let note = if s.lyric_sources == 0 { "Server only" } else { "Shares title and artist when Navidrome has no lyrics." }
+        line(mut v, "note", note, 13.0, REGULAR, SOFT, LYRIC_NOTE_H)
     }
 }
 
@@ -155,12 +234,16 @@ fn swatch_disc(mut v: ui.View<Msg>, s: State, p: Palette, row: u64) {
         2 => {
             // A page as its tile is lit: from the top, and dark at the foot.
             v.rect("tone", ui.Box { h: .Fill, style: round_tone(mut v, tile, r) })
-            let light = match p.glow {
-                .Off => return
-                _ => own
+            if p.glow is .Off {
+                v.canvas_static("off", ui.Size { w: DISC, h: DISC }) { mut c =>
+                    let pen = ui.canvas.StrokeStyle { width: 1.5, ink: SOFT }
+                    c.arc(ui.canvas.Pt.new(r, r), r - 1.0, 0.0, TURN, pen)
+                    c.line(ui.canvas.Pt.new(6.0, DISC - 6.0), ui.canvas.Pt.new(DISC - 6.0, 6.0), pen)
+                }
+                return
             }
             if p.glow is .Cover && cover != 0 { cover_round(mut v, s, "cover", cover, DISC, r, false) }
-            let from = if p.glow is .Cover && cover != 0 { tile.with_alpha(0.0) } else { light }
+            let from = if p.glow is .Cover && cover != 0 { tile.with_alpha(0.0) } else { own }
             v.rect("light", ui.Box { h: .Fill, style: v.style(ui.Style { radius: r, gradient: .Some(ui.Gradient { from, to: tile, vertical: true }) }) })
         }
         _ => {

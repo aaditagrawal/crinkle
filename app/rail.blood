@@ -1,4 +1,4 @@
-/// The rail: the playlists, the plus that makes a new one, and the door. On a narrow window only covers stay, and a
+/// The rail: the playlists, the plus that makes a new one, and the mark that opens Settings. On a narrow window only covers stay, and a
 /// name shows beside the one in question.
 namespace app
 
@@ -34,13 +34,15 @@ pub fn rail(mut v: ui.View<Msg>, s: State, g: Grid) {
 }
 
 const RAIL_COVER: f32 = 44.0
+const RAIL_NAME_GAP: f32 = 12.0
+const RAIL_NAME_INSET: f32 = MARGIN_SIDE + RAIL_COVER + RAIL_NAME_GAP
 
 /// How far the block behind a row stays from the edge of the rail, and the cover from the edge of that block.
 fn rail_block(g: Grid) -> f32 { if g.compact { 4.0 } else { INSET } }
 fn rail_inset(g: Grid) -> f32 { if g.compact { 6.0 } else { MARGIN_SIDE - INSET } }
 
 /// The room of a name in a wide rail.
-fn rail_names(g: Grid) -> f32 { g.rail - MARGIN_SIDE * 2.0 - RAIL_COVER - 12.0 }
+fn rail_names(g: Grid) -> f32 { g.rail - RAIL_NAME_INSET - MARGIN_SIDE }
 
 fn rail_box(g: Grid) -> ui.Box { ui.Box { h: .Fixed { pt: RAIL_ROW_H }, pad: ui.Insets.xy(rail_block(g), 0.0) } }
 
@@ -65,7 +67,7 @@ fn rail_row(mut v: ui.View<Msg>, s: State, g: Grid, i: u64, taking: bool) {
                 cover(mut v, s, "cover", p.cover, RAIL_COVER, lit)
             }
             if !g.compact {
-                gap(mut v, "gap", 12.0)
+                gap(mut v, "gap", RAIL_NAME_GAP)
                 let w = rail_names(g)
                 v.col("names", ui.Box { w: .Fixed { pt: w }, h: .Hug, style: clipped(mut v) }) { mut v =>
                     line_in(mut v, "name", p.name, 14.0, MEDIUM, if taking { INK } else if open || lit { PAPER } else { TEXT }, w, 20.0, .Left)
@@ -103,7 +105,7 @@ fn new_list(mut v: ui.View<Msg>, s: State, g: Grid, i: u64, taking: bool) {
             v.row("in", ui.Box { h: .Fill, align: .Center }) { mut v =>
                 gap(mut v, "in", rail_inset(g))
                 v.stack("cover", fixed(RAIL_COVER, RAIL_COVER)) { mut v => naming_cover(mut v, s) }
-                gap(mut v, "gap", 12.0)
+                gap(mut v, "gap", RAIL_NAME_GAP)
                 name_field(mut v, s, rail_names(g))
             }
         }
@@ -143,13 +145,20 @@ fn name_field(mut v: ui.View<Msg>, s: State, w: f32) {
 /// How much of a wide rail's foot belongs to the plus.
 pub const FOOT_PLUS_W: f32 = ROUND + MARGIN_SIDE * 2.0
 
-/// The foot of the rail stays where it is: the way out, and in a wide rail the plus that makes a playlist.
+/// Settings and the plus stay at the foot while the playlists scroll.
 fn foot(mut v: ui.View<Msg>, s: State, g: Grid, above: f32, taking: bool) {
     v.col("foot", ui.Box.fill()) { mut v =>
         drop(mut v, "above", above)
         v.stack("low", tall(RAIL_ROW_H)) { mut v =>
-            v.row("in", ui.Box.fill()) { mut v =>
-                door(mut v, s, g)
+            v.row("in", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                v.stack("brand", foot_box(if g.compact { (g.rail - ROUND) * 0.5 } else { MARGIN_SIDE })) { mut v =>
+                    let edge = (ROUND - MARK * 2.0) * 0.5
+                    let ink = if v.is_hovered(v.scope_id().child("act")) { PAPER } else { SOFT }
+                    v.stack("in", ui.Box { h: .Fill, pad: ui.Insets.xy(edge, edge) }) { mut v =>
+                        mark(mut v, "mark", 2.0, ink)
+                    }
+                    act_round(mut v, "Settings", s.quiet(.Dark), ROW_R, .Wardrobe)
+                }
                 if !g.compact {
                     v.spacer("between", .Fill, .Fill)
                     if !s.lib.songs.is_empty() { plus(mut v, s, taking) }
@@ -161,15 +170,6 @@ fn foot(mut v: ui.View<Msg>, s: State, g: Grid, above: f32, taking: bool) {
 
 /// The place of a round button in the foot, `side` points from its edges.
 fn foot_box(side: f32) -> ui.Box { ui.Box { w: .Fixed { pt: ROUND + side * 2.0 }, h: .Fill, pad: ui.Insets.xy(side, (RAIL_ROW_H - ROUND) * 0.5) } }
-
-/// It inverts and waits for a second click.
-fn door(mut v: ui.View<Msg>, s: State, g: Grid) {
-    v.stack("door", foot_box(if g.compact { (g.rail - ROUND) * 0.5 } else { MARGIN_SIDE })) { mut v =>
-        bed_round(mut v, if s.leaving { PAPER } else { RAISED }, ROUND * 0.5)
-        sign(mut v, .Door, 18.0, if s.leaving { INK } else { TEXT }, ROUND, ROUND)
-        act_round(mut v, "Sign out", s.quiet(if s.leaving { .Paper } else { .Dark }), ROUND * 0.5, .SignOut)
-    }
-}
 
 fn plus(mut v: ui.View<Msg>, s: State, taking: bool) {
     let on = taking || s.naming is .Some(_)

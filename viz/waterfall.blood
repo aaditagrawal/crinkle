@@ -265,17 +265,21 @@ priv fn Waterfall.draw_live(mut s: Waterfall, now: Frame, dt: f32, mut f: Field)
     s.said -= dt
     if s.said > 0.0 { return }
     s.said = 0.2
-    s.tone = s.lens.strongest()
+    s.tone = now.pitch()
     let y = s.high + 8
     f.clear(x0, y, f.cols - x0, FIGURE)
-    if s.tone > 0.0 { let _ = f.number(f.cols - 27, y, (s.tone + 0.5).to_i64(), 4, 0.62, 0.85, 1) }
-    let _ = f.write(f.cols - 9, y, "Hz", 0.58, 0.48, 1)
+    if s.tone > 0.0 {
+        let _ = f.number(f.cols - 31, y, s.tone.to_i64(), 5, 0.62, 0.85, 1)
+        let _ = f.write(f.cols - 9, y, "Hz", 0.58, 0.48, 1)
+    }
 }
 
 test "a tone lies on the row of its frequency and wanders to the left" {
     let f = Field.new(200, 100, .Disc)
     let w = Waterfall.open(200, 100)
     let now = Frame.new()
+    now.tone_hz = 1000.0
+    now.tone_db = -10.5
     for b in 0..BANDS { now.level[b] = std.f32.exp(-std.f32.abs(b.to_f32() - 63.0 * std.f32.ln(1000.0 / 32.0) / std.f32.ln(500.0)) * 0.5) }
     for i in 0..WAVE {
         now.wave_l[i] = 0.3 * std.f32.sin(std.f32.TAU * 1000.0 * i.to_f32() / 12000.0)
