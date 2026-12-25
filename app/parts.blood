@@ -99,7 +99,7 @@ const PAPER_TINTED: ui.Color = ui.Color { r: 0.92, g: 0.92, b: 0.92, a: 1.0 }
 /// that much thicker, so what is left of it stands inside the block.
 pub fn rim(mut v: ui.View<Msg>, ink: ui.Color) { rim_round(mut v, 0.0, ink) }
 
-priv fn rim_round(mut v: ui.View<Msg>, r: f32, ink: ui.Color) {
+pub fn rim_round(mut v: ui.View<Msg>, r: f32, ink: ui.Color) {
     let st = v.style(ui.Style { radius: r, border_w: RIM, border: .Some(ink) })
     v.stack("rim", ui.Box { h: .Fill, style: st }) { mut v => v.decorative() }
 }
@@ -250,6 +250,9 @@ pub fn playing_sign(mut v: ui.View<Msg>, key: str, w: f32, h: f32, playing: bool
         }
     }
 }
+
+/// How many songs, in words.
+pub fn songs_said(n: u64) -> str { if n == 1 { "1 song" } else { "${grouped(n)} songs" } }
 
 /// A note and a number: how many songs.
 pub fn song_count(mut v: ui.View<Msg>, key: str, n: u64, pt: f32, ink: ui.Color, h: f32) {

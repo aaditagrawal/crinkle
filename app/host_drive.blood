@@ -162,7 +162,7 @@ fn step(mut g: Stage, word: str, rest: str, folder: str, c: core.Core, d: desk.D
     if word == "put" {
         // The song under the hand goes between the third and the fourth of Up next.
         let _ = g.r.send(mut g.s, .Main, .Grab { load: .Song(number(rest).to_u32()), tap: .None, x: 500.0, y: 400.0 }, app.on)
-        let (x, y) = (g.s.w - 100.0, app.TOP_H + app.HEAD_H + app.NEXT_ROW_H * 3.0)
+        let (x, y) = (g.s.w - 100.0, app.TOP_H + app.SIDE_HEAD_H + app.NEXT_ROW_H * 3.0)
         let _ = g.r.send(mut g.s, .Main, .Carry { x, y }, app.on)
         let _ = g.r.send(mut g.s, .Main, .Release { x, y }, app.on)
         mine = true
@@ -317,7 +317,7 @@ fn whim(mut g: Stage, mut d: Dice) -> Option<app.Msg> needs { ui.WindowHost, std
         32 => {
             let load: app.Load = if d.roll(2) == 0 { .Song(any) } else { .Next(place) }
             let _ = g.r.send(mut g.s, .Main, .Grab { load, tap: .None, x: 500.0, y: 400.0 }, app.on)
-            let (x, y) = (g.s.w - 100.0, app.TOP_H + app.HEAD_H + app.NEXT_ROW_H * d.roll(8).to_f32())
+            let (x, y) = (g.s.w - 100.0, app.TOP_H + app.SIDE_HEAD_H + app.NEXT_ROW_H * d.roll(8).to_f32())
             let _ = g.r.send(mut g.s, .Main, .Carry { x, y }, app.on)
             .Release { x, y }
         }

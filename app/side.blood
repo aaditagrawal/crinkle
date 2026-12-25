@@ -39,15 +39,12 @@ fn words_tile(mut v: ui.View<Msg>, s: State, g: Grid, h: f32) {
             let (w, room) = (g.side - INSET * 2.0, h - SIDE_HEAD_H - INSET)
             v.row("low", tall(room)) { mut v =>
                 gap(mut v, "left", INSET)
-                let st = v.style(ui.Style { bg: .Some(words_fill(s)), radius: g.panel_r() - INSET, clip_children: true })
+                let st = v.style(ui.Style { bg: .Some(s.accent()), radius: g.panel_r() - INSET, clip_children: true })
                 v.stack("stage", ui.Box { w: .Fixed { pt: w }, h: .Fill, style: st }) { mut v => lyrics(mut v, s, w, room, 22.0, 29.0, INSET + 2.0) }
             }
         }
     }
 }
-
-/// What the words lie on.
-fn words_fill(s: State) -> ui.Color { PANEL }
 
 /// `fault` stands at the other end of the row.
 fn heading(mut v: ui.View<Msg>, key: str, text: str, fault: str, w: f32) {

@@ -46,7 +46,7 @@ fn Rig.point_at(mut r: Rig, id: ui.Id) {
 }
 
 /// The middle of the gap over the entry `row` places after the current one, as Up next shows it unscrolled.
-priv fn gap_over(s: State, row: u64) -> (f32, f32) { (s.w - s.grid().side * 0.5, TOP_H + HEAD_H + row.to_f32() * NEXT_ROW_H + 3.0) }
+priv fn gap_over(s: State, row: u64) -> (f32, f32) { (s.w - s.grid().side * 0.5, TOP_H + SIDE_HEAD_H + row.to_f32() * NEXT_ROW_H + 3.0) }
 
 priv fn held_song(page: Page) -> Rig {
     let r = in_use(page)
@@ -139,9 +139,9 @@ test "a song goes into Up next where the line is" {
     let queue = r.s.queue.clone()
     let (x, y) = gap_over(r.s, 2)
     r.pull(cell_id(5, 0), x, y)
-    let line = body_id().child("mid").child("side").child("in").child("next").child("landing").child("line")
+    let line = body_id().child("mid").child("side").child("in").child("up next").child("next").child("landing").child("at").child("line")
     let .Some(at) = r.w.rect_of(line) else { assert false; return }
-    assert at.h == 2.0 && at.y + 1.0 == TOP_H + HEAD_H + 2.0 * NEXT_ROW_H && at.w == r.s.grid().side
+    assert at.h == 2.0 && at.y + 1.0 == TOP_H + SIDE_HEAD_H + 2.0 * NEXT_ROW_H && at.w == r.s.grid().side - MARGIN_SIDE * 2.0
     r.put_down(x, y)
     let to = r.s.at + 3
     assert r.s.queue.len() == queue.len() + 1 && r.s.queue[to] == 4 && r.s.queue[to - 1] == queue[to - 1] && r.s.queue[to + 1] == queue[to]
@@ -233,14 +233,14 @@ test "what is carried never hides the name that would take it" {
         s.h = h
         let r = Rig.new(move s)
         let box = root_id().child("veil").child("carried").child("at").child("box")
-        for x in [4.0f32, 30.0, r.s.grid().rail - 1.0] {
+        for x in [BRINK + 1.0, 30.0, r.s.grid().rail - 1.0] {
             r.pull(cell_id(5, 0), x, TOP_H + RAIL_ROW_H * 3.5)
             assert r.s.goal(r.s.grid()) == Goal.List { ix: 3 }
             let .Some(held) = r.w.rect_of(box) else { assert false; return }
             if w < COMPACT_BELOW {
                 let .Some(name) = r.w.rect_of(root_id().child("peek").child("at").child("label").child("name")) else { assert false; return }
                 assert name.x >= held.x + held.w && held.x >= r.s.grid().rail
-            } else { assert held.x >= RAIL_W - 16.0 }
+            } else { assert held.x >= BRINK + RAIL_W + GUT - 16.0 }
             r.key(.Escape)
             r.put_down(x, 300.0)
         }
@@ -268,7 +268,7 @@ test "a song on the plus asks for a name in place, and Enter makes the playlist"
         let n = r.s.lib.playlists.len()
         // In a wide rail the plus stands still at the foot, however long the list is.
         let .Some(plus) = r.w.rect_of(if w < COMPACT_BELOW { rail_row_id(n) } else { rail_plus_id() }) else { assert false; return }
-        assert w < COMPACT_BELOW || (plus.x + plus.w == RAIL_W && plus.y == TOP_H + rail_room(r.s.grid()) && r.w.rect_of(rail_row_id(n)) is .None)
+        assert w < COMPACT_BELOW || (plus.x + plus.w == BRINK + RAIL_W && plus.y == TOP_H + RAIL_TOP + rail_room(r.s.grid()) && r.w.rect_of(rail_row_id(n)) is .None)
         let (x, y) = (plus.x + 20.0, plus.y + 20.0)
         r.pull(cell_id(5, 0), x, y)
         assert r.s.goal(r.s.grid()) is .NewList
@@ -358,7 +358,7 @@ test "the cross in Up next takes the entry out" {
     let place = r.s.at + 2
     let queue = r.s.queue.clone()
     r.point_at(next_id(place))
-    r.click_on(next_row_id(place).child("end").child("cross").child("act"))
+    r.click_on(next_row_id(place).child("end").child("spot").child("cross").child("act"))
     assert asked(mut r.s) == [Ask.Remove { place }] && r.s.queue.len() == queue.len() - 1 && r.s.queue[place] == queue[place + 1]
 }
 
@@ -535,7 +535,7 @@ test "a click does not leave a frame behind for the next key to draw" {
 test "the wheel scrolls Up next, the rail and the page under the pointer, and each stops at its end" {
     let r = held_song(.Songs)
     let g = r.s.grid()
-    let wheel = [(g.w - 100.0, TOP_H + HEAD_H + 80.0), (60.0, 300.0), (600.0, 300.0)]
+    let wheel = [(g.w - 100.0, TOP_H + SIDE_HEAD_H + 80.0), (60.0, 300.0), (600.0, 300.0)]
     for (x, y) in wheel {
         r.carry(x, y)
         r.send(.Wheel { x, y, dy: 60.0 })

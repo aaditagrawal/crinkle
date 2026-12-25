@@ -11,7 +11,8 @@ pub fn rail(mut v: ui.View<Msg>, s: State, g: Grid) {
     let y = v.spring(name, s.rail_scroll, ROLL)
     let room = rail_room(g)
     let goal = s.goal(g)
-    v.stack("rail", ui.Box { w: .Fixed { pt: g.rail }, h: .Fill, style: clipped(mut v) }) { mut v =>
+    let look = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: RAIL_TOP, right: 0.0, bottom: 0.0 }, ..panel_look(PANEL, g.panel_r()) })
+    v.stack("rail", ui.Box { w: .Fixed { pt: g.rail }, h: .Fill, style: look }) { mut v =>
         if !s.lib.songs.is_empty() {
             let first = std.num.min<u64>((y / RAIL_ROW_H).to_u64(), rows)
             let end = std.num.min<u64>(((y + room) / RAIL_ROW_H).to_u64() + 1, rows)
@@ -19,9 +20,10 @@ pub fn rail(mut v: ui.View<Msg>, s: State, g: Grid) {
             v.list("lists", box, ui.ListAt { first, end, anchor: first, top: first.to_f32() * RAIL_ROW_H - y, sticky: .None, count: rows }) { mut v =>
                 for i in first..end { if i < n { rail_row(mut v, s, g, i, goal == Goal.List { ix: i.to_u32() }) } else { new_list(mut v, s, g, n, goal is .NewList) } }
             }
+            if y > 0.5 { sink_strip(mut v, "cut", .Top, 0.0) }
+            if y + room < rows.to_f32() * RAIL_ROW_H - 0.5 { sink_strip(mut v, "more", .Bottom, room) }
         }
         foot(mut v, s, g, room, goal is .NewList)
-        hairline(mut v, "edge", .Right)
     }
     v.on_input() { move e =>
         match e.kind {
@@ -31,40 +33,60 @@ pub fn rail(mut v: ui.View<Msg>, s: State, g: Grid) {
     }
 }
 
-/// Where covers stand in from the edge of the rail.
-fn rail_inset(g: Grid) -> f32 { if g.compact { 8.0 } else { 16.0 } }
+const RAIL_COVER: f32 = 44.0
+
+/// The rows end softly where the list goes on: `at` is the lower end of the list for `.Bottom`.
+fn sink_strip(mut v: ui.View<Msg>, key: str, edge: Edge, at: f32) {
+    let h: f32 = 20.0
+    let clear = PANEL.with_alpha(0.0)
+    let (from, to) = if edge == .Top { (PANEL, clear) } else { (clear, PANEL) }
+    let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from, to, vertical: true }) })
+    v.col(key, ui.Box.fill()) { mut v =>
+        v.decorative()
+        if edge == .Bottom { drop(mut v, "above", at - h) }
+        v.rect("fade", ui.Box { style: st, h: .Fixed { pt: h } })
+    }
+}
+
+/// How far the block behind a row stays from the edge of the rail, and the cover from the edge of that block.
+fn rail_block(g: Grid) -> f32 { if g.compact { 4.0 } else { INSET } }
+fn rail_inset(g: Grid) -> f32 { if g.compact { 6.0 } else { MARGIN_SIDE - INSET } }
+
+/// The room of a name in a wide rail.
+fn rail_names(g: Grid) -> f32 { g.rail - MARGIN_SIDE * 2.0 - RAIL_COVER - 12.0 }
+
+fn rail_box(g: Grid) -> ui.Box { ui.Box { h: .Fixed { pt: RAIL_ROW_H }, pad: ui.Insets.xy(rail_block(g), 0.0) } }
 
 fn rail_row(mut v: ui.View<Msg>, s: State, g: Grid, i: u64, taking: bool) {
     let p = s.lib.playlists[i]
     let ix = i.to_u32()
     let open = s.page == Page.Playlist { ix }
     let lit = s.source == ix && s.player.song != NONE
-    let turned = open || taking
-    v.stack_ix(i, tall(RAIL_ROW_H)) { mut v =>
+    v.stack_ix(i, rail_box(g)) { mut v =>
         let name = if g.compact { "Open playlist ${p.name}" } else { p.name.clone() }
-        if turned { bed(mut v, PAPER) }
+        if taking { bed_round(mut v, PAPER, ROW_R) } else if open { bed_round(mut v, RAISED, ROW_R) }
         v.row("in", ui.Box { h: .Fill, align: .Center }) { mut v =>
             v.decorative()
             gap(mut v, "in", rail_inset(g))
             if p.songs.is_empty() {
                 // Nothing in it yet, which is not the same as a cover that didn't come.
-                v.stack("cover", fixed(40.0, 40.0)) { mut v =>
-                    bed(mut v, RAISED)
-                    sign(mut v, .Note, 16.0, MUTE, 40.0, 40.0)
+                v.stack("cover", fixed(RAIL_COVER, RAIL_COVER)) { mut v =>
+                    bed_round(mut v, if open { LINE } else { RAISED }, ART_SMALL_R)
+                    sign(mut v, .Note, 16.0, SOFT, RAIL_COVER, RAIL_COVER)
                 }
             } else {
-                cover(mut v, s, "cover", p.cover, 40.0, lit)
+                cover(mut v, s, "cover", p.cover, RAIL_COVER, lit)
             }
             if !g.compact {
                 gap(mut v, "gap", 12.0)
-                let w = g.rail - 84.0
+                let w = rail_names(g)
                 v.col("names", ui.Box { w: .Fixed { pt: w }, h: .Hug, style: clipped(mut v) }) { mut v =>
-                    line_in(mut v, "name", p.name, 14.0, MEDIUM, if turned { INK } else if lit { PAPER } else { TEXT }, w, 20.0, .Left)
-                    song_count(mut v, "count", p.songs.len(), 12.0, if turned { MUTE_ON_PAPER } else if lit { PAPER } else { MUTE }, 16.0)
+                    line_in(mut v, "name", p.name, 14.0, MEDIUM, if taking { INK } else if open || lit { PAPER } else { TEXT }, w, 20.0, .Left)
+                    line_in(mut v, "count", songs_said(p.songs.len()), 13.0, REGULAR, if taking { MUTE_ON_PAPER } else { SOFT }, w, 18.0, .Left)
                 }
             }
         }
-        act(mut v, name, s.quiet(if turned { .Paper } else { .Dark }), .Open(.Playlist { ix }))
+        act_round(mut v, name, s.quiet(if taking { .Paper } else { .Dark }), ROW_R, .Open(.Playlist { ix }))
         if g.compact { v.on_input() { move e =>
             match e.kind {
                 .Focus => .Send(.Peek(ix))
@@ -79,21 +101,23 @@ fn rail_row(mut v: ui.View<Msg>, s: State, g: Grid, i: u64, taking: bool) {
 /// The last cell of a narrow rail is a plus. While a playlist is being named, the last cell of a wide one is its field.
 fn new_list(mut v: ui.View<Msg>, s: State, g: Grid, i: u64, taking: bool) {
     let naming = s.naming is .Some(_)
-    v.stack_ix(i, tall(RAIL_ROW_H)) { mut v =>
-        if taking { bed(mut v, PAPER) }
+    v.stack_ix(i, rail_box(g)) { mut v =>
         if !naming || g.compact {
             v.row("plus", ui.Box { h: .Fill, align: .Center }) { mut v =>
                 v.decorative()
                 gap(mut v, "in", rail_inset(g))
-                sign(mut v, .Plus, 20.0, if taking { INK } else if naming { PAPER } else { SOFT }, 40.0, 40.0)
+                v.stack("disc", fixed(ROUND, ROUND)) { mut v =>
+                    bed_round(mut v, if taking || naming { PAPER } else { RAISED }, ROUND * 0.5)
+                    sign(mut v, .Plus, 20.0, if taking || naming { INK } else { TEXT }, ROUND, ROUND)
+                }
             }
-            act(mut v, "New playlist", s.quiet(.Dark), .NewList)
+            act_round(mut v, "New playlist", s.quiet(.Dark), ROW_R, .NewList)
         } else {
             v.row("in", ui.Box { h: .Fill, align: .Center }) { mut v =>
                 gap(mut v, "in", rail_inset(g))
-                v.stack("cover", fixed(40.0, 40.0)) { mut v => naming_cover(mut v, s) }
+                v.stack("cover", fixed(RAIL_COVER, RAIL_COVER)) { mut v => naming_cover(mut v, s) }
                 gap(mut v, "gap", 12.0)
-                name_field(mut v, s, g.rail - 84.0)
+                name_field(mut v, s, rail_names(g))
             }
         }
     }
@@ -105,7 +129,7 @@ fn naming_cover(mut v: ui.View<Msg>, s: State) {
         .Some(n) if !n.songs.is_empty() => s.lib.songs[n.songs[0].to_u64()].cover
         _ => 0
     }
-    cover(mut v, s, "art", id, 40.0, false)
+    cover(mut v, s, "art", id, RAIL_COVER, false)
 }
 
 fn name_field(mut v: ui.View<Msg>, s: State, w: f32) {
@@ -130,41 +154,42 @@ fn name_field(mut v: ui.View<Msg>, s: State, w: f32) {
 }
 
 /// How much of a wide rail's foot belongs to the plus.
-pub const FOOT_PLUS_W: f32 = 48.0
+pub const FOOT_PLUS_W: f32 = ROUND + MARGIN_SIDE * 2.0
 
 /// The foot of the rail stays where it is: the way out, and in a wide rail the plus that makes a playlist.
 fn foot(mut v: ui.View<Msg>, s: State, g: Grid, above: f32, taking: bool) {
     v.col("foot", ui.Box.fill()) { mut v =>
         drop(mut v, "above", above)
         v.stack("low", tall(RAIL_ROW_H)) { mut v =>
-            hairline(mut v, "over", .Top)
             v.row("in", ui.Box.fill()) { mut v =>
                 door(mut v, s, g)
-                if !g.compact && !s.lib.songs.is_empty() { plus(mut v, s, taking) }
+                if !g.compact {
+                    v.spacer("between", .Fill, .Fill)
+                    if !s.lib.songs.is_empty() { plus(mut v, s, taking) }
+                }
             }
         }
     }
 }
 
+/// The place of a round button in the foot, `side` points from its edges.
+fn foot_box(side: f32) -> ui.Box { ui.Box { w: .Fixed { pt: ROUND + side * 2.0 }, h: .Fill, pad: ui.Insets.xy(side, (RAIL_ROW_H - ROUND) * 0.5) } }
+
 /// It inverts and waits for a second click.
 fn door(mut v: ui.View<Msg>, s: State, g: Grid) {
-    v.stack("door", ui.Box.fill()) { mut v =>
-        if s.leaving { bed(mut v, PAPER) }
-        // In a wide rail its line begins where the covers do.
-        v.row("in", ui.Box { h: .Fill, align: .Center }) { mut v =>
-            v.decorative()
-            gap(mut v, "in", if g.compact { rail_inset(g) } else { 3.0 })
-            sign(mut v, .Door, 20.0, if s.leaving { INK } else { SOFT }, 40.0, 40.0)
-        }
-        act(mut v, "Sign out", s.quiet(if s.leaving { .Paper } else { .Dark }), .SignOut)
+    v.stack("door", foot_box(if g.compact { (g.rail - ROUND) * 0.5 } else { MARGIN_SIDE })) { mut v =>
+        bed_round(mut v, if s.leaving { PAPER } else { RAISED }, ROUND * 0.5)
+        sign(mut v, .Door, 18.0, if s.leaving { INK } else { TEXT }, ROUND, ROUND)
+        act_round(mut v, "Sign out", s.quiet(if s.leaving { .Paper } else { .Dark }), ROUND * 0.5, .SignOut)
     }
 }
 
 fn plus(mut v: ui.View<Msg>, s: State, taking: bool) {
-    v.stack("plus", wide(FOOT_PLUS_W)) { mut v =>
-        if taking { bed(mut v, PAPER) }
-        sign(mut v, .Plus, 20.0, if taking { INK } else if s.naming is .Some(_) { PAPER } else { SOFT }, FOOT_PLUS_W, RAIL_ROW_H)
-        act(mut v, "New playlist", s.quiet(.Dark), .NewList)
+    let on = taking || s.naming is .Some(_)
+    v.stack("plus", foot_box(MARGIN_SIDE)) { mut v =>
+        bed_round(mut v, if on { PAPER } else { RAISED }, ROUND * 0.5)
+        sign(mut v, .Plus, 20.0, if on { INK } else { TEXT }, ROUND, ROUND)
+        act_round(mut v, "New playlist", s.quiet(if on { .Paper } else { .Dark }), ROUND * 0.5, .NewList)
     }
 }
 
@@ -172,7 +197,7 @@ fn plus(mut v: ui.View<Msg>, s: State, taking: bool) {
 /// new one.
 pub fn peek(mut v: ui.View<Msg>, s: State, g: Grid) {
     if s.naming is .Some(_) {
-        beside(mut v, "naming", TOP_H + s.lib.playlists.len().to_f32() * RAIL_ROW_H - s.rail_scroll, g, 232.0, RAISED) { mut v => name_field(mut v, s, 200.0) }
+        beside(mut v, "naming", TOP_H + RAIL_TOP + s.lib.playlists.len().to_f32() * RAIL_ROW_H - s.rail_scroll, g, 232.0, RAISED) { mut v => name_field(mut v, s, 200.0) }
         return
     }
     let ix = s.peek
@@ -188,7 +213,7 @@ pub fn peek(mut v: ui.View<Msg>, s: State, g: Grid) {
     let w = std.num.min<f32>(text_width(mut v, name, 14.0, MEDIUM), g.w * 0.5)
     // What takes the load inverts, its name too, which stands behind the carried cover.
     let room: f32 = if carrying { HELD + HELD_EDGE * 2.0 } else { 0.0 }
-    beside(mut v, "peek", TOP_H + ix.to_f32() * RAIL_ROW_H - s.rail_scroll, g, w + 32.0 + room, if carrying { PAPER } else { RAISED }) { mut v =>
+    beside(mut v, "peek", TOP_H + RAIL_TOP + ix.to_f32() * RAIL_ROW_H - s.rail_scroll, g, w + 32.0 + room, if carrying { PAPER } else { RAISED }) { mut v =>
         if carrying { gap(mut v, "held", room) }
         words(mut v, "name", name, 14.0, MEDIUM, if carrying { INK } else { TEXT }, w, RAIL_ROW_H)
     }
@@ -198,8 +223,8 @@ fn beside(mut v: ui.View<Msg>, key: str, y: f32, g: Grid, w: f32, bg: ui.Color, 
     v.col(key, ui.Box.fill()) { mut v =>
         drop(mut v, "above", y)
         v.row("at", tall(RAIL_ROW_H)) { mut v =>
-            gap(mut v, "rail", g.rail)
-            let st = v.style(ui.Style { bg: .Some(bg), pad: ui.Insets.xy(16.0, 0.0), clip_children: true })
+            gap(mut v, "rail", g.centre_x())
+            let st = v.style(ui.Style { bg: .Some(bg), radius: ROW_R, pad: ui.Insets.xy(16.0, 0.0), clip_children: true })
             v.row("label", ui.Box { w: .Fixed { pt: w }, h: .Fill, align: .Center, style: st }) { mut v => body(mut v) }
         }
     }
