@@ -47,3 +47,16 @@ test "where the music begins in other files" {
     none.see(0, [])
     assert none.music(0, 0) == 0
 }
+
+test "a jump over the cover is worth it only on a line slower than a new request" {
+    let ms: u64 = 1_000_000
+    // Half a megabyte in 60 ms, 130 ms to the first byte: two megabytes would have to lie in the way.
+    let fast = Pace { wait_ns: 130 * ms, since_ns: 1000 * ms, bytes: 500_000 }
+    assert (fast.leap(1066 * ms) ?? 0) > 2_000_000
+    // 5 Mbit/s: what comes in a quarter of a second.
+    let slow = Pace { wait_ns: 100 * ms, since_ns: 1000 * ms, bytes: 62_500 }
+    assert slow.leap(1100 * ms) == .Some(156_250)
+    // The first bytes of a line say nothing about it.
+    assert slow.leap(1049 * ms) is .None
+    assert (Pace {}).leap(5000 * ms) is .None
+}

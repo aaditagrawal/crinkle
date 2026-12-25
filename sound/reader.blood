@@ -15,8 +15,8 @@ pub struct Shape {
 priv const MOST_GAP_SECONDS: u64 = 20
 /// How far a seek reads on rather than asking for another range.
 priv const WALK: u64 = 1048576
-/// A stretch to skip (cover art, mostly) longer than this is jumped over with a new range.
-priv const SKIP_FAR: u64 = 1048576
+/// A stretch to skip (cover art, mostly) longer than this is always jumped over with a new range. See `Feed.leap`.
+const SKIP_FAR: u64 = 1048576
 /// Rates a device opens at. Any other is a damaged head, and waiting for a device that takes it would hold up the queue.
 priv const LEAST_RATE: u32 = 2000
 priv const MOST_RATE: u32 = 768000
@@ -195,7 +195,7 @@ priv fn Reader.skip_on(mut r: Reader, s: Source) -> Option<Step> {
     let to = r.base + r.lo + r.skip
     let (_, end, total) = s.held()
     if total != 0 && to > total { return .Some(.Fail(.Damaged)) }
-    if to > end + SKIP_FAR && s.can_seek() && r.jump(s, to) { return .None }
+    if to > end + s.far() && s.can_seek() && r.jump(s, to) { return .None }
     let got = r.fill(s, 1)
     if got == .Ready { .None } else { stuck(got) }
 }

@@ -160,3 +160,16 @@ priv fn doze() -> Result<u64, Error> needs { std.tasks.Tasks } {
         .Ok(1)
     } catch { _ => .Err(Error.Stopped) }
 }
+
+test "a stream knows whether the server gives parts of a file" {
+    provide {
+        std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}),
+        Script([part(0, 12, "fLaC12345678")?, rich_reply(200, "fLaC12345678", [("content-type", "audio/flac"), ("content-length", "12")])?]),
+    } {
+        for ranged in [true, false] {
+            let st = open_original(guest(), "s1")?
+            assert st.can_leap() == ranged && st.size() == 12
+            (move st).close()
+        }
+    }
+}

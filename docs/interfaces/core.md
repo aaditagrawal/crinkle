@@ -98,7 +98,9 @@ Bytes that can't be decoded are thrown away and fetched once more before the son
 
 A song from the server is given to the engine 12 s ahead before the rest of the file goes to the disk first. A cover inside the file is not
 counted as music, however small the pieces are in which it comes (`Front`), and the engine comes first again as soon as it has less than
-a second left unread (`sound.Feed.unread`).
+a second left unread (`sound.Feed.unread`). On a slow line the cover is jumped over: `Pace` weighs what is left of it at the speed so far
+against twice the wait for the first answer, and the hole is filled once the engine has its 12 s. Not for a song under half a minute, a
+line less than twice as fast as the music, or a server that ignores ranges (`nav.Stream.can_leap`).
 
 Without a network the library, covers, search and every song that is wholly on the disk go on as before; a song that is not waits, with
 `Trouble(.Offline)`. After a seek or a change of song the place may be corrected once by less than 0.1 s when the sound itself begins.

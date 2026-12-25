@@ -200,7 +200,8 @@ priv fn Device.cut_short(mut d: Device, c: Core, mut p: Player, bell: std.sync.C
         return
     }
     let fade = std.num.min((d.rate.to_f64() * FADE_SECONDS).to_u64(), d.period)
-    let keep = d.buffer / 5
+    // With the fade behind it that is a fifth of the buffer, a little more than a sound server takes at a time.
+    let keep = (d.buffer / 5).saturating_sub(fade)
     let most = std.num.min(d.run, c.hold)
     d.run = 0
     if most <= fade { return }
@@ -529,8 +530,8 @@ fn run_output(c: Core, output: Output, buffer_ms: u64, bell: std.sync.Channel<u8
                 }
             }
             .Quiet => {
-                if p.fresh && d.is_running() && d.lag().0 > d.buffer / 8 {
-                    // A skip: the next song is moments away, and silence behind the old one would only be in its way.
+                if p.skipped && d.is_running() && d.lag().0 > d.buffer / 8 {
+                    // The new music is moments away, and silence behind the old would only be in its way.
                     d.note(c)
                     let _ = bell.recv_timeout(1_000_000)
                     continue

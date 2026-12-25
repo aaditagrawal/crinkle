@@ -95,7 +95,7 @@ remove_from_playlist(s, playlist, places: [u64])  net            // places in pl
 open_original(s, song, from: u64 = 0) -> Stream  net             // Song.is_original: FLAC, WAV
 open_converted(s, song, from_ms: u64 = 0) -> Stream  net         // all others: FLAC made by the server, whole seconds only
 Stream.read(mut st, most = 65536) -> Vec<u8>  net                // empty = the song is complete
-Stream.seek(mut st, to: u64)      Stream.position(st)  size(st)  -> u64      duration_ms(st) -> u32      Stream.close(move st)
+Stream.seek(mut st, to: u64)      Stream.position(st)  size(st)  -> u64      can_leap(st) -> bool      duration_ms(st) -> u32      Stream.close(move st)
 warm(s)  net                                                      // opens a connection ahead of need
 ```
 
@@ -103,6 +103,7 @@ warm(s)  net                                                      // opens a con
   nothing), so read on the loader thread, never on the audio thread. It pulls only what you ask for.
 - An original reconnects at the same byte (7 tries, about 13 s, then the error; `read` again goes on from `position`). It refuses to continue
   when the file changed on the server (`.Garbled`): start over.
+- `can_leap`: the server answered with a range, so any part of the file can be asked for.
 - A converted song has `size` 0, starts with a new FLAC header, and fails `.Cut` when broken: `open_converted` again at the time played.
 - An error page is never handed out as music. A missing file is `.Refused(0)` here (Navidrome says "internal error" for it): skip and mark the song.
 - `seek` or `close` in mid-song drops the connection. Call `warm` when a song starts, so the next click finds one open (a new one takes 40 to 110 ms).

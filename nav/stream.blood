@@ -12,6 +12,8 @@ pub struct Stream {
     priv original: bool
     priv at: u64
     priv total: u64
+    /// The server answered with a range.
+    priv ranged: bool = false
     priv duration_ms: u32
     priv misses: u64 = 0
 }
@@ -23,6 +25,8 @@ pub fn Stream.size(st: Stream) -> u64 { st.total }
 /// Length of the whole song as the server states it, 0 when it doesn't.
 pub fn Stream.duration_ms(st: Stream) -> u32 { st.duration_ms }
 pub fn Stream.is_original(st: Stream) -> bool { st.original }
+/// Whether the server gives any part of the file. One that ignores ranges only sends it from its start.
+pub fn Stream.can_leap(st: Stream) -> bool { st.ranged }
 
 /// The most a stream tries in a row without one new byte. About 13 seconds.
 priv const MISSES: u64 = 7
@@ -121,6 +125,7 @@ priv fn read_head(mut st: Stream, status: u16, h: http.ClientHeaders) -> Option<
         let .Some((from, all)) = read_range(h.get("content-range") ?? "") else { return .Some(Error.Garbled) }
         if from != st.at { return .Some(Error.Garbled) }
         total = all
+        st.ranged = true
     } else {
         // The whole file from its start: right only when that was asked for. Otherwise it changed on the server.
         if st.at != 0 { return .Some(Error.Garbled) }

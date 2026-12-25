@@ -201,3 +201,34 @@ test "a head that lies about everything does no harm" {
         assert h.frames.len() <= 2000000
     }
 }
+
+test "a cover is read through or jumped over, as the feed says" {
+    let _ = provide { std.sys.Clock.Live } { std.sys.Clock.now() }
+    let music = flac_of(0, 60000)
+    // The first block says what the song is. It is not the last one any more, the picture behind it is.
+    let file: Vec<u8> = music[0..42].to_vec()
+    file[4] &= 0x7F
+    for b in [0x86u8, 0x03, 0x0D, 0x40] { file.push(b) }
+    file.resize_u8(file.len() + 200_000, 7)
+    let begins = file.len()
+    file.push_bytes(music[42..])
+    for far in [50_000u64, 250_000] {
+        let (f, s) = Source.open(SourceOptions { total: .Some(file.len()) })
+        defer s.close()
+        defer f.close()
+        f.leap(far)
+        let r = Reader.new()
+        let .Some(order) = f.next() else { assert false }
+        assert f.push(order, file[0..100_000]) == .Taken
+        assert r.step(s) == .Wait
+        let jumped = f.push(order, file[100_000..100_001]) == .Stale
+        assert jumped == (far == 50_000)
+        if jumped {
+            let .Some(next) = f.next() else { assert false }
+            assert next.from == begins
+            assert f.push(next, file[begins..]) == .Taken
+        } else { assert f.push(order, file[100_001..]) == .Taken }
+        let .Pcm { first, count } = r.step(s) else { assert false }
+        assert first == 0 && count > 0
+    }
+}

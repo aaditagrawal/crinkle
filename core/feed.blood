@@ -50,7 +50,29 @@ priv struct Pipe {
     front: Front = Front {}
     /// How long the file is. The library's word until the server says it: the file may have changed since.
     size: u64 = 0
+    pace: Pace = Pace {}
 }
+
+/// How the first answer of a song came in.
+@derive(Copy)
+struct Pace {
+    /// From the request to the head of the answer.
+    wait_ns: u64 = 0
+    /// When that was, and what came since.
+    since_ns: u64 = 0
+    bytes: u64 = 0
+}
+
+/// How many bytes come in the time a new request takes, none while that can't be told. Lines speed up in their first
+/// moments, and the new request may need a new connection, so this asks for a clear win.
+fn Pace.leap(p: Pace, now_ns: u64) -> Option<u64> {
+    let took = now_ns.saturating_sub(p.since_ns)
+    if p.since_ns == 0 || took < std.num.max(p.wait_ns / 2, 20_000_000) { return .None }
+    .Some((p.bytes.to_f64() / took.to_f64() * (p.wait_ns * 2 + 50_000_000).to_f64()).to_u64())
+}
+
+/// A jump leaves a hole on the disk. It is filled once the engine has its lead, so there must be music enough for one.
+priv const LEAP_MS: u64 = 30_000
 
 /// How an order ended.
 @derive(Copy, Eq)
@@ -374,6 +396,8 @@ priv fn Core.carry(c: Core, s: nav.Session, p: Plan, f: sound.Feed, order: sound
         c.reached()
         pipe.keep_bytes(at, data)
         pipe.front.see(at, data)
+        // The cover in front of the music can be longer than it is worth waiting for.
+        if since == 0 && pipe.front.at > at + data.len() && pipe.is_leaping(p) && pipe.pace.leap(std.sys.Clock.now()) is .Some(far) { f.leap(far) }
         c.keep_head(p, pipe.size, at, data)
         if f.push(order, data) != .Taken { return .Ok(.Over) }
         at += data.len()
@@ -494,15 +518,18 @@ priv fn Pipe.drop_stream(mut p: Pipe) needs { http.Client } {
 }
 
 /// The next bytes from `at`, from the stream in hand when it stands there. Empty: that was all.
-priv fn Pipe.read_on(mut p: Pipe, s: nav.Session, plan: Plan, at: u64) -> Vec<u8> needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { nav.Error } {
+priv fn Pipe.read_on(mut p: Pipe, s: nav.Session, plan: Plan, at: u64) -> Vec<u8> needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Clock } fails { nav.Error } {
     if !plan.original && p.stands > at { p.drop_stream() }
     let old = std.mem.replace(mut p.stream, .None)
     let st = match move old {
         .Some(st) => move st
         .None => {
             p.stands = 0
+            let asked = std.sys.Clock.now()
             let fresh = if plan.original { nav.open_original(s, plan.id, at)? } else { nav.open_converted(s, plan.id, plan.from_ms)? }
             p.opened = true
+            let now = std.sys.Clock.now()
+            p.pace = Pace { wait_ns: now - asked, since_ns: now }
             fresh
         }
     }
@@ -514,6 +541,7 @@ priv fn Pipe.read_on(mut p: Pipe, s: nav.Session, plan: Plan, at: u64) -> Vec<u8
                 if plan.original && st.size() != 0 { p.size = st.size() }
                 let from = p.stands
                 p.stands += data.len()
+                p.pace.bytes += data.len()
                 if data.len() > 0 { p.got = true }
                 if !plan.original && data.len() > 0 && p.stands <= at { continue }
                 hold_stream(mut p, move st)
@@ -525,6 +553,14 @@ priv fn Pipe.read_on(mut p: Pipe, s: nav.Session, plan: Plan, at: u64) -> Vec<u8
             }
         }
     }
+}
+
+/// Whether the song can be asked for from the middle, and the hole that leaves filled while it plays: the line is
+/// at least twice as fast as the music.
+priv fn Pipe.is_leaping(p: Pipe, plan: Plan) -> bool needs { std.sys.Clock } {
+    if !plan.original || plan.ms < LEAP_MS || p.size == 0 { return false }
+    let took_ms = std.sys.Clock.now().saturating_sub(p.pace.since_ns) / 1_000_000
+    if p.stream is .Some(st) { st.can_leap() && p.pace.bytes / 2 > p.size / plan.ms * took_ms } else { false }
 }
 
 priv fn Pipe.ready(p: Pipe, at: u64) -> u64 { if p.keep is .Some(d) { d.ready(at) } else { 0 } }
