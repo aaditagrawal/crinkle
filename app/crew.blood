@@ -263,7 +263,7 @@ priv fn crinkled(mut c: ui.canvas.Ctx, l: Limb, from: f32, way: f32, to: f32, in
     let right: [ui.canvas.Pt; 64] = [NOWHERE; 64]
     for i in 0..n {
         let t = i.to_f32() / (n - 1).to_f32()
-        let wave = 7.0 * std.f32.cos(t * 6.2831855 * 6.0)
+        let wave = 7.0 * std.f32.cos(t * 6.2831855 * 5.0)
         left[i] = l.at(from + wave * way, t * l.b.h)
         right[i] = l.at(to + wave, t * l.b.h)
     }
