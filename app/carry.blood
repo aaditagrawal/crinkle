@@ -95,22 +95,28 @@ pub fn State.next_place(s: State) -> u64 { if s.queue.is_empty() { 0 } else { s.
 /// Whether the hand is over the side column with something it could put there. The column then belongs to Up next.
 pub fn State.reaching(s: State, g: Grid) -> bool {
     // Where nothing plays yet, the column is there for nothing else.
-    s.carried() is .Some(p) && (g.bare || (over_body(g, p) && p.x >= g.w - g.side))
+    s.carried() is .Some(p) && (g.bare || (over_body(g, p) && p.x >= g.side_x()))
 }
 
 fn over_body(g: Grid, p: Press) -> bool { p.y >= TOP_H && p.y < TOP_H + g.body }
 
 /// How tall the list of Up next is: a few rows over the lyrics, or the whole column.
-pub fn State.next_room(s: State, g: Grid) -> f32 {
+pub fn State.next_room(s: State, g: Grid) -> f32 { s.next_tile(g) - SIDE_HEAD_H - NEXT_FOOT }
+
+/// How tall the tile of Up next is, for when there is one.
+pub fn State.next_tile(s: State, g: Grid) -> f32 {
     let words = !s.lyrics.lines.is_empty()
-    if s.reaching(g) || (!words && s.slot_height(g) == 0.0) { return g.body - HEAD_H }
-    if words && s.lyrics_folded { return g.body - HEAD_H * 2.0 }
-    s.next_rows(g).to_f32() * NEXT_ROW_H
+    if s.reaching(g) || (!words && s.slot_height(g) == 0.0) { return g.body }
+    if words && s.lyrics_folded { return g.body - GUT - SIDE_HEAD_H }
+    next_tile_of(s.next_rows(g))
 }
+
+/// How tall the tile of Up next is around `rows` entries.
+pub fn next_tile_of(rows: u64) -> f32 { SIDE_HEAD_H + rows.to_f32() * NEXT_ROW_H + NEXT_FOOT }
 
 /// How many entries stand over the lyrics: five, or fewer where those would lose more than two fifths of the column.
 pub fn State.next_rows(s: State, g: Grid) -> u64 {
-    let rows = std.num.clamp<f32>(std.f32.floor((g.body * 0.4 - HEAD_H) / NEXT_ROW_H), 2.0, NEXT_ROWS.to_f32()).to_u64()
+    let rows = std.num.clamp<f32>(std.f32.floor((g.body * 0.42 - SIDE_HEAD_H - NEXT_FOOT) / NEXT_ROW_H), 2.0, NEXT_ROWS.to_f32()).to_u64()
     std.num.min<u64>(rows, s.ahead())
 }
 
@@ -132,16 +138,16 @@ pub fn State.rail_rows(s: State, g: Grid) -> u64 {
 pub fn State.goal(s: State, g: Grid) -> Goal {
     let .Some(p) = s.carried() else { return .None }
     if !over_body(g, p) || s.page is .Playing || s.page is .SignIn { return .None }
-    if p.x < g.rail {
-        if p.x < 0.0 { return .None }
-        if p.y >= TOP_H + rail_room(g) { return if !g.compact && p.x >= g.rail - FOOT_PLUS_W { .NewList } else { .None } }
+    if p.x < g.centre_x() {
+        if p.x < BRINK { return .None }
+        if p.y >= TOP_H + rail_room(g) { return if !g.compact && p.x >= g.rail_x() + g.rail - FOOT_PLUS_W { .NewList } else { .None } }
         let row = ((p.y - TOP_H + s.rail_scroll) / RAIL_ROW_H).to_u64()
         let n = s.lib.playlists.len()
         if row < n && !s.lib.playlists[row].fixed { return .List { ix: row.to_u32() } }
         return if row == n && g.compact { .NewList } else { .None }
     }
-    if p.x < g.w - g.side { return .None }
-    let y = p.y - TOP_H - HEAD_H + s.next_y(g)
+    if p.x < g.side_x() { return .None }
+    let y = p.y - TOP_H - SIDE_HEAD_H + s.next_y(g)
     let row = std.num.min<u64>(std.f32.round(std.num.max<f32>(y, 0.0) / NEXT_ROW_H).to_u64(), s.ahead())
     let place = s.next_place() + row
     // An entry put down on either side of itself stays where it is.
@@ -282,8 +288,8 @@ fn edge_pull(s: State) -> f32 {
     let g = s.grid()
     let .Some(p) = s.carried() else { return 0.0 }
     if !over_body(g, p) { return 0.0 }
-    let (top, room, y, tall) = if p.x < g.rail { (TOP_H, rail_room(g), s.rail_scroll, s.rail_rows(g).to_f32() * RAIL_ROW_H) } else if p.x >= g.w - g.side {
-        (TOP_H + HEAD_H, s.next_room(g), s.next_y(g), s.ahead().to_f32() * NEXT_ROW_H)
+    let (top, room, y, tall) = if p.x < g.centre_x() { (TOP_H, rail_room(g), s.rail_scroll, s.rail_rows(g).to_f32() * RAIL_ROW_H) } else if p.x >= g.side_x() {
+        (TOP_H + SIDE_HEAD_H, s.next_room(g), s.next_y(g), s.ahead().to_f32() * NEXT_ROW_H)
     } else { return 0.0 }
     let most = std.num.max<f32>(tall - room, 0.0)
     let (up, down) = (top + EDGE - p.y, p.y - (top + room - EDGE))
@@ -299,7 +305,7 @@ fn edge_tick(mut s: State, mut cmds: ui.Cmds<Msg>) {
     if pull == 0.0 { return }
     let g = s.grid()
     let .Some(p) = s.press else { return }
-    if p.x < g.rail { scroll_rail(mut s, pull) } else { scroll_next(mut s, pull) }
+    if p.x < g.centre_x() { scroll_rail(mut s, pull) } else { scroll_next(mut s, pull) }
     cmds.after(std.time.millis(16), .EdgeTick)
 }
 
@@ -482,9 +488,9 @@ pub fn held(mut v: ui.View<Msg>, s: State, g: Grid) {
             drop(mut v, "above", std.num.clamp<f32>(snapped(p.y, s.scale) - side * 0.5, 0.0, g.h - side))
             v.row("at", tall(side)) { mut v =>
                 gap(mut v, "left", std.num.clamp<f32>(held_at(s, g, snapped(p.x, s.scale)), 0.0, g.w - side))
-                let edge = v.style(ui.Style { bg: .Some(INK), pad: ui.Insets.xy(HELD_EDGE, HELD_EDGE) })
+                let edge = v.style(ui.Style { bg: .Some(INK), radius: ART_SMALL_R + HELD_EDGE, pad: ui.Insets.xy(HELD_EDGE, HELD_EDGE) })
                 v.stack("box", ui.Box { w: .Fixed { pt: side }, h: .Fill, style: edge }) { mut v =>
-                    cover(mut v, s, "cover", id, HELD, song != NONE && song == s.player.song)
+                    cover(mut v, s, "cover", id, HELD, false)
                 }
             }
         }
@@ -493,8 +499,8 @@ pub fn held(mut v: ui.View<Msg>, s: State, g: Grid) {
     v.on_input() { move e =>
         match e.kind {
             .Move => .Send(.LetGo)
-            .Wheel { dy, .. } if p.x < g.rail => .Send(.ScrollRail(dy))
-            .Wheel { dy, .. } if p.x >= g.w - g.side => .Send(.ScrollNext(dy))
+            .Wheel { dy, .. } if p.x < g.centre_x() => .Send(.ScrollRail(dy))
+            .Wheel { dy, .. } if p.x >= g.side_x() => .Send(.ScrollNext(dy))
             _ => .Pass
         }
     }
@@ -504,7 +510,7 @@ pub fn held(mut v: ui.View<Msg>, s: State, g: Grid) {
 /// waits at the edge of the rail, and beside a narrow one the name makes room for it.
 fn held_at(s: State, g: Grid, x: f32) -> f32 {
     if !(s.goal(g) is .List { .. }) { return x + HELD_BESIDE }
-    if g.compact { g.rail } else { std.num.max<f32>(x + HELD_BESIDE, g.rail - 16.0) }
+    if g.compact { g.centre_x() } else { std.num.max<f32>(x + HELD_BESIDE, g.centre_x() - 16.0) }
 }
 
 /// From the pointer to what it carries.

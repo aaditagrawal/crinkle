@@ -418,7 +418,7 @@ pub fn State.lacks_words(s: State) -> bool {
 pub fn State.slot_height(s: State, g: Grid) -> f32 {
     if s.lyrics_folded || !s.lacks_words() { return 0.0 }
     let n = s.next_rows(g)
-    g.body - (if n > 0 { HEAD_H + n.to_f32() * NEXT_ROW_H } else { 0.0 })
+    g.body - (if n > 0 { next_tile_of(n) + GUT } else { 0.0 })
 }
 
 /// The place for the board on this page, in points; zeros where there is none.
@@ -429,8 +429,7 @@ pub fn State.board_place(s: State) -> (f32, f32) {
         .Playing => if s.player.song == NONE { (0.0, 0.0) } else if !s.board.up { if s.lacks_words() { words_place(s, g) } else { (0.0, 0.0) } } else if s.board.vast { (g.w, g.h) } else { (art_side(g), art_side(g)) }
         _ => {
             let h = s.slot_height(g)
-            // The hairlines keep their point.
-            if h < 96.0 { (0.0, 0.0) } else { (g.side - 1.0, h - 1.0) }
+            if h < 96.0 { (0.0, 0.0) } else { (g.side, h) }
         }
     }
 }

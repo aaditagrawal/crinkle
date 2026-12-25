@@ -439,7 +439,7 @@ pub fn field(mut v: ui.View<Msg>, s: State, w: f32) {
                 let (over, down) = (std.num.min<u64>(col, 2), std.num.min<u64>(row, 2))
                 let pitch = l.pitch.to_f32() / l.scale
                 let size = ui.Size { w: (3 + over).to_f32() * pitch, h: (3 + down).to_f32() * pitch }
-                let left = l.left.to_f32() / l.scale + (col - over).to_f32() * pitch + onto(g.rail, l.scale)
+                let left = l.left.to_f32() / l.scale + (col - over).to_f32() * pitch + onto(g.centre_x(), l.scale)
                 let top = l.top.to_f32() / l.scale + (row - down).to_f32() * pitch + onto(TOP_H, l.scale)
                 let st = v.style(ui.Style { fade_enter: true, transition: .Curve(FLOOD) })
                 v.stack("at", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -461,7 +461,7 @@ priv fn onto(at: f32, scale: f32) -> f32 { (std.f32.ceil(at * scale - 0.001) - a
 
 priv fn layer(mut v: ui.View<Msg>, key: str, size: ui.Size, image: ui.ImageId, opacity: f32, g: Grid, scale: f32) {
     let st = v.style(ui.Style { opacity })
-    v.stack(key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: onto(g.rail, scale), top: onto(TOP_H, scale), right: 0.0, bottom: 0.0 } }) { mut v =>
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: onto(g.centre_x(), scale), top: onto(TOP_H, scale), right: 0.0, bottom: 0.0 } }) { mut v =>
         v.image_styled("image", size, image, st)
     }
 }
