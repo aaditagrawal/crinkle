@@ -728,3 +728,14 @@ test "the window looks for lost events while its frames are on their way, and th
     let until = 5_000_000_000u64
     assert longest_sleep(until - 1, until) == 10 && longest_sleep(until, until) == 60_000 && longest_sleep(0, 0) == 60_000
 }
+
+test "without a server the songs that are not here are told apart, also in a new library, until it is back" {
+    let h = Host {}
+    let s = a_state()
+    assert h.learns(mut s, .Here(.Some([1, 3, 400])))
+    assert s.lib.songs[0].away && !s.lib.songs[1].away && s.lib.songs[2].away && !s.lib.songs[3].away
+    let _ = h.shelve(mut s, a_library())
+    assert s.lib.songs[0].away && !s.lib.songs[1].away
+    assert h.learns(mut s, .Here(.None))
+    assert !s.lib.songs[0].away && !s.lib.songs[2].away
+}

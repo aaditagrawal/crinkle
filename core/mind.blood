@@ -73,6 +73,10 @@ pub struct Mind {
     pub door: Door = .Opening
     pub sign_in_fault: SignInFault = .None
     pub trouble: Trouble = .None
+    /// The songs that can play while the server is away. None: no matter, or not known.
+    pub here: Option<Vec<u32>> = .None
+    /// Counts what `here` was.
+    pub here_rev: u64 = 0
     /// Starred, by song. Shows what the listener did at once.
     pub stars: Vec<bool> = []
     pub faults: Vec<Fault> = []
@@ -141,7 +145,8 @@ pub struct Mind {
     priv mail: Vec<Mail> = []
     priv wishes: Vec<Wish> = []
     priv pinned: Vec<u32> = []
-    priv warmed: u32 = NO_SONG
+    priv warmed: Vec<u32> = []
+    priv on_disk: Vec<bool> = []
 
     // Moments when something is due; 0 is never.
     priv save_at: u64 = 0
@@ -250,12 +255,33 @@ priv fn after(m: Mind) -> Option<Entry> {
     beyond(m)
 }
 
-/// The entry that stands after the current one: songs that can't play are passed over.
-priv fn beyond(m: Mind) -> Option<Entry> {
-    for i in m.queue.at + 1..std.num.max(m.queue.len(), m.queue.at + 1) {
-        if playable(m, m.queue.list[i].song) { return .Some(m.queue.list[i]) }
+/// The entry that stands after the current one: songs that can't play are passed over. While the server is away those not on
+/// this disk are too, unless none is.
+priv fn beyond(m: Mind) -> Option<Entry> { first_from(m, m.queue.at + 1) }
+
+priv fn first_from(m: Mind, from: u64) -> Option<Entry> {
+    let best: Option<Entry> = .None
+    for i in from..std.num.max(m.queue.len(), from) {
+        let e = m.queue.list[i]
+        if !playable(m, e.song) { continue }
+        if is_here(m, e.song) { return .Some(e) }
+        if best is .None { best = .Some(e) }
     }
-    .None
+    best
+}
+
+/// Whether the song can play now, server or not.
+priv fn is_here(m: Mind, song: u32) -> bool {
+    m.here is .None || (song.to_u64() < m.on_disk.len() && m.on_disk[song.to_u64()]) || (m.next is .Some(n) && n.whole && n.song == song)
+}
+
+/// The server is away and this is what is left, or it is back.
+priv fn set_here(mut m: Mind, move rows: Option<Vec<u32>>) {
+    if rows is .None && m.here is .None { return }
+    m.on_disk = Vec.filled(if rows is .Some(_) { m.facts.len() } else { 0 }, false)
+    if rows is .Some(all) { for s in all { if s.to_u64() < m.on_disk.len() { m.on_disk[s.to_u64()] = true } } }
+    m.here = move rows
+    m.here_rev += 1
 }
 
 /// Fewer than `LEFT_MIN` songs that can play come after the current one.
@@ -748,7 +774,8 @@ priv fn put_away(mut m: Mind) {
     m.vows_there = false
     m.promise_at = 0
     m.pinned = []
-    m.warmed = NO_SONG
+    m.warmed = []
+    set_here(mut m, .None)
     m.save_at = 0
     m.place_at = 0
     m.push_at = 0
@@ -981,6 +1008,8 @@ priv fn lost(mut m: Mind, why: Trouble) {
     // No library is the graver line, and only a library takes it away.
     if !(m.trouble is .NoLibrary) { m.trouble = why }
     if m.probe_at == 0 { m.probe_at = m.now.ms + backoff(m.probes) }
+    // What is on the disk is all there is from here on.
+    if m.here is .None { m.work.push(.LookHere) }
 }
 
 priv fn reached(mut m: Mind) { if !(m.trouble is .None) { recover(mut m) } }
@@ -989,6 +1018,8 @@ priv fn recover(mut m: Mind) {
     m.probes = 0
     m.probe_at = 0
     m.trouble = .None
+    set_here(mut m, .None)
+    m.warmed = []
     // What failed just before may have been the server's fault as well.
     forgive_all(mut m)
     m.mail_at = m.now.ms
@@ -1025,6 +1056,7 @@ pub fn Mind.hear(mut m: Mind, move n: News, now: Now) {
             m.knock = 0
             m.door = .Open
             m.trouble = .None
+            set_here(mut m, .None)
             m.parting = .None
             // What waited when the session ended.
             m.mail_at = m.now.ms
@@ -1050,6 +1082,7 @@ pub fn Mind.hear(mut m: Mind, move n: News, now: Now) {
             m.sync_at = 0
             m.probe_at = 0
         }
+        .Here(songs) => if !(m.trouble is .None) { set_here(mut m, .Some(move songs)) }
         .Library { turn, facts, lists } => {
             library(mut m, turn, facts)
             m.lists.renew(lists, turn, m.facts)
@@ -1366,9 +1399,10 @@ priv fn line_up(mut m: Mind) {
         pins.push(e.song)
         if after_that(m, e.key) is .Some(f) {
             pins.push(f.song)
-            if m.next is .Some(n) && n.whole && m.warmed != f.song {
-                m.warmed = f.song
-                m.work.push(.Warm { song: f.song })
+            let ahead = to_come(m, f)
+            if m.next is .Some(n) && n.whole && m.warmed != ahead {
+                m.warmed = ahead.clone()
+                m.work.push(.Warm { songs: ahead })
             }
         }
     }
@@ -1378,12 +1412,24 @@ priv fn line_up(mut m: Mind) {
     }
 }
 
-priv fn after_that(m: Mind, key: u64) -> Option<Entry> {
-    let i = (m.queue.find(key) ?? m.queue.len()) + 1
-    for k in i..std.num.max(m.queue.len(), i) {
-        if playable(m, m.queue.list[k].song) { return .Some(m.queue.list[k]) }
+priv fn after_that(m: Mind, key: u64) -> Option<Entry> { first_from(m, (m.queue.find(key) ?? m.queue.len()) + 1) }
+
+/// How much music is fetched ahead of the next song: enough for a tunnel or a flat without a network, and no more than that,
+/// since many a queue is left after two songs.
+priv const COME_MS: u64 = 20 * 60_000
+priv const COME_SONGS: u64 = 5
+
+/// The songs from `first` on that are worth having on the disk already.
+priv fn to_come(m: Mind, first: Entry) -> Vec<u32> {
+    let out: Vec<u32> = [first.song]
+    let ms = length(m, first.song)
+    let last = first
+    while out.len() < COME_SONGS && ms < COME_MS && after_that(m, last.key) is .Some(e) {
+        if !out.contains(e.song) { out.push(e.song) }
+        ms += length(m, e.song)
+        last = e
     }
-    .None
+    out
 }
 
 /// Saves what is due.

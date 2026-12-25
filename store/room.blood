@@ -1,0 +1,92 @@
+/// How much of the disk the songs may have. Nobody is asked: it follows from what is free.
+namespace store
+
+/// The disk a folder is on, in bytes.
+@derive(Copy, Eq, Show)
+pub struct Room {
+    /// What this user can still write.
+    pub free: u64
+    pub whole: u64
+}
+
+pub shareable service Disk default Disk.Live {
+    /// `.None` when the system won't say.
+    fn room(dir: str) -> Option<Room>
+}
+
+/// `struct statvfs`, which is shorter than this everywhere.
+@repr(C)
+priv struct StatVfs {
+    words: [u64; 32]
+}
+
+pub shareable extern service DiskSys {
+    priv fn statvfs(@ptr path: [u8], mut out: StatVfs) -> i32 = "statvfs"
+}
+
+pub layer Disk.Live: Disk needs { DiskSys } {
+    fn room(dir: str) -> Option<Room> {
+        let path = std.bytes.Bytes.with_capacity(dir.len() + 1)
+        path.push_str(dir)
+        path.push_byte(0)
+        let s = StatVfs { words: [0; 32] }
+        if DiskSys.statvfs(path, mut s) != 0 { return .None }
+        read_room(s.words)
+    }
+}
+
+pub bundle Native = { DiskSys, Disk.Live }
+
+/// Block size, then blocks there are, free, and free for users: 64 bits each on Linux, 32 on macOS.
+priv fn read_room(w: [u64; 32]) -> Option<Room> {
+    let (whole, free) = if std.os.target() is .MacOs { (w[2] & 0xFFFF_FFFF, w[3] & 0xFFFF_FFFF) } else { (w[2], w[4]) }
+    if w[1] == 0 || w[1] > 1 << 30 || whole > 1 << 48 || free > whole || whole == 0 { return .None }
+    .Some(Room { free: free * w[1], whole: whole * w[1] })
+}
+
+priv const GIB: u64 = 1_073_741_824
+/// What the songs get when the disk does not say how full it is.
+pub const SONG_BYTES: u64 = 4 * GIB
+/// More than anybody misses when the server is away.
+priv const SONGS_MOST: u64 = 32 * GIB
+
+/// Room for the song that plays and those that come next, on a disk that is rather full but in no distress.
+priv const SONGS_LEAST: u64 = GIB / 2
+
+/// What stays free whatever happens: a fiftieth of the disk, from 1 to 5 GiB.
+priv fn spare_of(r: Room) -> u64 { std.num.clamp(r.whole / 50, GIB, 5 * GIB) }
+
+/// How many bytes of songs may be here, when `held` of them are: a quarter of what would be free without them, after the
+/// spare, and half a GiB as long as more than 2 GiB would be. It shrinks by itself when something else fills the disk.
+pub fn song_budget(room: Option<Room>, held: u64) -> u64 {
+    let .Some(r) = room else { return SONG_BYTES }
+    let free = r.free.saturating_add(held)
+    let share = std.num.min(free.saturating_sub(spare_of(r)) / 4, SONGS_MOST)
+    if free > 2 * GIB { std.num.max(share, SONGS_LEAST) } else { share }
+}
+
+/// So little is free that not even covers are kept any more: what is left is for the queue and the plays.
+pub fn is_tight(room: Option<Room>) -> bool { room is .Some(r) && r.free < 64 * 1_048_576 }
+
+test "the songs get a quarter of what is free and leave a spare" {
+    let g = GIB
+    assert song_budget(.None, 0) == 4 * g
+    assert song_budget(.Some(Room { free: 105 * g, whole: 400 * g }), 0) == 25 * g
+    // What is here already does not count as taken.
+    assert song_budget(.Some(Room { free: 85 * g, whole: 400 * g }), 20 * g) == 25 * g
+    assert song_budget(.Some(Room { free: 900 * g, whole: 2000 * g }), 0) == 32 * g
+    // Somebody else filled the disk: the next songs still fit while that hurts nobody, and then nothing does.
+    assert song_budget(.Some(Room { free: 5 * g, whole: 400 * g }), 20 * g) == 5 * g
+    assert song_budget(.Some(Room { free: 12 * g, whole: 250 * g }), 0) == 7 * g / 4
+    assert song_budget(.Some(Room { free: 3 * g, whole: 400 * g }), 0) == g / 2
+    assert song_budget(.Some(Room { free: 3 * g / 2, whole: 30 * g }), 0) == g / 8
+    assert song_budget(.Some(Room { free: g, whole: 30 * g }), 0) == 0
+    assert !is_tight(.None) && !is_tight(.Some(Room { free: g, whole: 30 * g })) && is_tight(.Some(Room { free: g / 20, whole: 30 * g }))
+}
+
+test "this disk says how full it is" {
+    provide { Native } {
+        assert Disk.room("/") is .Some(r) && r.whole > GIB && r.free <= r.whole
+        assert Disk.room("/no/such/folder") is .None
+    }
+}

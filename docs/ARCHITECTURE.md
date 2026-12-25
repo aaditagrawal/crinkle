@@ -39,13 +39,59 @@ The C that is left in the shipped program is inside Blood's `ui` package, unchan
 - The first song at a rate the Mac has not played yet starts after 80 to 420 ms.
 - `blood lint` can't take `app`, `core` and `desk` as a whole: it refuses 7 definitions of the external `objc` package.
 
+- The network is IPv4 only: Blood's `http` asks for no other addresses. No proxy is used, whatever `http_proxy` says. HTTP/1.1, TLS 1.3 only.
+  Certificates come from the system's own store. All of this is the package's; none of it is small enough to work around here.
+- What a server that is not Navidrome lacks is missing here too: news from other players come with the next look (15 minutes), plays and
+  ratings made elsewhere within a day, smart playlists can't be told from others.
+
+## What is kept, and until when
+Everything lies in a folder per account (a hash of server and user, 0700, files 0600). The cache folder has a `CACHEDIR.TAG`, on macOS it is
+`~/Library/Caches`; anybody may empty it at any time, also while music plays: it is made anew within moments.
+
+| What | Named by | Room | Asked again |
+|---|---|---|---|
+| Library, playlists | account | one file | small questions at every look, see below |
+| Songs | id, with size and date of the file; converted ones apart | a quarter of what is free after a spare (a fiftieth of the disk, 1 to 5 GiB), 32 GiB at most, and half a GiB as long as more than 2 GiB are free; measured before every song | another size or date: fetched anew. The ETag of a part goes along as `If-Range` |
+| Covers | id and size, 64, 300 or 600 | 256 MB, the least used go; none on a disk with less than 64 MB free | when a song of it changes, and once a day after it was shown (`If-None-Match`); without an ETag after 30 days. None at all: 7 days |
+| Cover textures | id, size, look | 64 MB, 224 pictures | what the disk got anew; the old one stays on show until then |
+| Waveforms | id and version of the file | 32 MB | never |
+| Words | id and version of the file | 16 MB together with the two below | after a day; without a server the old ones do |
+| Artists: songs, who is alike; songs alike | id | | after 7 days, nothing found after an hour |
+| What the server can do (OpenSubsonic extensions) | account | | after a day |
+| Search | not kept, it is done here | | |
+
+**Songs** leave by when they were last played, and some count as played later: with a star 90 days, with five stars 60, with four 30, for every play
+one (50 at most), next in the queue 30 days and six hours less for each place after. The playing one and the two after it never go. Once the next
+song is here, up to five after it or 20 minutes are fetched, one at a time, and none of them pushes out one that comes sooner. An older version's setting of 4 GiB
+was nobody's choice and counts as none.
+
+A converted song has no length until it is over, so room is made for a megabit a second, and it is not kept when it outgrows what may be had. A
+converter that dies in the middle ends its answer like one that is done: the frames at the end tell how far the music goes. When more than 2 s
+are missing the song is asked for again and goes on where it stood; when it ends there once more, that is all there is, and it is
+kept only if no more than a tenth is missing, because libraries guess lengths too. While a song comes, every 8 MB somebody looks whether the disk got tight.
+
+**The library** is on show from the disk before anything is asked. Then: `getScanStatus`, one star, one play and the ratings. When a scan
+moved, the first 100 songs by date of entry and by date of writing are read, further only while they are news, and the number of songs must
+come out right; else, after a full scan, or once a day when it moved, all of it is read. A song that is gone keeps its row and is marked.
+Without Navidrome's own API it is `getIndexes` with `ifModifiedSince`, the stars, and all of it when that says so or a day later.
+
+**Without the server** the songs that are here are played and the queue passes over the others; those are dimmed in every list. Plays, stars
+and edits wait in the state folder, which is no cache, and go out once. The mind asks for what is here when it hears of the trouble, so the
+answer can't come before the question.
+
+**Signing out** deletes library, songs, covers, words and queue of that account. What the server was not told yet stays for its owner. A session
+the server ends by itself deletes nothing. Caches of accounts that nobody opened for 90 days go.
+
+**No page for this.** A number of megabytes is a question put to the listener that the disk can answer better: the songs shrink when room gets
+tight and never take the last of it. The one wish that is left, to leave nothing behind, is signing out.
+
 ## Threads
 UI thread draws and runs `on`, never blocks, never decodes, never touches the network. Workers get jobs by channel and answer by
 channel plus a wake. Audio output thread only copies from a lock-free ring: no locks, no allocation, no I/O. Decoder thread fills it.
 
 ## Non-FLAC files
 `stream?format=raw` for FLAC and WAV. Anything else asks the server for `format=flac` (Navidrome transcodes; no byte ranges, seek
-with `timeOffset`). So one decoder path plays the whole library and there is no codec zoo.
+with `timeOffset`; a server that can't do that is read from the start up to the place). So one decoder path plays the whole library and there is no codec zoo.
 
 ## Reliability
 A failed request retries with jittered backoff; a song that can't play is marked and skipped, never stops the queue. The server answers

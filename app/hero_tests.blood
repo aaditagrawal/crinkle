@@ -18,11 +18,11 @@ test "an album shows its sleeve once, and names an artist only where it is someb
         let r = Rig.new(move s)
         let .Some(sleeve) = r.w.rect_of(row_id(0).child("hero").child("sides").child("sleeve")) else { assert false; return }
         assert sleeve.x == r.s.grid().centre_x() + r.s.grid().margin() && sleeve.w == sleeve_side(r.s.grid()) && sleeve.h == sleeve.w
-        assert r.w.rect_of(row_id(2).index(0).child("in").child("cover")) is .None
+        assert r.w.rect_of(row_id(2).index(0).child("in").child("art").child("cover")) is .None
         assert r.w.rect_of(row_id(2).index(0).child("by")) is .None && r.w.rect_of(row_id(3).index(0).child("by")) is .Some(_)
         // Elsewhere a row has its cover and its artist.
         r.say(.Open(.Songs))
-        assert r.w.rect_of(row_id(2).index(0).child("in").child("cover")) is .Some(_) && r.w.rect_of(row_id(2).index(0).child("by")) is .Some(_)
+        assert r.w.rect_of(row_id(2).index(0).child("in").child("art").child("cover")) is .Some(_) && r.w.rect_of(row_id(2).index(0).child("by")) is .Some(_)
     }
 }
 

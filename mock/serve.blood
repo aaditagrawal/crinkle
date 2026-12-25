@@ -182,6 +182,7 @@ fn Site.send_live(
             out.push_bytes(packet)
             left -= n
         }
+        if end_at != NEVER && tx.sent + out.len() > end_at { out.truncate(end_at - tx.sent) }
         if chunks { tx.push(fd, chunked(out)) } else { tx.push(fd, out) }
         out.clear()
     }
@@ -243,18 +244,26 @@ fn cover_bytes(covers: Mutex<Covers>, pic: u64, side: u64) -> Vec<u8> {
     file
 }
 
-fn cover(lib: Library, covers: Mutex<Covers>, r: Req, id: str) -> Resp {
+/// The picture's edition is looked up by `edition_of`.
+fn cover(lib: Library, state: Mutex<State>, covers: Mutex<Covers>, r: Req, id: str) -> Resp {
     let want = r.num("size", 0)
     let side = if want == 0 { SIDE_MAX } else { std.num.min(want, SIDE_MAX) }
     let found = picture_of(lib, id)
     if found is .None && (id.is_empty() || !names_something(lib, id)) { return sub_error(r, 70, "Artwork not found") }
     let pic = if found is .Some(p) { p.0 } else { NO_ART }
+    let edition = state.with { mut st => st.edition_of(pic) }
     let tag = "\"${hash_text(pic)}\""
+    if edition > 0 {
+        pic = mix2(pic, edition)
+        tag = "\"${hash_text(pic)}\""
+    }
     let a = Resp { kind: if is_png(pic) { "image/png" } else { "image/jpeg" }, body: std.bytes.Bytes.new() }
     if found is .Some(p) {
-        a.head("Cache-Control", if p.1 { "public, max-age=31536000, immutable" } else { "public, no-cache" })
-        a.head("ETag", tag)
-        a.head("Last-Modified", http_date(lib.now - 800 * DAY))
+        a.head("Cache-Control", if p.1 && edition == 0 { "public, max-age=31536000, immutable" } else { "public, no-cache" })
+        if !r.plain {
+            a.head("ETag", tag)
+            a.head("Last-Modified", http_date(lib.now - 800 * DAY))
+        }
         if r.match_tag.contains(tag) {
             a.code = 304
             return a
@@ -271,7 +280,7 @@ fn redirect(to: str) -> Resp {
 }
 
 /// `/_mock/...`: change the faults, start over, look at what was asked.
-fn control(w: World, mut st: State, r: Req) -> Resp {
+fn control(w: World, mut st: State, r: Req, now: u64) -> Resp {
     let what = r.path[7..r.path.len()].clone()
     let o = Out.json()
     match what {
@@ -281,6 +290,7 @@ fn control(w: World, mut st: State, r: Req) -> Resp {
         }
         "clear" => st.faults = []
         "expire" => st.era += 1
+        "library" => if !change_library(w.lib, mut st, r, now) { return fault_text(400, "do is missing or unknown") }
         "reset" => {
             let era = st.era
             st = State.new(w.lib, [])
@@ -348,7 +358,7 @@ fn signed_in(w: World, st: State, r: Req) -> bool {
     token_ok(w.conf, token, w.lib.id(K_USER, 0), st.era)
 }
 
-fn Site.answer(s: Site, state: Mutex<State>, covers: Mutex<Covers>, r: Req, harm: Harm, now: u64) -> Resp {
+fn Site.answer(s: Site, state: Mutex<State>, covers: Mutex<Covers>, r: Req, harm: Harm, now: u64, wall: u64) -> Resp {
     let w: view World = s.world
     if r.method == "OPTIONS" {
         let a = Resp { kind: "", body: std.bytes.Bytes.new() }
@@ -357,16 +367,17 @@ fn Site.answer(s: Site, state: Mutex<State>, covers: Mutex<Covers>, r: Req, harm
         a.head("Access-Control-Max-Age", "300")
         return a
     }
-    if r.path.starts_with("/_mock/") { return state.with { mut st => control(w, mut st, r) } }
+    if r.path.starts_with("/_mock/") { return state.with { mut st => control(w, mut st, r, now) } }
     if harm.status > 0 {
         let a = Resp.text(harm.status, "text/plain; charset=utf-8", "${reason(harm.status)}\n")
-        if harm.retry > 0 { a.head("Retry-After", "${harm.retry}") }
+        if harm.retry > 0 { a.head("Retry-After", if harm.dated { http_date(wall + harm.retry * 1000) } else { "${harm.retry}" }) }
         return a
     }
     if harm.expired { return fault_text(401, "Not authenticated") }
     if !harm.to.is_empty() { return redirect(harm.to) }
     if harm.error != NEVER { return sub_error(r, harm.error, "Injected fault") }
     if harm.html { return Resp.text(200, "text/html; charset=utf-8", PAGE) }
+    if w.conf.plain && !r.path.starts_with("/rest/") { return Resp.text(404, "text/html", "<html><body>Not Found</body></html>") }
     if r.path == "/auth/login" {
         return state.with { mut st =>
             if door_open(mut st.logins, w.conf.limit, now) {
@@ -377,13 +388,13 @@ fn Site.answer(s: Site, state: Mutex<State>, covers: Mutex<Covers>, r: Req, harm
             } else { Resp.text(429, "text/plain; charset=utf-8", "Too Many Requests\n") }
         }
     }
-    if r.path.starts_with("/share/img/") { return cover(w.lib, covers, r, r.path[11..r.path.len()]) }
+    if r.path.starts_with("/share/img/") { return cover(w.lib, state, covers, r, r.path[11..r.path.len()]) }
     if r.path.starts_with("/rest/") {
         let what = endpoint(r.path)
         if what != "getCoverArt" && what != "getAvatar" { return state.with { mut st => subsonic(w, mut st, r, now, harm) } }
         let bad = state.with { mut st => sub_auth(w, mut st, r, now) }
         if bad is .Some(no) { return no }
-        return cover(w.lib, covers, r, r.get("id"))
+        return cover(w.lib, state, covers, r, r.get("id"))
     }
     if r.path.starts_with("/api/") {
         let long = r.method == "GET" && r.get("_sort") != "random"
@@ -419,13 +430,18 @@ fn Site.serve(s: Site, state: Mutex<State>, covers: Mutex<Covers>, fd: std.os.Fd
             r.path = r.path[s.world.conf.base.len()..r.path.len()].clone()
             r.host.push(s.world.conf.base)
         }
+        if s.world.conf.plain && !r.path.starts_with("/_mock/") {
+            r.plain = true
+            // It reads no form in a body.
+            if !r.body.is_empty() { r.query.truncate(r.query.len() - r.formed) }
+        }
         let timer = std.time.Timer.start()
         let own = r.path.starts_with("/_mock/")
         let harm = if own { Harm {} } else { state.with { mut st => harm_for(mut st.faults, r.target, mut st.rng) } }
         if harm.refuse { return }
         wait_ms(harm.delay)
         let now = s.now()
-        let a = s.answer(state, covers, r, harm, now)
+        let a = s.answer(state, covers, r, harm, now, wall_ms())
         if !harm.field.is_empty() && a.kind == "application/json" { a.body = bend(a.body, harm.field, harm.how) }
         let packed = false
         if s.world.conf.gzip && r.gzip && a.body.len() > 1000 && (a.kind == "application/json" || a.kind == "application/xml") {

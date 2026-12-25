@@ -61,12 +61,16 @@ struct Held {
     seen: Atomic<u64>
     /// Since when it is out of sight, 0 while it is shown.
     gone_ns: u64
+    /// The server has another picture by now. This one stays on show until that is here.
+    old: bool
 }
 
 pub struct Covers {
     priv held: Vec<Held>
     priv index: Map<u64, u64>
     priv pending: Set<u64>
+    /// Those of `pending` that began with a picture the server has replaced since.
+    priv late: Set<u64>
     /// Covers that failed to load, so a missing file is asked for once and not on every frame.
     priv failed: Set<u32>
     priv wants: Vec<Atomic<u64>>
@@ -89,7 +93,7 @@ priv fn weight(w: u32, h: u32) -> u64 { ((w.to_u64() * 4 + 127) / 128) * 128 * (
 pub fn Covers.new() -> Covers {
     let wants: Vec<Atomic<u64>> = Vec.with_capacity<Atomic<u64>>(MAX_WANTS)
     for _ in 0..MAX_WANTS { wants.push(Atomic.new(0)) }
-    Covers { held: [], index: Map.new(), pending: Set.new(), failed: Set.new(), wants, want_n: Atomic.new(0), frame: Atomic.new(1), bytes: 0, tide: 0, tide_ns: 0, tints: Map.new(), tinted: Atomic.new(0) }
+    Covers { held: [], index: Map.new(), pending: Set.new(), late: Set.new(), failed: Set.new(), wants, want_n: Atomic.new(0), frame: Atomic.new(1), bytes: 0, tide: 0, tide_ns: 0, tints: Map.new(), tinted: Atomic.new(0) }
 }
 
 /// The picture for `a` if it is on the GPU. If not, it is noted as wanted and the slot stays empty this frame.
@@ -101,20 +105,42 @@ pub fn Covers.get(c: Covers, a: Art) -> ui.ImageId {
         .Some(at) => {
             let held: [Held] = c.held.view_of()
             std.sync.Atomic.store<u64>(held[at].seen, c.frame.load(.Relaxed), .Relaxed)
+            if held[at].old { c.want(a.cover, key) }
             held[at].image
         }
         .None => {
-            if !c.pending.contains(key) && !c.failed.contains(a.cover) {
-                let n = c.want_n.load(.Relaxed)
-                if n < MAX_WANTS {
-                    let wants: [Atomic<u64>] = c.wants.view_of()
-                    std.sync.Atomic.store<u64>(wants[n], key, .Relaxed)
-                    c.want_n.store(n + 1, .Relaxed)
-                }
-            }
+            c.want(a.cover, key)
             ui.ImageId.none()
         }
     }
+}
+
+fn Covers.want(c: Covers, cover: u32, key: u64) {
+    if c.pending.contains(key) || c.failed.contains(cover) { return }
+    let n = c.want_n.load(.Relaxed)
+    if n < MAX_WANTS {
+        let wants: [Atomic<u64>] = c.wants.view_of()
+        std.sync.Atomic.store<u64>(wants[n], key, .Relaxed)
+        c.want_n.store(n + 1, .Relaxed)
+    }
+}
+
+/// The server has another picture for this cover. True when one of it is held or on its way: it is made anew when it is
+/// shown next.
+pub fn Covers.renew(mut c: Covers, cover: u32) -> bool {
+    let _ = c.failed.remove(cover)
+    let _ = c.tints.remove(cover)
+    let held = false
+    for i in 0..c.held.len() {
+        if Art.unpack(c.held[i].key).cover == cover {
+            c.held[i].old = true
+            held = true
+        }
+    }
+    let late: Vec<u64> = []
+    c.pending.for_each { key => if Art.unpack(key).cover == cover { late.push(key) } }
+    for key in late { let _ = c.late.insert(key) }
+    held || !late.is_empty()
 }
 
 /// Starts a frame: what is drawn from here on counts as in use.
@@ -156,6 +182,7 @@ pub fn Covers.len(c: Covers) -> u64 { c.held.len() }
 /// The picture could not be made. Its cover is not asked for again.
 pub fn Covers.fail_art(mut c: Covers, a: Art) {
     let _ = c.pending.remove(a.pack())
+    let _ = c.late.remove(a.pack())
     let _ = c.failed.insert(a.cover)
 }
 
@@ -231,9 +258,10 @@ pub fn Covers.trim(mut c: Covers, mut w: ui.Window, now_ns: u64) needs { ui.Wind
 pub fn Covers.keep(mut c: Covers, a: Art, image: ui.ImageId, bytes: u64) {
     let key = a.pack()
     let _ = c.pending.remove(key)
+    let old = c.late.remove(key)
     if image.is_none() { return }
     c.index.insert(key, c.held.len())
-    c.held.push(Held { key, image, bytes, seen: Atomic.new(c.frame.load(.Relaxed)), gone_ns: 0 })
+    c.held.push(Held { key, image, bytes, seen: Atomic.new(c.frame.load(.Relaxed)), gone_ns: 0, old })
     c.bytes += bytes
 }
 
@@ -253,6 +281,7 @@ fn Covers.drop_at(mut c: Covers, at: u64) -> ui.ImageId {
 pub fn Covers.upload(mut c: Covers, mut w: ui.Window, a: Art, made: view image.Image) needs { ui.WindowHost } {
     c.learn_tint(a, made.pixels.view_of())
     let bytes = weight(made.w, made.h)
+    if c.index.lookup(a.pack()) is .Some(at) { w.release_image(c.drop_at(at)) }
     while c.stalest(bytes) is .Some(at) { w.release_image(c.drop_at(at)) }
     c.keep(a, w.upload_image(made.pixels.view_of(), made.w.to_u64(), made.h.to_u64()), bytes)
 }

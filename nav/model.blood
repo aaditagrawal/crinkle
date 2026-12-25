@@ -45,6 +45,8 @@ pub struct Song {
     /// The server's sort title: articles dropped, lower case.
     pub sort_title: Text = Text {}
     pub language: Text = Text {}
+    /// What to ask its cover by on a server that is not Navidrome. Empty: the album's id, or its own on a compilation.
+    pub cover: Text = Text {}
     pub genres: Span = Span {}
     pub moods: Span = Span {}
     pub credits: Span = Span {}
@@ -115,6 +117,7 @@ pub fn Songs.album(s: Songs, i: u64) -> view str from { s } { s.get(s.list[i].al
 /// A compilation asks per song, because its files may carry their own.
 pub fn Songs.cover(s: Songs, i: u64) -> view str from { s } {
     let song = s.list[i]
+    if !song.cover.is_empty() { return s.get(song.cover) }
     if song.compilation || song.album_id.is_empty() { s.get(song.id) } else { s.get(song.album_id) }
 }
 
@@ -197,6 +200,7 @@ priv fn copy_into(mut m: Maker, mut at: Vec<u32>, from: Songs) {
             album_artist_id: intern(mut m, from.get(old.album_artist_id)),
             sort_title: intern(mut m, from.get(old.sort_title)),
             language: intern(mut m, from.get(old.language)),
+            cover: intern(mut m, from.get(old.cover)),
             ..old
         }
         let g0 = m.labels.len().to_u32()

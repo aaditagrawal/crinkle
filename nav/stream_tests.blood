@@ -66,7 +66,7 @@ test "two versions of a file are never glued together" {
     } {
         let st = open_original(guest(), "s1")?
         let (all, end) = drain(mut st)
-        assert all == "fLaC12" && end is .Some(.Garbled) && st.position() == 6
+        assert all == "fLaC12" && end is .Some(.Changed) && st.position() == 6
         (move st).close()
         assert http.ClientStubCtrl.open_body_count() == 0
     }
@@ -171,5 +171,40 @@ test "a stream knows whether the server gives parts of a file" {
             assert st.can_leap() == ranged && st.size() == 12
             (move st).close()
         }
+    }
+}
+
+/// How opening from byte 6 under a name ends.
+priv fn resumed(move replies: Vec<http.StubReply>, stamp: str) -> (Option<Error>, str) {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}), Script(move replies) } {
+        let e: Option<Error> = try {
+            let st = open_original(guest(), "s1", 6, stamp)?
+            (move st).close()
+            .None
+        } catch { e => .Some(e) }
+        (e, http.ClientStubCtrl.requests()[0].headers.get("if-range") ?? "")
+    }
+}
+
+test "a song kept by halves goes on only when the server still calls it the same" {
+    let same = resumed([part(6, 12, "345678")?], MODIFIED)
+    assert same.0 is .None && same.1 == MODIFIED
+    // From a time before names were kept, nothing can be compared.
+    let unnamed = resumed([part(6, 12, "345678")?], "")
+    assert unnamed.0 is .None && unnamed.1 == ""
+    let other: str = "Thu, 02 Jan 2025 00:00:00 GMT"
+    assert resumed([rich_reply(200, "another file", [("content-type", "audio/flac"), ("content-length", "12")])?], other).0 is .Some(.Changed)
+    // A server that takes no notice of the name still says its own.
+    assert resumed([part(6, 12, "345678")?], other).0 is .Some(.Changed)
+    assert resumed([text_reply(416, "")], other).0 is .Some(.Changed)
+    assert resumed([part(6, 12, "345678")?], "\"tag\"").0 is .None
+}
+
+test "a song that can only be converted from its start is not asked for later" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}) } {
+        let s = guest()
+        s.set_offers(Offers {})
+        let e: Option<Error> = try { let st = open_converted(s, "s1", 42_000)?; (move st).close(); .None } catch { e => .Some(e) }
+        assert e is .Some(.Forbidden) && http.ClientStubCtrl.request_count() == 0
     }
 }

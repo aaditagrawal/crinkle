@@ -142,3 +142,39 @@ priv fn follows(a: FrameHead, b: FrameHead) -> bool {
 priv fn frame_bound(info: Info) -> u64 {
     info.max_block * info.channels.to_u64() * (info.bits.to_u64() + 1) / 8 + 4096
 }
+
+/// How many of the last heads `flac_ms` remembers.
+priv const FEW: u64 = 8
+
+/// How long the music in a FLAC file really is, in milliseconds, whatever its head says: as far as its last frame goes.
+/// `head` are its first bytes, 42 or more, `tail` the last ones before `size`, best 256 KB. `.None` when they don't tell.
+pub fn flac_ms(head: [u8], tail: [u8], size: u64) -> Option<u64> {
+    if head.len() < 42 || std.bytes.load_u32_be(head, 0) != 0x664C6143 || (head[4] & 0x7F) != 0 { return .None }
+    let word = std.bytes.load_u64_be(head, 18)
+    let info = Info {
+        rate: (word >> 44).to_u32()
+        channels: ((word >> 41) & 7).to_u8() + 1
+        bits: ((word >> 36) & 31).to_u8() + 1
+        min_block: std.bytes.load_u16_be(head, 8).to_u64()
+        max_block: std.bytes.load_u16_be(head, 10).to_u64()
+    }
+    if info.rate == 0 || info.max_block == 0 { return .None }
+    // Now and then other bytes look like a frame's head. Two that fit each other are no accident.
+    let late: Vec<FrameHead> = []
+    let end: Option<u64> = .None
+    let at: u64 = 0
+    while at < tail.len() {
+        at = std.bytes.find_byte(tail, at, tail.len(), 0xFF)
+        if at == tail.len() { break }
+        if look(tail, at, info) is .Head(h) {
+            for l in late { if follows(l, h) { end = .Some(h.first + h.block) } }
+            if h.first == 0 && end is .None && tail.len() >= size { end = .Some(h.block) }
+            if late.len() == FEW { let _ = late.try_remove(0) }
+            late.push(h)
+        }
+        at += 1
+    }
+    // A file that is here from end to end and has no frame is empty.
+    if end is .None && tail.len() >= size && late.is_empty() { return .Some(0) }
+    .Some(end? * 1000 / info.rate.to_u64())
+}

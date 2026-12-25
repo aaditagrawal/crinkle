@@ -275,18 +275,33 @@ test "one broken page fails the whole library" {
     }
 }
 
-test "a cover is a picture or an error" {
-    provide {
-        std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}),
-        Script([text_reply(200, "RIFFxxxx"), text_reply(200, r#"{"subsonic-response":{"status":"failed","error":{"code":70}}}"#), text_reply(200, "")]),
-    } {
-        assert load_cover(guest(), "a1", 300)?.len() == 8
-        let e: Option<Error> = try { let _ = load_cover(guest(), "a1", 0)?; .None } catch { e => .Some(e) }
-        let none: Option<Error> = try { let _ = load_cover(guest(), "a1", 0)?; .None } catch { e => .Some(e) }
-        assert e is .Some(.NotFound) && none is .Some(.NotFound)
+/// What came of asking for a cover, in a word, and the header that asked for news.
+priv fn cover_answer(move reply: http.StubReply, tag: str) -> (str, str) {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}), Script([move reply]) } {
+        let got: str = try {
+            match load_cover(guest(), "a1", 300, tag)? {
+                .Same => "same",
+                .None => "none",
+                .Picture { file, tag } => "${file.len()} $tag",
+            }
+        } catch { e => "$e" }
         let sent = http.ClientStubCtrl.requests()
-        assert sent[0].url.ends_with("&id=a1&size=300") && sent[1].url.ends_with("&id=a1")
+        assert sent[0].url.ends_with("&id=a1&size=300")
+        (got, sent[0].headers.get("if-none-match") ?? sent[0].headers.get("if-modified-since") ?? "")
     }
+}
+
+test "a cover is a picture with a name, the one we have, or none" {
+    assert cover_answer(rich_reply(200, "RIFFxxxx", [("etag", "\"v1\"")])?, "") == ("8 \"v1\"", "")
+    let day: str = "Wed, 01 Jan 2025 00:00:00 GMT"
+    assert cover_answer(rich_reply(200, "RIFFxxxx", [("last-modified", day.clone())])?, "") == ("8 $day", "")
+    assert cover_answer(rich_reply(304, "", [("etag", "\"v1\"")])?, "\"v1\"") == ("same", "\"v1\"")
+    assert cover_answer(text_reply(304, ""), day) == ("same", day.clone())
+    assert cover_answer(text_reply(200, r#"{"subsonic-response":{"status":"failed","error":{"code":70}}}"#), "").0 == "none"
+    assert cover_answer(text_reply(200, ""), "").0 == "none" && cover_answer(text_reply(404, ""), "").0 == "none"
+    // Navidrome's own drawing for an album without a picture.
+    assert cover_answer(rich_reply(200, "RIFFxxxx", [("cache-control", "no-store")])?, "").0 == "none"
+    assert cover_answer(text_reply(200, "<html>portal</html>"), "").0 != "none"
 }
 
 test "a play the server already holds is found by its second" {
@@ -304,6 +319,178 @@ test "the library mark waits for a scan" {
     let done = read_mark(r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":false,"count":9,"folderCount":2,"lastScan":"2025-01-01T00:00:00Z"}}}"#)?
     assert done is .Some(m) && m.songs == 9 && m.folders == 2 && m.scanned == 1735689600000
     assert read_mark(r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":true,"count":3}}}"#)? is .None
+}
+
+test "a server asked to wait until a date is waited for from its own clock" {
+    let late = outcome([rich_reply(503, "", [("retry-after", "Wed, 01 Jan 2025 00:02:00 GMT"), ("date", "Wed, 01 Jan 2025 00:00:00 GMT")])?], .Always)
+    assert late.0 is .Some(.Busy(120000)) && late.1 == 1
+    let past = outcome([rich_reply(503, "", [("retry-after", "Wed, 01 Jan 2025 00:00:00 GMT"), ("date", "Wed, 01 Jan 2025 00:02:00 GMT")])?, text_reply(200, OK)], .Always)
+    assert past.0 is .None && past.1 == 2
+}
+
+/// A session on a server that knows nothing newer than 2015.
+priv fn plain_guest() -> Session {
+    let s = guest()
+    s.pass = ""
+    s.offers = Offers {}
+    s
+}
+
+test "a Subsonic server that is not Navidrome is signed in to with a salted sum of the password" {
+    provide {
+        std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}),
+        Script([text_reply(404, "Not Found"), text_reply(200, OK), text_reply(404, "Not Found")]),
+    } {
+        let s = sign_in("music.test", "me", "sesame")?
+        assert s.user() == "me" && s.pass == "" && s.offers() == Offers {} && s.salt.len() == 24
+        assert s.token == std.enc.hex_str(std.crypto.md5("sesame${s.salt}"))
+        let sent = http.ClientStubCtrl.requests()
+        assert sent[1].url.starts_with("https://music.test/rest/ping?u=me&t=${s.token}&s=${s.salt}&") && !sent[1].url.contains("sesame")
+        let t = Session.from_keys(s.keys())?
+        assert t.token == s.token && t.pass == ""
+    }
+    // One that shows a page of its own for what it does not know is a plain one too.
+    provide { std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}), Script([text_reply(404, ""), text_reply(200, OK), text_reply(200, "<html>")]) } {
+        assert sign_in("music.test", "me", "sesame")?.offers() == Offers {}
+    }
+    // Wrong words there are wrong words, and a page that is no server is none.
+    let no: str = r#"{"subsonic-response":{"status":"failed","error":{"code":40}}}"#
+    assert sign_in_error([text_reply(404, ""), text_reply(200, no), text_reply(404, "")], "music.test").0 is .Some(.SignedOut)
+    assert sign_in_error([text_reply(404, "")], "music.test").0 is .Some(.NotFound)
+    // Spring's way of saying that it has no such page.
+    provide {
+        std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}),
+        Script([rich_reply(302, "", [("location", "https://music.test/sub/login?error")])?, text_reply(200, OK), text_reply(404, "")]),
+    } {
+        assert sign_in("https://music.test/sub", "me", "sesame")?.server() == "https://music.test/sub"
+    }
+}
+
+/// What is learned when this answers the question what the server can do.
+priv fn learned(move reply: http.StubReply) -> Result<Offers, Error> {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}), Script([move reply]) } { try { .Ok(load_offers(guest())?) } catch { e => .Err(e) } }
+}
+
+test "what a server can do is only believed when the server says it" {
+    assert learned(text_reply(200, r#"{"subsonic-response":{"status":"ok","type":"navidrome","openSubsonicExtensions":[{"name":"transcodeOffset","versions":[1]}]}}"#)) is .Ok(o) && o.can_leap()
+    // An older server: it does not know the question.
+    for no in [404u16, 405, 410, 501] { assert learned(text_reply(no, "no such page")) is .Ok(o) && o == Offers {} }
+    assert learned(text_reply(200, r#"{"subsonic-response":{"status":"failed","error":{"code":0}}}"#)) is .Ok(o) && o == Offers {}
+    // Somebody between here and there.
+    assert learned(text_reply(200, "<!DOCTYPE html><h1>Welcome to our hotel</h1>")) is .Err(.Garbled)
+    assert learned(text_reply(403, "")) is .Err(.Forbidden)
+    assert learned(text_reply(502, "")) is .Err(.Status(502))
+}
+
+test "a key made on the server signs in without a name beside it" {
+    provide {
+        std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}),
+        Script([
+            text_reply(401, ""),
+            text_reply(200, r#"{"subsonic-response":{"status":"ok","type":"navidrome","openSubsonicExtensions":[{"name":"formPost","versions":[1]},{"name":"apiKeyAuthentication","versions":[1]}]}}"#),
+            text_reply(200, r#"{"subsonic-response":{"status":"ok","tokenInfo":{"username":"ana"}}}"#), text_reply(200, OK),
+        ]),
+    } {
+        let s = sign_in("music.test", "me", "nds_0123456789abcdefghijkl")?
+        assert s.user() == "ana" && s.pass == "" && s.salt == ""
+        let sent = http.ClientStubCtrl.requests()
+        assert !sent[1].url.contains("nds_") && !sent[1].url.contains("u=")
+        assert sent[2].body is .Text(b) && b == "apiKey=nds_0123456789abcdefghijkl&v=1.16.1&c=Crinkle&f=json"
+        let _ = load_genres(Session.from_keys(s.keys())?)?
+        assert http.ClientStubCtrl.requests()[3].url.contains("getGenres?apiKey=nds_")
+    }
+    // A wrong password that is no key is asked for once, as ever.
+    let wrong = sign_in_error([text_reply(401, "{}")], "music.test")
+    assert wrong.0 is .Some(.SignedOut) && wrong.1 == 1
+}
+
+test "an old server is asked the old way" {
+    provide {
+        std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}),
+        Script([
+            text_reply(200, OK), text_reply(200, OK), text_reply(200, OK),
+            text_reply(200, r#"{"subsonic-response":{"status":"ok","playQueue":{"current":"b","position":700,"entry":[{"id":"a"},{"id":"b"}]}}}"#),
+            text_reply(200, r#"{"subsonic-response":{"status":"ok","lyrics":{"artist":"A","title":"T","value":"one\r\ntwo"}}}"#),
+        ]),
+    } {
+        let s = plain_guest()
+        set_star(s, ["x"], true)?
+        report(s, "x", .Playing, 5)?
+        report(s, "x", .Paused, 5)?
+        save_queue(s, ["a", "b"], 1, 700)?
+        let q = load_queue(s)?
+        let l = load_lyrics(s, "x", "A", "T")?
+        assert q.current == 1 && q.position_ms == 700 && l.lines.len() == 2 && l.lines[1].text == "two" && !l.timed
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 5 && sent[0].url.contains("/rest/star?u=me") && sent[1].url.ends_with("&id=x&submission=false")
+        assert sent[2].url.contains("/rest/savePlayQueue?") && sent[2].url.ends_with("&id=a&id=b&current=b&position=700")
+        assert sent[4].url.contains("/rest/getLyrics?") && sent[4].url.ends_with("&artist=A&title=T")
+        // Too long for an address.
+        let many: Vec<str> = []
+        for i in 0..400 { many.push("a-rather-long-song-id-$i") }
+        set_star(s, many, true) ?? ()
+        assert http.ClientStubCtrl.requests()[5].method is .Post
+    }
+}
+
+test "a library without an empty search is read album by album, with the covers it names" {
+    provide {
+        std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}),
+        Script([
+            text_reply(200, OK), text_reply(200, OK), text_reply(200, OK), text_reply(200, OK),
+            text_reply(200, r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"1"},{"id":"2"}]}}}"#),
+            text_reply(200, r#"{"subsonic-response":{"status":"ok","album":{"id":"1","song":[{"id":"a","albumId":"1","coverArt":"al-1"}]}}}"#),
+            text_reply(200, r#"{"subsonic-response":{"status":"ok","album":{"id":"2","song":[{"id":"b","albumId":"2"}]}}}"#),
+        ]),
+    } {
+        let s = plain_guest()
+        let songs = load_songs(mut s)?
+        assert songs.len() == 2 && songs.cover(0) == "al-1" && songs.cover(1) == "2"
+        assert !http.ClientStubCtrl.requests()[0].url.contains("/api/")
+    }
+}
+
+test "a server that tells no scans is asked for changes since the last time" {
+    let count: str = r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":false,"count":9}}}"#
+    provide {
+        std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}),
+        Script([
+            text_reply(200, count), text_reply(200, r#"{"subsonic-response":{"status":"ok","indexes":{"lastModified":1700000000000,"index":[]}}}"#),
+            text_reply(404, ""), text_reply(200, OK),
+        ]),
+    } {
+        let .Some(a) = library_mark(plain_guest())? else { fail std.NotFound {} }
+        assert a.scanned == 1700000000000 && a.songs == 9
+        let .Some(b) = library_mark(plain_guest(), a)? else { fail std.NotFound {} }
+        assert b.scanned == a.scanned && !a.is(b)
+        let sent = http.ClientStubCtrl.requests()
+        assert !sent[1].url.contains("ifModifiedSince") && sent[3].url.ends_with("&ifModifiedSince=1700000000000")
+    }
+}
+
+test "without the list of plays a song's last one tells whether it arrived" {
+    let cases: Vec<(str, u64, bool)> = [("2023-11-14T22:13:20Z", 3, true), ("2023-11-14T20:00:00Z", 3, false), ("2024-01-01T00:00:00Z", 3, true), ("", 0, false), ("", 2, true)]
+    for (played, plays, want) in cases {
+        let one: str = "{\"subsonic-response\":{\"status\":\"ok\",\"song\":{\"id\":\"x\",\"played\":\"$played\",\"playCount\":$plays}}}"
+        provide { std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}), Script([text_reply(200, one)]) } {
+            let s = plain_guest()
+            assert has_play(mut s, "x", 1_700_000_000_500)? == want
+        }
+    }
+}
+
+test "songs that sound alike come first where the server has heard them" {
+    let match_one: str = r#"{"subsonic-response":{"status":"ok","sonicMatch":[{"entry":{"id":"a","title":"A"},"similarity":0.9},{"similarity":0.8,"entry":{"id":"b"}}]}}"#
+    provide {
+        std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}),
+        Script([text_reply(200, match_one), text_reply(200, OK), text_reply(200, r#"{"subsonic-response":{"status":"ok","similarSongs":{"song":[{"id":"c"}]}}}"#)]),
+    } {
+        let s = guest()
+        s.offers = Offers { bits: USUAL.code() | SONIC }
+        assert similar_songs(s, "x", 5)?.len() == 2
+        let got = similar_songs(s, "x", 5)?
+        assert got.len() == 1 && got.id(0) == "c" && http.ClientStubCtrl.request_count() == 3
+    }
 }
 
 test "server events" {

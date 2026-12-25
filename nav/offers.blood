@@ -1,0 +1,88 @@
+/// What a server can do beside the Subsonic API of 2015. Every other server than Navidrome may lack some of it, and each
+/// call then goes the older way: https://opensubsonic.netlify.app/docs/extensions/
+namespace nav
+
+/// The server's extensions in one number to keep.
+@derive(Copy, Eq, Show)
+pub struct Offers { priv bits: u32 = 0 }
+
+/// Parameters in the body of a POST, so that no key is in an address.
+priv const FORM: u32 = 1
+/// Words of a song by its id, with their times.
+priv const WORDS: u32 = 2
+/// A converted song from any second on.
+priv const LEAP: u32 = 4
+/// A queue may hold a song twice.
+priv const QUEUE: u32 = 8
+priv const REPORT: u32 = 16
+/// Songs that sound alike.
+priv const SONIC: u32 = 32
+/// Signing in with a key in place of name and password.
+priv const KEY: u32 = 64
+/// It is Navidrome: covers go by the id of an album or a song, and pictures it makes up are told apart.
+priv const NAVIDROME: u32 = 128
+
+priv const NAMES: [(str, u32); 7] = [
+    ("formPost", FORM), ("songLyrics", WORDS), ("transcodeOffset", LEAP), ("indexBasedQueue", QUEUE), ("playbackReport", REPORT),
+    ("sonicSimilarity", SONIC), ("apiKeyAuthentication", KEY),
+]
+
+/// What every Navidrome of the last years can do, until it was asked.
+priv const USUAL: Offers = Offers { bits: FORM | WORDS | LEAP | QUEUE | REPORT | NAVIDROME }
+
+pub fn Offers.usual() -> Offers { USUAL }
+pub fn Offers.code(o: Offers) -> u32 { o.bits }
+pub fn Offers.of_code(bits: u32) -> Offers { Offers { bits } }
+/// Whether a converted song can start at any second.
+pub fn Offers.can_leap(o: Offers) -> bool { o.has(LEAP) }
+fn Offers.has(o: Offers, what: u32) -> bool { o.bits & what != 0 }
+
+pub fn Session.offers(s: Session) -> Offers { s.offers }
+/// Puts back what `load_offers` once gave.
+pub fn Session.set_offers(mut s: Session, o: Offers) { s.offers = o }
+
+/// Asks the server what it can do. A server that does not know the question can do nothing more. Keep the answer: it changes
+/// only with the server's version. Fails `.Garbled` when something else answers, like the page of a hotel's network.
+pub fn load_offers(s: Session) -> Offers needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let body = try { ask(s, "getOpenSubsonicExtensions", signed(s))? } catch { e => if e is .NotFound || e == Error.Status(405) || e == Error.Status(501) { return Offers {} } else { fail e } }
+    let .Some(o) = read_offers(body) else { fail Error.Garbled }
+    o
+}
+
+/// An answer without a list of extensions gives none of them. `.None`: this is no Subsonic server's answer.
+priv fn read_offers(body: [u8]) -> Option<Offers> {
+    let o = Offers {}
+    let ok = try {
+        let p = std.json.Pull.new(body)
+        if !(p.peek_kind()? is .Object) || !step_into(mut p, "subsonic-response")? || !(p.peek_kind()? is .Object) { return .None }
+        p.enter_object()?
+        while p.next_field_key()? is .Some(k) {
+            if is_key(k, "type") { if text(mut p)? == "navidrome" { o.bits |= NAVIDROME } }
+            else if is_key(k, "openSubsonicExtensions") && p.peek_kind()? is .Array {
+                p.enter_array()?
+                while p.next_elem_kind()? is .Some(kind) {
+                    if !(kind is .Object) { p.skip_value()?; continue }
+                    p.enter_object()?
+                    while p.next_field_key()? is .Some(f) {
+                        if !is_key(f, "name") { p.skip_value()?; continue }
+                        let name = text(mut p)?
+                        for n in NAMES { if n.0 == name { o.bits |= n.1 } }
+                    }
+                }
+            } else { p.skip_value()? }
+        }
+        true
+    } catch { std.json.Bad { .. } => false }
+    if ok { .Some(o) } else { .None }
+}
+
+test "extensions are read by name, and a page of somebody else says nothing" {
+    let got = read_offers(r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","openSubsonic":true,"openSubsonicExtensions":[{"name":"formPost","versions":[1]},{"name":"songLyrics","versions":[1,2]},{"name":"unheardOf","versions":[1]}]}}"#) ?? Offers {}
+    assert got.has(FORM) && got.has(WORDS) && got.has(NAVIDROME) && !got.has(QUEUE) && Offers.of_code(got.code()) == got
+    let other = read_offers(r#"{"subsonic-response":{"status":"ok","type":"gonic","openSubsonicExtensions":[{"name":"apiKeyAuthentication","versions":[1]}]}}"#) ?? Offers {}
+    assert other.has(KEY) && !other.has(NAVIDROME)
+    assert read_offers(std.bytes.of_str("{\"subsonic-response\":{\"status\":\"failed\"}}")) == .Some(Offers {})
+    for odd in ["", "<html>", "[]", "{\"subsonic-response\":7}", "{\"subsonic-response\":{\"openSubsonicExtensions\":[{\"name\":"] {
+        assert read_offers(std.bytes.of_str(odd)) is .None
+    }
+}

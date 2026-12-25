@@ -14,7 +14,7 @@ pub fn main() -> u8 {
         choose_driver()
     }
     provide {
-        ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, desk.Host, sound.Native, EnvSys, KeySys,
+        ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, desk.Host, sound.Native, store.Native, EnvSys, KeySys,
         http.DnsLookup, http.Client.Reactor(nav.network()), http.Client.DecompressWith(nav.unpacking()),
     } {
         try { play(driver)? } catch {
@@ -53,7 +53,7 @@ priv fn font_places() -> Vec<str> needs { std.sys.Fs, desk.Sys } {
 }
 
 priv fn play(driver: Option<str>) -> u8
-    needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, std.sys.Random, std.sys.Process, http.Client, sound.AlsaSys, sound.QueueSys, desk.Panel, desk.Sys, desk.FontSys, EnvSys, KeySys }
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, std.sys.Random, std.sys.Process, http.Client, store.Disk, sound.AlsaSys, sound.QueueSys, desk.Panel, desk.Sys, desk.FontSys, EnvSys, KeySys }
     fails { std.sys.IoError, store.NoHome, core.OpenError } {
     let line = Timeline.open()
     line.mark("main")

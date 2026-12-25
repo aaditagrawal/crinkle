@@ -4,6 +4,17 @@ namespace mock
 const SERVER: str = "0.65.0 (mock)"
 const ARTICLES: str = "The El La Los Las Le Les Os As O A"
 
+/// The endpoints and fields a server without OpenSubsonic does not know.
+const NEWER: [str; 7] = [
+    "getOpenSubsonicExtensions", "getLyricsBySongId", "reportPlayback", "savePlayQueueByIndex", "getPlayQueueByIndex", "tokenInfo",
+    "getTranscodeDecision",
+]
+
+fn is_newer(what: str) -> bool {
+    for n in NEWER { if n == what { return true } }
+    false
+}
+
 fn begin(r: Req, ok: bool) -> Out {
     let f = r.get("f")
     let xml = f != "json" && f != "jsonp"
@@ -15,6 +26,7 @@ fn begin(r: Req, ok: bool) -> Out {
     if xml { o.s("xmlns", "http://subsonic.org/restapi") }
     o.s("status", if ok { "ok" } else { "failed" })
     o.s("version", "1.16.1")
+    if r.plain { return o }
     o.s("type", "navidrome")
     o.s("serverVersion", SERVER)
     o.t("openSubsonic", true)
@@ -61,6 +73,10 @@ fn sub_auth(w: World, mut st: State, r: Req, now: u64) -> Option<Resp> {
     for key in ["u", "v", "c"] {
         if r.get(key).is_empty() && !(key == "u" && !r.get("apiKey").is_empty()) { return .Some(lacking(r, key)) }
     }
+    if !r.get("apiKey").is_empty() && !w.conf.plain {
+        if !r.get("u").is_empty() { return .Some(sub_error(r, 43, "Multiple conflicting authentication mechanisms provided")) }
+        return if r.get("apiKey") == w.conf.key { .None } else { .Some(sub_error(r, 44, "Invalid API key")) }
+    }
     let jwt = r.get("jwt")
     let good = if jwt.is_empty() { password_ok(w.conf, r) } else { token_ok(w.conf, jwt, w.lib.id(K_USER, 0), st.era) }
     let open = door_open(mut st.misses, w.conf.limit, now)
@@ -75,7 +91,7 @@ fn sub_auth(w: World, mut st: State, r: Req, now: u64) -> Option<Resp> {
 
 fn Out.children(mut o: Out, name: str, w: World, st: State, all: [u64]) {
     o.list(name)
-    for i in all { o.child(name, w.lib, st, i) }
+    for i in all { if st.is_here(i) { o.child(name, w.lib, st, i) } }
     o.end_opt(name)
 }
 
@@ -310,9 +326,10 @@ fn decide(w: World, r: Req) -> Resp {
 }
 
 /// The answer for a song's sound. The bytes come later, straight from the disk.
-fn sound(w: World, r: Req, at: u64, gone: bool) -> Resp {
+fn sound(w: World, st: State, r: Req, song: u64, gone: bool) -> Resp {
+    let at = st.file_of(song)
     let s: view Song = w.lib.songs[at]
-    if s.missing || gone {
+    if s.missing || gone || !st.is_here(song) {
         return sub_error(r, 0, "Internal Server Error: open /music/${w.lib.path(at)}: no such file or directory")
     }
     let format = r.get("format")
@@ -326,7 +343,10 @@ fn sound(w: World, r: Req, at: u64, gone: bool) -> Resp {
         a.head("X-Content-Duration", cents(s.ms / 10))
         return a
     }
-    let span = range_of(r.range, s.size)
+    let version = http_date(st.songs[song].touched)
+    // A part of another version than the client has is no use to it.
+    let asked = if r.if_range.is_empty() || r.if_range == version { r.range.clone() } else { "" }
+    let span = range_of(asked, s.size)
     let .Some(part) = span else {
         let bad = Resp.text(416, "text/plain; charset=utf-8", "invalid range: failed to overlap\n")
         bad.head("Content-Range", "bytes */${s.size}")
@@ -334,12 +354,12 @@ fn sound(w: World, r: Req, at: u64, gone: bool) -> Resp {
         return bad
     }
     let a = Resp { kind: s.mime(), body: none, load: .File { song: at, from: part.0, len: part.1 - part.0 + 1 } }
-    if r.range.starts_with("bytes=") {
+    if asked.starts_with("bytes=") {
         a.code = 206
         a.head("Content-Range", "bytes ${part.0}-${part.1}/${s.size}")
     }
     a.head("Accept-Ranges", "bytes")
-    a.head("Last-Modified", http_date(s.created))
+    a.head("Last-Modified", version)
     if endpoint(r.path) != "download" { a.head("X-Content-Duration", cents(s.ms / 10)) } else {
         a.head("Content-Disposition", "attachment; filename=\"${w.lib.id(K_SONG, at)}.${s.suffix()}\"")
     }
@@ -393,6 +413,11 @@ fn Out.queue(mut o: Out, name: str, w: World, st: State, by_index: bool) {
 fn Out.search(mut o: Out, name: str, w: World, st: State, r: Req, rich: bool) {
     let text = r.get("query")
     if text == "\"\"" || text == "*" { text = "" }
+    if w.conf.plain && text.is_empty() {
+        o.open(name)
+        o.close(name)
+        return
+    }
     let artists = Ask { text, mixed: "main", ..span_of(r, "artistCount", "artistOffset", 20) }
     let albums = Ask { text: artists.text.clone(), sort: "name", ..span_of(r, "albumCount", "albumOffset", 20) }
     let songs = Ask { text: artists.text.clone(), sort: "title", ..span_of(r, "songCount", "songOffset", 20) }
@@ -441,6 +466,7 @@ fn extensions(r: Req) -> Resp {
 fn subsonic(w: World, mut st: State, r: Req, now: u64, harm: Harm) -> Resp {
     let lib: view Library = w.lib
     let what = endpoint(r.path)
+    if w.conf.plain && is_newer(what) { return Resp.text(404, "text/html", "<html><body>Not Found</body></html>") }
     if what == "getOpenSubsonicExtensions" { return extensions(r) }
     if sub_auth(w, mut st, r, now) is .Some(bad) { return bad }
     let id = r.get("id")
@@ -531,7 +557,7 @@ fn subsonic(w: World, mut st: State, r: Req, now: u64, harm: Harm) -> Resp {
             o.named("album")
             o.album_start("album", lib, st, at)
             o.list("song")
-            for i in lib.albums[at].first..lib.albums[at].first + lib.albums[at].count { o.child("song", lib, st, i) }
+            for i in lib.albums[at].first..lib.albums[at].first + lib.albums[at].count { if st.is_here(i) { o.child("song", lib, st, i) } }
             o.end_opt("song")
             o.close("album")
         }
@@ -811,10 +837,16 @@ fn subsonic(w: World, mut st: State, r: Req, now: u64, harm: Harm) -> Resp {
             if what == "startScan" && !w.conf.admin { return sub_error(r, 50, "User is not authorized for the given operation") }
             o.open("scanStatus")
             o.t("scanning", false)
-            o.n("count", lib.songs.len())
+            let here: u64 = 0
+            for m in st.songs { if m.away != AWAY { here += 1 } }
+            o.n("count", here)
+            if w.conf.plain {
+                o.close("scanStatus")
+                return finish(r, move o)
+            }
             o.n("folderCount", lib.albums.len())
-            o.time("lastScan", lib.now - DAY / 24)
-            o.s("scanType", "quick")
+            o.time("lastScan", lib.now - DAY / 24 + st.scans * 1000)
+            o.s("scanType", if st.full_scan { "full" } else { "quick" })
             o.n("elapsedTime", 1_500_000_000)
             o.close("scanStatus")
         }
@@ -856,7 +888,7 @@ fn subsonic(w: World, mut st: State, r: Req, now: u64, harm: Harm) -> Resp {
         "stream" | "download" => {
             if id.is_empty() { return lacking(r, "id") }
             let .Some(at) = lib.find(K_SONG, id) else { return sub_error(r, 70, "data not found") }
-            return sound(w, r, at, harm.gone)
+            return sound(w, st, r, at, harm.gone)
         }
         "getTranscodeStream" => {
             let .Some(at) = lib.find(K_SONG, r.get("mediaId")) else { return not_found(r) }

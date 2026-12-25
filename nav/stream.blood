@@ -36,25 +36,33 @@ priv fn stream_patience(first_ms: u64) -> http.ClientTimeout {
     http.ClientTimeout { connect_ms: 8_000, headers_ms: first_ms, total_ms: 0, idle_ms: 20_000 }
 }
 
-/// Opens the file itself from byte `from`. For FLAC and WAV.
-pub fn open_original(s: Session, song: str, from: u64 = 0) -> Stream needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+/// What the server calls this version of the file, empty when it doesn't. Keep it beside the bytes.
+pub fn Stream.stamp(st: Stream) -> str { st.version.clone() }
+
+/// Opens the file itself from byte `from`. For FLAC and WAV. `stamp` is what the server called the bytes before `from`: when
+/// the file is another by now this fails with `.Changed`.
+pub fn open_original(s: Session, song: str, from: u64 = 0, stamp: str = "") -> Stream needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
     let q = signed(s)
     add(mut q, "id", song)
     q.push("&format=raw")
     let st = Stream {
-        body: .None, request: stream_request(s, q, 15_000)?, version: "", original: true, at: from, total: 0, duration_ms: 0,
+        body: .None, request: stream_request(s, q, 15_000)?, version: stamp.clone(), original: true, at: from, total: 0, duration_ms: 0,
     }
     start(move st)?
 }
 
 /// Asks the server for the song as FLAC, from `from_ms` on. For every other format. The answer starts with a new FLAC header,
-/// so its first sample is at `from_ms`. The server has to begin converting first, so give it more time.
+/// so its first sample is at `from_ms`. The server has to begin converting first, so give it more time. One that can only
+/// begin at the start fails with `.Forbidden` for any later time.
 pub fn open_converted(s: Session, song: str, from_ms: u64 = 0) -> Stream needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
     let q = signed(s)
     add(mut q, "id", song)
     q.push("&format=flac")
     // The server takes whole seconds only.
-    if from_ms >= 1000 { add_num(mut q, "timeOffset", from_ms / 1000) }
+    if from_ms >= 1000 {
+        if !s.offers.has(LEAP) { fail Error.Forbidden }
+        add_num(mut q, "timeOffset", from_ms / 1000)
+    }
     let st = Stream {
         body: .None, request: stream_request(s, q, 30_000)?, version: "", original: false, at: 0, total: 0, duration_ms: 0,
     }
@@ -112,6 +120,8 @@ priv fn connect(mut st: Stream) -> Option<Error> needs { http.Client } {
 
 priv fn read_head(mut st: Stream, status: u16, h: http.ClientHeaders) -> Option<Error> {
     if status == 429 || status == 503 { return .Some(Error.Busy(wait_asked(h))) }
+    // The file is shorter now than what is here of it.
+    if status == 416 && st.original && st.at != 0 && st.version != "" { return .Some(Error.Changed) }
     if status != 200 && status != 206 { return .Some(status_fault(status)) }
     let kind = h.get("content-type") ?? ""
     if !(kind.starts_with("audio/") || kind.starts_with("application/ogg") || kind.starts_with("application/octet-stream")) {
@@ -127,15 +137,28 @@ priv fn read_head(mut st: Stream, status: u16, h: http.ClientHeaders) -> Option<
         total = all
         st.ranged = true
     } else {
-        // The whole file from its start: right only when that was asked for. Otherwise it changed on the server.
-        if st.at != 0 { return .Some(Error.Garbled) }
+        // The whole file from its start: right only when that was asked for. Otherwise it changed on the server, or the
+        // server knows no ranges.
+        if st.at != 0 { return .Some(if st.version != "" { Error.Changed } else { Error.Garbled }) }
         total = std.num.parse_u64(h.get("content-length") ?? "0") ?? 0
     }
-    if st.total != 0 && total != st.total { return .Some(Error.Garbled) }
+    if st.total != 0 && total != st.total { return .Some(Error.Changed) }
+    // Some servers send the range whatever name was asked for.
+    let now = stamp_of(h)
+    if st.at != 0 && now != "" && is_other(st.version, now) { return .Some(Error.Changed) }
     st.total = total
-    st.version = h.get("last-modified") ?? ""
+    st.version = now
     .None
 }
+
+/// The name of this version that `If-Range` may ask for: a strong ETag, or else the date.
+priv fn stamp_of(h: http.ClientHeaders) -> str {
+    let tag = h.get("etag") ?? ""
+    if tag.starts_with("\"") { tag } else { h.get("last-modified") ?? "" }
+}
+
+/// Only two names of the same kind can disagree.
+priv fn is_other(old: str, now: str) -> bool { old != "" && old != now && old.starts_with("\"") == now.starts_with("\"") }
 
 /// `bytes 100-199/4000` to 100 and 4000.
 priv fn read_range(v: str) -> Option<(u64, u64)> {

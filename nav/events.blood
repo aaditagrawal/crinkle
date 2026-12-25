@@ -15,13 +15,14 @@ pub enum Change {
 }
 
 /// Follows the server's own event line and calls `tell` for each change, until `Stop.now`. It costs one idle connection and
-/// no polling, and comes back by itself after a break. It fails only for `.Stopped` and `.SignedOut`.
+/// no polling, and comes back by itself after a break. It fails only for `.Stopped`, `.SignedOut` and, where the server has no
+/// such line, `.NotFound`.
 /// Our own stars and plays are not told back to us.
 pub fn watch(s: Session, tell: Change -> ()) needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
     let misses: u64 = 0
     let end = loop {
         let why = follow_events(s, mut misses, tell)
-        if why is .Stopped | .SignedOut { break why }
+        if why is .Stopped | .SignedOut | .NotFound { break why }
         misses += 1
         if misses > 6 {
             try { std.tasks.sleep(std.time.millis(60_000))? } catch { _ => fail Error.Stopped }
@@ -32,6 +33,8 @@ pub fn watch(s: Session, tell: Change -> ()) needs { http.Client, std.tasks.Task
 
 /// One connection, until it ends. Gives the reason.
 priv fn follow_events(s: Session, mut misses: u64, tell: Change -> ()) -> Error needs { http.Client } {
+    // It is a part of Navidrome's own API.
+    if s.pass == "" { return Error.NotFound }
     let req = try {
         // The server speaks every 15 seconds, so 40 of silence is a dead line.
         marked(http.ClientRequest.get("${s.server}/api/events"), s)?.with_header("x-nd-authorization", "Bearer ${s.pass}")?

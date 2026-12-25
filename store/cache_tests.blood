@@ -1,0 +1,248 @@
+/// What the caches do when time, taste, the system or another version of Crinkle gets at them.
+namespace store
+
+/// The note 0.1.0 wrote for a whole song of 103596 bytes, copied from its cache folder.
+priv const OLD_NOTE: str = "0b43484c4659530a06000000010000004e00000000000000ea8c3d4fe10524a816000000625358694262346f357055637173684e477932333069140000003130333539362d31373138303435393333393834ac94010000000000010000000000000000000000ac94010000000000"
+
+test "a song kept by 0.1.0 plays, and a part of one is added to" {
+    provide { std.sys.MemFs } {
+        let a = mem_account()?
+        let (key, tag, total) = ("bSXiBb4o5pUcqshNGy230i", "103596-1718045933984", 103_596u64)
+        std.sys.Fs.make_dir_all("/a/cache/songs")?
+        let note: Vec<u8> = Vec.filled(OLD_NOTE.len() / 2, 0)
+        let _ = std.enc.hex_decode(OLD_NOTE, mut note)?
+        std.sys.Fs.write(note_path("/a/cache/songs", key), note)?
+        std.sys.Fs.write(data_path("/a/cache/songs", key), blob(9, total))?
+        let c = SongCache.open(a, 1_000_000)?
+        assert c.has(key, tag) && c.bytes() == total
+        let got = c.open_song(key, tag, NOW)
+        if move got is .Some(f) {
+            defer SongFile.close(move f)
+            assert f.len()? == total
+        } else { assert false }
+    }
+}
+
+test "what the server calls a song comes back with its other half" {
+    provide { std.sys.MemFs } {
+        let a = mem_account()?
+        {
+            let c = SongCache.open(a, 100_000)?
+            let d = c.start("s1", "v1", 8_000, NOW)?
+            d.set_stamp("Wed, 21 Oct 2015 07:28:00 GMT")
+            let ran = try d.write_at(0, blob(1, 5_000))
+            assert !c.finish(move d, NOW) && ran.is_ok()
+        }
+        let c = SongCache.open(a, 100_000)?
+        let d = c.start("s1", "v1", 8_000, NOW)?
+        let (stamp, ready) = (d.stamp(), d.ready(0))
+        assert !c.finish(move d, NOW)
+        assert stamp == "Wed, 21 Oct 2015 07:28:00 GMT" && ready == 5_000
+        // Another version starts without the old name.
+        let e = c.start("s1", "v2", 8_000, NOW)?
+        let none = e.stamp()
+        assert !c.finish(move e, NOW) && none.is_empty()
+    }
+}
+
+/// How dear each song is: one is starred.
+priv fn starred_one(key: str) -> i64 { if key == "s0" { 90 * 86_400_000 } else { 0 } }
+
+test "a starred song and the queue stay longer than songs used later" {
+    provide { std.sys.MemFs } {
+        let c = SongCache.open(mem_account()?, 40_000)?
+        for i in 0..4 { assert fetch(mut c, "s$i", i, 10_000, NOW + i.to_i64() * 1_000)? }
+        c.favour(starred_one)
+        c.line_up(["s1"])
+        assert fetch(mut c, "s4", 4, 10_000, NOW + 10_000)?
+        assert fetch(mut c, "s5", 5, 10_000, NOW + 11_000)?
+        assert c.has("s0", "v1") && c.has("s1", "v1") && !c.has("s2", "v1") && !c.has("s3", "v1")
+        // Neither stays for good: months later the new ones win.
+        let later = NOW + 100 * 86_400_000
+        for i in 6..10 { assert fetch(mut c, "s$i", i, 10_000, later + i.to_i64())? }
+        assert !c.has("s0", "v1") && !c.has("s1", "v1")
+        assert c.whole().len() == 4
+    }
+}
+
+test "songs used while the clock was years ahead don't outlive the others" {
+    provide { std.sys.MemFs } {
+        let c = SongCache.open(mem_account()?, 30_000)?
+        assert fetch(mut c, "future", 1, 10_000, NOW + 3_650 * 86_400_000)?
+        assert fetch(mut c, "s1", 2, 10_000, NOW)?
+        assert fetch(mut c, "s2", 3, 10_000, NOW + 1_000)?
+        assert plays(mut c, "s1", 2, 10_000, NOW + 2_000) && plays(mut c, "s2", 3, 10_000, NOW + 2_000)
+        assert fetch(mut c, "s3", 4, 10_000, NOW + 3_000)?
+        assert !c.has("future", "v1") && c.has("s1", "v1") && c.has("s2", "v1")
+    }
+}
+
+test "a file the system took away under its note is fetched anew, not filled with zeros" {
+    provide { std.sys.MemFs } {
+        let c = SongCache.open(mem_account()?, 100_000)?
+        fetch_part(mut c, 10_000)?
+        std.sys.Fs.remove(data_path(c.dir, "s1"))?
+        let d = c.start("s1", "v1", 10_000, NOW)?
+        let none = d.have().is_empty()
+        let ran = try fill(mut d, blob(1, 10_000))
+        assert c.finish(move d, NOW) && ran.is_ok() && none
+        assert plays(mut c, "s1", 1, 10_000, NOW)
+    }
+}
+
+/// Puts something private of every kind into an account.
+priv fn live_in(a: Account) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(a.library(), b"titles")?
+    let p = Pack.open(a, "covers", COVER_BYTES)?
+    defer Pack.close(move p)
+    let _ = p.put("a@300", blob(1, 900))?
+    std.sys.Fs.make_dir_all(std.path.join(a.cache, "songs"))?
+    let q = QueueFile.open(a)?
+    defer QueueFile.close(move q)
+    q.save(sample_queue())?
+}
+
+test "signing out leaves nothing private, only what the server has yet to hear" {
+    provide { std.sys.MemFs } {
+        let h = Home { config: "/c", state: "/s", cache: "/k" }
+        let (ana, ben, cid) = (h.account("https://music.example", "ana")?, h.account("https://music.example", "ben")?, h.account("https://music.example", "cid")?)
+        for a in [ana.clone(), ben.clone(), cid.clone()] { live_in(a)? }
+        let o = Outbox.open(ben)?
+        assert o.add("s1", NOW)?
+        save_promises(cid, Promises { stars: [("s1", true)] })?
+        for a in [ana.clone(), ben.clone(), cid.clone()] {
+            assert a.is_there()
+            Account.sign_out(a.clone())
+            assert !std.sys.Fs.exists(a.library())? && !std.sys.Fs.exists(a.cache)? && !a.is_there()
+            assert !std.sys.Fs.exists(std.path.join(a.state, "queue"))?
+        }
+        assert !std.sys.Fs.exists(ana.state)?
+        assert Outbox.open(ben)?.waiting().len() == 1 && load_promises(cid).stars.len() == 1
+        // Coming back works.
+        live_in(h.account("https://music.example", "ana")?)?
+        assert ana.is_there()
+    }
+}
+
+test "the caches of an account nobody used for months go, its plays stay" {
+    provide { std.sys.MemFs } {
+        let h = Home { config: "/c", state: "/s", cache: "/k" }
+        let (ana, ben) = (h.account("https://music.example", "ana")?, h.account("https://music.example", "ben")?)
+        for a in [ana.clone(), ben.clone()] { live_in(a)? }
+        let o = Outbox.open(ben)?
+        assert o.add("s1", NOW)?
+        let then = std.time.Timestamp { ns: NOW * 1_000_000 }
+        for a in [ana.clone(), ben.clone()] { std.sys.Fs.set_times(std.path.join(a.cache, "covers.index"), .Omit, .At(then))? }
+        h.sweep_accounts(ana, NOW + 80 * 86_400_000)
+        assert ben.is_there()
+        h.sweep_accounts(ana, NOW + 100 * 86_400_000)
+        assert ana.is_there() && !std.sys.Fs.exists(ben.cache)? && !std.sys.Fs.exists(ben.library())?
+        assert Outbox.open(ben)?.waiting().len() == 1
+    }
+}
+
+test "backup programs are told to pass over the cache, also after it was deleted" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("cf-tag")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let p = places_in(t.path())
+        let .Some(l) = Lock.take(p)? else { fail std.NotFound {} }
+        defer Lock.release(move l)
+        let tag = std.path.join(p.cache, "CACHEDIR.TAG")
+        assert std.sys.Fs.read_text(tag)?.starts_with("Signature: 8a477f597d28d172789f06886806bc55\n")
+        std.sys.Fs.remove_tree(p.cache)?
+        let a = l.home().account("https://music.example", "ana")?
+        assert std.sys.Fs.exists(tag)? && std.sys.Fs.exists(a.cache)?
+        assert mode_of(p.cache)? == 0o700 && mode_of(a.cache)? == 0o700
+    }
+}
+
+test "answers survive a full disk and a power cut as whole answers or none" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        let _ = std.sim.Disk.run(.Cut { at: 0, before: false })?
+        answers_run()?
+        let steps: u64 = 0
+        if std.sim.Disk.run(.CutState)? is .Cut { edges, .. } { steps = edges }
+        assert steps >= 4
+        for at in 1..=steps {
+            for seed in 0..std.sim.CUT_CRASH_SEEDS {
+                let _ = std.sim.Disk.run(.Reset)?
+                let _ = std.sim.Disk.run(.Cut { at, before: seed % 2 == 0 })?
+                answers_run() ?? ()
+                let _ = std.sim.Disk.run(.CutCrash { seed })?
+                let p = Pack.open(mem_account()?, "answers", ANSWER_BYTES)?
+                defer Pack.close(move p)
+                for i in 0..3u64 { if p.recall("k$i", NOW) is .Some((b, age)) { assert b == blob(i, 500) && age == 0 } }
+                p.keep("k9", blob(9, 500), NOW)?
+                assert p.recall("k9", NOW) is .Some((b, _)) && b == blob(9, 500)
+            }
+        }
+        let _ = std.sim.Disk.run(.Reset)?
+        let p = Pack.open(mem_account()?, "answers", ANSWER_BYTES)?
+        defer Pack.close(move p)
+        p.keep("k1", blob(1, 500), NOW)?
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 100 })
+        assert (try p.keep("k2", blob(2, 500), NOW)).is_err()
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+        assert p.recall("k1", NOW) is .Some((b, _)) && b == blob(1, 500)
+        assert p.recall("k2", NOW) is .None
+        p.keep("k2", blob(2, 500), NOW)?
+        assert p.recall("k2", NOW) is .Some((b, _)) && b == blob(2, 500)
+    }
+}
+
+priv fn answers_run() needs { std.sys.Fs } fails { std.sys.IoError } {
+    let p = Pack.open(mem_account()?, "answers", ANSWER_BYTES)?
+    defer Pack.close(move p)
+    for i in 0..3u64 { p.keep("k$i", blob(i, 500), NOW)? }
+    p.save()?
+}
+
+test "answers know their age, empty ones too, and a clock set back makes them old" {
+    provide { std.sys.MemFs } {
+        let p = Pack.open(mem_account()?, "answers", ANSWER_BYTES)?
+        defer Pack.close(move p)
+        p.keep("words s1", b"la la", 1_000)?
+        p.keep("words s2", [], 1_000)?
+        assert p.recall("words s1", 5_000) is .Some((a, age)) && a == b"la la".to_vec() && age == 4_000
+        assert p.recall("words s2", 1_000) is .Some((a, age)) && a.is_empty() && age == 0
+        assert p.recall("words s3", 1_000) is .None
+        assert p.recall("words s1", 999) is .Some((_, age)) && age == LONG_AGO
+    }
+}
+
+test "a picture keeps its name, and one that is not there is kept as well" {
+    provide { std.sys.MemFs } {
+        let p = Pack.open(mem_account()?, "covers", COVER_BYTES)?
+        defer Pack.close(move p)
+        assert p.put_picture("a@300", Picture { tag: "\"x\"", checked_ms: 5, stamp: 7, file: blob(1, 900) })?
+        assert p.put_picture("b@300", Picture { checked_ms: 6 })?
+        // As 0.1.0 kept them.
+        assert p.put("c@300@7", blob(2, 900))?
+        assert p.get_picture("a@300") is .Some(v) && v.tag == "\"x\"" && v.checked_ms == 5 && v.stamp == 7 && v.file == blob(1, 900)
+        assert p.get_picture("b@300") is .Some(v) && v.file.is_empty() && v.checked_ms == 6
+        assert p.get_picture("c@300@7") is .None && p.get_picture("d@300") is .None
+    }
+}
+
+test "a song fetched ahead never takes the place of one that comes sooner" {
+    provide { std.sys.MemFs } {
+        let c = SongCache.open(mem_account()?, 30_000)?
+        for i in 0..3 { assert fetch(mut c, "s$i", i, 10_000, NOW + i.to_i64())? }
+        c.line_up(["s0", "s1", "s3", "s2", "s4"])
+        // s2 comes later than s3 and goes for it; s4 comes last and finds no room.
+        let d = c.start("s3", "v1", 10_000, NOW + 9, true)?
+        let _ = c.finish(move d, NOW + 9)
+        assert c.has("s0", "v1") && c.has("s1", "v1") && !c.has("s2", "v1")
+        assert fetch(mut c, "s3", 3, 10_000, NOW + 10)?
+        let none: Option<Download> = try c.start("s4", "v1", 10_000, NOW + 11, true)
+        if move none is .Some(d) {
+            let _ = c.finish(move d, NOW + 11)
+            assert false
+        }
+        assert c.has("s0", "v1") && c.has("s1", "v1") && c.has("s3", "v1")
+        // Whoever is played takes it all the same.
+        assert fetch(mut c, "s4", 4, 10_000, NOW + 12)?
+        assert !c.has("s3", "v1")
+    }
+}

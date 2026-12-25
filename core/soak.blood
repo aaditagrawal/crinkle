@@ -40,6 +40,7 @@ priv struct Day {
     lengths: Vec<u32> = []
     order: Vec<u32> = []
     albums: Vec<Vec<u32>> = []
+    album_ids: Vec<str> = []
     starred: Vec<bool> = []
     libraries: u64 = 0
     p: core.Player = core.Player {}
@@ -54,6 +55,10 @@ priv struct Day {
     over: bool = false
     signed_in: bool = false
     covers: u64 = 0
+    /// Covers the server has another picture for.
+    repainted: Vec<u32> = []
+    /// Without the server: the songs said to be here. None while all can play.
+    here: Option<Vec<u32>> = .None
     found: u64 = 0
 
     sent: u64 = 0
@@ -98,7 +103,7 @@ priv struct Day {
 
 pub fn main() -> u8 {
     provide {
-        std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(nav.network()), http.Client.DecompressWith(nav.unpacking()), sound.Native,
+        std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(nav.network()), http.Client.DecompressWith(nav.unpacking()), sound.Native, store.Native,
     } {
         try {
             let url = std.sys.Env.var("SOAK_URL").get()?
@@ -317,13 +322,17 @@ priv fn take_in(mut d: Day, e: core.Event) needs { std.sys.Stdio, std.sys.Clock 
             d.lengths.clear()
             d.starred.clear()
             d.albums.clear()
+            d.album_ids.clear()
             for s in l.songs {
                 d.ids.push(s.id.clone())
                 d.lengths.push(s.ms)
                 d.starred.push(s.starred)
             }
             d.order = l.order.clone()
-            for a in l.albums { d.albums.push(a.songs.clone()) }
+            for a in l.albums {
+                d.albums.push(a.songs.clone())
+                d.album_ids.push(a.id.clone())
+            }
         }
         .Music { obeyed, now: p } => {
             if obeyed > d.sent { blame(mut d, "obeyed $obeyed of ${d.sent} commands") }
@@ -388,6 +397,8 @@ priv fn take_in(mut d: Day, e: core.Event) needs { std.sys.Stdio, std.sys.Clock 
         // Late answers must not show another song's words or shape.
         .Lyrics { song, .. } => if song != d.p.song { blame(mut d, "words of song $song") }
         .Peaks { song, .. } => if song != d.p.song { blame(mut d, "the shape of song $song") }
+        .Repainted(cover) => d.repainted.push(cover)
+        .Here(songs) => d.here = songs.clone()
         .Over => d.over = true
         _ => {}
     }

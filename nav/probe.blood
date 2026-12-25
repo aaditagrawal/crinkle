@@ -56,9 +56,10 @@ priv fn check() needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Rando
     let mark = nav.library_mark(s)?
     say("library mark", t, if mark is .Some(m) { "${m.songs} files" } else { "scanning" })
     t = lap()
-    say("songs changed in a day", t, "${nav.songs_changed(mut s, std.sys.Clock.wall().ns / 1_000_000 - 86_400_000)?.len()}")
+    let day = std.sys.Clock.wall().ns / 1_000_000 - 86_400_000
+    say("songs written in a day", t, "${nav.songs_newest(mut s, .Written, 0, 100)?.0.list.filter({ x => x.updated > day }).len()}")
     t = lap()
-    say("songs played last", t, "${nav.songs_played(mut s, 50)?.len()}")
+    say("songs played last", t, "${nav.songs_newest(mut s, .Played, 0, 50)?.0.len()}")
     t = lap()
     say("plays", t, "${nav.load_plays(mut s, 0)?.len()}")
     t = lap()
@@ -81,9 +82,9 @@ priv fn check() needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Rando
     t = lap()
     say("lyrics", t, "${nav.load_lyrics(s, songs.id(flac))?.lines.len()} lines")
     t = lap()
-    say("cover", t, "${nav.load_cover(s, songs.cover(flac), 300)?.len()} bytes")
+    say("cover", t, "${cover_bytes(nav.load_cover(s, songs.cover(flac), 300)?)} bytes")
     t = lap()
-    let missing: str = try { let _ = nav.load_cover(s, "no-such-id", 300)?; "a picture" } catch { e => "$e" }
+    let missing: str = try { if nav.load_cover(s, "no-such-id", 300)? is .None { "none" } else { "a picture" } } catch { e => "$e" }
     say("cover of nothing", t, missing)
     listen_to(s, songs.id(flac), true)?
     listen_to(s, songs.id(other), false)?
@@ -121,3 +122,5 @@ priv fn read_some(mut st: nav.Stream, want: u64) -> str needs { std.sys.Random, 
         "$head$got bytes of ${st.size()}"
     } catch { e => "$head$got bytes, then $e" }
 }
+
+priv fn cover_bytes(c: nav.Cover) -> u64 { if c is .Picture { file, .. } { file.len() } else { 0 } }

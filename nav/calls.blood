@@ -79,10 +79,15 @@ priv fn found_in(body: [u8], outer: str) -> Found fails { Error } {
 
 /// Songs like a song, an album, an artist, a playlist or a genre: one id fits all. This is Navidrome's instant mix.
 /// Without a music service on the server it mixes the same artist and genre. Never more than 500.
+/// Where the server has heard its songs itself, those that sound alike come first.
 pub fn similar_songs(s: Session, id: str, count: u64) -> Songs needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
     let q = signed(s)
     add(mut q, "id", id)
     add_num(mut q, "count", count)
+    if s.offers.has(SONIC) {
+        let heard = try { matched_songs(ask(s, "getSonicSimilarTracks", q)?)? } catch { e => if e.is_final() { Songs.new() } else { fail e } }
+        if heard.len() > 0 { return heard }
+    }
     subsonic_songs(ask(s, "getSimilarSongs", q)?, "similarSongs", "song")?
 }
 
@@ -113,27 +118,55 @@ pub fn random_songs(s: Session, count: u64, genre: str = "", from_year: u16 = 0,
     subsonic_songs(ask(s, "getRandomSongs", q)?, "randomSongs", "song")?
 }
 
-/// A song's words. No words is an empty `Lyrics`, not a failure.
-pub fn load_lyrics(s: Session, song: str) -> Lyrics needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+/// A song's words. No words is an empty `Lyrics`, not a failure. An old server looks them up by artist and title.
+pub fn load_lyrics(s: Session, song: str, artist: str = "", title: str = "") -> Lyrics needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
     let q = signed(s)
+    if !s.offers.has(WORDS) {
+        if title == "" { return Lyrics {} }
+        add(mut q, "artist", artist)
+        add(mut q, "title", title)
+        return read_old_lyrics(ask(s, "getLyrics", q)?)?
+    }
     add(mut q, "id", song)
     // Word by word where the server knows it. Older ones pass over the question.
     add(mut q, "enhanced", "true")
     read_lyrics(ask(s, "getLyricsBySongId", q)?)?
 }
 
-/// A picture as the server encodes it (WebP, JPEG or PNG), at most `size` pixels on a side, 0 for the original.
+/// What the server has for a cover.
+pub enum Cover {
+    /// The one we have.
+    Same
+    /// None at all: asking again soon gives the same answer.
+    None
+    /// The file as the server encodes it: WebP, JPEG or PNG.
+    Picture { file: Vec<u8>, tag: str }
+}
+
+/// A picture at most `size` pixels on a side, 0 for the original, or nothing new when it is still the one called `tag`.
 /// Take the id from `Songs.cover`; ids of albums, artists and playlists fit too.
-pub fn load_cover(s: Session, id: str, size: u64) -> Vec<u8> needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+pub fn load_cover(s: Session, id: str, size: u64, tag: str = "") -> Cover needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
     let q = signed(s)
     add(mut q, "id", id)
     if size > 0 { add_num(mut q, "size", size) }
-    let body = ask(s, "getCoverArt", q)?
+    let req = marked(http.ClientRequest.get("${s.server}/rest/getCoverArt?$q"), s)?
+    if tag != "" { req = try { (move req).with_header(if tag.contains("\"") { "if-none-match" } else { "if-modified-since" }, tag)? } catch { _ => fail Error.Garbled } }
+    let r = send(req, .Always)?
+    if r.status == 304 { return .Same }
+    if r.status == 404 || r.status == 410 { return .None }
+    if r.status != 200 { fail status_fault(r.status) }
+    let name = r.header("etag") ?? r.header("last-modified") ?? ""
+    // Navidrome draws something for an album without a picture, and says so by forbidding to keep it.
+    let made_up = s.offers.has(NAVIDROME) && name == "" && (r.header("cache-control") ?? "").contains("no-store")
+    let http.ClientResponse { body, .. } = move r
+    if made_up || body.len() == 0 { return .None }
     // A refusal comes as text inside HTTP 200. No picture starts with either character.
-    if body.len() == 0 { fail Error.NotFound }
-    if body[0] == '{' { accept(body)?; fail Error.Garbled }
+    if body[0] == '{' {
+        try { accept(body)? } catch { e => if e.is_final() { return .None } else { fail e } }
+        fail Error.Garbled
+    }
     if body[0] == '<' { fail Error.Garbled }
-    body
+    .Picture { file: move body, tag: name }
 }
 
 /// Stars or unstars songs, albums or artists. Repeating it is harmless. The server ignores ids it does not know.
@@ -173,8 +206,15 @@ pub fn send_plays(s: Session, plays: [Play]) needs { http.Client, std.tasks.Task
 pub enum Playing { Starting, Playing, Paused, Stopped }
 
 /// Tells the server what is playing now, for "now playing" on other clients. It never counts a play: `send_plays` does.
+/// A server without playback reports hears only that a song began or goes on.
 pub fn report(s: Session, song: str, state: Playing, position_ms: u64) needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
     let q = signed(s)
+    if !s.offers.has(REPORT) {
+        if state is .Paused | .Stopped { return }
+        add(mut q, "id", song)
+        q.push("&submission=false")
+        return accept(tell(s, "scrobble", move q, .Always)?)?
+    }
     q.push("&mediaType=song&ignoreScrobble=true")
     add(mut q, "mediaId", song)
     add_num(mut q, "positionMs", position_ms)
@@ -187,15 +227,17 @@ pub fn report(s: Session, song: str, state: Playing, position_ms: u64) needs { h
 pub fn save_queue(s: Session, songs: [str], current: u64, position_ms: u64) needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
     let q = signed(s)
     for id in songs { add(mut q, "id", id) }
+    let by_place = s.offers.has(QUEUE)
     if songs.len() > 0 {
-        add_num(mut q, "currentIndex", if current < songs.len() { current } else { 0 })
+        let at = if current < songs.len() { current } else { 0 }
+        if by_place { add_num(mut q, "currentIndex", at) } else { add(mut q, "current", songs[at]) }
         add_num(mut q, "position", position_ms)
     }
-    accept(tell(s, "savePlayQueueByIndex", move q, .Always)?)?
+    accept(tell(s, if by_place { "savePlayQueueByIndex" } else { "savePlayQueue" }, move q, .Always)?)?
 }
 
 pub fn load_queue(s: Session) -> QueueState needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
-    read_queue(ask(s, "getPlayQueueByIndex", signed(s))?)?
+    if s.offers.has(QUEUE) { read_queue(ask(s, "getPlayQueueByIndex", signed(s))?)? } else { read_queue(ask(s, "getPlayQueue", signed(s))?, "playQueue")? }
 }
 
 /// Makes a playlist and gives it back. After `Cut` or `Timeout` it may exist: look before trying again.

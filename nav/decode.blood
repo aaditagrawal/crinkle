@@ -223,6 +223,7 @@ priv fn SongReader.song(mut r: SongReader, mut p: std.json.Pull) fails { std.jso
                 else if is_key(k, "channels") { s.channels = num_u8(mut p)? }
                 else if is_key(k, "playDate") { s.played = date(mut p)? }
                 else if is_key(k, "sortName") { s.sort_title = r.word(mut p)? }
+                else if is_key(k, "coverArt") { s.cover = r.word(mut p)? }
                 else { known = false }
             },
             9 => {
@@ -450,12 +451,33 @@ priv fn step_into(mut p: std.json.Pull, key: str) -> bool fails { std.json.Bad }
     false
 }
 
-/// The songs at `outer.inner` of an OpenSubsonic answer. None is an empty answer, not a failure.
+/// The songs at `outer.inner` of an OpenSubsonic answer, or at `outer` itself. None is an empty answer, not a failure.
 priv fn subsonic_songs(body: [u8], outer: str, inner: str) -> Songs fails { Error } {
     let r = SongReader.new(body.len() / 1100 + 1)
     try {
         let p = std.json.Pull.new(body)
-        if seek(mut p, outer)? && step_into(mut p, inner)? { r.songs(mut p)? }
+        if seek(mut p, outer)? && (inner == "" || step_into(mut p, inner)?) { r.songs(mut p)? }
+    } catch {
+        std.json.Bad { .. } => fail Error.Garbled,
+        _ => ?,
+    }
+    let SongReader { make, .. } = move r
+    finish(move make)?
+}
+
+/// Songs that sound alike, each inside a match.
+priv fn matched_songs(body: [u8]) -> Songs fails { Error } {
+    let r = SongReader.new(body.len() / 1100 + 1)
+    try {
+        let p = std.json.Pull.new(body)
+        if seek(mut p, "sonicMatch")? && p.peek_kind()? is .Array {
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(kind) {
+                if !(kind is .Object) { p.skip_value()?; continue }
+                p.enter_object()?
+                while p.next_field_key()? is .Some(k) { if is_key(k, "entry") { r.songs(mut p)? } else { p.skip_value()? } }
+            }
+        }
     } catch {
         std.json.Bad { .. } => fail Error.Garbled,
         _ => ?,
@@ -475,17 +497,21 @@ priv fn accept(body: [u8]) fails { Error } {
     }
 }
 
-priv fn read_queue(body: [u8]) -> QueueState fails { Error } {
+/// `name` is that of the answer's list.
+priv fn read_queue(body: [u8], name: str = "playQueueByIndex") -> QueueState fails { Error } {
     let r = SongReader.new(body.len() / 1100 + 1)
     let q = QueueState {}
     let asked: Option<u64> = .None
+    let current: str = ""
     try {
         let p = std.json.Pull.new(body)
-        if seek(mut p, "playQueueByIndex")? && p.peek_kind()? is .Object {
+        // The older answer names the current song itself.
+        if (seek(mut p, name)?) && p.peek_kind()? is .Object {
             p.enter_object()?
             while p.next_field_key()? is .Some(k) {
                 if is_key(k, "entry") { r.songs(mut p)? }
                 else if is_key(k, "currentIndex") { asked = .Some(num_u64(mut p)?) }
+                else if is_key(k, "current") { current = text(mut p)? }
                 else if is_key(k, "position") { q.position_ms = num_u64(mut p)? }
                 else if is_key(k, "changed") { q.changed = date(mut p)? }
                 else if is_key(k, "changedBy") { q.changed_by = text(mut p)? }
@@ -498,9 +524,23 @@ priv fn read_queue(body: [u8]) -> QueueState fails { Error } {
     }
     let SongReader { make, .. } = move r
     q.songs = finish(move make)?
+    if asked is .None { asked = q.songs.find(current) }
     // The server drops deleted songs from the list and not from the index.
     if asked is .Some(i) && i < q.songs.len() { q.current = i } else { q.position_ms = 0 }
     q
+}
+
+/// The words as servers gave them before there were times: one text, whoever's song it is.
+priv fn read_old_lyrics(body: [u8]) -> Lyrics fails { Error } {
+    let l = Lyrics {}
+    try {
+        let p = std.json.Pull.new(body)
+        if seek(mut p, "lyrics")? && step_into(mut p, "value")? {
+            let whole: str = text(mut p)?.trim()
+            if whole != "" { for line in whole.split("\n") { l.lines.push(Line { text: line.trim() }) } }
+        }
+    } catch { std.json.Bad { .. } => fail Error.Garbled, _ => ? }
+    l
 }
 
 priv fn read_lyrics(body: [u8]) -> Lyrics fails { Error } {

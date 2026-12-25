@@ -27,6 +27,7 @@ pub fn Catalog.album(c: Catalog, i: u64) -> view str from { c } { c.get(c.list[i
 
 /// The id to ask covers for: the album's, or the song's own on a compilation.
 pub fn Catalog.cover(c: Catalog, i: u64) -> view str from { c } {
+    if !c.list[i].cover.is_empty() { return c.get(c.list[i].cover) }
     if c.list[i].compilation || c.list[i].album_id.is_empty() { c.id(i) } else { c.get(c.list[i].album_id) }
 }
 
@@ -63,7 +64,7 @@ priv fn Binder.add(mut b: Binder, s: nav.Song, genres: [nav.Text], moods: [nav.T
     let one = nav.Song {
         id: b.word(get(s.id)), title: b.word(get(s.title)), artist: b.word(get(s.artist)), artist_id: b.word(get(s.artist_id))
         album: b.word(get(s.album)), album_id: b.word(get(s.album_id)), album_artist: b.word(get(s.album_artist))
-        album_artist_id: b.word(get(s.album_artist_id)), sort_title: b.word(get(s.sort_title)), language: b.word(get(s.language))
+        album_artist_id: b.word(get(s.album_artist_id)), sort_title: b.word(get(s.sort_title)), language: b.word(get(s.language)), cover: b.word(get(s.cover))
         ..s
     }
     let at = b.out.labels.len().to_u32()
@@ -83,7 +84,10 @@ pub fn Catalog.renew(old: Catalog, fresh: nav.Songs) -> Catalog {
     let b = Binder { out: Catalog {}, words: Map.new() }
     for i in 0..old.len() {
         match fresh.find(old.id(i).to_owned()) {
-            .Some(at) => b.add(fresh.list[at], fresh.genres(at), fresh.moods(at), fresh.credits(at), { t => fresh.get(t) })
+            .Some(at) => {
+                b.add(with_date(fresh.list[at], old.list[i]), fresh.genres(at), fresh.moods(at), fresh.credits(at), { t => fresh.get(t) })
+                if is_undated(fresh.list[at], old.list[i]) { b.out.list[i].language = b.word(old.get(old.list[i].language)) }
+            }
             .None => b.add(nav.Song { missing: true, ..old.list[i] }, old.genres(i), old.moods(i), old.credits(i), { t => old.get(t) })
         }
     }
@@ -94,20 +98,104 @@ pub fn Catalog.renew(old: Catalog, fresh: nav.Songs) -> Catalog {
     out
 }
 
-/// `old` with these stars and these plays. `.None` when nothing is different.
-pub fn Catalog.touch_up(old: Catalog, starred: nav.Songs, played: nav.Songs) -> Option<Catalog> {
+/// OpenSubsonic does not say when a file was written. While its size is the same it is taken to be the file it was: another
+/// date would make every song and cover on the disk another one.
+priv fn with_date(now: nav.Song, was: nav.Song) -> nav.Song {
+    if is_undated(now, was) { nav.Song { updated: was.updated, has_lyrics: now.has_lyrics || was.has_lyrics, ..now } } else { now }
+}
+
+priv fn is_undated(now: nav.Song, was: nav.Song) -> bool { now.updated == 0 && now.size == was.size }
+
+/// `old` with these songs in place of their older selves and new ones at the end. A song that is gone from the server and was
+/// never here is left out. `.None` when nothing is different.
+pub fn Catalog.lay_over(old: Catalog, some: nav.Songs) -> Option<Catalog> {
+    let news = false
+    for i in 0..some.len() {
+        if old.find(some.id(i)) is .Some(at) { if !old.is_told(at, some, i) { news = true } } else if !some.list[i].missing { news = true }
+    }
+    if !news { return .None }
+    let b = Binder { out: Catalog {}, words: Map.new() }
+    for i in 0..old.len() {
+        match some.find(old.id(i).to_owned()) {
+            .Some(at) => b.add(with_date(some.list[at], old.list[i]), some.genres(at), some.moods(at), some.credits(at), { t => some.get(t) })
+            .None => b.add(old.list[i], old.genres(i), old.moods(i), old.credits(i), { t => old.get(t) })
+        }
+    }
+    for i in 0..some.len() {
+        if !some.list[i].missing && old.find(some.id(i)) is .None { b.add(some.list[i], some.genres(i), some.moods(i), some.credits(i), { t => some.get(t) }) }
+    }
+    let Binder { out, .. } = move b
+    .Some(move out)
+}
+
+/// Whether row `at` says of the file what the server's song `i` says. Stars, plays and ratings are asked for elsewhere.
+priv fn Catalog.is_told(c: Catalog, at: u64, some: nav.Songs, i: u64) -> bool {
+    let (a, b) = (c.list[at], some.list[i])
+    if a.missing || b.missing { return a.missing == b.missing }
+    a.updated == b.updated && a.size == b.size && a.duration_ms == b.duration_ms && a.track == b.track && a.disc == b.disc && a.year == b.year
+        && a.compilation == b.compilation && c.get(a.title) == some.get(b.title) && c.get(a.artist) == some.get(b.artist)
+        && c.get(a.album_id) == some.get(b.album_id) && c.get(a.album) == some.get(b.album) && c.get(a.album_artist) == some.get(b.album_artist)
+}
+
+/// Whether the list the server gave, newest first, may go on with news: its last song that means anything here is one.
+pub fn Catalog.ends_new(c: Catalog, page: nav.Songs) -> bool {
+    for k in 0..page.len() {
+        let i = page.len() - 1 - k
+        if c.find(page.id(i)) is .Some(at) { return !c.is_told(at, page, i) }
+        if !page.list[i].missing { return true }
+    }
+    true
+}
+
+/// How many songs the server still has.
+pub fn Catalog.here(c: Catalog) -> u64 {
+    let n: u64 = 0
+    for s in c.list { if !s.missing { n += 1 } }
+    n
+}
+
+/// Whether the stars here are the server's, going by how many it has and its newest one.
+pub fn Catalog.knows_stars(c: Catalog, newest: nav.Songs, all: u64) -> bool {
+    let n: u64 = 0
+    for s in c.list { if s.starred > 0 && !s.missing { n += 1 } }
+    if n != all { return false }
+    if newest.len() == 0 { return all == 0 }
+    c.find(newest.id(0)) is .Some(at) && c.list[at].starred == newest.list[0].starred
+}
+
+/// Whether the last play of this list is known here.
+pub fn Catalog.knows_play(c: Catalog, played: nav.Songs) -> bool {
+    if played.len() == 0 { return true }
+    let i = played.len() - 1
+    if played.list[i].played == 0 { return true }
+    c.find(played.id(i)) is .Some(at) && c.list[at].played == played.list[i].played && c.list[at].plays == played.list[i].plays
+}
+
+/// `old` with these plays. `.None` when nothing is different.
+pub fn Catalog.play_up(old: Catalog, played: nav.Songs) -> Option<Catalog> {
     let list = old.list.clone()
     let news = false
     for i in 0..played.len() {
+        if played.list[i].played == 0 { continue }
         if old.find(played.id(i)) is .Some(at) && (list[at].plays != played.list[i].plays || list[at].played != played.list[i].played) {
             list[at].plays = played.list[i].plays
             list[at].played = played.list[i].played
             news = true
         }
     }
+    if !news { return .None }
+    let c = old.clone()
+    c.list = move list
+    .Some(move c)
+}
+
+/// `old` with these stars and no others. `.None` when nothing is different.
+pub fn Catalog.star_up(old: Catalog, starred: nav.Songs) -> Option<Catalog> {
+    let list = old.list.clone()
+    let news = false
     for i in 0..list.len() {
         let now: i64 = if starred.find(old.id(i).to_owned()) is .Some(at) { std.num.max<i64>(starred.list[at].starred, 1) } else { 0 }
-        if (list[i].starred > 0) != (now > 0) {
+        if list[i].starred != now {
             list[i].starred = now
             news = true
         }
@@ -163,7 +251,7 @@ pub fn Catalog.write(c: Catalog, mut b: std.bytes.Bytes) {
         put_text(mut b, p.name)
     }
     for s in c.list {
-        for t in [s.id, s.title, s.artist, s.artist_id, s.album, s.album_id, s.album_artist, s.album_artist_id, s.sort_title, s.language] { put_text(mut b, t) }
+        for t in [s.id, s.title, s.artist, s.artist_id, s.album, s.album_id, s.album_artist, s.album_artist_id, s.sort_title, s.language, s.cover] { put_text(mut b, t) }
         for r in [s.genres, s.moods, s.credits] { put_span(mut b, r) }
         b.push_u64_le(s.size)
         for n in [s.added, s.updated, s.played, s.starred] { b.push_u64_le(std.num.max<i64>(n, 0).to_u64()) }
@@ -185,8 +273,8 @@ priv fn read_gain(mut r: std.bytes.Reader) -> Option<Option<f32>> {
     .Some(if g.is_nan() { .None } else { .Some(g) })
 }
 
-/// Reads what `write` wrote. `.None` when it ends early or makes no sense.
-pub fn Catalog.read(mut r: std.bytes.Reader) -> Option<Catalog> {
+/// Reads what `write` wrote, `old` from before a song could name its cover. `.None` when it ends early or makes no sense.
+pub fn Catalog.read(mut r: std.bytes.Reader, old: bool = false) -> Option<Catalog> {
     let words = r.u64_le()?
     let labels = r.u64_le()?
     let people = r.u64_le()?
@@ -200,7 +288,7 @@ pub fn Catalog.read(mut r: std.bytes.Reader) -> Option<Catalog> {
         let s = nav.Song {
             id: read_text(mut r)?, title: read_text(mut r)?, artist: read_text(mut r)?, artist_id: read_text(mut r)?, album: read_text(mut r)?
             album_id: read_text(mut r)?, album_artist: read_text(mut r)?, album_artist_id: read_text(mut r)?, sort_title: read_text(mut r)?
-            language: read_text(mut r)?, genres: read_span(mut r)?, moods: read_span(mut r)?, credits: read_span(mut r)?, size: r.u64_le()?
+            language: read_text(mut r)?, cover: (if old { nav.Text {} } else { read_text(mut r)? }), genres: read_span(mut r)?, moods: read_span(mut r)?, credits: read_span(mut r)?, size: r.u64_le()?
             added: r.i64_le()?, updated: r.i64_le()?, played: r.i64_le()?, starred: r.i64_le()?
             duration_ms: r.u32_le()?, plays: r.u32_le()?, sample_rate: r.u32_le()?, kbps: r.u32_le()?
             track_gain: read_gain(mut r)?, album_gain: read_gain(mut r)?, track_peak: read_gain(mut r)?, album_peak: read_gain(mut r)?

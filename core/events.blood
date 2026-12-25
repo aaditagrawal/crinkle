@@ -64,6 +64,10 @@ pub enum Event {
     Found { query: str, found: Found }
     /// The file as the server sent it, or none when it has none or can't be reached.
     Cover { ask: CoverAsk, file: Option<Vec<u8>> }
+    /// The server has another picture for this cover than before: ask for it again.
+    Repainted(u32)
+    /// Without a server only these songs can play, or none of this holds any more.
+    Here(Option<Vec<u32>>)
     Door { door: Door, fault: SignInFault }
     Trouble(Trouble)
     /// So many commands have been carried out, and all that came of them was told before this.

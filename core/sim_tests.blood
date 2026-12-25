@@ -66,6 +66,10 @@ priv struct Sim {
     /// The stars and edits on the disk.
     promised: Vec<Promise> = []
     promised_stars: Vec<(u32, bool)> = []
+    /// The songs last asked to be fetched ahead.
+    warmed: Vec<u32> = []
+    /// What is on the disk, every third song unless told.
+    at_hand: Option<Vec<u32>> = .None
 }
 
 priv fn new_sim(songs: u32, w: Weather) -> Sim {
@@ -159,6 +163,11 @@ priv fn work_all(mut s: Sim, mut t: std.Tape) {
                 post(mut s, d, .Synced { turn, ok: true })
             }
             .Probe => if !chance(mut t, s.weather.lose_request) { post(mut s, lag(mut t, s), .Reached) } else { post(mut s, 1, .Lost(.Offline)) }
+            .LookHere => {
+                let rows: Vec<u32> = []
+                for i in 0..s.songs { if i % 3 == 0 { rows.push(i) } }
+                post(mut s, lag(mut t, s), .Here(s.at_hand.clone() ?? rows))
+            }
             .Load { token, song, from_ms, play } => {
                 s.loads += 1
                 s.token = token
@@ -209,7 +218,8 @@ priv fn work_all(mut s: Sim, mut t: std.Tape) {
                 post(mut s, 1, .Clock { token, ms, moving: s.runs })
             }
             .Volume { level } => s.level = level
-            .Pin { .. } | .Warm { .. } | .Heard { .. } | .Report { .. } => {}
+            .Warm { songs } => s.warmed = move songs
+            .Pin { .. } | .Heard { .. } | .Report { .. } => {}
             .SaveSettings => if !s.dead_disk { post(mut s, 2, .SettingsSaved(!s.full_disk)) }
             .Unload => {
                 s.token = 0

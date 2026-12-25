@@ -9,6 +9,8 @@ pub struct Host {
     /// Commands sent. News from before the last one must not undo what the window already shows.
     priv sent: u64 = 0
     priv faults: Map<u32, Fault> = Map.new()
+    /// While the server is away: the songs that can play without it.
+    priv here: Option<Vec<u32>> = .None
     priv shuffled: bool = false
     /// Whether there is something after and before the current song.
     priv can_next: bool = false
@@ -203,6 +205,7 @@ priv fn Host.insert(mut h: Host, s: State, move songs: Vec<u32>, to: u64, mut ou
 priv fn Host.leave(mut h: Host) {
     h.list.clear()
     h.faults.clear()
+    h.here = .None
     h.source = ""
     h.who = ""
     h.shuffled = false
@@ -470,6 +473,7 @@ pub fn Host.shelve(mut h: Host, mut s: State, move lib: Library) -> Errand {
         let was = std.mem.replace(mut s.lib, move lib)
         s.field.turn += 1
         h.faults.for_each { song, fault => if song.to_u64() < s.lib.songs.len() { s.lib.songs[song.to_u64()].fault = fault } }
+        if h.here is .Some(rows) { mark_away(mut s, .Some(rows)) }
         follow_pages(mut s, was)
         follow_found(mut s, was)
         h.worn = .Some(move was)
@@ -638,6 +642,12 @@ priv fn Host.accept(mut h: Host, mut s: State, move e: core.Event) -> bool {
             true
         }
         .Library(_) | .Cover { .. } | .Obeyed(_) => false
+        .Repainted(cover) => s.covers.renew(cover)
+        .Here(rows) => {
+            h.here = move rows
+            if h.here is .Some(some) { mark_away(mut s, .Some(some)) } else { mark_away(mut s, .None) }
+            true
+        }
         .Kin { artist, songs, like } => s.learn_kin(Kin { id: move artist, songs: move songs, like: move like })
         .Rate { song, stars } => {
             let i = song.to_u64()
@@ -646,6 +656,13 @@ priv fn Host.accept(mut h: Host, mut s: State, move e: core.Event) -> bool {
             true
         }
     }
+}
+
+/// Tells the songs that can play without the server, `here`, from those that can't. With none every song can again.
+priv fn mark_away(mut s: State, here: Option<view Vec<u32>>) {
+    let away = !(here is .None)
+    for song in mut s.lib.songs { song.away = away }
+    if here is .Some(rows) { for i in rows.view_of() { if i.to_u64() < s.lib.songs.len() { s.lib.songs[i.to_u64()].away = false } } }
 }
 
 /// Moves a song to the ring its star and its plays put it in now. Its place in there is right again with the next library.
@@ -860,7 +877,7 @@ pub fn Shop.close(move p: Shop) needs { std.sys.Net } {
 }
 
 /// Writes the cover under a name no panel has seen, since they keep pictures by name, and takes the old ones away.
-priv fn Shop.lay(p: Shop, c: core.Core, cover: u32) -> str needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs } {
+priv fn Shop.lay(p: Shop, c: core.Core, cover: u32) -> str needs { store.Disk, http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Clock, std.sys.Fs } {
     let file = c.load_cover(core.CoverAsk { cover, size: 600 })
     let _ = try std.sys.Fs.remove_tree(p.folder)
     let .Some(bytes) = move file else { return "" }
@@ -882,7 +899,7 @@ fn Shop.give(p: Shop, move job: Job) {
 }
 
 /// Does jobs from `jobs` or `waits` until it closes. Run two on `jobs` and one on `waits`, each in its own fork.
-pub fn Shop.help(p: Shop, from: std.sync.Channel<Job>, c: core.Core, bell: Bell) needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Random, std.tasks.Tasks, desk.FontSys } {
+pub fn Shop.help(p: Shop, from: std.sync.Channel<Job>, c: core.Core, bell: Bell) needs { store.Disk, http.Client, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock, std.tasks.Tasks, desk.FontSys } {
     let known = Scripts {}
     loop {
         let job = match move try from.recv() {

@@ -106,6 +106,10 @@ waveform(size: u64, read: (u64, u64, mut std.bytes.Bytes) -> ()) -> Vec<Bar>  fa
 `body` is what looks like the song; peaks of modern masters are 1 nearly everywhere. `status.bars_version` changes when more was
 drawn. Buckets not decoded yet are 0. A song whose length is unknown draws nothing.
 
+```blood
+flac_ms(head: [u8], tail: [u8], size: u64) -> Option<u64>                 // how long the music really is, from the first 42 bytes and the last 256 KB
+```
+
 ## Tap: the samples that are heard now, for the visualisers
 ```blood
 pub linear struct Tap        Tap.share(t) -> Tap        Tap.close(move t)

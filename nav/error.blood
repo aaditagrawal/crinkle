@@ -29,6 +29,8 @@ pub enum Error {
     Refused { code: u16 }
     /// The answer is not what was asked for: broken JSON, or a page where audio should be.
     Garbled
+    /// The file is not the one whose first part is here: start over.
+    Changed
     TooLarge
     /// `Stop.now` was called.
     Stopped

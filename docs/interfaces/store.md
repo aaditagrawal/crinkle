@@ -2,7 +2,8 @@
 
 Everything Crinkle keeps on disk. `needs { std.sys.Fs }` on every call that touches a file; `fails` is always
 `std.sys.IoError` unless a line says otherwise. A missing, damaged or other-version file reads as absent, never as a
-crash. Provide `std.sys.Host` in the app, `std.sys.MemFs` in tests.
+crash. Provide `std.sys.Host` in the app, `std.sys.MemFs` in tests; `store.Native` where a call `needs { store.Disk }`. What each cache is for and how long
+its content is good stands in `docs/ARCHITECTURE.md`.
 
 ## Start, accounts
 
@@ -14,6 +15,10 @@ Lock.home(l: Lock) -> Home                                                // clo
 Lock.release(move l: Lock)                                                // last, after every writer stopped
 Home.account(h: Home, server: str, user: str) -> Account  fails           // spell server the same way every time
 Account.erase(move a: Account)  fails                                     // everything of this account; close its files first
+Account.sign_out(move a: Account)                                         // all but the plays, stars and edits the server has not taken
+Account.is_there(a) -> bool                                               // false: somebody emptied the cache folder. Open everything anew
+Account.folder(a) -> str                                                  // of the caches, for Disk.room
+Home.sweep_accounts(h: Home, mine: Account, now_ms: i64)                  // caches of others that nobody opened for 90 days
 ```
 
 `Lock` is linear; the system drops it however the process dies. `Home` and `Account` are plain values.
@@ -101,6 +106,25 @@ Key a cover by id and size (`"$id@$px"`), with whatever changes when the picture
 It is one ring file that never passes `limit`; what is read from its older half is written again, so used covers stay.
 Opening with a smaller limit than the file has starts empty. A bad checksum is a miss.
 
+```blood
+pub struct Picture { pub tag: str, pub checked_ms: i64, pub stamp: i64, pub file: Vec<u8> }     // no file: the server has none
+Pack.put_picture(mut p, key, v: Picture) -> bool  fails      Pack.get_picture(mut p, key) -> Option<Picture>
+Pack.keep(mut p, key, answer: [u8], now_ms: i64)  fails      Pack.recall(mut p, key, now_ms: i64) -> Option<(Vec<u8>, i64)>   // and its age in ms
+age_ms(then_ms, now_ms) -> i64                               // LONG_AGO when the clock was turned back or it is unknown
+```
+
+A pack says how old something is, never whether that is too old. A plain image that 0.1.0 kept under `"$id@$px@$stamp"` is no `Picture`: `get` still reads it.
+
+## Room on the disk
+
+```blood
+Disk.room(dir: str) -> Option<Room>  needs { store.Disk }     // Room { free, whole } in bytes; .None: the system won't say
+song_budget(room: Option<Room>, held: u64) -> u64             // a quarter of what is free beyond a spare, 32 GiB at most, 512 MiB while 2 GiB are free, 4 GiB when unknown
+is_tight(room: Option<Room>) -> bool                          // under 64 MiB: keep nothing more that can be had again
+```
+
+Ask before every song: about 2 us. With `set_limit` and `start` or `trim` the songs shrink when something else fills the disk.
+
 ## Song files
 
 ```blood
@@ -108,9 +132,12 @@ SongCache.open(a: Account, limit: u64) -> SongCache  fails                // not
 SongCache.pin(mut c, keys: [str])                                         // playing and next; replaces the pins before
 SongCache.has(c, key, tag: str) -> bool     SongCache.bytes(c) -> u64
 SongCache.open_song(mut c, key, tag: str, now_ms: i64) -> Option<SongFile>
-SongCache.start(mut c, key, tag: str, total: u64, now_ms: i64) -> Download   fails { std.sys.IoError, Refused }
+SongCache.start(mut c, key, tag: str, total: u64, now_ms: i64, ahead = false, guess: u64 = 0) -> Download   fails { std.sys.IoError, Refused }
 SongCache.finish(mut c, move d: Download, now_ms: i64) -> bool            // whole? keeps the part if not
 SongCache.set_limit(mut c, limit: u64)   SongCache.trim(mut c)   SongCache.discard(mut c, key: str)
+SongCache.line_up(mut c, keys: [str])                                     // the queue after the pinned ones, nearest first
+SongCache.favour(mut c, liked: (str) -> i64)                              // ms by which each song counts as played later
+SongCache.whole(c) -> Vec<(str, str)>                                     // key and tag of what can be played without a server
 pub enum Refused { Whole, Busy, Full }     pub struct Range { pub from: u64, pub to: u64 }    // to is not included
 
 Download.gap(d, at: u64) -> Option<Range>              // what to ask the server for next
@@ -118,13 +145,17 @@ Download.write_at(mut d, at: u64, bytes: [u8])  fails  // flushes every 8 MB
 Download.ready(d, at: u64) -> u64                      // bytes readable from at without a gap
 Download.reader(d) -> SongFile  fails                  // play while it arrives
 Download.have(d) -> [Range]    Download.save(mut d)  fails    Download.set_total(mut d, total: u64)  fails
+Download.stamp(d) -> str       Download.set_stamp(mut d, stamp: str)      // the server's ETag, for If-Range when the rest is fetched another day
+Download.takes(d, end: u64) -> bool                    // may bytes up to there still be written?    Download.shut(mut d): no more
 Download.close(move d: Download)                       // only when quitting; otherwise finish
 SongFile.len(f) -> u64  fails    SongFile.read_at(f, at: u64, len: u64, mut into: Bytes) -> u64  fails    SongFile.close(move f)
 ```
 
 - `tag` names the file's version (size and change time from the server). Another tag drops what is here.
 - Order: `open`, `pin` the playing and next songs, then `start` or `trim`. `open` itself evicts nothing.
-- `total == 0` is a stream of unknown length: never resumed, whole only after `set_total`.
+- What goes first: the least of last use + `favour` + a place in the queue (30 days, 6 hours less for each place). A last use in the future counts as now.
+- `start(.., ahead = true)` is for songs nobody waits for: `Refused.Full` rather than pushing out one that comes sooner in the queue. Then stop fetching ahead.
+- `total == 0` is a stream of unknown length: never resumed, whole only after `set_total`, which fails when bytes are missing. Say with `guess` about how long it will be: without room for that it is `Full`, and past the room there is `write_at` fails.
 - `Refused.Full`: pinned and open songs fill the limit. Play the song without keeping it.
 - `reader` past `ready` reads zeros or nothing. `read_at` appends to `into`; clear it yourself. A disk error in `write_at` ends the caching, not the song: call `finish` and go on from the network.
 - Resume with a ranged request. If the server answers 200 instead of 206, write from 0, not from the gap.
@@ -152,4 +183,5 @@ Release build, btrfs on NVMe, machine under load 14 to 18 from other work. "Cold
 | 1000 covers of 7 / 25 / 73 KB: put | 4 / 16 / 26 ms |
 | the same, get | 2 / 11 / 13 ms |
 | `SongCache.open` with 41 songs, `open_song`, 64 KB read | 0.6 ms, 7 to 11 us, 6 to 10 us |
+| `SongCache.open` with 8000 songs, notes in the page cache | 45 to 48 ms |
 | Small song `start` + `finish`, 100 MB written | 20 to 31 ms, 580 to 870 ms |

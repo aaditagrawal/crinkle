@@ -228,6 +228,8 @@ pub enum Work {
     Sync { turn: u64 }
     /// Asks whether the server is back.
     Probe
+    /// Looks which songs are on the disk. The answer is `News.Here`.
+    LookHere
 
     /// Drops all sound and gets this song ready. `token` comes back with all news about it.
     Load { token: u64, song: u32, from_ms: u64, play: bool }
@@ -244,8 +246,8 @@ pub enum Work {
     Unload
     /// Never evict these from the disk.
     Pin { songs: Vec<u32> }
-    /// Gets a song onto the disk, for the one after the next.
-    Warm { song: u32 }
+    /// Gets songs onto the disk one by one, for when their turn comes. Forgets those named before.
+    Warm { songs: Vec<u32> }
 
     /// Puts songs in a good order. The answer is `News.Shuffled` with this turn.
     Shuffle { turn: u64, songs: Vec<u32>, after: u32 }
@@ -294,6 +296,8 @@ pub enum News {
     Synced { turn: u64, ok: bool }
     /// A request could not reach the server. Any answer at all is `Reached`.
     Lost(Trouble)
+    /// Without a server these are the songs that can play: the disk has all of them.
+    Here(Vec<u32>)
     Reached
 
     /// The first sound of this song came out, or it follows the one before without a gap.

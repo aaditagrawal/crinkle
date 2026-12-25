@@ -245,6 +245,7 @@ fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
     let cursor = has_cursor(s, at, 0)
     let picked = s.is_picked(from, at.ix)
     let t = if picked && !cursor { Tones { under: .Dark, ..row_tones(true, playing) } } else { row_tones(cursor, playing) }
+    if song.away && !playing { t = Tones { text: t.mute, soft: t.mute, ..t } }
     let own_album = s.page is .Album { .. }
     let c = columns(g, own_album)
     let faulty = !(song.fault is .Fine)
@@ -274,7 +275,9 @@ fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
                 line_in(mut v, "n", n, number_pt(s.song_count(from)), REGULAR, t.mute, INDEX_W, ROW_H, .Left)
             }
             if !own_album {
-                cover(mut v, s, "cover", song.cover, ROW_ART, playing)
+                v.stack("art", ui.Box { style: if song.away && !playing { v.style(ui.Style { opacity: AWAY }) } else { ui.StyleId.none() }, ..fixed(ROW_ART, ROW_ART) }) { mut v =>
+                    cover(mut v, s, "cover", song.cover, ROW_ART, playing)
+                }
                 gap(mut v, "in", 14.0)
             }
             v.col("names", ui.Box { w: .Fixed { pt: title_w }, h: .Fill, pad: ui.Insets.xy(0.0, if alone { (ROW_H - 18.0) * 0.5 } else { ROW_H * 0.5 - 19.0 }) }) { mut v =>

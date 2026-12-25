@@ -12,4 +12,5 @@ test "one field is spoilt wherever it stands" {
     assert bent(text, "none", 0) == text
     assert bent(r#"{"size":2000,"b":1}"#, "size", 4) == r#"{"size":1800,"b":1}"#
     assert bent(r#"{"size":2000}"#, "size", 5) == r#"{"size":2200}"#
+    assert bent(r#"{"duration":20.5}"#, "duration", 4) == r#"{"duration":18.45}"#
 }

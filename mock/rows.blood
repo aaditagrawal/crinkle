@@ -181,13 +181,14 @@ fn Out.tags(mut o: Out, al: Album, album: u64, song: u64) {
 /// A song's native fields, without the braces.
 fn Out.song_fields(mut o: Out, lib: Library, st: State, at: u64) {
     let s: view Song = lib.songs[at]
+    let f: view Song = lib.songs[st.file_of(at)]
     let al: view Album = lib.albums[s.album]
     o.n("libraryId", 1)
     o.s("libraryPath", "/music")
     o.s("libraryName", "Music Library")
     o.id("folderId", lib, K_FOLDER, s.album)
     o.s("path", lib.path(at))
-    o.s("title", s.title)
+    o.s("title", st.title_of(lib, at))
     o.s("album", al.name)
     o.id("artistId", lib, K_ARTIST, s.artist)
     o.s("artist", s.artist_text(lib.artists))
@@ -203,13 +204,13 @@ fn Out.song_fields(mut o: Out, lib: Library, st: State, at: u64) {
     o.n("originalYear", 0)
     o.n("releaseYear", al.year)
     o.s("releaseDate", date)
-    o.n("size", s.size)
-    o.s("suffix", s.suffix())
-    o.seconds("duration", s.ms)
-    o.n("bitRate", s.kbps())
-    o.n("sampleRate", lib.rate(s))
-    o.n_opt("bitDepth", lib.bits(s))
-    o.n("channels", lib.channels(s))
+    o.n("size", f.size)
+    o.s("suffix", f.suffix())
+    o.seconds("duration", f.ms)
+    o.n("bitRate", f.kbps())
+    o.n("sampleRate", lib.rate(f))
+    o.n_opt("bitDepth", lib.bits(f))
+    o.n("channels", lib.channels(f))
     o.s("codec", "")
     o.s("genre", GENRES[al.genre])
     o.genre_items(lib, al)
@@ -233,10 +234,10 @@ fn Out.song_fields(mut o: Out, lib: Library, st: State, at: u64) {
     if has_composer(at) { o.credit(lib, "composer", [al.artist]) }
     o.close("participants")
     // The scanner has not noticed when a file is gone, which is why playing it fails.
-    o.t("missing", false)
+    o.t("missing", st.songs[at].away == LOST)
     o.time("birthTime", s.created)
-    o.time("createdAt", s.created)
-    o.time("updatedAt", s.created)
+    o.time("createdAt", st.songs[at].entered)
+    o.time("updatedAt", st.songs[at].touched)
     o.time("addedAt", s.created)
     o.mark(st.songs[at])
     if s.picture > 0 { o.picture(lib.song_pic(at)) } else if al.art { o.picture(lib.album_pic(s.album)) } else {
@@ -403,13 +404,14 @@ fn Out.named(mut o: Out, name: str) {
 /// Everything about a song that is not a list of its own.
 fn Out.child_start(mut o: Out, name: str, lib: Library, st: State, at: u64) {
     let s: view Song = lib.songs[at]
+    let f: view Song = lib.songs[st.file_of(at)]
     let al: view Album = lib.albums[s.album]
     let m = st.songs[at]
     o.item(name)
     o.id("id", lib, K_SONG, at)
     o.id("parent", lib, K_ALBUM, s.album)
     o.t("isDir", false)
-    o.s("title", s.title)
+    o.s("title", st.title_of(lib, at))
     o.s("album", al.name)
     let artist = s.artist_text(lib.artists)
     let album_artist = lib.artists[al.artist].name.clone()
@@ -418,12 +420,12 @@ fn Out.child_start(mut o: Out, name: str, lib: Library, st: State, at: u64) {
     o.n_opt("year", al.year)
     o.s("genre", GENRES[al.genre])
     o.s_opt("coverArt", lib.song_cover(at))
-    o.n("size", s.size)
-    o.s("contentType", s.mime())
-    o.s("suffix", s.suffix())
+    o.n("size", f.size)
+    o.s("contentType", f.mime())
+    o.s("suffix", f.suffix())
     o.time_opt("starred", m.starred)
-    o.n_opt("duration", s.ms / 1000)
-    o.n_opt("bitRate", s.kbps())
+    o.n_opt("duration", f.ms / 1000)
+    o.n_opt("bitRate", f.kbps())
     o.s("path", lib.path(at))
     o.n_opt("playCount", m.plays)
     o.n("discNumber", s.disc)
@@ -439,9 +441,9 @@ fn Out.child_start(mut o: Out, name: str, lib: Library, st: State, at: u64) {
     o.s_os("sortName", s.order)
     o.s("mediaType", "song")
     o.s_os("musicBrainzId", "")
-    o.n_os("channelCount", lib.channels(s))
-    o.n_os("samplingRate", lib.rate(s))
-    o.n_os("bitDepth", lib.bits(s))
+    o.n_os("channelCount", lib.channels(f))
+    o.n_os("samplingRate", lib.rate(f))
+    o.n_os("bitDepth", lib.bits(f))
     o.s_os("displayArtist", artist)
     o.s_os("displayAlbumArtist", album_artist)
     o.s_os("displayComposer", if has_composer(at) { album_artist } else { "" })

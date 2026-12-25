@@ -13,12 +13,14 @@ pub struct Session {
     priv pass: str
     /// Tells this player from the user's others, so the server does not echo our own changes back. New in every run.
     priv client: str
+    priv offers: Offers = USUAL
 }
 
 pub fn Session.server(s: Session) -> view str from { s } { s.server }
 pub fn Session.user(s: Session) -> view str from { s } { s.user }
 
 /// What to keep on disk so nobody has to sign in again. Every field but the first three is a secret: mode 0600, no logs.
+/// Without a `salt` the `token` is a key. Without a `jwt` the server has no API of its own.
 pub struct Keys {
     pub server: str
     pub user: str
@@ -37,9 +39,11 @@ pub fn Session.keys(s: Session) -> Keys {
 /// `.BadAddress` when the address is not one `sign_in` gives.
 pub fn Session.from_keys(move k: Keys) -> Session needs { std.sys.Random } fails { Error } {
     let Keys { server, user, user_id, salt, token, jwt } = move k
-    if user == "" || salt == "" || token == "" { fail Error.SignedOut }
+    if user == "" || token == "" { fail Error.SignedOut }
     if clean_address(server)? != server { fail Error.BadAddress }
-    Session { server, user, user_id, salt, token, pass: jwt, client: new_client()? }
+    // Until it is asked: only Navidrome gives a pass to an API of its own.
+    let offers = if jwt == "" { Offers {} } else { USUAL }
+    Session { server, user, user_id, salt, token, pass: jwt, client: new_client()?, offers }
 }
 
 priv fn new_client() -> str needs { std.sys.Random } fails { Error } {
@@ -94,26 +98,81 @@ priv fn host_name(address: str) -> str {
     host[..end]
 }
 
-/// Signs in and gives the session to keep. The password is used for one request and wiped.
+/// What a key made in Navidrome begins with.
+priv const KEY_START: str = "nds_"
+
+/// Where a server without `tail` sends whoever asks for it: a page of its own on the same host. `.None` when it is something
+/// else, like a step down to http. An https page of a host asked by http tells where the server really is.
+priv fn own_page(server: str, location: str, tail: str) -> Option<str> {
+    let next: str = try { std.url.resolve("$server$tail", location)?.href() } catch { std.Malformed { .. } => return .None }
+    if next.ends_with(tail) || host_name(next) != host_name(server) { return .None }
+    if server.starts_with("https://") { return if next.starts_with("https://") { .Some(server.clone()) } else { .None } }
+    .Some(if next.starts_with("https://") { "https${server[4..]}" } else { server.clone() })
+}
+
+/// Signs in and gives the session to keep. The password is used for one request and wiped, and a second one only when the
+/// server turns out to be another than Navidrome. A key made on the server does in place of the password.
 /// A typed http address moves to https by itself when the server asks for it, before the password is sent.
 pub fn sign_in(address: str, user: str, password: str) -> Session needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
     let server = clean_address(address)?
     if server.starts_with("http://") {
         let r = send(http.ClientRequest.get("$server/ping"), .Always)?
-        if is_moved(r.status) { server = follow(server, r.header("location") ?? "", "/ping")? }
+        let to = r.header("location") ?? ""
+        if is_moved(r.status) { server = if own_page(server, to, "/ping") is .Some(here) { here } else { follow(server, to, "/ping")? } }
     }
     let hops: u64 = 0
     loop {
         let r = send(login_request(server, user, password), .Unsent)?
         if is_moved(r.status) {
+            if own_page(server, r.header("location") ?? "", "/auth/login") is .Some(here) { return sign_in_plain(here, user, password)? }
             hops += 1
             if hops > 2 { fail Error.Downgrade }
             server = follow(server, r.header("location") ?? "", "/auth/login")?
             continue
         }
+        if r.status == 401 && password.starts_with(KEY_START) { return sign_in_key(server, user, password, load_offers(blank(server, user)?)?)? }
+        // Navidrome answers here. Whoever knows no such page may still be a Subsonic server.
+        if r.status == 403 || r.status == 404 || r.status == 405 || r.status == 501 { return sign_in_plain(server, user, password)? }
         if r.status != 200 { fail status_fault(r.status) }
-        return read_login(r.body, move server)?
+        let got = try { read_login(r.body, server)? } catch { e => if e is .Garbled { return sign_in_plain(server, user, password)? } else { fail e } }
+        return got
     }
+}
+
+/// Somebody the server does not know yet.
+priv fn blank(server: str, user: str) -> Session needs { std.sys.Random } fails { Error } {
+    Session { server: server.clone(), user: user.clone(), salt: "", token: "", pass: "", client: new_client()?, offers: Offers {} }
+}
+
+/// Signs in to any Subsonic server: a random salt, and the MD5 sum of password and salt, are all that is sent.
+priv fn sign_in_plain(server: str, user: str, password: str) -> Session needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let s = blank(server, user)?
+    s.salt = new_client()?
+    s.token = std.enc.hex_str(std.crypto.md5("$password${s.salt}"))
+    let why: Option<Error> = try { accept(ask(s, "ping", signed(s))?)?; .None } catch { e => .Some(e) }
+    if why is .Some(e) && !(e is .SignedOut) { fail e }
+    // It has just answered as a Subsonic server, so an odd answer here only means that it does not know the question.
+    s.offers = load_offers(s) catch { e => if e is .Garbled | .Forbidden | .Refused(_) { Offers {} } else { fail e } }
+    if why is .None { return s }
+    if s.offers.has(KEY) { return sign_in_key(server, user, password, s.offers)? }
+    fail Error.SignedOut
+}
+
+/// The password may be a key made on the server, which also knows whose it is.
+priv fn sign_in_key(server: str, user: str, key: str, offers: Offers) -> Session needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    let s = blank(server, user)?
+    s.offers = offers
+    s.token = key.clone()
+    let owner = read_owner(tell(s, "tokenInfo", signed(s), .Always)?)?
+    if owner != "" { s.user = owner }
+    s
+}
+
+priv fn read_owner(body: [u8]) -> str fails { Error } {
+    try {
+        let p = std.json.Pull.new(body)
+        if seek(mut p, "tokenInfo")? && step_into(mut p, "username")? { text(mut p)? } else { "" }
+    } catch { std.json.Bad { .. } => fail Error.Garbled, _ => ? }
 }
 
 priv fn is_moved(status: u16) -> bool { status == 301 || status == 302 || status == 307 || status == 308 }
@@ -144,8 +203,8 @@ priv fn push_json_text(mut out: std.bytes.Bytes, s: str) {
     out.push_byte('"')
 }
 
-priv fn read_login(body: [u8], move server: str) -> Session needs { std.sys.Random } fails { Error } {
-    let s = Session { server: move server, user: "", salt: "", token: "", pass: "", client: "" }
+priv fn read_login(body: [u8], server: str) -> Session needs { std.sys.Random } fails { Error } {
+    let s = Session { server: server.clone(), user: "", salt: "", token: "", pass: "", client: "" }
     try {
         let p = std.json.Pull.new(body)
         if !(p.peek_kind()? is .Object) { fail Error.Garbled }

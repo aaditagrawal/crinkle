@@ -832,3 +832,37 @@ test "a seek is on the disk half a second later, whatever else is due" {
     pass(mut s, mut t, 700)
     assert s.saved == was + 1
 }
+
+test "without the server the songs on this disk play on, and all of them again when it is back" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    say(mut s, mut t, .Play { songs: row(0, 10), at: 0, source: "" })
+    s.weather.lose_request = 100
+    s.at_hand = .Some([0, 3, 4, 8])
+    s.m.hear(.Lost(.Offline), s.now)
+    pass(mut s, mut t, 5_000)
+    let heard: Vec<u32> = []
+    for _ in 0u64..4 {
+        heard.push(s.m.player().song)
+        pass(mut s, mut t, 180_000)
+    }
+    // After the last one here it goes on with the queue as it stands: the engine will say what it can't have.
+    assert heard == [0, 3, 4, 8] && s.m.player().song == 9 && s.m.here is .Some(_)
+    s.weather.lose_request = 0
+    pass(mut s, mut t, 90_000)
+    assert s.m.trouble == .None && s.m.here is .None
+    // Late news from before the server came back means nothing.
+    s.m.hear(.Here([0]), s.now)
+    assert s.m.here is .None
+}
+
+test "the songs after the next one are fetched ahead, a few and no more" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    say(mut s, mut t, .Play { songs: row(0, 12), at: 0, source: "" })
+    pass(mut s, mut t, 5_000)
+    assert s.warmed == [2, 3, 4, 5, 6]
+    say(mut s, mut t, .PlayNext([20]))
+    pass(mut s, mut t, 5_000)
+    assert s.warmed == [1, 2, 3, 4, 5]
+}

@@ -67,10 +67,13 @@ priv fn may_repeat(why: Error, again: Again) -> bool {
     }
 }
 
-/// `Retry-After` in milliseconds, 0 when absent or a date.
+/// `Retry-After` in milliseconds, 0 when absent. A date counts from the date of the answer, whatever our own clock says.
 priv fn wait_asked(h: http.ClientHeaders) -> u32 {
     let .Some(v) = h.get("retry-after") else { return 0 }
     let s: u64 = std.num.parse_u64(v) ?? 0
+    if http.parse_date(v) is .Some(to) && http.parse_date(h.get("date") ?? "") is .Some(from) && to.ns > from.ns {
+        s = ((to.ns - from.ns) / 1_000_000_000).to_u64()
+    }
     if s > 4_000_000 { 4_000_000_000 } else { (s * 1000).to_u32() }
 }
 
@@ -84,10 +87,19 @@ priv fn rest_before(tried: u64, why: Error) needs { std.tasks.Tasks, std.sys.Ran
     try { std.tasks.sleep(std.time.Duration { ns: ms.to_i64() * 1_000_000 })? } catch { _ => fail Error.Stopped }
 }
 
-/// The parameters every OpenSubsonic call carries.
+/// The parameters every OpenSubsonic call carries. Beside a key there must be no name.
 priv fn signed(s: Session) -> str {
     let q: str = ""
     q.reserve(256)
+    if s.salt == "" {
+        if s.token != "" {
+            q.push("apiKey=")
+            std.url.encode_form(mut q, s.token)
+            q.push("&")
+        }
+        q.push("v=$API&c=$CLIENT&f=json")
+        return q
+    }
     q.push("u=")
     std.url.encode_form(mut q, s.user)
     q.push("&t=")
@@ -120,8 +132,17 @@ priv fn ask(s: Session, endpoint: str, q: str) -> Vec<u8> needs { http.Client, s
     body
 }
 
-/// Changes something through OpenSubsonic. The keys travel in the body, not in the address.
+/// Longer than any proxy takes in an address. Servers read a body of that size even when they don't say so.
+priv const LONG: u64 = 6000
+
+/// Changes something through OpenSubsonic. The keys travel in the body, not in the address, where the server reads bodies.
 priv fn tell(s: Session, endpoint: str, move form: str, again: Again) -> Vec<u8> needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    if !s.offers.has(FORM) && form.len() < LONG {
+        let r = send(marked(http.ClientRequest.get("${s.server}/rest/$endpoint?$form"), s)?, again)?
+        if r.status != 200 { fail status_fault(r.status) }
+        let http.ClientResponse { body, .. } = move r
+        return body
+    }
     let req = marked(http.ClientRequest {
         method: http.Method.Post,
         url: "${s.server}/rest/$endpoint",
@@ -154,6 +175,7 @@ priv struct Answer {
 
 /// Reads through the server's own API. It alone gives whole lists quickly.
 priv fn native(s: Session, path: str) -> Answer needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
+    if s.pass == "" { fail Error.SignedOut }
     let req = marked(http.ClientRequest.get("${s.server}$path"), s)?
     let signed_req = try { (move req).with_header("x-nd-authorization", "Bearer ${s.pass}")? } catch { _ => fail Error.SignedOut }
     let r = send(signed_req, .Always)?

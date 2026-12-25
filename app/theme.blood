@@ -16,6 +16,8 @@ pub const TEXT: ui.Color = ui.Color.srgb(242, 242, 242, 1.0)
 pub const PAPER: ui.Color = ui.Color.srgb(255, 255, 255, 1.0)
 /// A tile that stands out, with `INK` on it.
 pub const PALE: ui.Color = ui.Color.srgb(237, 237, 240, 1.0)
+/// How much of its cover is left of a song that can't play until the server is back.
+pub const AWAY: f32 = 0.35
 /// The light along the edge of a tile. Blending is linear, so this little is a tenth to the eye.
 pub const RIM_LIGHT: ui.Color = ui.Color.srgb(255, 255, 255, 0.014)
 

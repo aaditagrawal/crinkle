@@ -83,3 +83,56 @@ fn one_talk(s: Site, state: Mutex<State>, covers: Mutex<Covers>, ask: str) -> st
     while (std.sys.Net.recv_upto(client, mut got, 65_536) ?? 0) > 0 {}
     std.text.from_utf8_lossy(got)
 }
+
+fn change(w: World, mut st: State, what: str) {
+    let _ = control(w, mut st, test_req("GET /_mock/library?$what", ""), FIRST_DAY + 5000)
+}
+
+fn songs_seen(w: World, mut st: State, ask: str) -> str { native(w, mut st, test_req("GET /api/song?$ask", ""), FIRST_DAY).str() }
+
+fn keyed(w: World, mut st: State, q: str) -> str {
+    subsonic(w, mut st, test_req("GET /rest/ping?v=1&c=t&f=json&$q", ""), FIRST_DAY, Harm {}).str()
+}
+
+test "a library changes while clients look" {
+    provide { std.tasks.PoolTasks } {
+        let w = test_world(300)
+        let st = State.new(w.lib, [])
+        let one = w.lib.id(K_SONG, 0)
+
+        assert songs_seen(w, mut st, "missing=false&_end=1").contains(one)
+        change(w, mut st, "do=lose&at=0")
+        assert !songs_seen(w, mut st, "missing=false&_end=400").contains(one)
+        assert songs_seen(w, mut st, "_sort=updated_at&_order=DESC&_end=1").contains("\"missing\":true")
+        change(w, mut st, "do=purge&at=0")
+        assert !songs_seen(w, mut st, "_end=400").contains(one)
+        change(w, mut st, "do=tag&at=1")
+        assert songs_seen(w, mut st, "_sort=updated_at&_order=DESC&_end=1").contains("(edition 1)")
+        change(w, mut st, "do=file&at=2")
+        assert st.file_of(2) != 2 && w.lib.songs[st.file_of(2)].size != w.lib.songs[2].size
+        assert rest(w, mut st, "getScanStatus?f=json").str().contains("\"lastScan\":\"2026-12-25T11:00:04")
+    }
+}
+
+test "a plain Subsonic server knows nothing newer" {
+    provide { std.tasks.PoolTasks } {
+        let w = test_world(300)
+        w.conf.plain = true
+        let st = State.new(w.lib, [])
+        assert rest(w, mut st, "getOpenSubsonicExtensions").code == 404
+        assert rest(w, mut st, "search3?query=&songCount=5&f=json").str().contains("\"searchResult3\":{}")
+        assert rest(w, mut st, "getAlbumList2?type=newest&f=json").str().contains("\"album\"")
+    }
+}
+
+test "an API key signs in alone" {
+    provide { std.tasks.PoolTasks } {
+        let w = test_world(300)
+        w.conf.key = "k3y"
+        let st = State.new(w.lib, [])
+
+        assert keyed(w, mut st, "apiKey=k3y").contains("\"ok\"")
+        assert keyed(w, mut st, "apiKey=other").contains("44")
+        assert keyed(w, mut st, "apiKey=k3y&u=demo").contains("43")
+    }
+}

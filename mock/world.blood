@@ -1,0 +1,66 @@
+/// A library that changes while clients look: songs that come, go, get other tags or another file, and other covers.
+namespace mock
+
+/// Where a song is.
+const HERE: u64 = 0
+/// The server remembers it and its file is gone.
+const LOST: u64 = 1
+/// Not on the server: purged, or not added yet.
+const AWAY: u64 = 2
+
+fn State.is_here(st: State, song: u64) -> bool { st.songs[song].away == HERE }
+
+/// The song whose file this one has now.
+fn State.file_of(st: State, song: u64) -> u64 { if st.songs[song].file == 0 { song } else { st.songs[song].file - 1 } }
+
+fn State.title_of(st: State, lib: Library, song: u64) -> str {
+    let n = st.songs[song].edition
+    if n == 0 { lib.songs[song].title.clone() } else { "${lib.songs[song].title} (edition $n)" }
+}
+
+/// How often a picture was changed.
+fn State.edition_of(st: State, pic: u64) -> u64 { st.pictures.lookup(pic) ?? 0 }
+
+/// `/_mock/library?do=...&at=I&n=N`. Every change but a silent one ends a scan, as the server's watcher would.
+/// `add` brings songs that were `--late`, `lose` takes the file away, `purge` the song too, `tag` gives another title,
+/// `file` another sound and size, `cover` another picture to N albums from the I-th on, `scan` changes nothing.
+/// `old=1`: the files say they are as old as before. `full=1`: it was a full scan.
+fn change_library(lib: Library, mut st: State, r: Req, now: u64) -> bool {
+    let at = r.num("at", 0)
+    let n = r.num("n", 1)
+    let what = r.get("do")
+    let touched = r.get("old") != "1"
+    if what == "add" {
+        for i in 0..st.songs.len() {
+            if n == 0 { break }
+            if st.songs[i].away != AWAY { continue }
+            st.songs[i].away = HERE
+            st.songs[i].entered = now
+            n -= 1
+        }
+    } else if what == "cover" {
+        for i in at..std.num.min(at + n, lib.albums.len()) {
+            let pic = lib.album_pic(i)
+            st.pictures.insert(pic, st.edition_of(pic) + 1)
+        }
+    } else if what != "scan" {
+        for i in at..std.num.min(at + n, st.songs.len()) {
+            match what {
+                "lose" => st.songs[i].away = LOST
+                "purge" => st.songs[i].away = AWAY
+                "tag" => st.songs[i].edition += 1
+                "file" => {
+                    // The next song of the same kind lends its sound.
+                    let k = (st.file_of(i) + 1) % lib.songs.len()
+                    while lib.songs[k].kind != lib.songs[i].kind || lib.songs[k].size == lib.songs[st.file_of(i)].size { k = (k + 1) % lib.songs.len() }
+                    st.songs[i].file = k + 1
+                }
+                _ => return false
+            }
+            if what == "lose" || touched { st.songs[i].touched = now }
+        }
+    }
+    st.scans += 1
+    st.full_scan = r.get("full") == "1"
+    true
+}

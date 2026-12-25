@@ -70,8 +70,11 @@ struct Options {
     /// Songs in a thousand that are not FLAC, and songs in a thousand whose file is gone.
     other: u64 = 40
     gone: u64 = 0
-    /// Only songs of 1 to 24 seconds.
+    /// Only songs of 1 to 24 seconds, all FLAC unless `mixed`.
     short: bool = false
+    mixed: bool = false
+    /// The last songs come only when they are added.
+    late: u64 = 0
 }
 
 struct Library {
@@ -85,6 +88,7 @@ struct Library {
     pictures: Vec<Vec<u8>>
     ms: u64 = 0
     size: u64 = 0
+    late: u64 = 0
 }
 
 fn Track.samples_in(t: Track, blocks: u64) -> u64 { if blocks == 0 { t.samples } else { blocks * BLOCK } }
@@ -264,7 +268,7 @@ fn build_library(o: Options, move tracks: Vec<Track>, move pictures: Vec<Vec<u8>
         albums.push(al)
     }
     // An artist nobody credits would not exist on a server.
-    let lib = Library { seed: o.seed, now: o.now, songs, albums, artists, tracks, pictures }
+    let lib = Library { seed: o.seed, now: o.now, songs, albums, artists, tracks, pictures, late: o.late }
     for i in 0..lib.albums.len() {
         lib.ms += lib.albums[i].ms
         lib.size += lib.albums[i].size
@@ -298,7 +302,7 @@ fn make_song(mut r: Rng, o: Options, album: u64, k: u64, which: u64, hires: u64,
     }
     if o.short {
         s.sound = JOINED + r.below(5)
-        s.kind = .Flac
+        if !o.mixed || s.kind is .Wav { s.kind = .Flac }
     }
     if r.below(1000) < o.gone { s.missing = true }
     s

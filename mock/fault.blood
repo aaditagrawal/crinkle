@@ -20,7 +20,7 @@ enum Trouble {
     Error
     /// 401, as for a session that ran out.
     Expired
-    /// Status `n`, and `Retry-After: ms/1000` when `ms` is set.
+    /// Status `n`, and `Retry-After: ms/1000` when `ms` is set, as a date when `to` is `date`.
     Status
     /// Content-Length is wrong: `n` bytes too many, or `at` bytes too few.
     Length
@@ -111,6 +111,7 @@ struct Harm {
     expired: bool = false
     status: u64 = 0
     retry: u64 = 0
+    dated: bool = false
     more: u64 = 0
     fewer: u64 = 0
     to: str = ""
@@ -145,6 +146,7 @@ fn harm_for(mut faults: Vec<Fault>, target: str, mut r: Rng) -> Harm {
             .Status => {
                 h.status = f.n
                 h.retry = f.ms / 1000
+                h.dated = f.to == "date"
             }
             .Length => {
                 h.more = f.n

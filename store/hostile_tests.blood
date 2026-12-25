@@ -171,7 +171,7 @@ test "a stream larger than the whole cache does not empty it" {
         let ran = try d.write_at(0, blob(9, 12_000))
         let told = try d.set_total(12_000)
         assert !c.finish(move d, NOW + 9)
-        assert ran.is_ok() && told.is_ok()
+        assert ran.is_err() && told.is_err()
         assert !c.has("long", "v1")
         for i in 0..3 { assert plays(mut c, "s$i", i, 3_000, NOW + 10) }
     }

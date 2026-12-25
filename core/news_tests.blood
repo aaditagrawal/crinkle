@@ -1,0 +1,105 @@
+/// How little is asked for when the library changed, and that nothing is missed.
+namespace core
+
+/// Early on the second of June 2025.
+priv const NOW: i64 = 1_748_822_400_000
+
+priv const MARK: str = r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":false,"count":3,"folderCount":1,"lastScan":"LAST","scanType":"KIND"}}}"#
+
+priv fn mark_at(last: str, kind: str) -> str { MARK.replace("LAST", last).replace("KIND", kind) }
+
+/// A song as Navidrome's own API lists it.
+priv fn listed(id: str, title: str, day: str, more: str) -> str {
+    r#"{"id":"ID","title":"TITLE","album":"Low","albumId":"al-low","artist":"Ana","artistId":"ar-ana","duration":61,"size":900,"createdAt":"2025-01-01T00:00:00Z","updatedAt":"DAYT00:00:00Z"MORE}"#
+        .replace("ID", id).replace("TITLE", title).replace("DAY", day).replace("MORE", more)
+}
+
+/// A server that answers these questions and refuses every other. Each: the target, how many there are in all, the body.
+priv fn server(answers: [(str, u64, str)]) -> http.ClientStubConfig fails { http.InvalidHeader } {
+    let c = http.ClientStubConfig {}
+    for (target, all, body) in answers {
+        let h = http.ClientHeaders.new()
+        h.append("x-total-count", "$all")?
+        c.routes.push(http.StubRoute { matcher: .Target { target: target.clone() }, reply: .Ok { status: 200, headers: h, body: std.bytes.of_str(body) } })
+    }
+    c
+}
+
+priv const SCAN: str = "/rest/getScanStatus?u=me&t=t0ken&s=pepper&v=1.16.1&c=Crinkle&f=json"
+priv const NEW_100: str = "/api/song?missing=false&_sort=created_at&_order=DESC&_start=0&_end=100"
+priv const WRITTEN_100: str = "/api/song?_sort=updated_at&_order=DESC&_start=0&_end=100"
+priv const STAR_1: str = "/api/song?missing=false&starred=true&_sort=starred_at&_order=DESC&_start=0&_end=1"
+priv const PLAY_1: str = "/api/song?_sort=play_date&_order=DESC&_start=0&_end=1"
+
+/// A page of the whole library. The first four are asked for at once.
+priv fn page_at(i: u64, all: u64, body: str) -> (str, u64, str) { ("/api/song?missing=false&_sort=id&_order=ASC&_start=${i * 1000}&_end=${(i + 1) * 1000}", all, body.clone()) }
+
+priv fn looked(answers: [(str, u64, str)], base: Catalog, old: Seen) -> (Option<Catalog>, Seen, u64) fails { nav.Error, http.InvalidHeader } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(server(answers)?) } {
+        let me = nav.Session.from_keys(nav.Keys { server: "https://music.test", user: "me", user_id: "u", salt: "pepper", token: "t0ken", jwt: "jwt" })?
+        let held: Option<Shared<Catalog>> = .Some(Shared.new(base.clone()))
+        let got = try fetch_songs(me, held, old, NOW)
+        if move held is .Some(h) { Shared.release(move h) }
+        let Fetched { songs, known, .. } = move got?
+        (move songs, known, http.ClientStubCtrl.request_count())
+    }
+}
+
+priv const RATED: str = "/api/song?has_rating=true&_sort=rating&_order=DESC&_start=0&_end=500"
+
+/// Three songs as a first look leaves them, and what the scan said then.
+priv fn three_songs() -> Catalog fails { nav.Error, http.InvalidHeader } {
+    let all = "[${listed("c", "Cove", "2025-04-03", "")},${listed("b", "Bay", "2025-04-02", "")},${listed("a", "Ash", "2025-04-01", "")}]"
+    provide { std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(server([(NEW_100, 3, all)])?) } {
+        let me = nav.Session.from_keys(nav.Keys { server: "https://music.test", user: "me", user_id: "u", salt: "pepper", token: "t0ken", jwt: "jwt" })?
+        (Catalog {}).renew(nav.songs_newest(mut me, .Entered, 0, 100)?.0)
+    }
+}
+
+priv fn seen_at(ms: i64, whole: i64) -> Seen { Seen { mark: nav.Mark { scanned: ms, songs: 3, folders: 1 }, whole_ms: whole } }
+
+/// 2025-06-01T00:00:00Z.
+priv const LAST: i64 = 1_748_736_000_000
+
+test "when nothing changed four small questions say so" {
+    let quick = mark_at("2025-06-01T00:00:00Z", "quick")
+    let old = seen_at(LAST, 5)
+    let (songs, known, asked) = looked([(SCAN, 0, quick), (STAR_1, 0, "[]"), (PLAY_1, 3, "[${listed("a", "Ash", "2025-04-01", "")}]"), (RATED, 0, "[]")], three_songs()?, old)?
+    // Even though the whole was read long ago: a library that does not move holds.
+    assert songs is .None && known == old && asked == 4
+}
+
+test "a song that came, one that changed and one that went are read without the rest" {
+    let quick = mark_at("2025-06-02T00:00:00Z", "quick")
+    let old = seen_at(LAST, LAST)
+    // The Bay has another title, Cove is gone, and Dune was put in under an old date.
+    let bay = listed("b", "The Bay", "2025-06-01", "")
+    let cove = listed("c", "Cove", "2025-06-01", ",\"missing\":true")
+    let dune = listed("d", "Dune", "1999-01-01", "")
+    let ash = listed("a", "Ash", "2025-04-01", ",\"playCount\":2,\"playDate\":\"2025-06-01T10:00:00Z\"")
+    let answers: Vec<(str, u64, str)> = [
+        (SCAN, 0, quick), (NEW_100, 3, "[$dune,$bay,$ash]"), (WRITTEN_100, 4, "[$cove,$bay,$ash,$dune]")
+        (STAR_1, 0, "[]"), (PLAY_1, 4, "[$ash]"), (PLAY_1.replace("_end=1", "_end=20"), 4, "[$ash]"), (RATED, 1, "[${listed("d", "Dune", "1999-01-01", ",\"rating\":4")}]")
+    ]
+    let (songs, known, _) = looked(answers, three_songs()?, old)?
+    let .Some(c) = songs else { assert false; return }
+    assert c.len() == 4 && c.id(0) == "c" && c.list[0].missing && c.title(1) == "The Bay" && c.id(2) == "a" && c.list[2].plays == 2
+    assert c.id(3) == "d" && c.list[3].rating == 4 && c.here() == 3
+    assert known.mark.scanned == NOW && known.whole_ms == LAST
+}
+
+test "when the count does not add up, or everything was scanned anew, all is read" {
+    let one = "[${listed("a", "Ash", "2025-04-01", "")}]"
+
+    // Two songs were taken out of the server without a word.
+    let (songs, known, _) = looked([(SCAN, 0, mark_at("2025-06-02T00:00:00Z", "quick")), (NEW_100, 1, one.clone()), (WRITTEN_100, 1, one.clone()), page_at(0, 1, one), page_at(1, 1, "[]"), page_at(2, 1, "[]"), page_at(3, 1, "[]")], three_songs()?, seen_at(LAST, LAST))?
+    let .Some(c) = songs else { assert false; return }
+    assert c.len() == 3 && c.here() == 1 && known.whole_ms == NOW
+    let (again, _, _) = looked([(SCAN, 0, mark_at("2025-06-02T00:00:00Z", "full")), page_at(0, 1, one), page_at(1, 1, "[]"), page_at(2, 1, "[]"), page_at(3, 1, "[]")], three_songs()?, seen_at(LAST, LAST))?
+    assert again is .Some(a) && a.here() == 1
+}
+
+test "a look that breaks off changes nothing, so the next one looks again" {
+    let failed = try { let _ = looked([(SCAN, 0, mark_at("2025-06-02T00:00:00Z", "quick"))], three_songs()?, seen_at(LAST, LAST))?; false } catch { _ => true }
+    assert failed
+}

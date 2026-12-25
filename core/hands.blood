@@ -10,6 +10,8 @@ enum DiskJob {
     Promises(store.Promises)
     /// The peaks that were kept for a song, or making them.
     Peaks { song: u32 }
+    /// Which songs can play without a server.
+    Here
     /// Says on `Core.settled` that all before it is written.
     Settle
 }
@@ -27,7 +29,7 @@ enum TalkJob {
 /// Small questions.
 @derive(Copy)
 enum LookJob {
-    Lyrics { song: u32, ticket: u64 }
+    Lyrics { song: u32, ticket: u64, refresh: bool }
     /// What the server thinks goes with a song, for the taste.
     Similar { song: u32 }
     Probe
@@ -44,6 +46,7 @@ fn Core.write_down(c: Core) needs { std.sys.Fs } {
         }
         match move job {
             .Queue(q) => {
+                c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].songs.line_up(q.songs) } else { () } })
                 let ok = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { (try v[0].queue.save(q)).is_ok() } else { false } })
                 c.note(.Wrote(.QueueSaved(ok)))
             }
@@ -74,6 +77,7 @@ fn Core.write_down(c: Core) needs { std.sys.Fs } {
                 let ok = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { (try store.save_promises(v[0].account, p)).is_ok() } else { false } })
                 c.note(.Wrote(.PromisesSaved(ok)))
             }
+            .Here => c.hear(.Here(c.rows_here()))
             .Settle => { let _ = c.settled.try_send(1) }
             .Peaks { song } => {
                 let key = c.peaks_key(song)
@@ -83,6 +87,18 @@ fn Core.write_down(c: Core) needs { std.sys.Fs } {
             }
         }
     }
+}
+
+/// The songs that the disk has all of, in the version the library knows.
+fn Core.rows_here(c: Core) -> Vec<u32> {
+    let whole: Vec<(str, str)> = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].songs.whole() } else { [] } })
+    let out: Vec<u32> = []
+    let _ = c.songs.with_mutex({ mut held => if held is .Some(all) { all.with({ songs =>
+        for (id, tag) in whole {
+            if songs.find(id) is .Some(i) && plan_of(songs, i.to_u32(), 0) is .Some(p) && p.tag == tag { out.push(i.to_u32()) }
+        }
+    }) } else { () } })
+    out
 }
 
 /// Peaks belong to one version of a file.
@@ -186,32 +202,18 @@ priv fn Core.send_play(c: Core, song: str, at: i64) -> Answer needs { http.Clien
     answer
 }
 
-fn Core.look_up(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs } {
+fn Core.look_up(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Clock } {
     loop {
         let job = match move try c.look_jobs.recv() {
             .Ok(j) => move j
             .Err(_) => return
         }
         match move job {
-            .Lyrics { song, ticket } => {
-                let id = c.id_of(song)
-                let lyrics = if id.is_empty() || c.is_troubled() { Lyrics { failed: true } } else {
-                    match move c.ask({ s => try nav.load_lyrics(s, id) }) {
-                        .Ok(l) => song_words(l, 0)
-                        .Err(.NotFound) | .Err(.Refused(_)) => Lyrics {}
-                        .Err(_) => Lyrics { failed: true }
-                    }
-                }
-                c.note(.Words { song, ticket, lyrics: move lyrics })
-            }
+            .Lyrics { song, ticket, refresh } => c.find_words(song, ticket, refresh)
             .Similar { song } => {
                 let id = c.id_of(song)
                 let songs: Vec<u32> = []
-                if !id.is_empty() && !c.is_troubled() && (move c.ask({ s => try nav.similar_songs(s, id, 50) })) is .Ok(got) {
-                    let ids: Vec<str> = []
-                    for i in 0..got.len() { ids.push(got.id(i).to_owned()) }
-                    songs = c.rows_of(ids)
-                }
+                if !id.is_empty() { songs = c.rows_of(c.find_alike(id)) }
                 let _ = c.taste_jobs.try_send(.Similar { song, songs })
             }
             .Probe => if c.ask({ s => try nav.library_mark(s) }) is .Ok(_) { c.hear(.Reached) }
@@ -226,7 +228,62 @@ fn Core.look_up(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Random, s
     }
 }
 
-fn Core.fetch_covers(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Net } {
+/// The words of a song: what is kept at once, and what the server says when that is a day old and different.
+priv fn Core.find_words(c: Core, song: u32, ticket: u64, refresh: bool) needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Clock } {
+    let .Some(p) = c.plan(song, 0) else {
+        c.note(.Words { song, ticket, lyrics: Lyrics { failed: true } })
+        return
+    }
+    let key = "words ${p.id} ${p.tag}"
+    let kept: Vec<u8> = []
+    if c.recall(key) is .Some((bytes, age)) && read_lyrics(bytes) is .Some(l) {
+        // A stale miss must never start a provider search before the server has answered.
+        let fresh = !refresh && age < WORDS_GOOD
+        if fresh || !l.lines.is_empty() {
+            c.note(.Words { song, ticket, lyrics: copy_lyrics(l) })
+            if fresh { return }
+            kept = bytes
+        }
+    }
+    let lyrics = if c.is_troubled() { Lyrics { failed: true } } else {
+        let (artist, title) = c.songs.with_mutex({ mut held =>
+            if held is .Some(all) { all.with({ s =>
+                if song.to_u64() < s.len() { (s.artist(song.to_u64()).to_owned(), s.title(song.to_u64()).to_owned()) } else { ("", "") }
+            }) } else { ("", "") }
+        })
+        match move c.ask({ s => try nav.load_lyrics(s, p.id, artist, title) }) {
+            .Ok(l) => song_words(l, 0)
+            .Err(.NotFound) | .Err(.Refused(_)) => Lyrics {}
+            .Err(_) => Lyrics { failed: true }
+        }
+    }
+    if !lyrics.failed {
+        let bytes = write_lyrics(lyrics)
+        c.keep(key, bytes)
+        if bytes == kept { return }
+    } else if !kept.is_empty() { return }
+    c.note(.Words { song, ticket, lyrics: move lyrics })
+}
+
+/// The ids of songs the server thinks go with this one, asked for once a week.
+priv fn Core.find_alike(c: Core, id: str) -> Vec<str> needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Clock } {
+    let key = "alike $id"
+    let kept: Vec<str> = []
+    if c.recall(key) is .Some((bytes, age)) && read_ids(bytes, 1) is .Some(lists) {
+        kept = lists[0].clone()
+        if age < ALIKE_GOOD && !kept.is_empty() { return kept }
+    }
+    if c.is_troubled() { return kept }
+    if move c.ask({ s => try nav.similar_songs(s, id, 50) }) is .Ok(got) {
+        let ids: Vec<str> = []
+        for i in 0..got.len() { ids.push(got.id(i).to_owned()) }
+        c.keep(key, write_ids([ids.clone()]))
+        return ids
+    }
+    kept
+}
+
+fn Core.fetch_covers(c: Core) needs { store.Disk, http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Clock } {
     loop {
         if (try c.cover_bell.recv()).is_err() { return }
         loop {
@@ -236,24 +293,114 @@ fn Core.fetch_covers(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Rand
             c.wishes.with_mutex({ mut w => w.landed(a) })
             c.post.tell(.Cover { ask: a, file })
         }
+        // Nobody waits any more: time to see whether what was shown from the disk is still what the server has.
+        while !c.is_closing() {
+            let doubt = c.wishes.with_mutex({ mut w => w.take_doubt() })
+            let .Some(a) = doubt else { break }
+            if c.check_cover(a) { c.post.tell(.Repainted(a.cover)) }
+        }
     }
 }
 
-/// One cover, from the disk or the server. Blocks: only for a worker's thread. `.None` when there is none, or no way
-/// to get it now.
-pub fn Core.load_cover(c: Core, a: CoverAsk) -> Option<Vec<u8>> needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs } {
-    let (id, stamp) = c.names.with_mutex { mut n =>
+/// How long a cover is shown without asking whether it is still the one, when the server names its pictures and when it does
+/// not, so that all of it has to come again.
+priv const NAMED_GOOD: i64 = DAY_MS
+priv const NAMELESS_GOOD: i64 = 30 * DAY_MS
+
+/// A cover's name at the server and when its songs last changed.
+priv fn Core.cover_name(c: Core, a: CoverAsk) -> (str, i64) {
+    c.names.with_mutex { mut n =>
         if a.cover == 0 || a.cover.to_u64() >= n.list.len() { ("", 0i64) } else { (n.list[a.cover.to_u64()].id.clone(), n.list[a.cover.to_u64()].stamp) }
     }
+}
+
+/// The cover as the disk has it. One that 0.1.0 kept is taken over.
+priv fn Core.kept_cover(c: Core, id: str, size: u32, stamp: i64) -> Option<store.Picture> needs { store.Disk, std.sys.Fs, std.sys.Clock } {
+    let now = wall_ms()
+    c.vault.with_mutex({ mut v => if v.len_linear() == 0 { .None } else if v[0].covers.get_picture("$id@$size") is .Some(p) { .Some(p) } else {
+        let old = std.bytes.Bytes.new()
+        if v[0].covers.get("$id@$size@$stamp", mut old) {
+            let p = store.Picture { checked_ms: now, stamp, file: old.view_of().to_vec() }
+            let _ = v[0].keep_cover("$id@$size", p)
+            .Some(p)
+        } else { .None }
+    } })
+}
+
+/// Whether a kept cover can be shown without asking. Its songs' dates say most, but a picture beside them changes alone.
+priv fn is_good(p: store.Picture, stamp: i64, now: i64) -> bool {
+    p.stamp == stamp && store.age_ms(p.checked_ms, now) < if p.tag.is_empty() && !p.file.is_empty() { NAMELESS_GOOD } else { NAMED_GOOD }
+}
+
+/// One cover, from the disk or the server. Blocks: only for a worker's thread. `.None` when there is none, or no way
+/// to get it now. An old one from the disk is shown at once and looked after when nothing else is wanted.
+pub fn Core.load_cover(c: Core, a: CoverAsk) -> Option<Vec<u8>> needs { store.Disk, http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Clock } {
+    let (id, stamp) = c.cover_name(a)
     if id.is_empty() { return .None }
-    let key = "$id@${a.size}@$stamp"
-    let out = std.bytes.Bytes.new()
-    if (c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].covers.get(key, mut out) } else { false } })) { return .Some(out.view_of().to_vec()) }
+    let kept = c.kept_cover(id, a.size, stamp)
+    let away = c.is_troubled()
+    if move kept is .Some(p) {
+        let good = is_good(p, stamp, wall_ms())
+        if !good && !away && !p.file.is_empty() {
+            c.wishes.with_mutex({ mut w => w.doubt(a) })
+            let _ = c.cover_bell.try_send(1)
+        }
+        if !p.file.is_empty() { return .Some(p.file.clone()) }
+        if good { return .None }
+    }
     // Known to be away: the disk is all there is, and the window asks again when the server is back.
-    if c.is_troubled() { return .None }
-    let got = (move c.ask({ s => try nav.load_cover(s, id, a.size.to_u64()) })).ok()
-    if got is .Some(bytes) { let _ = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { (try v[0].covers.put(key, bytes)).is_ok() } else { false } }) }
-    got
+    if away { return .None }
+    let got = move c.ask({ s => try nav.load_cover(s, id, a.size.to_u64()) })
+    match move got {
+        .Ok(.Picture { file, tag }) => {
+            c.keep_cover(id, a.size, store.Picture { tag, checked_ms: wall_ms(), stamp, file: file.clone() })
+            .Some(move file)
+        }
+        // That there is none is kept too, or every page would ask for it again.
+        .Ok(_) => {
+            c.keep_cover(id, a.size, store.Picture { checked_ms: wall_ms(), stamp })
+            .None
+        }
+        .Err(_) => .None
+    }
+}
+
+priv fn Core.keep_cover(c: Core, id: str, size: u32, p: store.Picture) needs { store.Disk, std.sys.Fs } {
+    let _ = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].keep_cover("$id@$size", p) } else { false } })
+}
+
+/// Asks whether a kept cover is still the server's. True when it is another one, which is on the disk now.
+priv fn Core.check_cover(c: Core, a: CoverAsk) -> bool needs { store.Disk, http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Clock } {
+    let (id, stamp) = c.cover_name(a)
+    if id.is_empty() || c.is_troubled() { return false }
+    let .Some(old) = c.kept_cover(id, a.size, stamp) else { return false }
+    if is_good(old, stamp, wall_ms()) { return false }
+    let new = store.Picture { checked_ms: wall_ms(), stamp }
+    match move c.ask({ s => try nav.load_cover(s, id, a.size.to_u64(), old.tag) }) {
+        .Ok(.Same) => {
+            new.tag = old.tag.clone()
+            new.file = old.file.clone()
+        }
+        .Ok(.Picture { file, tag }) => {
+            new.tag = tag
+            new.file = move file
+        }
+        .Ok(.None) => {}
+        .Err(_) => return false
+    }
+    let other = new.file != old.file
+    c.keep_cover(id, a.size, new)
+    if other {
+        // Its other sizes show the old picture as well.
+        for size in [64u32, 300, 600] {
+            if size == a.size { continue }
+            if c.kept_cover(id, size, stamp) is .Some(p) {
+                p.checked_ms = 0
+                c.keep_cover(id, size, p)
+            }
+        }
+    }
+    other
 }
 
 /// A time in a song as the window keeps it.

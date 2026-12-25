@@ -83,7 +83,7 @@ fn Core.server_fault(c: Core, s: nav.Session) -> Option<nav.Error> needs { http.
 }
 
 fn Core.lose(c: Core, e: nav.Error) needs { std.sys.Fs } {
-    c.troubled.with({ a => a.store(1, .Release) })
+    let _ = c.troubled.with({ a => a.swap(1, .AcqRel) })
     c.hear(.Lost(trouble_of(e)))
 }
 

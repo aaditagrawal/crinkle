@@ -18,9 +18,12 @@ reused by every later start). `--help` lists every flag.
 | Flag | |
 | --- | --- |
 | `--songs N` `--seed N` | size and variant of the library |
-| `--short` | only songs of 1 to 24 seconds |
+| `--short` | only songs of 1 to 24 seconds, all FLAC unless `--other` is given (MP3 then) |
 | `--other N` `--gone N` | songs in a thousand that are WAV or MP3 (40), and that are missing on disk (0) |
+| `--late N` | the last N songs are not there until `library?do=add` |
 | `--user` `--password` `--admin` | the one account; not an admin by default |
+| `--key WORD` | an API key that signs in alone, as `apiKey` |
+| `--plain` | a Subsonic server of 2015: no API of its own, nothing of OpenSubsonic, an empty search finds nothing, forms in a body go unread, no `ETag` on covers |
 | `--base /music` | live under a sub-path |
 | `--logins N` | sign-ins allowed in 20 s, and wrong passwords on `/rest` (5, as the real one; 0 for no limit) |
 | `--latency MS` `--jitter MS` `--bandwidth BYTES` | a slow line for everything |
@@ -61,7 +64,7 @@ as a query: `curl '127.0.0.1:4590/_mock/fault?kind=stall&path=/rest/stream&at=10
 | `length` | `Content-Length` is `n` too large or `at` too small; a converted stream gets a guessed length |
 | `corrupt` | `n` bytes from `at` on are wrong |
 | `refuse` | the connection closes without an answer |
-| `status` | status `n`, with `Retry-After` when `ms` is set |
+| `status` | status `n`, with `Retry-After` when `ms` is set, as a date with `to=date` |
 | `error` | status 200 with Subsonic error `n` |
 | `expired` | 401, once per `times` |
 | `redirect` | 302 to `to` |
@@ -81,6 +84,7 @@ All under `/_mock/`, no sign-in, never touched by faults and never logged.
 | --- | --- |
 | `fault?...` `faults` `clear` | add one, list them with their hits, remove all |
 | `expire` | ends every session; the next `/api` call gets 401 and signing in works |
+| `library?do=...&at=I&n=N` | changes N songs from the I-th on, and a scan ends: `add` (the `--late` ones), `lose` the file, `purge` the song, `tag` (another title), `file` (another sound and size), `cover` (of albums), `scan` (nothing). `old=1`: the files say they are as old as before, as after a copy that keeps dates. `full=1`: the scan was a full one |
 | `reset` | everything clients changed and all faults back to the start; sessions go on |
 | `log` (`?clear=1`) | the last 1,000 to 2,000 requests: `at` ms, method, target without credentials, range, code, body bytes, `us` taken |
 | `stats` | `requests`, `bytes`, `failedLogins` |
@@ -93,6 +97,8 @@ All under `/_mock/`, no sign-in, never touched by faults and never logged.
 - `stream` with the file's own format sends the whole file and **ignores `timeOffset`**. `timeOffset` works only
   when the song is converted, and a converted stream is chunked, has no length and no ranges.
 - A song missing on disk is a 200 with an error body, not a 404.
+- `updatedAt` is how old the file says it is, `createdAt` when the server first saw it. Every scan moves `lastScan`, also one that finds nothing.
+- Covers carry an `ETag` and answer `If-None-Match` with 304; the placeholder of an album without one is `no-store`. Songs answer `If-Range`.
 - After five wrong passwords in 20 s the right one fails too on `/rest`; the sixth `/auth/login` in 20 s is a 429.
 
 ## Not like the real one

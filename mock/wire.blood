@@ -14,6 +14,10 @@ struct Req {
     range: str = ""
     auth: str = ""
     match_tag: str = ""
+    if_range: str = ""
+    plain: bool = false
+    /// How many of `query` came in the body.
+    formed: u64 = 0
     kind: str = ""
     gzip: bool = false
     keep: bool = true
@@ -116,7 +120,11 @@ fn read_req(fd: std.os.Fd, mut rx: std.bytes.Bytes) -> Option<Req> needs { std.s
         if got == 0 { return .None }
     }
     req.body = rx.view_of()[end..end + length].to_vec()
-    if req.kind.starts_with("application/x-www-form-urlencoded") { parse_query(req.body, mut req.query) }
+    if req.kind.starts_with("application/x-www-form-urlencoded") {
+        let before = req.query.len()
+        parse_query(req.body, mut req.query)
+        req.formed = req.query.len() - before
+    }
     let rest = rx.view_of()[end + length..].to_vec()
     rx.clear()
     rx.push_bytes(rest)
@@ -157,6 +165,7 @@ fn parse_head(d: [u8]) -> Option<Req> {
             if key == "range" { req.range = v.clone() }
             if key == "x-nd-authorization" { req.auth = v.clone() }
             if key == "if-none-match" { req.match_tag = v.clone() }
+            if key == "if-range" { req.if_range = v.clone() }
             if key == "content-type" { req.kind = v.clone() }
             if key == "host" { req.host = v.clone() }
             if key == "accept-encoding" { req.gzip = v.contains("gzip") }

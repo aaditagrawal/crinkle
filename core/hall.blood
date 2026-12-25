@@ -27,6 +27,8 @@ enum Note {
     Peaks { song: u32, peaks: Vec<u8> }
     /// All of the song is on this disk.
     Whole(u32)
+    /// The server has another file for the song than the one it began with.
+    Altered(u32)
     Wrote(News)
     /// The engine's clock is worth a look.
     Look

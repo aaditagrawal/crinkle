@@ -11,7 +11,9 @@ mkdir -p "$out"
 one() {
   local name=$1 faults=${2//+/,} seed=$3 port=$4 dir last= rc life
   dir=$(mktemp -d "$out/$name.XXXX")
-  $mock --port "$port" --logins 0 ${MOCK_LIBRARY:---short --songs 800} --now "$(date +%s%3N)" --user "${SOAK_USER:-demo}" --password "${SOAK_PASSWORD:-demo}" ${MOCK_FLAGS:-} 2>"$dir/mock.log" & local m=$!
+  local begun; begun=$(date +%s%3N)
+  serve() { exec $mock --port "$port" --logins 0 ${MOCK_LIBRARY:---short --songs 800} --now "$begun" --user "${SOAK_USER:-demo}" --password "${SOAK_PASSWORD:-demo}" ${MOCK_FLAGS:-} 2>>"$dir/mock.log"; }
+  serve & local m=$!
   for _ in $(seq 100); do curl -s "127.0.0.1:$port/_mock/info" >/dev/null && break; sleep 0.05; done
   export SOAK_URL="http://127.0.0.1:$port" SOAK_DIR="$dir/home" SOAK_FAULTS="$faults"
   [ -n "${SOAK_TYPED:-}" ] && export SOAK_TYPED=${SOAK_TYPED/PORT/$port}
@@ -23,6 +25,12 @@ one() {
     # What was heard in any life counts, so the next one looks at all of them.
     last=$dir/all
   done
+  # This one trial needs a server whose process ends, not one that answers badly.
+  if [ "$faults" = @down ]; then
+    kill $m; wait $m 2>/dev/null
+    ( trap 'kill $n 2>/dev/null; exit' TERM; while :; do serve & n=$!; sleep 9 & wait $!; kill $n; wait $n 2>/dev/null; sleep 3 & wait $!; done ) & m=$!
+    sleep 1
+  fi
   SOAK_SEED=$seed SOAK_SECONDS=${SOAK_SECONDS:-45} SOAK_LAST=$last timeout -s ABRT "$((${SOAK_SECONDS:-45} + 300))" "$soak" >"$dir/last" 2>&1
   rc=$?
   cat "$dir/last" >>"$dir/all"

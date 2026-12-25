@@ -91,6 +91,9 @@ wave out of its block, under half a second. Songs share a lamp only when they no
 a wide window few songs have large lamps, up to 29 pt apart. Nothing lies under the
 block, and the light sinks under the words. Collections keep the light of their cover: their songs are listed right below it.
 
+**Without the server** nothing is said but the line beside the mark. Songs that are not on this disk step back, in the lists and in Up next: words in
+the quietest tone, the cover at a third. What is still bright plays. When the server is back they are all bright again.
+
 ## Opinionated playback
 - Always the original file. Lossless, at its own sample rate, no resampling when the device allows it. No quality menu.
 - Always gapless. No crossfade, no equaliser, no speed.

@@ -1,3 +1,5 @@
+/// Everything the app keeps on the disk.
 Package {
     name: "store"
+    ffi: Ffi { symbols: ["statvfs"] }
 }

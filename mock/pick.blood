@@ -138,7 +138,8 @@ fn song_sort(name: str) -> str {
     match name {
         "order_title" => "title"
         "albumArtist" | "order_album_artist_name" => "album_artist"
-        "recently_added" | "createdAt" | "birth_time" | "updated_at" | "updatedAt" => "created_at"
+        "recently_added" | "createdAt" | "birth_time" => "created_at"
+        "updatedAt" => "updated_at"
         "playCount" => "play_count"
         "playDate" => "play_date"
         "release_date" | "original_date" => "year"
@@ -209,6 +210,8 @@ fn mark_sort(sort: str) -> u64 {
         "rating" => 3
         "rated_at" => 4
         "starred_at" | "starred" => 5
+        "created_at" => 6
+        "updated_at" => 7
         _ => 0
     }
 }
@@ -219,13 +222,16 @@ fn Mark.by(m: Mark, what: u64) -> u64 {
         2 => m.played
         3 => m.rating
         4 => m.rated
-        _ => m.starred
+        5 => m.starred
+        6 => m.entered
+        _ => m.touched
     }
 }
 
 fn pick_songs(lib: Library, o: Orders, marks: Vec<Mark>, a: Ask) -> Rows {
     let n = lib.songs.len()
     let all = arrange(o.songs, SONG_SORTS, n, song_sort(a.sort), a.down, a.seed, marks)
+    let known = marks.len() == n
     let words = needles(a.text)
     let ids = marks_of(lib, K_SONG, a.ids, n)
     let albums = marks_of(lib, K_ALBUM, a.albums, lib.albums.len())
@@ -237,7 +243,8 @@ fn pick_songs(lib: Library, o: Orders, marks: Vec<Mark>, a: Ask) -> Rows {
         (ids.is_empty() || ids[i]) && (albums.is_empty() || albums[s.album])
             && (artists.is_empty() || artists[s.artist] || artists[al.artist] || (s.guest != NONE && artists[s.guest]))
             && (genres.is_empty() || genres[al.genre] || (al.second_genre != NONE && genres[al.second_genre]))
-            && flag_ok(a.missing, s.missing) && (a.starred.is_empty() || flag_ok(a.starred, marks[i].starred > 0))
+            && (!known || (marks[i].away != AWAY && flag_ok(a.missing, marks[i].away == LOST)))
+            && (a.starred.is_empty() || flag_ok(a.starred, marks[i].starred > 0))
             && (a.rated.is_empty() || flag_ok(a.rated, marks[i].rating > 0))
             && (a.year == 0 || (al.year >= a.year && al.year <= std.num.max(a.year, a.year_to)))
             && (words.is_empty() || has_words(words, s.order, al.order, lib.artists[s.artist].order))
@@ -294,4 +301,4 @@ fn pick_artists(lib: Library, o: Orders, marks: Vec<Mark>, a: Ask) -> Rows {
     page(all, a)
 }
 
-fn ask_plain() -> Ask { Ask { ids: [], albums: [], artists: [], genres: [] } }
+fn ask_plain() -> Ask { Ask { ids: [], albums: [], artists: [], genres: [], missing: "false" } }

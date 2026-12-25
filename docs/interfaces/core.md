@@ -17,7 +17,7 @@ c.close()
 ```
 
 `main` provides, once for the program:
-`std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(nav.network()), http.Client.DecompressWith(nav.unpacking()), sound.Native`.
+`std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(nav.network()), http.Client.DecompressWith(nav.unpacking()), sound.Native, store.Native`.
 The package that calls it needs the deps lines of `core/package.blood` (caps and `allow_ffi` as there). `core/probe.blood` is a whole small program.
 
 ```blood
@@ -81,6 +81,8 @@ ClearNext RenamePlaylist DeletePlaylist RestorePlaylist MoveInPlaylist`
 | `Lyrics { song, lyrics }` | `pending` while checking sites. `source` is zero for Navidrome or the matching site's single bit. `checked` is the active mask for online requests. `failed` distinguishes an unavailable source from a completed search with no match. |
 | `Peaks { song, peaks }` | 512 bytes for the current song, initially what was heard and later the whole song. |
 | `Found { query, found }`, `Cover { ask, file }` | Answers. `file` is `.None` when there is none or the server is away: ask again after `Trouble(.None)`. |
+| `Here(Option<Vec<u32>>)` | Without the server: the songs that are on the disk. `.None` when all can play again. |
+| `Repainted(cover)` | The server has another picture than the one shown before. Ask for it again; until then keep the old one. |
 | `Door { door, fault }` | `Opening`, `Shut` (show sign in), `Knocking`, `Open`. |
 | `Trouble(t)` | The one connection line of COPY.md, `.None` when it is over. |
 | `Obeyed(n)` | So many commands are carried out, and all that came of them was told before this. |
@@ -114,8 +116,8 @@ a second left unread (`sound.Feed.unread`). On a slow line the cover is jumped o
 against twice the wait for the first answer, and the hole is filled once the engine has its 12 s. Not for a song under half a minute, a
 line less than twice as fast as the music, or a server that ignores ranges (`nav.Stream.can_leap`).
 
-Without a network the library, covers, search and every song that is wholly on the disk go on as before; a song that is not waits, with
-`Trouble(.Offline)`. After a seek or a change of song the place may be corrected once by less than 0.1 s when the sound itself begins.
+Without a network the library, covers, search and every song that is wholly on the disk go on as before, and the queue passes over the others while one
+that is here follows. When none does, the next one waits, with `Trouble(.Offline)`. After a seek or a change of song the place may be corrected once by less than 0.1 s when the sound itself begins.
 
 Times on the test machine (release build, 3251 songs, server 0.3 to 0.5 s away): library from the disk 3 to 18 ms after the start; on a first
 start the songs 0.5 to 0.75 s after `SignIn`, with the playlists in the same moment or 0.1 s later; click to sound 1 to 27 ms from the disk, 0.2 to 0.8 s from the server; seek on the disk 25 to 31 ms
@@ -125,11 +127,12 @@ also at another sample rate: the engine opens the output at the new rate beside 
 ## How it is built
 
 `mind.blood` decides and does nothing else: no clock, disk, network or thread. `player.blood` runs it on one thread and hands its `Work` to the others:
-`shelf.blood` (sign in, sync, watching), `hands.blood` (disk, reports, stars, plays, lyrics, covers, waveforms), `feed.blood` (song bytes), `ear.blood` (engine),
+`shelf.blood` (sign in, sync, watching), `news.blood` (what changed in the library), `keep.blood` (answers on the disk), `hands.blood` (disk, reports, stars, plays, lyrics, covers, waveforms), `feed.blood` (song bytes), `ear.blood` (engine),
 `think.blood` (taste). `sim_tests.blood` is a server, disk and engine made of simulated time for the tests of `mind`.
 
 `soak.blood` runs all of it against `mock` with a random listener and random faults and keeps books of its own of queue, plays, stars and places; `trial.blood`
-asks one question of `docs/ACCEPTANCE.md` at a time; `soak.sh` runs many side by side. Build with `blood build --release core.soak.main -o SOAK` (the entry in
+asks one question at a time, those of `docs/ACCEPTANCE.md` and of the caches (`kept`, `painted`, `moves` with `MOCK_FLAGS="--late 5"`, `down`: the server's process ends, `page`; and with `--other 1000`, of converted songs, `short`, `longer`, and `middle` with `MOCK_LIBRARY="--songs 400"`, also `--plain`); `ledger.sh`
+counts requests, bytes and milliseconds of a start, a scroll and an album, the first and the second time; `soak.sh` runs many side by side. Build with `blood build --release core.soak.main -o SOAK` (the entry in
 `package.blood` has to name it) and `mock.main`, then `SOAK=… MOCK=… core/soak.sh OUT a:cut+slow+html:1 b:@plays:7`. `SOAK_LIVES=5` kills it with -9 that often first.
 `accounts_probe.blood` asks who gets what when sessions end and listeners change, on two mocks. `SOAK_URL` is a mock's: never point it at a real server, it plays, stars and signs in for real.
 

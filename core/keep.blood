@@ -1,0 +1,83 @@
+/// What the server once said about words, artists and songs alike, kept as bytes and read back.
+namespace core
+
+priv const DAY: i64 = 86_400_000
+/// How long an answer is good without asking again. An older one is still shown, at once, while the server is asked.
+const WORDS_GOOD: i64 = DAY
+const KIN_GOOD: i64 = 7 * DAY
+const ALIKE_GOOD: i64 = 7 * DAY
+const OFFERS_GOOD: i64 = DAY
+/// A server asks others about an artist and says "nothing" until they answered.
+const KIN_NONE_GOOD: i64 = DAY / 24
+
+/// A kept answer and its age, if there is one.
+fn Core.recall(c: Core, key: str) -> Option<(Vec<u8>, i64)> needs { std.sys.Fs, std.sys.Clock } {
+    let now = wall_ms()
+    c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].answers.recall(key, now) } else { .None } })
+}
+
+fn Core.keep(c: Core, key: str, answer: [u8]) needs { std.sys.Fs, std.sys.Clock } {
+    let now = wall_ms()
+    let _ = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { (try v[0].answers.keep(key, answer, now)).is_ok() } else { false } })
+}
+
+/// Lists of ids, one after the other.
+fn write_ids(lists: [Vec<str>]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for ids in lists {
+        b.push_u32_le(ids.len().to_u32())
+        for id in ids { put_str(mut b, id) }
+    }
+    b.view_of().to_vec()
+}
+
+/// `n` lists, or `.None` when the bytes are something else.
+fn read_ids(bytes: [u8], n: u64) -> Option<Vec<Vec<str>>> {
+    let r = std.bytes.Reader.new(bytes)
+    let out: Vec<Vec<str>> = []
+    for _ in 0..n {
+        let ids: Vec<str> = []
+        for _ in 0..r.u32_le()? { ids.push(read_str(mut r)?) }
+        out.push(move ids)
+    }
+    if r.is_empty() { .Some(move out) } else { .None }
+}
+
+fn write_lyrics(l: Lyrics) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(if l.synced { 1 } else { 0 })
+    b.push_u32_le(l.lines.len().to_u32())
+    for x in l.lines {
+        b.push_u32_le(x.at_ms)
+        b.push_u32_le(x.end_ms)
+        put_str(mut b, x.text)
+        b.push_u32_le(x.cues.len().to_u32())
+        for q in x.cues { for n in [q.to, q.at_ms, q.end_ms] { b.push_u32_le(n) } }
+    }
+    b.view_of().to_vec()
+}
+
+fn read_lyrics(bytes: [u8]) -> Option<Lyrics> {
+    let r = std.bytes.Reader.new(bytes)
+    let l = Lyrics { synced: r.u32_le()? == 1 }
+    for _ in 0..r.u32_le()? {
+        let x = Line { at_ms: r.u32_le()?, end_ms: r.u32_le()?, text: read_str(mut r)? }
+        for _ in 0..r.u32_le()? { x.cues.push(Cue { to: r.u32_le()?, at_ms: r.u32_le()?, end_ms: r.u32_le()? }) }
+        l.lines.push(move x)
+    }
+    if r.is_empty() { .Some(move l) } else { .None }
+}
+
+test "words and ids come back as they were, and cut bytes are nothing" {
+    let l = Lyrics { synced: true, lines: [
+        Line { at_ms: 1000, end_ms: 2500, text: "wave é after", cues: [Cue { to: 4, at_ms: 1000, end_ms: 1400 }, Cue { to: 13, at_ms: 1500, end_ms: 2500 }] }
+        Line { at_ms: 3000 }
+    ] }
+    let bytes = write_lyrics(l)
+    let .Some(back) = read_lyrics(bytes) else { fail std.NotFound {} }
+    assert write_lyrics(back) == bytes && back.lines[0].text == "wave é after" && back.lines[0].cues.len() == 2
+    for cut in 0..bytes.len() { assert read_lyrics(bytes[..cut]) is .None }
+    let ids = write_ids([["a", "bcd"], [], ["e"]])
+    assert read_ids(ids, 3) is .Some(got) && got == [["a", "bcd"], [], ["e"]]
+    assert read_ids(ids, 2) is .None && read_ids(ids, 4) is .None && read_ids([255, 255, 255, 255], 1) is .None
+}

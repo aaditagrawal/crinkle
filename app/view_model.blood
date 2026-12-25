@@ -36,6 +36,8 @@ pub struct Song {
     pub plays: u32 = 0
     pub starred: bool = false
     pub fault: Fault = .Fine
+    /// The server can't be reached and the song is not on the disk, so it can't play now.
+    pub away: bool = false
     /// `Play {title} by {artist}`, made once by `Library.seal` so a scrolling table never builds it.
     pub spoken: str = ""
     /// 1 to 5 stars, or 0 for none.

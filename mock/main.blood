@@ -13,7 +13,10 @@ const HELP: str = "mock: a stand-in for Navidrome 0.65 with an invented library
   --cache DIR       where the encoded sound is kept (~/.cache/crinkle-mock, 500 MB)
   --now MS          the library's clock, in milliseconds since 1970
   --other N         songs in a thousand that are WAV or MP3 (40)
-  --short           only songs of 1 to 24 seconds
+  --short           only songs of 1 to 24 seconds, all FLAC unless --other is given
+  --late N          the last N songs are not there until /_mock/library?do=add
+  --plain           a Subsonic server of 2015: no API of its own, nothing of OpenSubsonic
+  --key WORD        an API key that signs in alone
   --gone N          songs in a thousand that are missing on disk (0)
   --latency MS      wait before every answer
   --jitter MS       up to this much more, at random
@@ -46,6 +49,10 @@ fn read_args(args: Vec<str>) -> Args fails { std.sys.IoError } {
             a.lib.short = true
             continue
         }
+        if key == "--plain" {
+            a.conf.plain = true
+            continue
+        }
         if key == "--no-gzip" {
             a.conf.gzip = false
             continue
@@ -55,7 +62,7 @@ fn read_args(args: Vec<str>) -> Args fails { std.sys.IoError } {
         let n = std.num.parse_u64(v) ?? NEVER
         let number = true
         match key {
-            "--user" | "--password" | "--base" | "--cache" | "--fault" => number = false
+            "--user" | "--password" | "--base" | "--cache" | "--fault" | "--key" => number = false
             _ => {}
         }
         if v.is_empty() || (number && n == NEVER) { fail std.sys.IoError { kind: .Invalid, path: key } }
@@ -69,8 +76,13 @@ fn read_args(args: Vec<str>) -> Args fails { std.sys.IoError } {
             "--logins" => a.conf.limit = n
             "--cache" => a.cache = v
             "--now" => a.lib.now = n
-            "--other" => a.lib.other = n
+            "--other" => {
+                a.lib.other = n
+                a.lib.mixed = true
+            }
             "--gone" => a.lib.gone = n
+            "--late" => a.lib.late = n
+            "--key" => a.conf.key = v
             "--latency" => slow.ms = n
             "--jitter" => slow.n = n
             "--bandwidth" => a.faults.push(Fault { kind: .Bandwidth, n })

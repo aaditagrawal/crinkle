@@ -8,7 +8,11 @@ pub struct Wishes {
     /// How far `wanted` was handed out.
     priv at: u64 = 0
     priv flying: Vec<CoverAsk> = []
+    /// Shown from the disk, and old enough to ask the server about when nothing is wanted.
+    priv doubts: Vec<CoverAsk> = []
 }
+
+priv const DOUBTS: u64 = 256
 
 /// Takes the window's new list. One that is on its way is not asked for twice.
 pub fn Wishes.want(mut w: Wishes, asks: [CoverAsk]) {
@@ -35,3 +39,13 @@ pub fn Wishes.landed(mut w: Wishes, a: CoverAsk) { w.flying.retain { x => x != a
 
 /// How many wishes nobody has taken up.
 pub fn Wishes.waiting(w: Wishes) -> u64 { w.wanted.len() - w.at }
+
+/// Notes a cover to ask about later. Of too many the first are forgotten: they come again when they are shown again.
+pub fn Wishes.doubt(mut w: Wishes, a: CoverAsk) {
+    if w.doubts.contains(a) { return }
+    if w.doubts.len() >= DOUBTS { let _ = w.doubts.try_remove(0) }
+    w.doubts.push(a)
+}
+
+/// The next cover to ask about, unless one is wanted now.
+pub fn Wishes.take_doubt(mut w: Wishes) -> Option<CoverAsk> { if w.waiting() > 0 { .None } else { (try w.doubts.pop()).ok() } }

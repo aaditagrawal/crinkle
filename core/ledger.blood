@@ -1,0 +1,134 @@
+/// What the caches save, against `mock`: one errand per run, with times on stderr. The server's own books say how many
+/// requests and bytes it took: `core/ledger.sh` reads them. Sound goes into nothing.
+/// `LEDGER_URL` is the mock, `LEDGER_DIR` the player's folders, `LEDGER_DO` the errand: `start` until the library stands
+/// still, `scroll` past every cover, `album` played from its first song to its last.
+namespace core.ledger
+
+priv struct Seen {
+    ready_ns: u64 = 0
+    libraries: u64 = 0
+    songs: u64 = 0
+    covers: Vec<u32> = []
+    album: Vec<u32> = []
+    p: core.Player = core.Player {}
+    began_ns: u64 = 0
+    entry: u64 = 0
+    files: u64 = 0
+    none: u64 = 0
+    door: core.Door = .Opening
+    over: bool = false
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+
+priv fn now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(nav.network()), http.Client.DecompressWith(nav.unpacking()), sound.Native, store.Native,
+    } {
+        try {
+            let url = std.sys.Env.var("LEDGER_URL").get()?
+            let dir = std.sys.Env.var("LEDGER_DIR").get()?
+            let errand = std.sys.Env.var("LEDGER_DO") ?? "start"
+            let start = now()
+            let c = core.open(core.Options { places: store.Places { config: "$dir/config", state: "$dir/state", cache: "$dir/cache" }, output: .Null })?
+            scope {
+                let job = fork { c.serve() }
+                let s = Seen {}
+                run(c, mut s, start, url, errand)
+                c.send(.Quit)
+                let _ = wait(c, mut s, 5000, { s => s.over })
+                job.join_ok()
+            }
+            c.close()
+            0
+        } catch {
+            std.NotFound { .. } => { say("set LEDGER_URL and LEDGER_DIR"); 2 },
+            e => { say("failed: $e"); 1 },
+        }
+    }
+}
+
+priv fn ms(ns: u64) -> str { "${ns / 1_000_000}.${ns % 1_000_000 / 100_000}" }
+
+/// Takes in events until `ok` or `most` milliseconds. Answers whether it came to be.
+priv fn wait(c: core.Core, mut s: Seen, most: u64, ok: (Seen) -> bool) -> bool needs { std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
+    let until = now() + most * 1_000_000
+    loop {
+        while c.next() is .Some(e) { take_in(mut s, e) }
+        if ok(s) { return true }
+        if now() > until { return false }
+        let _ = try std.tasks.sleep(std.time.millis(1))
+    }
+}
+
+priv fn take_in(mut s: Seen, e: core.Event) needs { std.sys.Clock } {
+    match e {
+        .Library(l) => {
+            if s.libraries == 0 { s.ready_ns = now() }
+            s.libraries += 1
+            s.songs = l.order.len()
+            s.covers.clear()
+            for a in l.albums { if a.cover != 0 { s.covers.push(a.cover) } }
+            if s.album.is_empty() {
+                for a in l.albums { if s.album.is_empty() && a.songs.len() >= 9 && a.songs.len() < 14 { s.album = a.songs.clone() } }
+            }
+        }
+        .Music { now: p, .. } => {
+            if p.moving && (!s.p.moving || p.entry != s.entry) {
+                s.began_ns = now()
+                s.entry = p.entry
+            }
+            s.p = p
+        }
+        .Cover { file, .. } => if file is .Some(_) { s.files += 1 } else { s.none += 1 }
+        .Door { door, .. } => s.door = door
+        .Over => s.over = true
+        _ => {}
+    }
+}
+
+priv fn run(c: core.Core, mut s: Seen, start: u64, url: str, errand: str) needs { std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
+    if !wait(c, mut s, 5000, { s => !(s.door is .Opening) }) { return say("nobody at the door") }
+    if s.door is .Shut { c.send(.SignIn { server: url.clone(), user: "demo", password: "demo" }) }
+    if !wait(c, mut s, 30_000, { s => s.libraries > 0 }) { return say("no library") }
+    say("library after ${ms(s.ready_ns - start)} ms, ${s.songs} songs, ${s.covers.len()} covers")
+    // The first look at the server is over by then.
+    let _ = wait(c, mut s, 4000, { _s => false })
+    match errand {
+        "scroll" => {
+            let t = now()
+            let all = s.covers.clone()
+            let at: u64 = 0
+            while at < all.len() {
+                let asks: Vec<core.CoverAsk> = []
+                let end = std.num.min(at + 24, all.len())
+                for i in at..end { asks.push(core.CoverAsk { cover: all[i], size: 300 }) }
+                c.send(.Covers(asks))
+                let _ = wait(c, mut s, 20_000, { s => s.files + s.none >= end })
+                at = end
+            }
+            say("scrolled ${all.len()} covers in ${ms(now() - t)} ms, ${s.files} came, ${s.none} have none")
+        }
+        "album" => {
+            let all = s.album.clone()
+            let firsts: Vec<u64> = []
+            for i in 0..all.len() {
+                let t = now()
+                s.p.moving = false
+                s.began_ns = 0
+                c.send(if i == 0 { .Play { songs: all.clone(), at: 0, source: "" } } else { .Next })
+                if !wait(c, mut s, 15_000, { s => s.began_ns > t }) { return say("song $i never began") }
+                firsts.push(s.began_ns - t)
+                let _ = wait(c, mut s, 60_000, { s => s.p.buffered_ms >= s.p.length_ms && s.p.length_ms > 0 })
+                // As long as a listener who likes to skip.
+                let _ = wait(c, mut s, 1500, { _s => false })
+            }
+            let sum: u64 = 0
+            for i in 1..firsts.len() { sum += firsts[i] }
+            say("album of ${all.len()}: first sound after ${ms(firsts[0])} ms, after Next ${ms(sum / (firsts.len() - 1))} ms")
+        }
+        _ => {}
+    }
+}

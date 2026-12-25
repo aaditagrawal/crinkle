@@ -73,7 +73,7 @@ fn Core.retry_lyrics(c: Core, mut r: Runner, song: u32) {
         x.ticket = r.words.ticket()
         x.online = .None
         x.lyrics = .None
-        let _ = c.look_jobs.try_send(.Lyrics { song, ticket: x.ticket })
+        let _ = c.look_jobs.try_send(.Lyrics { song, ticket: x.ticket, refresh: true })
         break
     }
 }

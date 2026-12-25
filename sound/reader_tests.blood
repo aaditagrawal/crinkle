@@ -1,5 +1,24 @@
 namespace sound
 
+priv fn ms_of(f: [u8], n: u64) -> Option<u64> { flac_ms(f[..42], f[f.len() - std.num.min(n, f.len())..], f.len()) }
+
+test "the last frames say how long a FLAC file really is" {
+    let song = flac_of(0, 44_100 * 6)
+    assert ms_of(song, 262_144) == .Some(6000) && ms_of(song, 60_000) == .Some(6000)
+    // The head goes on to say six seconds.
+    let half = song[..song.len() / 2]
+    assert ms_of(half, 262_144) is .Some(ms) && ms > 2000 && ms < 4000
+    let stub = song[..60]
+    assert ms_of(stub, 262_144) is .Some(ms) && ms < 200
+    assert ms_of(song[..42], 262_144) == .Some(0)
+    let short = flac_of(0, 441)
+    assert ms_of(short, 262_144) == .Some(10)
+    // Silence takes a few bytes a frame, and noise is full of what looks like one.
+    let quiet: Vec<u8> = flac.encode(flac.Format { sample_rate: 44_100, channels: 2, bits_per_sample: 16 }, Vec.filled(44_100 * 4 * 30, 0u8))?
+    assert ms_of(quiet, 262_144) == .Some(30_000) && ms_of(quiet, 500) == .Some(30_000)
+    assert ms_of(Vec.filled(100, 7u8), 100) is .None && flac_ms(song[..20], song, song.len()) is .None
+}
+
 test "every sample of a FLAC comes out as it went in" {
     for (rate, bits, count) in [(44100u32, 16u8, 30001u64), (96000, 24, 20000), (192000, 24, 9), (48000, 16, 4096)] {
         let s = Source.from_bytes(flac_of(0, count, rate, bits))

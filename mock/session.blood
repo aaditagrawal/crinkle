@@ -11,6 +11,10 @@ struct Conf {
     limit: u64 = 5
     /// The path the server lives under, without the last slash.
     base: str = ""
+    /// Any Subsonic server but Navidrome: no API of its own, no OpenSubsonic, and a form in a body goes unread.
+    plain: bool = false
+    /// Signs in alone, as `apiKey`.
+    key: str = ""
 }
 
 const KEY: str = "mock tokens protect nothing"

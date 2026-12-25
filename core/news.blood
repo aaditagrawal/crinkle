@@ -1,0 +1,123 @@
+/// What is different on the server since the last look, for as few bytes as the server allows: a small question each for
+/// the scans, the stars, the plays and the ratings, and only the songs that changed.
+namespace core
+
+/// Songs asked for in one page while the changes are read, the first time and later.
+priv const PEEK: u64 = 100
+priv const PAGE: u64 = 500
+/// With more changes than this the whole library is as quick to read.
+priv const NEWS_MOST: u64 = 2000
+
+/// What the last look left.
+@derive(Copy, Eq)
+struct Seen {
+    mark: nav.Mark = nav.Mark {}
+    /// When the whole library was read last, Unix ms.
+    whole_ms: i64 = 0
+}
+
+struct Fetched {
+    /// None: nothing is different.
+    songs: Option<Catalog>
+    known: Seen
+    session: nav.Session
+}
+
+/// The library while news are laid over it.
+priv struct Gazette {
+    session: nav.Session
+    base: Shared<Catalog>
+    /// None: still the one of `base`.
+    songs: Option<Catalog> = .None
+}
+
+priv fn Gazette.see<T: ?Discard + std.Portable>(l: Gazette, work: (Catalog) -> T) -> T { if l.songs is .Some(c) { work(c) } else { l.base.with({ c => work(c) }) } }
+
+priv fn Gazette.take(mut l: Gazette, move c: Option<Catalog>) { if move c is .Some(new) { l.songs = .Some(move new) } }
+
+/// Looks for news. `base` is the library as it is here; without one all of it is read.
+fn fetch_songs(from: nav.Session, base: Option<Shared<Catalog>>, old: Seen, now: i64) -> Fetched
+    needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { nav.Error } {
+    // None: the server is scanning, and the songs are looked at when it is done.
+    let seen = nav.library_mark(from, old.mark)?
+    let moved = seen is .Some(m) && !m.is(old.mark)
+    let known = Seen { mark: if seen is .Some(m) && moved { m } else { old.mark }, whole_ms: old.whole_ms }
+    let .Some(here) = base else { return whole_library(from, base, known.mark, now)? }
+    let l = Gazette { session: from.clone(), base: here.share() }
+    defer Shared.release(move l.base)
+    let whole = false
+    if moved {
+        // A file put in under an old date is seen by no small question, so once a day a library that moves is read as a whole.
+        whole = known.mark.full || store.age_ms(old.whole_ms, now) > DAY_MS || !(l.read_news()?)
+    }
+    // Without the server's own API plays and ratings are read with the songs only, once a day.
+    if !whole && !(l.read_marks()?) { whole = store.age_ms(old.whole_ms, now) > DAY_MS }
+    if whole { return whole_library(l.session, base, known.mark, now)? }
+    Fetched { songs: std.mem.replace(mut l.songs, .None), known, session: l.session.clone() }
+}
+
+priv fn whole_library(from: nav.Session, base: Option<Shared<Catalog>>, mark: nav.Mark, now: i64) -> Fetched
+    needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { nav.Error } {
+    let s = from.clone()
+    let fresh = nav.load_songs(mut s)?
+    let songs = if base is .Some(b) { b.with({ all => all.renew(fresh) }) } else { Catalog {}.renew(fresh) }
+    Fetched { songs: .Some(move songs), known: Seen { mark, whole_ms: now }, session: s }
+}
+
+/// Lays the songs that came, changed or vanished over the library. False: read all of it, because too much is new, the
+/// count does not add up afterwards, or the server has no such lists.
+priv fn Gazette.read_news(mut l: Gazette) -> bool needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { nav.Error } {
+    let got: Vec<nav.Songs> = []
+    let there: u64 = 0
+    for by in [nav.Newest.Entered, nav.Newest.Written] {
+        let at: u64 = 0
+        loop {
+            if at >= NEWS_MOST { return false }
+            let step = if at == 0 { PEEK } else { PAGE }
+            let (page, all) = nav.songs_newest(mut l.session, by, at, step) catch { nav.Error.SignedOut => return false, _ => ? }
+            if by is .Entered { there = all }
+            let more = page.len() == step && l.see({ c => c.ends_new(page) })
+            got.push(move page)
+            at += step
+            if !more { break }
+        }
+    }
+    let both = nav.Songs.merge(nav.Songs.new(), got)?
+    let laid = l.see({ c => c.lay_over(both) })
+    l.take(move laid)
+    l.see({ c => c.here() }) == there
+}
+
+/// Lays stars, plays and ratings over the library, each asked for only as far as they differ. False: the server has no
+/// such lists, and only the stars are right.
+priv fn Gazette.read_marks(mut l: Gazette) -> bool needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { nav.Error } {
+    let own = true
+    let same = try {
+        let (page, all) = nav.songs_newest(mut l.session, .Starred, 0, 1)?
+        l.see({ c => c.knows_stars(page, all) })
+    } catch {
+        nav.Error.SignedOut => {
+            own = false
+            false
+        }
+        _ => ?
+    }
+    if !same {
+        let starred = nav.load_starred(l.session)?
+        let laid = l.see({ c => c.star_up(starred.songs) })
+        l.take(move laid)
+    }
+    if !own { return false }
+    for count in [1u64, 20, 200, 2000] {
+        let (page, _) = nav.songs_newest(mut l.session, .Played, 0, count)?
+        // Everything after the last one that is known already is known as well.
+        let done = page.len() < count || l.see({ c => c.knows_play(page) })
+        let laid = l.see({ c => c.play_up(page) })
+        l.take(move laid)
+        if done { break }
+    }
+    let rated = nav.songs_rated(mut l.session)?
+    let laid = l.see({ c => c.rate_up(rated) })
+    l.take(move laid)
+    true
+}

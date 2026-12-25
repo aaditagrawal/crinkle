@@ -35,7 +35,12 @@ fn value_end(d: [u8], at: u64) -> u64 {
 
 /// A tenth less, or more, of a number.
 priv fn off_by_a_tenth(d: [u8], how: u64) -> str {
-    let n = (std.bytes.to_str(d) ?? "").parse_u64() ?? 0
+    let text = std.bytes.to_str(d) ?? ""
+    if text.contains(".") {
+        let x = std.num.parse_f64(text) ?? 0.0
+        return "${if how == BEND_LESS { x * 0.9 } else { x * 1.1 }}"
+    }
+    let n = text.parse_u64() ?? 0
     "${if how == BEND_LESS { n - n / 10 } else { n + n / 10 }}"
 }
 

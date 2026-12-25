@@ -3,6 +3,8 @@
 namespace core
 
 /// Lyrics and peaks kept at hand, for the current song, the next and a few before.
+/// Songs of the queue the cache is told of, nearest first.
+priv const LINE: u64 = 100
 priv const NEAR_SONGS: u64 = 8
 
 /// How long the first songs of a radio wait for what the server thinks is similar, and later ones, which nobody sees come.
@@ -56,6 +58,7 @@ priv linear struct Runner {
     told_obeyed: u64 = 0
     told_lists: u64 = 0
     told_unsaved: Unsaved = Unsaved {}
+    told_here: u64 = 0
     told_door: Door = .Opening
     told_fault: SignInFault = .None
     told_trouble: Trouble = .None
@@ -91,7 +94,7 @@ priv struct Loaded {
 /// c.close()
 /// ```
 pub fn Core.serve(c: Core) needs {
-    http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Net, sound.AlsaSys, sound.QueueSys,
+    http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Net, store.Disk, sound.AlsaSys, sound.QueueSys,
 } {
     let deck = match move c.decks.try_recv() {
         .Ok(d) => move d
@@ -326,6 +329,11 @@ priv fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock
             let ms = c.songs.with_mutex({ mut held => if held is .Some(all) { all.with({ s => if song.to_u64() < s.len() { s.list[song.to_u64()].duration_ms.to_u64() } else { 0 } }) } else { 0 } })
             for t in r.tokens { if t.song == song { r.mind.hear(.Buffered { token: t.token, ms, whole: true }, now) } }
         }
+        .Altered(song) => {
+            let token: u64 = 0
+            for t in r.tokens { if t.song == song { token = t.token } }
+            if token != 0 && !c.start_over(mut r, token, song) { r.mind.hear(.Failed { token, why: .Unplayable }, now) }
+        }
         .Changed => r.mind.hear(.Changed, now)
         .Look => {}
     }
@@ -372,6 +380,7 @@ priv fn Core.do_work(c: Core, mut r: Runner, move w: Work) needs { std.sys.Clock
         }
         .Sync { turn } => { let _ = c.library_jobs.try_send(.Sync { turn }) }
         .Probe => { let _ = c.look_jobs.try_send(.Probe) }
+        .LookHere => { let _ = c.disk_jobs.try_send(.Here) }
 
         .Load { token, song, from_ms, play } => c.load(mut r, token, song, from_ms, play)
         .Follow { token, song } => {
@@ -401,10 +410,16 @@ priv fn Core.do_work(c: Core, mut r: Runner, move w: Work) needs { std.sys.Clock
         .Pin { songs } => {
             let ids: Vec<str> = []
             for s in songs { ids.push(c.id_of(s)) }
+            let after: Vec<str> = []
+            let q = r.mind.queue
+            for i in q.at + 1..std.num.clamp(q.len(), q.at + 1, q.at + 1 + LINE) { after.push(c.id_of(q.list[i].song)) }
             // The feeders hold this lock for lookups only.
-            let _ = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].songs.pin(ids) } else { () } })
+            let _ = c.vault.with_mutex({ mut v => if v.len_linear() > 0 {
+                v[0].songs.pin(ids)
+                v[0].songs.line_up(after)
+            } else { () } })
         }
-        .Warm { song } => c.warm(mut r, song)
+        .Warm { songs } => c.warm(mut r, songs)
 
         .Shuffle { turn, songs, after } => { let _ = c.taste_jobs.try_send(.Shuffle { turn, songs, after }) }
         .GoOn { turn, last, queue } => {
@@ -494,17 +509,23 @@ priv fn window_of(p: Plan, here: bool) -> u64 {
 priv fn Core.mend(c: Core, mut r: Runner, token: u64) -> bool needs { std.sys.Clock, std.sys.Net } {
     let song = NO_SONG
     let here = false
-    let others: Vec<(u64, u32)> = []
     for t in r.tokens {
         if t.token == token {
             song = t.song
             here = t.here
-        } else { others.push((t.token, t.song)) }
+        }
     }
     if song == NO_SONG { return false }
     if !r.spoilt.contains(song) { r.spoilt.push(song) }
-    if !here || r.mended == song { return false }
+    here && c.start_over(mut r, token, song)
+}
+
+/// Gets a song anew and goes on where it stood. Only once: false when that was tried already.
+priv fn Core.start_over(c: Core, mut r: Runner, token: u64, song: u32) -> bool needs { std.sys.Clock, std.sys.Net } {
+    if r.mended == song { return false }
     r.mended = song
+    let others: Vec<(u64, u32)> = []
+    for t in r.tokens { if t.token != token { others.push((t.token, t.song)) } }
     if r.deck.status().key == token || others.is_empty() {
         c.load(mut r, token, song, r.mind.position(), r.mind.playing)
         for o in others { c.do_work(mut r, .Follow { token: o.0, song: o.1 }) }
@@ -524,11 +545,12 @@ priv fn Core.track(c: Core, mut r: Runner, token: u64, song: u32, from_ms: u64) 
         plan.fresh = true
         here = false
     }
-    // On the disk even a converted song can start anywhere.
-    if here { plan.from_ms = 0 }
+    // On the disk even a converted song can start anywhere. A server that converts only from the start is read up to there.
+    let reads_on = here || !c.key.with_mutex({ mut k => if k.session is .Some(s) { s.offers().can_leap() } else { false } })
+    if reads_on { plan.from_ms = 0 }
     let begin = plan.from_ms
     let options = sound.SourceOptions {
-        total: if plan.original && plan.size != 0 { .Some(plan.size) } else { .None }, seekable: plan.original || here
+        total: if plan.original && plan.size != 0 { .Some(plan.size) } else { .None }, seekable: plan.original || reads_on
         window: window_of(plan, here)
     }
     let (feed, source) = sound.Source.open(options)
@@ -585,14 +607,16 @@ priv fn Core.load(c: Core, mut r: Runner, token: u64, song: u32, from_ms: u64, p
     }
 }
 
-priv fn Core.warm(c: Core, mut r: Runner, song: u32) {
+priv fn Core.warm(c: Core, mut r: Runner, songs: [u32]) {
     if move std.mem.replace(mut r.warming, .None) is .Some(w) {
         w.now()
         w.drop()
     }
-    let .Some(plan) = c.plan(song, 0) else { return }
+    let more: Vec<Plan> = []
+    for s in songs { if c.plan(s, 0) is .Some(p) { more.push(p) } }
+    let .Some(plan) = more.try_remove(0) else { return }
     let stop = nav.Stop.new()
-    match move c.feed_jobs.try_send(FeedJob { plan, feed: .None, stop: stop.share() }) {
+    match move c.feed_jobs.try_send(FeedJob { plan, feed: .None, stop: stop.share(), more }) {
         .Ok(_) => {}
         .Err(.Full { item }) => item.drop()
         .Err(.Closed { item }) => item.drop()
@@ -625,7 +649,7 @@ priv fn Core.come_near(c: Core, mut r: Runner, song: u32) {
     if r.near.len() >= NEAR_SONGS { let _ = r.near.try_remove(if r.near[0].song == r.mind.song() { 1 } else { 0 }) }
     let ticket = r.words.ticket()
     r.near.push(Near { song, ticket })
-    let _ = c.look_jobs.try_send(.Lyrics { song, ticket })
+    let _ = c.look_jobs.try_send(.Lyrics { song, ticket, refresh: false })
     let _ = c.disk_jobs.try_send(.Peaks { song })
 }
 
@@ -647,10 +671,14 @@ priv fn Core.tell_window(c: Core, mut r: Runner) needs { std.sys.Net } {
             for x in mut r.near {
                 if x.lyrics is .None || (x.lyrics is .Some(l) && l.failed) {
                     x.ticket = r.words.ticket()
-                    let _ = c.look_jobs.try_send(.Lyrics { song: x.song, ticket: x.ticket })
+                    let _ = c.look_jobs.try_send(.Lyrics { song: x.song, ticket: x.ticket, refresh: true })
                 }
             }
         }
+    }
+    if m.here_rev != r.told_here {
+        r.told_here = m.here_rev
+        c.post.tell(.Here(m.here.clone()))
     }
     if m.queue.rev != r.told_rev {
         r.told_rev = m.queue.rev

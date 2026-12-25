@@ -2,7 +2,20 @@
 namespace mock
 
 @derive(Copy, Eq, Show)
-struct Mark { plays: u64 = 0, played: u64 = 0, rating: u64 = 0, rated: u64 = 0, starred: u64 = 0 }
+struct Mark {
+    plays: u64 = 0
+    played: u64 = 0
+    rating: u64 = 0
+    rated: u64 = 0
+    starred: u64 = 0
+    /// For songs only. When the server first saw it, and how old its file says it is.
+    entered: u64 = 0
+    touched: u64 = 0
+    away: u64 = 0
+    /// How often its tags were changed, and the song whose file it has now, plus one; 0 for its own.
+    edition: u64 = 0
+    file: u64 = 0
+}
 
 struct List {
     name: str
@@ -50,6 +63,10 @@ struct State {
     /// Sessions from before the last `expire` are over.
     era: u64 = 0
     log: Vec<Seen>
+    /// How often each changed picture was changed.
+    pictures: Map<u64, u64>
+    scans: u64 = 0
+    full_scan: bool = false
     requests: u64 = 0
     bytes: u64 = 0
 }
@@ -59,7 +76,12 @@ fn State.new(lib: Library, move faults: Vec<Fault>) -> State {
     let st = State {
         songs: Vec.filled(lib.songs.len(), Mark {}), albums: Vec.filled(lib.albums.len(), Mark {}),
         artists: Vec.filled(lib.artists.len(), Mark {}), lists: [], queue: Queue { songs: [] }, radios: [], places: [],
-        plays: [], faults, rng: Rng { s: mix2(lib.seed, 6) }, log: [], logins: [], misses: [],
+        plays: [], faults, rng: Rng { s: mix2(lib.seed, 6) }, log: [], logins: [], misses: [], pictures: Map.new(),
+    }
+    for i in 0..lib.songs.len() {
+        st.songs[i].entered = lib.songs[i].created
+        st.songs[i].touched = lib.songs[i].created
+        if i + lib.late >= lib.songs.len() { st.songs[i].away = AWAY }
     }
     for i in 0..lib.songs.len() {
         if !r.chance(34) { continue }
@@ -113,6 +135,7 @@ fn State.snapshot(st: State) -> State {
     State {
         songs: st.songs.clone(), albums: st.albums.clone(), artists: st.artists.clone(), lists: [], queue: Queue { songs: [] },
         radios: [], places: st.places.clone(), plays: [], faults: [], rng: st.rng, log: [], logins: [], misses: [], era: st.era,
+        pictures: Map.new(),
     }
 }
 

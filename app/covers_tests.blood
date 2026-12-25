@@ -197,3 +197,18 @@ test "looking up covers costs no allocation" {
     }
     assert std.perf.heap_allocs() == before
 }
+
+test "a cover the server has replaced stays on show until the new one is here" {
+    let c = Covers.new()
+    frame(c, [1, 2])
+    let _ = wanted(mut c)
+    arrive(mut c, gray(1), 9216)
+    // The second is still on its way, with the picture of before.
+    assert c.renew(1) && c.renew(2) && !c.renew(3)
+    arrive(mut c, gray(2), 9216)
+    frame(c, [1, 2])
+    assert !c.get(gray(1)).is_none() && !c.get(gray(2)).is_none()
+    assert wanted(mut c).len() == 2
+    frame(c, [1, 2])
+    assert wanted(mut c).is_empty()
+}

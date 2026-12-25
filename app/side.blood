@@ -121,6 +121,7 @@ fn next_row(mut v: ui.View<Msg>, s: State, g: Grid, place: u64) {
     let i = s.queue[place]
     let song = s.lib.songs[i.to_u64()]
     let faulty = !(song.fault is .Fine)
+    let (ink, soft) = if song.away { (MUTE, MUTE) } else { (TEXT, SOFT) }
     v.stack_ix(place, ui.Box { h: .Fixed { pt: NEXT_ROW_H }, pad: ui.Insets.xy(INSET, 0.0) }) { mut v =>
         let over = s.press is .None && v.hover_within(v.scope_id())
         let away = s.carried() is .Some(p) && p.load == Load.Next(place)
@@ -131,15 +132,15 @@ fn next_row(mut v: ui.View<Msg>, s: State, g: Grid, place: u64) {
         v.row("in", ui.Box { h: .Fill, align: .Center, style: if away { v.style(ui.Style { opacity: 0.3 }) } else { ui.StyleId.none() } }) { mut v =>
             v.decorative()
             gap(mut v, "edge", left)
-            v.stack("art", fixed(NEXT_COVER, NEXT_COVER)) { mut v =>
+            v.stack("art", ui.Box { style: if song.away { v.style(ui.Style { opacity: AWAY }) } else { ui.StyleId.none() }, ..fixed(NEXT_COVER, NEXT_COVER) }) { mut v =>
                 cover(mut v, s, "cover", song.cover, NEXT_COVER, false)
                 if faulty { sign(mut v, .Muted, 16.0, CHALK, NEXT_COVER, NEXT_COVER) }
             }
             gap(mut v, "gap", 12.0)
             v.col("names", ui.Box { w: .Fixed { pt: w }, h: .Hug, style: clipped(mut v) }) { mut v =>
-                line_in(mut v, "title", song.title, 14.0, MEDIUM, TEXT, w, 20.0, .Left)
+                line_in(mut v, "title", song.title, 14.0, MEDIUM, ink, w, 20.0, .Left)
                 let below = if faulty { song.fault.line() } else { song.artist }
-                if faulty || song.artist_ix == NONE { line_in(mut v, "artist", below, 13.0, REGULAR, SOFT, w, 18.0, .Left) } else { drop(mut v, "artist", 18.0) }
+                if faulty || song.artist_ix == NONE { line_in(mut v, "artist", below, 13.0, REGULAR, soft, w, 18.0, .Left) } else { drop(mut v, "artist", 18.0) }
             }
         }
         act_round(mut v, song.spoken, s.quiet(.Dark), ROW_R, .Jump(place))
@@ -155,7 +156,7 @@ fn next_row(mut v: ui.View<Msg>, s: State, g: Grid, place: u64) {
         }
         glow_round(mut v, over, ROW_R)
         if !faulty && song.artist_ix != NONE {
-            link(mut v, "by", song.artist, Link { x, y: 26.0, most: w, h: 24.0, pt: 13.0, bright: if s.carried() is .Some(_) { SOFT } else { TEXT }, focus: s.focus }, .Next(place), .Artist { ix: song.artist_ix })
+            link(mut v, "by", song.artist, Link { x, y: 26.0, most: w, h: 24.0, pt: 13.0, ink: soft, bright: if s.carried() is .Some(_) { SOFT } else { TEXT }, focus: s.focus }, .Next(place), .Artist { ix: song.artist_ix })
         }
         if over {
             let name = "Remove "
