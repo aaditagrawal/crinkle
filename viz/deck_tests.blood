@@ -392,6 +392,8 @@ test "a soft passage still has something to look at" {
             .Recorder => (30.0, 1500.0)
             .Phase => (30.0, 350.0)
             .Network => (30.0, 700.0)
+            .Globe => (20.0, 300.0)
+            .Tide => (20.0, 300.0)
         }
         assert w.light * 1000.0 > least.0 && w.moved * 1000000.0 > least.1
     }

@@ -1,0 +1,148 @@
+/// Globe. A ball of dots that turns slowly in front of the viewer. The spectrum stands on it as land, the low notes in
+/// the south; a kick runs over it as a ring from the pole down to the far side; a voice lights the belt in the cover's
+/// colour. Through the gaps the far side shows, smaller and dimmer.
+namespace viz
+
+const MOST_BALL: u64 = 5200
+const RINGS: u64 = 4
+/// Radii of the ball between the viewer and its middle.
+const AWAY: f32 = 3.1
+/// Radians a second.
+const TURNS: f32 = 0.16
+const LEANS: f32 = 0.52
+/// Radians a second that a ring runs, and how wide it is.
+const RUNS_AT: f32 = 4.2
+const RING_WIDE: f32 = 0.24
+
+@derive(Copy)
+priv struct Hoop { at: f32 = 100.0, force: f32 = 0.0 }
+
+/// A dot of the ball that rests.
+@derive(Copy)
+priv struct Mote {
+    x: f32
+    y: f32
+    z: f32
+    /// Radians from the pole.
+    polar: f32
+    /// Which part of the spectrum lifts it, 0 to 1, and how much.
+    note: f32
+    gives: f32
+    /// How far it belongs to the belt.
+    belt: f32
+}
+
+pub struct Globe {
+    motes: Vec<Mote>
+    /// The radius of the ball in cells, and the width of a dot of the rest of the board on it.
+    radius: f32
+    dot: f32
+    angle: f32
+    hoops: [Hoop; 4]
+    struck: u64
+    low: f32
+    /// The spectrum, a little calmer than the ear has it.
+    level: Vec<f32>
+    voice: f32
+    swell: f32
+}
+
+pub fn Globe.open(cols: u64, rows: u64, seed: u64) -> Globe {
+    let n = std.num.clamp(cols * rows * 3 / 4, 40, MOST_BALL)
+    let side = std.num.min(cols, rows).to_f32()
+    let radius = 0.395 * side
+    Globe {
+        motes: [mote(i, n, seed) for i in 0..n], radius, dot: radius * std.f32.sqrt(12.566 / n.to_f32()), angle: 6.283 * hash(seed, 3, 1)
+        hoops: [Hoop {}; 4], struck: 0, low: 1000.0, level: plane(BANDS, 0.0), voice: 0.0, swell: 0.0
+    }
+}
+
+/// Dot `i` of `n`, all equally far from their neighbours: a spiral from pole to pole.
+priv fn mote(i: u64, n: u64, seed: u64) -> Mote {
+    let y = 1.0 - 2.0 * (i.to_f32() + 0.5) / n.to_f32()
+    let r = std.f32.sqrt(std.f32.max(0.0, 1.0 - y * y))
+    let turn = std.f64.fract(i.to_f64() * 0.6180339887498949).to_f32() * 6.2831855
+    let x = r * std.f32.cos(turn)
+    let z = r * std.f32.sin(turn)
+    let land = 0.45 * cloud(seed, 3.6 * x + 9.0, 3.4 * y + 4.4 * z) + 0.55 * cloud(seed + 1, 7.3 * z + 12.0, 6.7 * x - 6.9 * y)
+    let coast = cloud(seed + 2, 1.7 * z + 5.0, 1.9 * x + 1.3 * y)
+    Mote {
+        x, y, z, polar: std.f32.acos(std.f32.clamp(y, -1.0, 1.0)), note: unit(0.46 + 0.36 * y + 0.5 * (coast - 0.5))
+        gives: 0.25 + 0.75 * ramp(0.34, 0.76, land), belt: 1.0 - ramp(0.06, 0.27, std.f32.abs(y))
+    }
+}
+
+pub fn Globe.dress(g: Globe, c: Cover, mut f: Field) {
+    f.free(g.motes.len())
+    f.glow(c, 1.15)
+}
+
+pub fn Globe.step(mut g: Globe, now: Frame, dt: f32, mut f: Field) {
+    g.angle += dt * TURNS
+    if g.angle > 6.2831855 { g.angle -= 6.2831855 }
+    if now.low.age < g.low + 0.5 * dt {
+        g.hoops[g.struck % RINGS] = Hoop { at: 0.0, force: now.low.force }
+        g.struck += 1
+    }
+    g.low = now.low.age
+    let up = toward(dt, 0.018)
+    let down = toward(dt, 0.110)
+    // What sings lies in the middle, of the range and of the room.
+    let sung: f32 = 0.0
+    for b in 0..BANDS {
+        let v = now.level[b]
+        let was = g.level[b]
+        g.level[b] = was + (v - was) * (if v > was { up } else { down })
+        if b >= 21 && b < 46 { sung += v * (1.0 - 0.7 * std.f32.abs(now.pan[b])) }
+    }
+    sung = ramp(0.10, 0.62, sung / 25.0)
+    g.voice += (sung - g.voice) * toward(dt, if sung > g.voice { 0.045 } else { 0.20 })
+    let beat = now.low.pulse(0.13)
+    g.swell += (beat - g.swell) * toward(dt, 0.02)
+    g.draw(now, beat, mut f)
+    for h in mut g.hoops { h.at += dt }
+}
+
+priv fn Globe.draw(g: Globe, now: Frame, beat: f32, mut f: Field) {
+    let sa = std.f32.sin(g.angle)
+    let ca = std.f32.cos(g.angle)
+    let sl = std.f32.sin(LEANS)
+    let cl = std.f32.cos(LEANS)
+    let mx = f.cols.to_f32() * 0.5
+    let my = f.rows.to_f32() * 0.5
+    let size = g.radius * (1.0 + 0.045 * g.swell) * std.f32.sqrt(AWAY * AWAY - 1.0) / AWAY
+    let high = 0.10 + 0.22 * now.stage
+    let calm = 0.55 + 0.45 * now.loud
+    for i in 0..g.motes.len() {
+        let m = g.motes[i]
+        let lift = m.gives * sample(g.level, m.note)
+        lift = lift * lift * (1.6 - 0.6 * lift)
+        let ring: f32 = 0.0
+        for h in g.hoops {
+            // The front of a ring is steep and its back is long.
+            let d = (h.at + 0.03) * RUNS_AT - m.polar
+            let near = 1.0 - std.f32.abs(d) / (if d < 0.0 { 0.5 * RING_WIDE } else { 1.6 * RING_WIDE })
+            if near > 0.0 { ring += near * near * h.force * std.f32.max(0.0, 1.0 - 0.75 * h.at) }
+        }
+        let sings = m.belt * g.voice
+        let r = 1.0 + high * lift + 0.075 * ring + 0.05 * sings
+        // Turned, then leaned towards the viewer.
+        let x = (m.x * ca + m.z * sa) * r
+        let z0 = m.z * ca - m.x * sa
+        let z = (m.y * sl + z0 * cl) * r
+        let y = (m.y * cl - z0 * sl) * r
+        let near = AWAY / (AWAY - z)
+        f.x[i] = mx + x * near * size
+        f.y[i] = my - y * near * size
+        // The light comes from the upper left and the front, and the far side lies in the dark.
+        let front = ramp(-0.35, 0.55, z)
+        let sun = unit(0.30 + 0.44 * z + 0.30 * y - 0.30 * x)
+        let v = 0.10 + front * (0.05 + 0.30 * sun * calm + 0.10 * beat)
+        // The voice stays below the light at which a colour turns white. That is left to the kick.
+        v += (0.22 + 0.78 * front) * (0.50 * lift * (1.0 - 0.7 * sings) + 0.50 * sings)
+        v = std.f32.min(v, 0.72) + (0.25 + 0.75 * front) * 0.55 * ring
+        f.light[i] = std.f32.min(1.0, v)
+        f.size[i] = g.dot * near * (0.26 + 0.52 * std.f32.min(1.0, v))
+        f.hue[i] = glow_at(0.10 + 1.25 * sings + 0.75 * lift)
+    }
+}
