@@ -19,10 +19,12 @@ We call those through `extern service` from Blood; we add no C, no Objective-C, 
 **Open, and it blocks the release:** `app/keys_linux.c` and `app/board_linux.c` break the rule above. Both must become Blood
 (`@export("symbol") pub fn` for the functions the toolkit calls, `dlsym(RTLD_NEXT, ..)` with an `@indirect` extern service for the
 library's own ones, XCB calls through `extern service`), with the same tests and the same behaviour, and the `c_sources` lines go.
-The last lane that joins everything does this first. If one of the two cannot be done in Blood, find another way to the same result
+Lane `port` is doing this since 05:41; the joining lane leaves it alone and picks up the result. If one of the two cannot be done in Blood, find another way to the same result
 and say why; no C file ships.
 
 ## Polish still owed
+- Taken since 05:41, leave alone: player faults and seek speed (lane `truth`: `core/`, `app/host.blood`), graphics memory and heap growth (lane `graphics`:
+  `app/covers*`).
 - Now playing for a song without lyrics leaves the right half empty: the visualiser belongs there, under the title.
 - An empty playlist shows a blank dark tile: draw a quiet sign (the note, in the line tone) so it does not look like a cover that failed.
 - Visualisers were only judged on made-up music. Watch each with at least three real songs, one of them quiet and acoustic: a quiet

@@ -11,6 +11,7 @@ the media controls all match on that name.
 | `packaging/linux/chillifries.desktop` | `share/applications/chillifries.desktop` |
 | `packaging/linux/com.chillifries.player.metainfo.xml` | `share/metainfo/com.chillifries.player.metainfo.xml` |
 | `app/assets/icon/hicolor/` (the whole tree) | `share/icons/hicolor/` |
+| `packaging/licenses/`: Blood's licence and those of the Rust crates inside wgpu-native | `share/licenses/chillifries/` |
 
 `Exec=chillifries` needs `bin` on the session's PATH; for any other place write the absolute path into the installed copy.
 

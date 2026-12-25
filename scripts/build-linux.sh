@@ -106,6 +106,7 @@ blood pkg fetch >/dev/null # the packages package.lock names, on a fresh checkou
 BLOOD_CC=$cc/bin/cc blood --db "$DB" build "${ENTRY:-app.main}" -o "$tree/bin/chillifries"
 
 if [ -d "$WGPU/licenses" ]; then cp -R "$WGPU/licenses" "$tree/share/licenses/chillifries/wgpu-native"; fi
+install -Dm644 -t "$tree/share/licenses/chillifries" packaging/licenses/*.txt
 install -Dm644 -t "$tree/share/applications" packaging/linux/chillifries.desktop
 install -Dm644 -t "$tree/share/metainfo" packaging/linux/com.chillifries.player.metainfo.xml
 if [ -d app/assets/icon/hicolor ]; then mkdir -p "$tree/share/icons"; cp -R app/assets/icon/hicolor "$tree/share/icons/"; fi
