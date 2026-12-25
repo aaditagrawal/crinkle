@@ -85,13 +85,15 @@ fn band_row(mut v: ui.View<Msg>, s: State, g: Grid, sh: Sheet, at: Spot, run: Ru
         .ShuffleAll => home_hero(mut v, s, g)
         .Rings => rings(mut v, s, g, ring_height(g))
         .Label { text } => {
+            // Cards bring air over their covers, rows of names do not.
+            let below: f32 = if text is .Playlists { 10.0 } else { 0.0 }
             // On Home the heading brings the tile it stands on, which reaches down to the end of its covers. The list
             // keeps one row over the first in view, so the tile is there as long as any of it is seen.
             if s.page is .Home { v.stack("tiled", ui.Box.fill()) { mut v =>
                 let st = v.style(panel_look(PANEL, g.panel_r()))
                 v.stack("tile", ui.Box { style: st, ..fixed(g.centre, run.h + sh.runs[at.run + 1].h - GUT) }) { mut v => v.decorative() }
-                label(mut v, text.text(), g, run.h)
-            } } else { label(mut v, text.text(), g, run.h) }
+                label(mut v, text.text(), g, run.h - below)
+            } } else { label(mut v, text.text(), g, run.h - below) }
         }
         .TableHead => table_head(mut v, s, g)
         .Songs { from } => song_row(mut v, s, g, from, at)
