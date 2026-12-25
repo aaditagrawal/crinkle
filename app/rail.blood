@@ -20,8 +20,8 @@ pub fn rail(mut v: ui.View<Msg>, s: State, g: Grid) {
             v.list("lists", box, ui.ListAt { first, end, anchor: first, top: first.to_f32() * RAIL_ROW_H - y, sticky: .None, count: rows }) { mut v =>
                 for i in first..end { if i < n { rail_row(mut v, s, g, i, goal == Goal.List { ix: i.to_u32() }) } else { new_list(mut v, s, g, n, goal is .NewList) } }
             }
-            if y > 0.5 { sink_strip(mut v, "cut", .Top, 0.0) }
-            if y + room < rows.to_f32() * RAIL_ROW_H - 0.5 { sink_strip(mut v, "more", .Bottom, room) }
+            if y > 0.5 { soft_edge(mut v, "cut", .Top, 0.0) }
+            if y + room < rows.to_f32() * RAIL_ROW_H - 0.5 { soft_edge(mut v, "more", .Bottom, room) }
         }
         foot(mut v, s, g, room, goal is .NewList)
     }
@@ -34,19 +34,6 @@ pub fn rail(mut v: ui.View<Msg>, s: State, g: Grid) {
 }
 
 const RAIL_COVER: f32 = 44.0
-
-/// The rows end softly where the list goes on: `at` is the lower end of the list for `.Bottom`.
-fn sink_strip(mut v: ui.View<Msg>, key: str, edge: Edge, at: f32) {
-    let h: f32 = 20.0
-    let clear = PANEL.with_alpha(0.0)
-    let (from, to) = if edge == .Top { (PANEL, clear) } else { (clear, PANEL) }
-    let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from, to, vertical: true }) })
-    v.col(key, ui.Box.fill()) { mut v =>
-        v.decorative()
-        if edge == .Bottom { drop(mut v, "above", at - h) }
-        v.rect("fade", ui.Box { style: st, h: .Fixed { pt: h } })
-    }
-}
 
 /// How far the block behind a row stays from the edge of the rail, and the cover from the edge of that block.
 fn rail_block(g: Grid) -> f32 { if g.compact { 4.0 } else { INSET } }
