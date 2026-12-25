@@ -1,0 +1,67 @@
+/// What a screen reader hears. The toolkit hands this tree to the system; the names, states and values in it are ours.
+namespace app
+
+/// Nodes on the screen that somebody would land on without hearing what they are.
+priv fn nameless(r: Rig) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in r.w.slab.v.decl.id {
+        let said = r.w.a11y.speak(id)
+        for role in ["button", "text", "text field", "switch"] { if said == role || said.starts_with("$role, ") { out.push(said.clone()) } }
+    }
+    out
+}
+
+priv fn heard_at(r: Rig, id: ui.Id) -> str { r.w.a11y.speak(id) }
+
+test "whatever a screen reader lands on has a name, on every page, wide and narrow" {
+    for page in PAGES {
+        for w in [1440.0f32, 1000.0] {
+            let s = fixture_state(400)
+            s.w = w
+            let cmds = ui.Cmds.new<Msg>()
+            on(mut s, .Open(page), mut cmds)
+            let r = Rig.new(move s)
+            assert nameless(r).is_empty()
+            r.s.dressing = true
+            r.w.invalidate()
+            r.frame()
+            assert nameless(r).is_empty()
+        }
+    }
+    assert nameless(Rig.new(State { page: .SignIn })).is_empty()
+}
+
+test "a row says that it plays, that it rests, that it is picked and why it can not play" {
+    let r = in_use(.Playlist { ix: 0 })
+    let row = cell_id(2, 0)
+    let name = "Play ${r.s.lib.songs[r.s.rows[0].to_u64()].title} by ${r.s.lib.songs[r.s.rows[0].to_u64()].artist}, button"
+    assert heard_at(r, row) == name
+    r.s.player.song = r.s.rows[0]
+    r.w.invalidate()
+    r.frame()
+    assert heard_at(r, row) == "$name, paused"
+    r.s.player.playing = true
+    r.w.invalidate()
+    r.frame()
+    assert heard_at(r, row) == "$name, playing"
+    r.s.lib.songs[r.s.rows[0].to_u64()].fault = .Unavailable
+    r.w.invalidate()
+    r.frame()
+    assert heard_at(r, row) == "$name, Song unavailable"
+    r.s.lib.songs[r.s.rows[0].to_u64()].fault = .Fine
+    r.say(.Pick { row: 0, reach: false })
+    assert heard_at(r, row) == "$name, playing, selected"
+}
+
+test "the lists say where one is: the open playlist, the open page, the colours that are worn" {
+    let r = in_use(.Playlist { ix: 0 })
+    assert heard_at(r, rail_row_id(0).child("act")).ends_with(", button, selected") && !heard_at(r, rail_row_id(1).child("act")).ends_with("selected")
+    r.s.dressing = true
+    r.w.invalidate()
+    r.frame()
+    for row in 0..PARTS {
+        let on = 0u64
+        for cell in 0..swatches(row) { if heard_at(r, swatch_id(row, cell)).ends_with(", button, selected") { on += 1 } }
+        assert on == 1
+    }
+}

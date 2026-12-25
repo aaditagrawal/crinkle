@@ -50,7 +50,7 @@ pub struct Peer {
     /// The bus name of the one program whose sleep signals count.
     priv logind: str = ""
     priv awake: Awake = Awake {}
-    priv still: Still = Still {}
+    priv looks: Looks = Looks {}
 }
 
 /// A conversation that starts by saying we are user `uid`.
@@ -205,7 +205,7 @@ priv fn Peer.take(mut p: Peer, buf: [u8], h: Head, n: NowPlaying, at_us: i64, mu
             send(mut p)
         },
         RETURN | ERROR => p.settle(buf, h, mut events)?,
-        SIGNAL => if p.role is .System { p.heard(buf, h, mut events)? } else { p.stand_still(buf, h, mut events)? },
+        SIGNAL => if p.role is .System { p.heard(buf, h, mut events)? } else { p.looks.hear(buf, h, mut events)? },
         _ => (),
     }
 }
@@ -235,10 +235,10 @@ priv fn Peer.settle(mut p: Peer, buf: [u8], h: Head, mut events: Vec<Event>) fai
             return
         }
         // The name is settled. The rules first, so that no change falls between.
-        for i in 0u64..2 {
-            ask_bus(mut p, "AddMatch", [still_rule(i)], NO_REPLY)
+        for rule in looks_rules() { ask_bus(mut p, "AddMatch", [rule.clone()], NO_REPLY) }
+        for i in 0..ASKED.len() {
             let serial = next_serial(mut p)
-            p.still.ask(i, serial, mut p.msg)
+            p.looks.ask(i, serial, mut p.msg)
             send(mut p)
         }
     } else if h.reply_serial == p.owner_call {
@@ -246,12 +246,8 @@ priv fn Peer.settle(mut p: Peer, buf: [u8], h: Head, mut events: Vec<Event>) fai
     } else if p.role is .Session {
         let serial = next_serial(mut p)
         if p.awake.hear(buf, h, p.who.name, serial, mut p.msg)? { send(mut p) }
-        p.stand_still(buf, h, mut events)?
+        p.looks.hear(buf, h, mut events)?
     }
-}
-
-priv fn Peer.stand_still(mut p: Peer, buf: [u8], h: Head, mut events: Vec<Event>) fails { Bad } {
-    if p.still.hear(buf, h)? is .Some(on) { events.push(.Still { on }) }
 }
 
 priv fn Peer.heard(mut p: Peer, buf: [u8], h: Head, mut events: Vec<Event>) fails { Bad } {

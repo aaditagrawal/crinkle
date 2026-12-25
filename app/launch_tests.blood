@@ -1,0 +1,25 @@
+namespace app
+
+test "the command line knows its few options" {
+    assert read_line([]) == .Run { nudge: .Window }
+    assert read_line(["--play-pause"]) == .Run { nudge: .PlayPause }
+    assert read_line(["--next"]) == .Run { nudge: .Next }
+    assert read_line(["--previous"]) == .Run { nudge: .Previous }
+    assert read_line(["--help", "--next"]) == .Help
+    assert read_line(["-h"]) == .Help
+    assert read_line(["--version"]) == .Version
+    assert read_line(["--headless-render", "--next.png", "--frames", "20"]) == .Run { nudge: .Window }
+    assert read_line(["--headless-render"]) == .Run { nudge: .Window }
+    assert read_line(["--loud"]) == .Unknown { word: "--loud" }
+}
+
+test "a note comes out as it went in" {
+    for w in [Nudge.Window, .PlayPause, .Next, .Previous] {
+        assert read_note(note_of(w, "")) == (w, "")
+        assert read_note(note_of(w, "shell/Music Player/7-0-host_TIME1")) == (w, "shell/Music Player/7-0-host_TIME1")
+    }
+    // What the first version sends, and what nobody knows yet.
+    assert read_note("") == (.Window, "")
+    assert read_note("dance token") == (.Window, "token")
+    assert note_of(.Next, "x".repeat(5000)) == "next"
+}

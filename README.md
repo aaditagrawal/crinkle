@@ -25,6 +25,11 @@ scripts/build-macos.sh     # build/Crinkle.app
 
 What each system needs is in [docs/BUILD.md](docs/BUILD.md). To install on Linux, copy `bin` and `share` into `~/.local`.
 
+## From outside
+
+Media keys and the desktop's media panel work by themselves. For keys of your own, `crinkle --play-pause`, `--next` and `--previous` reach the
+Crinkle that runs. What else it keeps to is in [docs/STANDARDS.md](docs/STANDARDS.md).
+
 ## Keys
 
 | | |

@@ -1,0 +1,189 @@
+/// Between the window and the desktop around it: what media panels show, and what their keys and a second launch ask for.
+namespace app
+
+/// Puts `from` into `to` if it is something else, so that a turn in which nothing changed costs no memory.
+priv fn renew(mut to: str, from: str) {
+    if to == from { return }
+    to.clear()
+    to.push(from)
+}
+
+/// The words as plain text, a line each.
+fn words_of(l: Lyrics) -> str {
+    let out: str = ""
+    for one in l.lines {
+        if !out.is_empty() { out.push("\n") }
+        out.push(one.text)
+    }
+    out
+}
+
+/// Brings `h.panel` up to what media panels are to show at `now_ns`. The state's own clock stands still between messages, and
+/// a place that is behind would look like a seek.
+pub fn Host.fill_panel(mut h: Host, s: State, now_ns: u64) {
+    let p = s.player
+    if p.playing { h.stopped = false }
+    let n = std.mem.replace(mut h.panel, desk.NowPlaying {})
+    n.volume = if p.muted { 0.0 } else { p.volume.to_f64() }
+    n.shuffle = h.shuffled
+    n.repeat = if p.repeat { .Track } else { .Off }
+    n.can_play = !s.lib.songs.is_empty()
+    n.can_next = h.can_next
+    n.can_previous = h.can_previous
+    n.can_seek = p.length_ms > 0
+    let .Some(song) = s.song() else {
+        // Nothing of the song before stays.
+        h.panel = desk.NowPlaying { volume: n.volume, shuffle: n.shuffle, repeat: n.repeat, can_play: n.can_play, can_next: n.can_next, can_previous: n.can_previous }
+        return
+    }
+    renew(mut n.id, song.id)
+    renew(mut n.title, song.title)
+    renew(mut n.artist, song.artist)
+    renew(mut n.album, song.album)
+    renew(mut n.album_artist, if song.album_ix.to_u64() < s.lib.albums.len() { s.lib.albums[song.album_ix.to_u64()].artist } else { "" })
+    renew(mut n.art_path, if h.art == song.cover { h.art_file } else { "" })
+    n.track = song.track
+    n.starred = song.starred
+    n.rating = song.rating
+    n.plays = song.plays
+    // Nothing of the song before, though the player has not told of this one yet.
+    if h.words_song != p.song { n.lyrics.clear() }
+    if h.detail_song != p.song {
+        h.detail = core.Detail {}
+        h.detail_song = p.song
+    }
+    n.disc = h.detail.disc
+    n.year = h.detail.year
+    n.bpm = h.detail.bpm
+    n.played = h.detail.played
+    if n.genres != h.detail.genres { n.genres = h.detail.genres.clone() }
+    if n.composers != h.detail.composers { n.composers = h.detail.composers.clone() }
+    n.place = s.at.to_u32()
+    n.queued = s.queue.len().to_u32()
+    n.length_ms = p.length_ms
+    n.position_ms = p.position(now_ns)
+    n.status = if p.playing { .Playing } else if h.stopped && n.position_ms == 0 { .Stopped } else { .Paused }
+    h.panel = move n
+}
+
+/// A media key or panel does what the same button in the window does.
+pub fn key_pressed(s: State, e: desk.Event) -> Option<Msg> {
+    match e {
+        .PlayPause => .Some(.Toggle)
+        .Play => if s.player.playing { .None } else { .Some(.Toggle) }
+        .Pause => if s.player.playing { .Some(.Toggle) } else { .None }
+        .Next => .Some(.Next)
+        .Previous => .Some(.Previous)
+        .SeekTo { ms } => .Some(.SeekTo { ms })
+        .SeekBy { ms } => .Some(.SeekBy { ms })
+        .SetVolume { level } => .Some(.Volume(level.to_f32()))
+        // Going round the queue has no meaning here: the music never ends.
+        .SetRepeat { mode } => if (mode is .Track) != s.player.repeat { .Some(.Repeat) } else { .None }
+        .SetStar { on } => if s.song() is .Some(song) && song.starred != on { .Some(.Star) } else { .None }
+        .Quit => .Some(.Quit)
+        _ => .None
+    }
+}
+
+/// A panel's Next and Previous leave a song that is paused paused, as MPRIS wants it. The buttons in the window play.
+fn step_still(s: State, e: desk.Event) -> Option<Ask> {
+    if s.player.playing || s.player.song == NONE { return .None }
+    match e {
+        .Next => .Some(.Next)
+        .Previous => .Some(.Previous)
+        _ => .None
+    }
+}
+
+/// Takes in what the desktop asked for.
+fn Host.catch_keys(mut h: Host, mut s: State, c: core.Core, d: desk.Desk, mut cmds: ui.Cmds<Msg>) needs { std.sys.Net } {
+    while move d.next() is .Some(e) {
+        match e {
+            .Sleep => {
+                h.sent += 1
+                c.send(.Sleep)
+            }
+            .Wake => {
+                h.sent += 1
+                c.send(.Wake)
+            }
+            .SetShuffle { on } => {
+                h.sent += 1
+                c.send(.SetShuffle(on))
+            }
+            .Stop => {
+                // The next Play begins the song anew, as the specification of MPRIS wants it.
+                if s.player.playing { on(mut s, .Toggle, mut cmds) }
+                on(mut s, .SeekTo { ms: 0 }, mut cmds)
+                h.stopped = true
+            }
+            .Raise { note } => {
+                let (n, token) = read_note(note)
+                if n is .Window {
+                    h.raise = true
+                    h.token = move token
+                } else { nudge(mut s, n, mut cmds) }
+            }
+            .Still { on } => s.board.calm = on
+            .Strong { on } => s.wear(Palette { strong: on, ..s.worn() })
+            // Once, for who has never been here: from then on the look is theirs to choose.
+            .Light { on } => if on && h.new_here && s.page is .SignIn { s.wear(Palette { base: .Paper, ..s.worn() }) }
+            _ => if step_still(s, e) is .Some(ask) { s.asks.push(ask) } else if key_pressed(s, e) is .Some(msg) { on(mut s, msg, mut cmds) }
+        }
+    }
+}
+
+/// What a second launch with a word for the player does to this one.
+priv fn nudge(mut s: State, n: Nudge, mut cmds: ui.Cmds<Msg>) {
+    match n {
+        .Window => {}
+        .PlayPause => on(mut s, .Toggle, mut cmds)
+        .Next => on(mut s, .Next, mut cmds)
+        .Previous => on(mut s, .Previous, mut cmds)
+    }
+}
+
+/// How long the library may be there without a song from the last time, and how long a launch waits for either.
+priv const SONGLESS_NS: u64 = 2_000_000_000
+priv const NUDGE_MOST_NS: u64 = 60_000_000_000
+
+/// Does what this launch was for once there is something to play, and plays in any case. True when it did.
+fn Host.keep_nudge(mut h: Host, mut s: State, now: u64) -> bool {
+    if h.nudge is .Window { return false }
+    if h.nudged_ns == 0 { h.nudged_ns = now }
+    let waited = now.saturating_sub(h.nudged_ns)
+    if s.player.song == NONE && (s.lib.songs.is_empty() || waited < SONGLESS_NS) {
+        if waited > NUDGE_MOST_NS { h.nudge = .Window }
+        return false
+    }
+    let cmds = ui.Cmds.new<Msg>()
+    if !(h.nudge is .PlayPause) && s.player.song != NONE { nudge(mut s, h.nudge, mut cmds) }
+    if !s.player.playing { on(mut s, .Toggle, mut cmds) }
+    h.nudge = .Window
+    true
+}
+
+/// How many covers lie in the folder at once. A panel may open the one of the song before when that is over already.
+priv const LAID_MOST: u64 = 4
+
+/// Puts a picture into `folder` under a name made of what is in it: panels keep pictures by name, so another picture has
+/// another name and the same one is never read twice. The oldest ones go.
+fn lay_cover(folder: str, bytes: [u8]) -> str needs { std.sys.Fs } {
+    let name = std.enc.hex_str(std.hash.blake3(bytes)[0..12])
+    name.push(if bytes.len() < 12 { "" } else if bytes[1..4].starts_with("PNG") { ".png" } else if bytes[8..12].starts_with("WEBP") { ".webp" } else if bytes[0] == 0xff && bytes[1] == 0xd8 { ".jpg" } else { "" })
+    let path = std.path.join(folder, name)
+    // It is there already for all but the first.
+    std.sys.Fs.create_dir_mode(folder, 0o700) ?? ()
+    // Written again also when it is there, which makes it the newest.
+    if (try std.sys.Fs.write_atomic(path, bytes)) is .Err(_) { return "" }
+    let others: Vec<(i64, str)> = []
+    for one in std.sys.Fs.list(folder) ?? [] {
+        if one.name == name { continue }
+        let at = std.path.join(folder, one.name)
+        let age = if (try std.sys.Fs.stat(at)) is .Ok(s) { s.modified.ns } else { 0 }
+        others.push((age, at))
+    }
+    others.sort_by() { a, b => b.0.cmp(a.0) }
+    for i in 0..others.len() { if i + 1 >= LAID_MOST { std.sys.Fs.remove(others[i].1) ?? () } }
+    path
+}

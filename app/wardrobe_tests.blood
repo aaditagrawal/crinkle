@@ -163,6 +163,14 @@ test "the colours survive a restart" {
     assert h.new_look(s) is .None
 }
 
+test "colours the desktop chose before the first frame survive a restart too" {
+    let h = Host { kept_palette: Palette {} }
+    let s = fixture_state(40)
+    s.wear(Palette { base: .Paper })
+    assert h.new_look(s) is .Some(look) && Palette.parse(look.theme) == s.worn()
+    assert h.new_look(s) is .None
+}
+
 test "text nobody knows falls back part by part" {
     assert Palette.parse("") == Palette {} && Palette.parse("neon") == Palette {}
     assert Palette.parse("neon+sea+off") == Palette { tint: .Sea, glow: .Off }

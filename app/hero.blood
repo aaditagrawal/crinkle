@@ -160,6 +160,7 @@ fn hero_of(mut v: ui.View<Msg>, s: State, g: Grid, name: str, cover_id: u32, by:
         light(mut v, s, cover_id, g.centre, hero_height(g))
         // All of the page's songs can be taken along by the hero.
         v.rect("grip", ui.Box { style: tone(mut v, ui.Color.clear()), h: .Fill })
+        v.decorative()
         if !s.rows.is_empty() { takes(mut v, .Page, .None) }
         v.row("sides", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: if sleeve { m } else { m - LEAD }, top: m, right: m, bottom: m } }) { mut v =>
             if sleeve {

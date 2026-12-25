@@ -38,6 +38,34 @@ priv const MOST_PATIENCE: u64 = 250
 /// How many rates the Mac keeps a silent queue for.
 priv const MOST_PARKED: u64 = 3
 
+/// Which device is heard, to notice when it leaves. Another one chosen in the menu bar is no reason to stop, headphones
+/// pulled out are: the system goes on from the loudspeakers by itself.
+@derive(Copy)
+struct Ears {
+    /// Heard now; 0 before the first look.
+    on: u32 = 0
+    /// Heard until a moment ago. Whether it left or only lost its place may show a little later.
+    was: u32 = 0
+    until_ns: u64 = 0
+    next_ns: u64 = 0
+}
+
+priv const LOOK_NS: u64 = 200_000_000
+priv const DOUBT_NS: u64 = 2_000_000_000
+
+/// `now` is the device the system plays on. Answers one that has to be asked whether it is still there.
+fn Ears.look(mut e: Ears, now: u32, now_ns: u64) -> Option<u32> {
+    if now != 0 && now != e.on {
+        if e.on != 0 {
+            e.was = e.on
+            e.until_ns = now_ns + DOUBT_NS
+        }
+        e.on = now
+    }
+    if e.was == e.on || now_ns > e.until_ns { e.was = 0 }
+    if e.was != 0 { .Some(e.was) } else { .None }
+}
+
 struct Device {
     /// The open AudioQueue, on macOS.
     queues: Vec<Queue>
@@ -67,6 +95,7 @@ struct Device {
     /// The device a skip left behind, while the last of the old song and its fade play out there, and until when.
     parting: Line = .Shut
     parting_until: u64 = 0
+    ears: Ears = Ears {}
 }
 
 fn Device.new(buffer_ms: u64) -> Device {
@@ -434,6 +463,18 @@ priv fn Core.set_lost(c: Core, poke: std.sync.Sink<Command>, lost: bool) {
     }
 }
 
+/// Tells the player when what the listener hears the music from is gone.
+priv fn Device.follow(mut d: Device, c: Core, poke: std.sync.Sink<Command>) needs { QueueSys } {
+    let now = std.perf.now_ns()
+    if !(d.line is .Queue) || now < d.ears.next_ns { return }
+    d.ears.next_ns = now + LOOK_NS
+    if d.ears.look(device_now(), now) is .Some(device) && is_gone(device) {
+        d.ears.was = 0
+        let _ = c.left.fetch_add(1, .Release)
+        nudge(poke)
+    }
+}
+
 /// The output thread's life. `bell` wakes it, `poke` wakes the decoder thread.
 fn run_output(c: Core, output: Output, buffer_ms: u64, bell: std.sync.Channel<u8>, poke: std.sync.Sink<Command>) needs { AlsaSys, QueueSys } {
     // Before anything is asked to sound: CoreAudio takes seconds to look at all the devices of a machine the first time.
@@ -524,6 +565,7 @@ fn run_output(c: Core, output: Output, buffer_ms: u64, bell: std.sync.Channel<u8
                     d.run = if c.tail.value.load(.Relaxed) == from + frames { d.run + frames } else { 0 }
                 }
                 d.note(c)
+                d.follow(c, poke)
                 if c.xruns.load(.Relaxed) >= d.xruns + 2 && d.buffer_ms < MOST_BUFFER_MS {
                     // The machine is busier than this buffer can take.
                     if d.grow(c, output, p.rate, bell, frames) { p.reserve = d.buffer }
@@ -538,6 +580,8 @@ fn run_output(c: Core, output: Output, buffer_ms: u64, bell: std.sync.Channel<u8
                 }
                 if !d.play_out(c, bell) { continue }
                 d.note(c)
+                // What is pulled out in a pause is nobody's surprise.
+                d.ears = Ears {}
                 if idle_since == 0 { idle_since = std.perf.now_ns() }
                 c.napping.store(1, .SeqCst)
                 std.sync.fence(.SeqCst)

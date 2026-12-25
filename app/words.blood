@@ -254,7 +254,7 @@ fn timed_line(mut v: ui.View<Msg>, s: State, i: u64, now: Option<u64>, whole: bo
     v.stack_ix(i, ui.Box { style: glide }) { mut v =>
         let over = v.hover_within(v.scope_id())
         // Hidden is still there: the pointer or the keyboard on it brings it out.
-        let mute = if whole || s.lyric_focus == Option<u64>.Some(i) { share_on(t.fill, t.ink, fall_off(i, anchor)) } else { 0.0 }
+        let mute = if whole || s.lyric_focus == Option<u64>.Some(i) { share_on(t.fill, t.ink, if s.worn().strong { 0.8 } else { fall_off(i, anchor) }) } else { 0.0 }
         v.col("in", ui.Box { pad: ui.Insets { left: t.pad, top: t.air * 0.5, right: t.right, bottom: t.air * 0.5 } }) { mut v =>
             if opening > 0 {
                 let on = now is .None
@@ -275,7 +275,7 @@ fn timed_line(mut v: ui.View<Msg>, s: State, i: u64, now: Option<u64>, whole: bo
                 say.push(clock(line.at_ms.to_u64() / 1000))
                 // Its words light one by one if they have their times and stand in one face from left to right.
                 let voice: Option<Voice> = if current && !line.cues.is_empty() && whole_face(line.text, SEMIBOLD, s.worn().face) is .Some(_) { .Some(line.voice(s.shown_ms())) } else { .None }
-                let share = if voice is .Some(_) { share_on(t.fill, t.ink, 0.5) } else if current { 1.0 } else if over { share_on(t.fill, t.ink, 0.8) } else { mute }
+                let share = if voice is .Some(_) { share_on(t.fill, t.ink, if s.worn().strong { 0.7 } else { 0.5 }) } else if current { 1.0 } else if over { share_on(t.fill, t.ink, 0.8) } else { mute }
                 let face = if current { SEMIBOLD } else { waiting(t.pt) }
                 v.stack("say", ui.Box {}) { mut v =>
                     v.col("text", ui.Box { style: lit(mut v, share, move_) }) { mut v =>

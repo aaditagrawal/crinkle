@@ -45,6 +45,34 @@ pub extern service MediaSys {
     fn previous_command(c: Obj) -> Obj
     @objc("changePlaybackPositionCommand")
     fn position_command(c: Obj) -> Obj
+    @objc("changeShuffleModeCommand")
+    fn shuffle_command(c: Obj) -> Obj
+    @objc("changeRepeatModeCommand")
+    fn repeat_command(c: Obj) -> Obj
+    @objc("likeCommand")
+    fn like_command(c: Obj) -> Obj
+    @objc("setCurrentShuffleType:")
+    fn set_shuffle(c: Obj, kind: i64)
+    @objc("currentShuffleType")
+    fn shuffle_now(c: Obj) -> i64
+    @objc("setCurrentRepeatType:")
+    fn set_repeat(c: Obj, kind: i64)
+    @objc("currentRepeatType")
+    fn repeat_now(c: Obj) -> i64
+    @objc("setActive:")
+    fn set_active(c: Obj, on: bool)
+    @objc("isActive")
+    fn is_active(c: Obj) -> bool
+    @objc("setLocalizedTitle:")
+    fn set_like_title(c: Obj, title: Obj)
+    @objc("shuffleType")
+    fn shuffle_type(event: Obj) -> i64
+    @objc("repeatType")
+    fn repeat_type(event: Obj) -> i64
+    @objc("isNegative")
+    fn is_negative(event: Obj) -> bool
+    @objc("command")
+    fn command_of(event: Obj) -> Obj
     @objc("setEnabled:")
     fn set_enabled(c: Obj, on: bool)
     @objc("addTargetWithHandler:")
@@ -68,6 +96,10 @@ pub extern service MediaSys {
     fn numbers() -> objc.ObjcClass
     @objc("numberWithDouble:")
     fn number(c: objc.ObjcClass, v: f64) -> Obj
+    @objc("numberWithLongLong:")
+    fn whole(c: objc.ObjcClass, v: i64) -> Obj
+    @objc("intValue")
+    fn whole_of(n: Obj) -> i32
     @objc_class("NSString")
     fn strings() -> objc.ObjcClass
     @objc("initWithBytes:length:encoding:")
@@ -136,6 +168,47 @@ pub extern service MediaSys {
     @objc("setTarget:")
     fn set_target(control: Obj, whom: Option<Obj>)
 
+    @objc("delegate")
+    fn delegate(app: Obj) -> Option<Obj>
+    @objc("setDelegate:")
+    fn set_delegate(app: Obj, whom: Option<Obj>)
+    fn class_of(o: Obj) -> u64 = "object_getClass"
+    fn add_method(class: u64, name: Sel, body: u64, types: std.ffi.CStr) -> bool = "class_addMethod"
+    @c_symbol("crinkle_dock_menu")
+    fn dock_body() -> std.ffi.CFn<fn(u64, u64, u64) -> Option<Obj>>
+    @c_symbol("crinkle_dock_press")
+    fn press_body() -> std.ffi.CFn<fn(u64, u64, Obj) -> ()>
+    @objc_class("NSMenu")
+    fn menus() -> objc.ObjcClass
+    @objc("initWithTitle:")
+    fn menu_from(m: Obj, title: Obj) -> Obj
+    @objc("setAutoenablesItems:")
+    fn set_auto(menu: Obj, on: bool)
+    @objc("addItemWithTitle:action:keyEquivalent:")
+    fn add_item(menu: Obj, title: Obj, action: Option<Sel>, key: Obj) -> Obj
+    @objc("insertItemWithTitle:action:keyEquivalent:atIndex:")
+    fn insert_item(menu: Obj, title: Obj, action: Option<Sel>, key: Obj, at: i64) -> Obj
+    @objc_class("NSMenuItem")
+    fn menu_items() -> objc.ObjcClass
+    @objc("separatorItem")
+    fn separator(c: objc.ObjcClass) -> Obj
+    @objc("addItem:")
+    fn add_made(menu: Obj, item: Obj)
+    @objc("insertItem:atIndex:")
+    fn insert_made(menu: Obj, item: Obj, at: i64)
+    @objc("setTitle:")
+    fn set_title(item: Obj, title: Obj)
+    @objc("setTag:")
+    fn set_tag(item: Obj, tag: i64)
+    @objc("tag")
+    fn tag(item: Obj) -> i64
+
+    @objc_class("NSUserDefaults")
+    fn defaults() -> objc.ObjcClass
+    @objc("standardUserDefaults")
+    fn own_defaults(c: objc.ObjcClass) -> Obj
+    @objc("stringForKey:")
+    fn default_text(d: Obj, key: Obj) -> Option<Obj>
     @objc_class("NSWorkspace")
     fn workspaces() -> objc.ObjcClass
     @objc("sharedWorkspace")
@@ -148,6 +221,8 @@ pub extern service MediaSys {
     fn unobserve(c: Obj, observer: Obj)
     @objc("accessibilityDisplayShouldReduceMotion")
     fn wants_still(w: Obj) -> bool
+    @objc("accessibilityDisplayShouldIncreaseContrast")
+    fn wants_strong(w: Obj) -> bool
     @objc_block("repeatable")
     fn notice_handler(f: (Obj) -> ()) -> objc.ObjcBlock<fn(Obj) -> ()>
 
@@ -171,6 +246,14 @@ pub extern service MediaSys {
     fn key_elapsed() -> std.ffi.Ptr<Obj>
     @c_symbol("MPNowPlayingInfoPropertyPlaybackRate")
     fn key_rate() -> std.ffi.Ptr<Obj>
+    @c_symbol("MPNowPlayingInfoPropertyDefaultPlaybackRate")
+    fn key_usual_rate() -> std.ffi.Ptr<Obj>
+    @c_symbol("MPNowPlayingInfoPropertyMediaType")
+    fn key_media() -> std.ffi.Ptr<Obj>
+    @c_symbol("MPNowPlayingInfoPropertyPlaybackQueueIndex")
+    fn key_place() -> std.ffi.Ptr<Obj>
+    @c_symbol("MPNowPlayingInfoPropertyPlaybackQueueCount")
+    fn key_queued() -> std.ffi.Ptr<Obj>
     @c_symbol("NSWorkspaceWillSleepNotification")
     fn will_sleep() -> std.ffi.Ptr<Obj>
     @c_symbol("NSWorkspaceDidWakeNotification")
@@ -195,7 +278,7 @@ pub struct Watch {
 /// The system's own media panel. Only the Mac has one that programs fill in by calling it; on
 /// Linux the bus does this work and every call here does nothing.
 pub service Panel {
-    /// Asks for media keys, sleep and the wish for less motion, which arrive as events in `fd`.
+    /// Asks for media keys, sleep and what the listener wants of every program's looks, which arrive as events in `fd`.
     fn start(fd: i32) -> Option<Watch>
     fn show(n: NowPlaying, bits: u32)
     fn end(w: Watch)
@@ -205,6 +288,8 @@ pub service Panel {
     fn hide_on_close()
     /// AppKit can switch spaces independently of the player, for example via the green button.
     fn fullscreen() -> Option<bool>
+    /// The menus of a program that plays music. See [[lay_menus]].
+    fn lay_menus(name: str)
 }
 
 pub layer Panel.Live: Panel needs { MediaSys, objc.BlockRuntime, objc.AutoreleasePool } {
@@ -229,6 +314,7 @@ pub layer Panel.Live: Panel needs { MediaSys, objc.BlockRuntime, objc.Autoreleas
             }
         }
     }
+    fn lay_menus(name: str) { if std.os.target() is .MacOs { mac_lay_menus(name) } }
 }
 
 /// Everything from here that `main` has to provide, next to `std.sys.Host` and
@@ -248,12 +334,22 @@ priv const KEEP: u64 = 0x301
 priv const PICTURE: u64 = 0xc1
 /// The same, for the activity that keeps the Mac awake, tied to the process it belongs to.
 priv const ACTIVITY: u64 = 0xc2
+/// And for the menu in the Dock, and the number of the descriptor events go into.
+priv const DOCK: u64 = 0xc3
+priv const SINK: u64 = 0xc4
 /// `NSActivityUserInitiated`: the machine does not idle to sleep, and the screen still may.
 priv const STAY_AWAKE: u64 = 0x00ff_ffff
 /// `MPNowPlayingPlaybackState`.
 priv const STATE_PLAYING: u64 = 1
 priv const STATE_PAUSED: u64 = 2
 priv const STATE_STOPPED: u64 = 3
+/// `MPNowPlayingInfoMediaTypeAudio`.
+priv const AUDIO: i64 = 1
+/// `MPShuffleTypeOff`, `...Items`; `MPRepeatTypeOff`, `...One`, `...All`.
+priv const SHUFFLE_OFF: i64 = 0
+priv const SHUFFLE_SONGS: i64 = 1
+priv const REPEAT_OFF: i64 = 0
+priv const REPEAT_ONE: i64 = 1
 /// `kCTFontManagerScopeProcess`.
 priv const THIS_PROCESS: u32 = 1
 
@@ -287,21 +383,65 @@ priv fn mac_start(fd: i32) -> Watch needs { MediaSys, objc.BlockRuntime, objc.Au
         }
         let _ = MediaSys.add_target(MediaSys.position_command(c), seek)
         objc.block_release(move seek)
+        // A panel names the kind it wants, or with a number of its own asks for the next one.
+        let shuffle = MediaSys.command_handler() { event =>
+            let kind = MediaSys.shuffle_type(event)
+            let now = MediaSys.shuffle_now(MediaSys.shuffle_command(MediaSys.shared_commands(MediaSys.command_centers())))
+            mac_press(fd, KIND_SHUFFLE, if kind == SHUFFLE_OFF || (kind > SHUFFLE_SONGS + 1 && now != SHUFFLE_OFF) { 0 } else { 1 })
+        }
+        let _ = MediaSys.add_target(MediaSys.shuffle_command(c), shuffle)
+        objc.block_release(move shuffle)
+        // Between off and this song a panel may want all songs, which is not there: that step is left out.
+        let again = MediaSys.command_handler() { event =>
+            let kind = MediaSys.repeat_type(event)
+            let now = MediaSys.repeat_now(MediaSys.repeat_command(MediaSys.shared_commands(MediaSys.command_centers())))
+            mac_press(fd, KIND_REPEAT, if kind == REPEAT_ONE || (kind > REPEAT_ONE && now == REPEAT_OFF) { 1 } else { 0 })
+        }
+        let _ = MediaSys.add_target(MediaSys.repeat_command(c), again)
+        objc.block_release(move again)
+        // Pressed once more it takes the star away, whether or not the panel says that it means the opposite.
+        let like = MediaSys.command_handler() { event =>
+            let on = !MediaSys.is_negative(event) && !MediaSys.is_active(MediaSys.command_of(event))
+            mac_press(fd, KIND_STAR, if on { 1 } else { 0 })
+        }
+        let _ = MediaSys.add_target(MediaSys.like_command(c), like)
+        objc.block_release(move like)
+        MediaSys.set_like_title(MediaSys.like_command(c), mac_string("Star"))
+        // Nothing plays yet.
+        mac_allow(NowPlaying {})
+        MediaSys.tie(MediaSys.this_process(MediaSys.processes()), SINK, .Some(MediaSys.whole(MediaSys.numbers(), fd.to_i64())), KEEP)
+        if MediaSys.default_text(MediaSys.own_defaults(MediaSys.defaults()), mac_string("AppleInterfaceStyle")) is .None { let _ = mac_press(fd, KIND_LIGHT, 1) }
         mac_follow(fd)
     }
 }
 
-/// Follows sleep, waking and the wish for less motion; events go into `fd`.
+/// Every command that could not do anything now is taken off the panel.
+priv fn mac_allow(n: NowPlaying) needs { MediaSys } {
+    let c = MediaSys.shared_commands(MediaSys.command_centers())
+    MediaSys.set_enabled(MediaSys.toggle_command(c), n.can_play)
+    MediaSys.set_enabled(MediaSys.play_command(c), n.can_play)
+    MediaSys.set_enabled(MediaSys.pause_command(c), n.can_play)
+    MediaSys.set_enabled(MediaSys.stop_command(c), n.can_play && !n.id.is_empty())
+    MediaSys.set_enabled(MediaSys.next_command(c), n.can_next)
+    MediaSys.set_enabled(MediaSys.previous_command(c), n.can_previous)
+    MediaSys.set_enabled(MediaSys.position_command(c), n.can_seek)
+    MediaSys.set_enabled(MediaSys.shuffle_command(c), n.can_play)
+    MediaSys.set_enabled(MediaSys.repeat_command(c), n.can_play)
+    MediaSys.set_enabled(MediaSys.like_command(c), !n.id.is_empty())
+}
+
+/// Follows sleep, waking and the wishes for less motion and more contrast; events go into `fd`.
 priv fn mac_follow(fd: i32) -> Watch needs { MediaSys, objc.BlockRuntime, objc.AutoreleasePool } {
     objc.with_autorelease_pool() {
         let space = MediaSys.shared_workspace(MediaSys.workspaces())
         let notices = MediaSys.notices(space)
         let sleep = MediaSys.notice_handler() { _note => { let _ = mac_press(fd, KIND_SLEEP, 0) } }
         let wake = MediaSys.notice_handler() { _note => { let _ = mac_press(fd, KIND_WAKE, 0) } }
-        // Said for every option of the display, contrast too, so the same wish may come twice.
+        // Said for every option of the display, so the same wish may come twice.
         let still = MediaSys.notice_handler() { _note =>
-            let on = MediaSys.wants_still(MediaSys.shared_workspace(MediaSys.workspaces()))
-            let _ = mac_press(fd, KIND_STILL, if on { 1 } else { 0 })
+            let space = MediaSys.shared_workspace(MediaSys.workspaces())
+            let _ = mac_press(fd, KIND_STILL, if MediaSys.wants_still(space) { 1 } else { 0 })
+            let _ = mac_press(fd, KIND_STRONG, if MediaSys.wants_strong(space) { 1 } else { 0 })
         }
         let w = Watch {
             sleep: MediaSys.retain(MediaSys.observe(notices, mac_name(MediaSys.will_sleep()), .None, .None, sleep))
@@ -313,6 +453,7 @@ priv fn mac_follow(fd: i32) -> Watch needs { MediaSys, objc.BlockRuntime, objc.A
         objc.block_release(move still)
         // Asked once we listen, so no change falls in between.
         if MediaSys.wants_still(space) { let _ = mac_press(fd, KIND_STILL, 1) }
+        if MediaSys.wants_strong(space) { let _ = mac_press(fd, KIND_STRONG, 1) }
         w
     }
 }
@@ -324,9 +465,11 @@ priv fn mac_end(w: Watch) needs { MediaSys, objc.AutoreleasePool } {
         for command in [
             MediaSys.toggle_command(c), MediaSys.play_command(c), MediaSys.pause_command(c), MediaSys.stop_command(c),
             MediaSys.next_command(c), MediaSys.previous_command(c), MediaSys.position_command(c),
+            MediaSys.shuffle_command(c), MediaSys.repeat_command(c), MediaSys.like_command(c),
         ] { MediaSys.remove_target(command, .None) }
         mac_unfollow(w)
         mac_stay_awake(false)
+        MediaSys.tie(MediaSys.this_process(MediaSys.processes()), SINK, .None, KEEP)
         let info = MediaSys.default_center(MediaSys.info_centers())
         MediaSys.set_info(info, .None)
         MediaSys.set_state(info, STATE_STOPPED)
@@ -371,6 +514,10 @@ priv fn mac_put_number(d: Obj, key: std.ffi.Ptr<Obj>, v: f64) needs { MediaSys }
     MediaSys.put(d, MediaSys.number(MediaSys.numbers(), v), mac_name(key))
 }
 
+priv fn mac_put_whole(d: Obj, key: std.ffi.Ptr<Obj>, v: i64) needs { MediaSys } {
+    MediaSys.put(d, MediaSys.whole(MediaSys.numbers(), v), mac_name(key))
+}
+
 /// The cover as the panel wants it: an object that hands out the picture when asked, from any
 /// thread. The file is read when the panel first draws it.
 priv fn mac_put_cover(d: Obj, path: str) needs { MediaSys, objc.BlockRuntime } {
@@ -404,16 +551,13 @@ priv fn mac_publish(n: NowPlaying, bits: u32) needs { MediaSys, objc.BlockRuntim
     objc.with_autorelease_pool() {
         if bits & STATUS != 0 { mac_stay_awake(n.status is .Playing) }
         let c = MediaSys.shared_commands(MediaSys.command_centers())
-        if bits & (CAN_PLAY | CAN_NEXT | CAN_PREVIOUS | CAN_SEEK) != 0 {
-            MediaSys.set_enabled(MediaSys.toggle_command(c), n.can_play)
-            MediaSys.set_enabled(MediaSys.play_command(c), n.can_play)
-            MediaSys.set_enabled(MediaSys.pause_command(c), n.can_play)
-            MediaSys.set_enabled(MediaSys.next_command(c), n.can_next)
-            MediaSys.set_enabled(MediaSys.previous_command(c), n.can_previous)
-            MediaSys.set_enabled(MediaSys.position_command(c), n.can_seek)
-        }
-        // The panel runs its own clock; volume, shuffle and repeat have no place in it.
-        if bits & (META | STATUS | JUMP) == 0 { return }
+        if bits & (META | CAN_PLAY | CAN_NEXT | CAN_PREVIOUS | CAN_SEEK) != 0 { mac_allow(n) }
+        if bits & SHUFFLE != 0 { MediaSys.set_shuffle(MediaSys.shuffle_command(c), if n.shuffle { SHUFFLE_SONGS } else { SHUFFLE_OFF }) }
+        if bits & REPEAT != 0 { MediaSys.set_repeat(MediaSys.repeat_command(c), if n.repeat is .Track { REPEAT_ONE } else { REPEAT_OFF }) }
+        if bits & (META | STAR) != 0 { MediaSys.set_active(MediaSys.like_command(c), n.starred) }
+        if bits & (META | STATUS | CAN_PLAY | CAN_NEXT | CAN_PREVIOUS) != 0 { mac_show_dock(n) }
+        // The panel runs its own clock; the volume has no place in it.
+        if bits & (META | STATUS | JUMP | PLACE) == 0 { return }
         let center = MediaSys.default_center(MediaSys.info_centers())
         if n.id.is_empty() {
             MediaSys.set_info(center, .None)
@@ -430,8 +574,14 @@ priv fn mac_publish(n: NowPlaying, bits: u32) needs { MediaSys, objc.BlockRuntim
             if n.track > 0 { mac_put_number(d, MediaSys.key_track(), n.track.to_f64()) }
             if n.disc > 0 { mac_put_number(d, MediaSys.key_disc(), n.disc.to_f64()) }
             if n.length_ms > 0 { mac_put_number(d, MediaSys.key_length(), n.length_ms.to_f64() / 1000.0) }
+            mac_put_whole(d, MediaSys.key_media(), AUDIO)
+            mac_put_number(d, MediaSys.key_usual_rate(), 1.0)
             mac_put_cover(d, n.art_path)
             d
+        }
+        if n.queued > 0 {
+            mac_put_whole(d, MediaSys.key_place(), n.place.to_i64())
+            mac_put_whole(d, MediaSys.key_queued(), n.queued.to_i64())
         }
         mac_put_number(d, MediaSys.key_elapsed(), n.position_ms.to_f64() / 1000.0)
         mac_put_number(d, MediaSys.key_rate(), if n.status is .Playing { 1.0 } else { 0.0 })
@@ -465,6 +615,79 @@ priv fn mac_hide_on_close() needs { MediaSys, objc.AutoreleasePool } {
                 if MediaSys.action(item) == .Some(close) { mac_let_hide(item, app) }
             }
         }
+    }
+}
+
+/// Gives the program the two menus `ui` does not: what is playing and its keys under the picture in the Dock, and
+/// "About" at the top of its own. On the window's thread once the window is open; elsewhere it does nothing.
+pub fn lay_menus(name: str) needs { Panel } { Panel.lay_menus(name) }
+
+priv const PLAY_ITEM: u64 = 2
+priv const NEXT_ITEM: u64 = 3
+priv const PREVIOUS_ITEM: u64 = 4
+
+priv fn mac_lay_menus(name: str) needs { MediaSys, objc.AutoreleasePool } {
+    let .Some(app) = mac_held(MediaSys.application()) else { return }
+    objc.with_autorelease_pool() {
+        if MediaSys.main_menu(app) is .Some(bar) && MediaSys.count(MediaSys.items(bar)) > 0 {
+            if MediaSys.submenu(MediaSys.at(MediaSys.items(bar), 0)) is .Some(own) {
+                let _ = MediaSys.insert_item(own, mac_string("About $name"), .Some(MediaSys.selector(c"orderFrontStandardAboutPanel:")), mac_string(""), 0)
+                MediaSys.insert_made(own, MediaSys.separator(MediaSys.menu_items()), 1)
+            }
+        }
+        if MediaSys.delegate(app) is .Some(d) { mac_lay_dock(app, d) }
+    }
+}
+
+/// The Dock asks the application's delegate for its menu. That object is `ui`'s, so its class learns two more methods here.
+priv fn mac_lay_dock(app: Obj, delegate: Obj) needs { MediaSys } {
+    let process = MediaSys.this_process(MediaSys.processes())
+    let .Some(sink) = MediaSys.tied(process, SINK) else { return }
+    let class = MediaSys.class_of(delegate)
+    let press = MediaSys.selector(c"crinklePress:")
+    let _ = MediaSys.add_method(class, press, MediaSys.press_body().raw(), c"v@:@")
+    let _ = MediaSys.add_method(class, MediaSys.selector(c"applicationDockMenu:"), MediaSys.dock_body().raw(), c"@@:@")
+    let menu = MediaSys.menu_from(MediaSys.alloc(MediaSys.menus()), mac_string(""))
+    MediaSys.set_auto(menu, false)
+    MediaSys.set_enabled(MediaSys.add_item(menu, mac_string(""), .None, mac_string("")), false)
+    MediaSys.add_made(menu, MediaSys.separator(MediaSys.menu_items()))
+    for (title, kind) in [("Play", KIND_PLAY_PAUSE), ("Next", KIND_NEXT), ("Previous", KIND_PREVIOUS)] {
+        let item = MediaSys.add_item(menu, mac_string(title), .Some(press), mac_string(""))
+        MediaSys.set_target(item, .Some(delegate))
+        MediaSys.set_tag(item, MediaSys.whole_of(sink).to_i64() << 8 | kind.to_i64())
+    }
+    MediaSys.tie(process, DOCK, .Some(menu), KEEP)
+    MediaSys.release(menu)
+    mac_show_dock(NowPlaying {})
+    // It looks at what its delegate can do when it gets one.
+    MediaSys.set_delegate(app, .None)
+    MediaSys.set_delegate(app, .Some(delegate))
+}
+
+priv fn mac_show_dock(n: NowPlaying) needs { MediaSys } {
+    let .Some(menu) = MediaSys.tied(MediaSys.this_process(MediaSys.processes()), DOCK) else { return }
+    let items = MediaSys.items(menu)
+    MediaSys.set_title(MediaSys.at(items, 0), mac_string(if n.id.is_empty() { "Nothing plays" } else if n.artist.is_empty() { n.title.clone() } else { "${n.title}, ${n.artist}" }))
+    MediaSys.set_title(MediaSys.at(items, PLAY_ITEM), mac_string(if n.status is .Playing { "Pause" } else { "Play" }))
+    MediaSys.set_enabled(MediaSys.at(items, PLAY_ITEM), n.can_play)
+    MediaSys.set_enabled(MediaSys.at(items, NEXT_ITEM), n.can_next)
+    MediaSys.set_enabled(MediaSys.at(items, PREVIOUS_ITEM), n.can_previous)
+}
+
+/// `applicationDockMenu:`.
+@target(os: "macos")
+@c_fn("crinkle_dock_menu")
+pub fn on_dock_menu(_me: u64, _name: u64, _app: u64) -> Option<Obj> {
+    provide { MediaSys } { MediaSys.tied(MediaSys.this_process(MediaSys.processes()), DOCK) }
+}
+
+/// One of its lines was chosen: which event it stands for and where that goes is in its tag.
+@target(os: "macos")
+@c_fn("crinkle_dock_press")
+pub fn on_dock_press(_me: u64, _name: u64, item: Obj) {
+    provide { MediaSys } {
+        let tag = MediaSys.tag(item)
+        let _ = mac_press((tag >> 8).to_i32(), (tag & 0xff).to_u32(), 0)
     }
 }
 

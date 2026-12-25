@@ -46,6 +46,23 @@ test "previous starts the song again after three seconds and goes back before" {
     assert s.m.player().song == 3
 }
 
+test "next and previous leave a paused song paused, and resume starts the new one" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    say(mut s, mut t, .Play { songs: row(0, 10), at: 4, source: "" })
+    pass(mut s, mut t, 1000)
+    say(mut s, mut t, .Pause)
+    say(mut s, mut t, .Next)
+    pass(mut s, mut t, 5000)
+    assert s.m.player().song == 5 && !s.m.player().playing && s.m.position() == 0
+    say(mut s, mut t, .Previous)
+    pass(mut s, mut t, 5000)
+    assert s.m.player().song == 4 && !s.m.player().playing && s.m.position() == 0
+    say(mut s, mut t, .Resume)
+    pass(mut s, mut t, 1000)
+    assert s.m.player().song == 4 && s.m.player().moving
+}
+
 test "music goes on by itself when the queue runs out" {
     let t = std.tape.zeros()
     let s = ready_sim(60, calm(), mut t)

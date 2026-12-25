@@ -18,6 +18,8 @@ command -v blood >/dev/null || { echo "build-macos: no blood on PATH or in ~/.bl
 
 VERSION=${VERSION:-$(sed -nE 's/^ *version: *"([0-9.]+)".*/\1/p' app/package.blood | head -1)}
 VERSION=${VERSION:-0.1.0}
+grep -qF "VERSION: str = \"$(sed -nE 's/^ *version: *"([0-9.]+)".*/\1/p' app/package.blood | head -1)\"" app/launch.blood ||
+  { echo "build-macos: app/launch.blood and app/package.blood name different versions" >&2; exit 1; }
 BUILD=${BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}
 
 # Everything happens beside the old bundle, which is replaced only by a finished one.

@@ -12,6 +12,7 @@ priv layer NoPanel: Panel {
     fn load_font(_path: str) -> bool { false }
     fn hide_on_close() {}
     fn fullscreen() -> Option<bool> { .None }
+    fn lay_menus(_name: str) {}
 }
 
 /// A folder with a short name: a socket's path has room for 107 bytes, and the test runner's own
@@ -261,8 +262,8 @@ priv fn Side.welcome(mut s: Side) needs { std.sys.Net, std.sys.Poll } fails { st
     let r = h.reader()
     assert r.str(name)?.is(name, "org.mpris.MediaPlayer2.crinkle")
     s.reply(name, "")?
-    // Its questions about motion, which this bus leaves open.
-    for member in ["AddMatch", "Read", "AddMatch", "Read"] {
+    // Its questions about looks, which this bus leaves open.
+    for member in ["AddMatch", "AddMatch", "Read", "Read", "Read", "Read"] {
         let m = s.message()?
         assert read_head(m)?.member.is(m, member)
     }

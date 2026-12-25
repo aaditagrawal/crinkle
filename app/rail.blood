@@ -76,6 +76,7 @@ fn rail_row(mut v: ui.View<Msg>, s: State, g: Grid, i: u64, taking: bool) {
             }
         }
         act_round(mut v, name, s.quiet(if taking { .Paper } else { .Dark }), ROW_R, .Open(.Playlist { ix }))
+        if open { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
         if g.compact { v.on_input() { move e =>
             match e.kind {
                 .Focus => .Send(.Peek(ix))

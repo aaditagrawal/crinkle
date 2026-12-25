@@ -189,6 +189,9 @@ pub enum Ask {
     Start
     Pause
     Resume
+    /// The song after or before this one, playing or paused as this one is.
+    Next
+    Previous
     Seek { ms: u64 }
     Volume { level: f32 }
     Star { song: u32, on: bool }

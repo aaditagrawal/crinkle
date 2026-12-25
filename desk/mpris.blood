@@ -160,25 +160,57 @@ priv fn put_meta(mut m: std.bytes.Bytes, n: NowPlaying) {
         }
         key(mut m, "xesam:title")
         var_str(mut m, n.title)
-        put_names(mut m, "xesam:artist", n.artist)
-        put_names(mut m, "xesam:albumArtist", n.album_artist)
+        put_names(mut m, "xesam:artist", [n.artist.clone()])
+        put_names(mut m, "xesam:albumArtist", [n.album_artist.clone()])
         if !n.album.is_empty() {
             key(mut m, "xesam:album")
             var_str(mut m, n.album)
         }
         put_number(mut m, "xesam:trackNumber", n.track)
         put_number(mut m, "xesam:discNumber", n.disc)
+        put_names(mut m, "xesam:genre", n.genres)
+        put_names(mut m, "xesam:composer", n.composers)
+        if n.year > 0 {
+            key(mut m, "xesam:contentCreated")
+            // Only the year is known, and the type asks for a day.
+            let year = "${10_000 + n.year % 10_000}"
+            var_str(mut m, "${year[1..]}-01-01T00:00:00Z")
+        }
+        put_number(mut m, "xesam:audioBPM", n.bpm)
+        put_number(mut m, "xesam:useCount", n.plays)
+        if n.played > 0 {
+            key(mut m, "xesam:lastUsed")
+            var_str(mut m, date_time(n.played))
+        }
+        if n.rating > 0 {
+            key(mut m, "xesam:userRating")
+            var_f64(mut m, std.num.min<f64>(n.rating.to_f64() / 5.0, 1.0))
+        }
+        if !n.lyrics.is_empty() {
+            key(mut m, "xesam:asText")
+            var_str(mut m, n.lyrics[..n.lyrics.floor_char_boundary(std.num.min(n.lyrics.len(), WORDS_MOST))])
+        }
     }
     close(mut m, all)
 }
 
-priv fn put_names(mut m: std.bytes.Bytes, name: str, v: str) {
-    if v.is_empty() { return }
+/// A list of names, without empty ones. An empty list is left out.
+priv fn put_names(mut m: std.bytes.Bytes, name: str, all: [str]) {
+    let some = false
+    for v in all { if !v.is_empty() { some = true } }
+    if !some { return }
     key(mut m, name)
     put_sig(mut m, "as")
     let list = open(mut m, 4)
-    put_str(mut m, v)
+    for v in all { if !v.is_empty() { put_str(mut m, v) } }
     close(mut m, list)
+}
+
+/// More words than this go to nobody: every change of the song sends them to every program that listens.
+priv const WORDS_MOST: u64 = 16_384
+/// Unix milliseconds as ISO 8601 writes them, in universal time. A server can say any number.
+priv fn date_time(ms: i64) -> str {
+    std.time.format_rfc3339(std.time.Timestamp { ns: std.num.clamp(ms, 0, 4_102_444_800_000) / 1000 * 1_000_000_000 })
 }
 
 priv fn put_number(mut m: std.bytes.Bytes, name: str, v: u32) {

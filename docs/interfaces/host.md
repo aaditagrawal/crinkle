@@ -65,4 +65,5 @@ edit since applied to it, so places of one turn mean what the window meant.
 
 ## Media panels
 
-The current song's cover is laid out as a file in `<cache>/panel`, one at a time, under a new name for each song.
+`app/host_desk.blood`. The current song's cover is laid out as a file in `<cache>/panel`, named by what is in it. The four newest stay, so a
+panel that is slow to open the last one still finds it, and the one a panel shows outlives the program.

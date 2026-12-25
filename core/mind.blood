@@ -1152,6 +1152,7 @@ pub fn Mind.hear(mut m: Mind, move n: News, now: Now) {
             if !ok && !m.no_output { pause(mut m) }
             m.no_output = !ok
         }
+        .Left => pause(mut m)
         .Shuffled { turn, songs } => if turn == m.shuffle_turn && turn != 0 {
             m.shuffle_turn = 0
             if m.shuffle_rest {

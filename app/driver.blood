@@ -22,6 +22,17 @@ pub fn keep_memory_small() needs { EnvSys } {
     let _ = EnvSys.mallopt(-8, 3)
 }
 
+/// Says who plays, for volume mixers and what routes sound: a name, a picture and that it is music. ALSA has no words for
+/// it, but the ways from ALSA into PipeWire and into PulseAudio read these. What the listener set themselves stays.
+pub fn name_the_sound() needs { EnvSys } {
+    if !(std.os.target() is .Linux) { return }
+    let _ = EnvSys.setenv(c"PIPEWIRE_ALSA", c"{ application.name = \"Crinkle\", application.id = \"crinkle\", application.icon-name = \"crinkle\", media.role = \"Music\", media.name = \"Music\", node.name = \"crinkle\", node.description = \"Crinkle\" }", 0)
+    let _ = EnvSys.setenv(c"PULSE_PROP_OVERRIDE_application.name", c"Crinkle", 0)
+    let _ = EnvSys.setenv(c"PULSE_PROP_application.id", c"crinkle", 0)
+    let _ = EnvSys.setenv(c"PULSE_PROP_application.icon_name", c"crinkle", 0)
+    let _ = EnvSys.setenv(c"PULSE_PROP_media.role", c"music", 0)
+}
+
 /// The least time from one giving back to the next, how many turns of the window must lie between, and from how long on a
 /// turn was a sleep.
 priv const GIVE_BACK_NS: u64 = 30_000_000_000

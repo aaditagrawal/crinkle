@@ -225,6 +225,17 @@ pub fn Catalog.rate_up(old: Catalog, rated: nav.Songs) -> Option<Catalog> {
 
 // ---- on the disk ----
 
+/// What the desktop may show of the song in row `i` besides what every list has.
+fn Catalog.detail(c: Catalog, i: u64) -> Detail {
+    let s = c.list[i]
+    let d = Detail { disc: s.disc.to_u32(), year: s.year.to_u32(), bpm: s.bpm.to_u32(), played: s.played }
+    let from = s.genres.at.to_u64()
+    for t in c.labels.view_of()[from..from + s.genres.len.to_u64()] { d.genres.push(c.get(t).to_owned()) }
+    let first = s.credits.at.to_u64()
+    for p in c.people.view_of()[first..first + s.credits.len.to_u64()] { if p.role is .Composer { d.composers.push(c.get(p.name).to_owned()) } }
+    d
+}
+
 priv fn put_text(mut b: std.bytes.Bytes, t: nav.Text) {
     b.push_u32_le(t.at)
     b.push_u32_le(t.len)

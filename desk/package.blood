@@ -30,8 +30,16 @@ Package {
             "NSProcessInfo", "processInfo", "beginActivityWithOptions:reason:", "endActivity:", "write", "memcpy", "_Block_copy",
             "NSApp", "sel_registerName", "windows", "mainWindow", "styleMask", "mainMenu", "count", "objectAtIndex:", "standardWindowButton:", "itemArray",
             "submenu", "action", "setAction:", "setTarget:",
-            "NSApplication", "sharedApplication", "setMainMenu:", "NSMenu", "initWithTitle:", "setSubmenu:",
-            "addItemWithTitle:action:keyEquivalent:", "NSMenuItem", "separatorItem", "addItem:",
+            "changeShuffleModeCommand", "changeRepeatModeCommand", "likeCommand", "setCurrentShuffleType:", "setCurrentRepeatType:",
+            "setActive:", "isActive", "setLocalizedTitle:", "shuffleType", "repeatType", "isNegative", "command",
+            "numberWithLongLong:", "intValue", "delegate", "setDelegate:", "object_getClass", "class_addMethod", "crinkle_dock_*",
+            "NSMenu", "initWithTitle:", "setAutoenablesItems:", "addItemWithTitle:action:keyEquivalent:",
+            "insertItemWithTitle:action:keyEquivalent:atIndex:", "NSMenuItem", "separatorItem", "addItem:", "insertItem:atIndex:",
+            "setTitle:", "setTag:", "objectForKey:", "doubleValue", "isEqualToString:", "isEnabled", "currentShuffleType", "currentRepeatType",
+            "title", "newCommandEvent", "invokeCommandWithEvent:completion:", "NSApplication", "sharedApplication", "setMainMenu:",
+            "setSubmenu:", "applicationDockMenu:", "crinklePress:", "tag", "NSUserDefaults", "standardUserDefaults", "stringForKey:",
+            "accessibilityDisplayShouldIncreaseContrast", "MPNowPlayingInfoPropertyDefaultPlaybackRate",
+            "MPNowPlayingInfoPropertyMediaType", "MPNowPlayingInfoPropertyPlaybackQueueIndex", "MPNowPlayingInfoPropertyPlaybackQueueCount",
         ]
         linux: Link { libs: ["fontconfig"] }
         macos: Link { frameworks: ["Foundation", "AppKit", "MediaPlayer", "CoreText"] }

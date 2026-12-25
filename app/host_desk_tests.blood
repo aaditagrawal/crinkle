@@ -1,0 +1,177 @@
+namespace app
+
+priv fn three_songs() -> State {
+    let l = Library {}
+    for i in 0u64..3 { l.songs.push(Song { id: "s$i", title: "Song $i", artist: "Vera Lind", album: "Tide Tables", seconds: 100, starred: i == 0, rating: 4, plays: 7 }) }
+    l.seal()
+    State { lib: l, now_ns: 5_000_000_000 }
+}
+
+priv fn playing(mut h: Host, mut s: State, song: u32) {
+    let seen = false
+    let _ = h.hear(mut s, .Music { obeyed: 0, now: core.Player { entry: song.to_u64() + 1, song, playing: true, moving: true, since_ms: 5000, length_ms: 100_000, can_next: true } }, mut seen)
+}
+
+test "a panel shows what the library and the player know of the song, and nothing of the one before" {
+    let h = Host {}
+    let s = three_songs()
+    playing(mut h, mut s, 0)
+    let seen = false
+    let _ = h.hear(mut s, .Detail { song: 0, detail: core.Detail { disc: 2, year: 1979, bpm: 120, played: 9, genres: ["Jazz", "Dub"], composers: ["Ada"] } }, mut seen)
+    let _ = h.hear(mut s, .Lyrics { song: 0, lyrics: core.Lyrics { synced: true, lines: [core.Line { at_ms: 1, text: "one" }, core.Line { at_ms: 2, text: "two" }] } }, mut seen)
+    h.fill_panel(s, 7_000_000_000)
+    assert h.panel.title == "Song 0" && h.panel.status is .Playing && h.panel.position_ms == 2000
+    assert h.panel.disc == 2 && h.panel.year == 1979 && h.panel.bpm == 120 && h.panel.genres == ["Jazz", "Dub"] && h.panel.composers == ["Ada"]
+    assert h.panel.starred && h.panel.rating == 4 && h.panel.plays == 7 && h.panel.lyrics == "one\ntwo"
+    playing(mut h, mut s, 1)
+    // News of a song that is over.
+    let _ = h.hear(mut s, .Detail { song: 0, detail: core.Detail { year: 1979 } }, mut seen)
+    h.fill_panel(s, 7_000_000_000)
+    assert h.panel.title == "Song 1" && h.panel.year == 0 && h.panel.genres.is_empty() && h.panel.lyrics.is_empty() && !h.panel.starred
+}
+
+test "a panel that hears of the next song before the player does hears nothing of the one before" {
+    let h = Host {}
+    let s = three_songs()
+    s.queue = [0, 1, 2]
+    playing(mut h, mut s, 0)
+    let seen = false
+    let _ = h.hear(mut s, .Detail { song: 0, detail: core.Detail { disc: 2, year: 1979, genres: ["Jazz"], composers: ["Ada"] } }, mut seen)
+    let _ = h.hear(mut s, .Lyrics { song: 0, lyrics: core.Lyrics { lines: [core.Line { text: "one" }] } }, mut seen)
+    h.fill_panel(s, 7_000_000_000)
+    assert h.panel.year == 1979 && h.panel.lyrics == "one"
+    on(mut s, .Next, mut ui.Cmds.new<Msg>())
+    h.fill_panel(s, 7_000_000_000)
+    assert h.panel.title == "Song 1" && h.panel.year == 0 && h.panel.disc == 0 && h.panel.genres.is_empty() && h.panel.composers.is_empty() && h.panel.lyrics.is_empty()
+    // The player gets there, and its server knows no words.
+    playing(mut h, mut s, 1)
+    let _ = h.hear(mut s, .Detail { song: 1, detail: core.Detail { year: 2004 } }, mut seen)
+    h.fill_panel(s, 7_000_000_000)
+    assert h.panel.year == 2004 && h.panel.genres.is_empty() && h.panel.lyrics.is_empty()
+}
+
+test "what is told of a song whose news waits for a command is there when the news is" {
+    let h = Host {}
+    let s = three_songs()
+    playing(mut h, mut s, 0)
+    let seen = false
+    // A command is on its way that changes nothing, and the next song begins by itself.
+    h.sent = 1
+    playing(mut h, mut s, 1)
+    let _ = h.hear(mut s, .Detail { song: 1, detail: core.Detail { year: 2004 } }, mut seen)
+    let _ = h.hear(mut s, .Lyrics { song: 1, lyrics: core.Lyrics { lines: [core.Line { text: "two" }] } }, mut seen)
+    let _ = h.hear(mut s, .Peaks { song: 1, peaks: [1, 2, 3] }, mut seen)
+    assert s.player.song == 0 && s.lyrics.lines.is_empty()
+    let _ = h.hear(mut s, .Obeyed(1), mut seen)
+    h.fill_panel(s, 7_000_000_000)
+    assert s.player.song == 1 && s.lyrics.lines.len() == 1 && s.player.peaks.len() == 3
+    assert h.panel.title == "Song 1" && h.panel.year == 2004 && h.panel.lyrics == "two"
+}
+
+test "a panel's Next leaves a paused song paused, after what was asked before it" {
+    let s = three_songs()
+    s.queue = [0, 1, 2]
+    assert step_still(s, .Next) is .None
+    s.player.song = 0
+    s.player.playing = true
+    assert step_still(s, .Next) is .None && step_still(s, .Previous) is .None
+    on(mut s, .Toggle, mut ui.Cmds.new<Msg>())
+    assert step_still(s, .Next) is .Some(.Next)
+    s.asks.push(.Next)
+    assert step_still(s, .Previous) is .Some(.Previous) && step_still(s, .Play) is .None
+    let h = Host {}
+    let out: Vec<core.Command> = []
+    h.obey(mut s, mut out)
+    assert out.len() == 2 && out[0] is .Pause && out[1] is .Next && !s.player.playing
+}
+
+test "a window that does not come with its token is opened anew, once" {
+    provide { KeySys } {
+        let h = Host { raise: true }
+        // No token.
+        assert !h.must_push(false, 1) && h.must_push(true, 1)
+        h.front = true
+        assert !h.must_push(true, 1)
+        // Handed over a moment ago.
+        h = Host { coming_ns: 1000 }
+        assert !h.must_push(true, 1000 + COME_NS - 1) && !h.must_push(false, 1000 + COME_NS)
+        assert h.must_push(true, 1000 + COME_NS) && !h.must_push(true, 1000 + 2 * COME_NS)
+    }
+}
+
+test "a song that goes on is where the clock says, though no message came" {
+    let h = Host {}
+    let s = three_songs()
+    playing(mut h, mut s, 0)
+    h.fill_panel(s, 5_000_000_000)
+    let before = std.mem.replace(mut h.panel, desk.NowPlaying {})
+    h.fill_panel(s, 11_000_000_000)
+    // Not a seek to who listens.
+    assert desk.changes(before, h.panel, 6_000_000_000) == 0
+}
+
+test "keys for a star and for what is the case already" {
+    let s = three_songs()
+    s.player.song = 0
+    assert key_pressed(s, .SetStar { on: true }) is .None
+    assert key_pressed(s, .SetStar { on: false }) is .Some(.Star)
+    assert key_pressed(s, .Pause) is .None && key_pressed(s, .Play) is .Some(.Toggle)
+}
+
+test "a launch that is to play waits for a song, and then plays" {
+    let h = Host { nudge: .PlayPause }
+    let s = State {}
+    assert !h.keep_nudge(mut s, 1_000_000_000)
+    s = three_songs()
+    // The queue of the last time may still come.
+    assert !h.keep_nudge(mut s, 2_000_000_000)
+    s.queue = [0, 1, 2]
+    s.at = 1
+    s.player.song = 1
+    s.player.length_ms = 100_000
+    assert h.keep_nudge(mut s, 2_100_000_000) && s.player.playing && s.player.song == 1
+    assert !h.keep_nudge(mut s, 2_200_000_000)
+    let next = Host { nudge: .Next }
+    s.player.playing = false
+    assert next.keep_nudge(mut s, 3_000_000_000) && s.player.playing && s.player.song == 2
+    // Nothing to go on with: whatever there is.
+    let first = Host { nudge: .Next }
+    let fresh = three_songs()
+    assert !first.keep_nudge(mut fresh, 1_000_000_000)
+    assert first.keep_nudge(mut fresh, 4_000_000_000) && fresh.asks.len() == 1 && fresh.asks[0] is .Shuffle { .. }
+}
+
+/// The start of a picture of a kind, and one byte of its own.
+priv fn picture(head: [u8], n: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in head { out.push(b) }
+    while out.len() < 12 { out.push(n) }
+    out
+}
+
+test "covers for panels: one name for one picture, and only the newest stay" {
+    provide { std.sys.Host } {
+        let room = std.r#test.TempDir.with_prefix("crinkle-lay")?
+        let dir = std.path.join(room.path(), "panel")
+        let png: [u8; 4] = [0x89, 0x50, 0x4e, 0x47]
+        let first = lay_cover(dir, picture(png, 0))
+        defer room.close_quiet()
+        assert first.starts_with(dir) && first.ends_with(".png")
+        assert lay_cover(dir, picture(png, 0)) == first
+        assert lay_cover(dir, picture([0xff, 0xd8], 1)).ends_with(".jpg")
+        assert !lay_cover(dir, []).is_empty()
+        for n in 2u8..9 {
+            let one = lay_cover(dir, picture(png, n))
+            assert std.sys.Fs.exists(one)?
+        }
+        assert std.sys.Fs.list(dir)?.len() == LAID_MOST
+        assert !std.sys.Fs.exists(first)?
+    }
+}
+
+test "without a window or a token nobody is asked to bring one forward" {
+    provide { KeySys } {
+        watch_window()
+        assert !come_forward("") && !come_forward("a-token")
+    }
+}

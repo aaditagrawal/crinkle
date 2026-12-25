@@ -13,7 +13,7 @@ which dnf proposes by itself.
 
 ## Release a version
 
-1. Write the new number into `version` in `app/package.blood`, and commit.
+1. Write the new number into `version` in `app/package.blood` and `VERSION` in `app/launch.blood`, and commit.
 2. `scripts/build-srpm.sh` makes `build/srpm/crinkle-VERSION-1.src.rpm` from the last commit. It needs git, curl, xz, rpm-build,
    cpio, and cargo with rustc. `RELEASE=2` packs the same version once more.
 3. `scripts/check-rpm.sh build/srpm/crinkle-VERSION-1.src.rpm build/rpm` builds it for each Fedora without a network, installs the

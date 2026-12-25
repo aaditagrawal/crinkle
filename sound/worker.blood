@@ -51,6 +51,9 @@ pub enum Event {
     /// No sound output can be opened. The engine keeps trying, twice a second.
     DeviceLost
     DeviceBack
+    /// The headphones or speakers in use went away, and the music goes on from others. Only told on the Mac: on Linux
+    /// PipeWire tells the player itself, over the desktop's bus.
+    DeviceLeft
 }
 
 /// What the decoder thread is told.
@@ -210,6 +213,7 @@ linear struct Worker {
     rate: u32 = 0
     starved: bool = false
     lost: bool = false
+    left: u64 = 0
     /// Tries in a row that found no bytes.
     dry: u64 = 0
     events: std.sync.Sink<Event>
@@ -493,6 +497,11 @@ priv fn Worker.follow(mut w: Worker, c: Core) {
     if lost != w.lost {
         w.lost = lost
         w.say(if lost { .DeviceLost } else { .DeviceBack })
+    }
+    let left = c.left.load(.Acquire)
+    if left != w.left {
+        w.left = left
+        w.say(.DeviceLeft)
     }
 }
 

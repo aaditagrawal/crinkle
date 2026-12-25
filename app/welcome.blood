@@ -62,7 +62,7 @@ pub fn sign_in(mut v: ui.View<Msg>, s: State, g: Grid) {
                 border_w: FRAME_W, border: .Some(ui.Color.clear()), hover_border: .Some(ui.Color.clear()), pressed_border: .Some(MUTE)
             })
             v.button_box("go", "Sign in", .Fill, .Fixed { pt: FIELD_H_PT }, st, .SignIn)
-            v.describe(if s.signing_in { ui.DISABLED } else { 0 }, "")
+            v.describe(if s.signing_in { ui.DISABLED } else { 0 }, s.sign_in_fault.line())
         }
     }
     // Wherever the pointer goes, their eyes go too.

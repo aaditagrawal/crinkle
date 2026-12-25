@@ -25,6 +25,15 @@ pub shareable extern service KeySys {
     @target(os: "linux")
     @c_symbol("xcb_poll_for_event")
     priv fn poll() -> std.ffi.CFn<fn(std.ffi.Ptr<()>) -> Option<std.ffi.Ptr<u8>>>
+    // The same for `come_forward.blood`, and the one function there that does the work.
+    @target(os: "linux")
+    @c_symbol("wl_display_connect")
+    priv fn connect() -> std.ffi.CFn<fn(Option<std.ffi.Ptr<u8>>) -> u64>
+    @target(os: "linux")
+    @c_symbol("wl_proxy_add_listener")
+    priv fn listen() -> std.ffi.CFn<fn(std.ffi.Ptr<()>, u64, u64) -> i32>
+    @target(os: "linux")
+    priv fn come(token: std.ffi.CStr) -> i32 = "crinkle_come_forward"
 }
 
 /// What the functions below need of the libraries beside the ones they stand in for.

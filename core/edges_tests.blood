@@ -102,3 +102,14 @@ test "a song is given up only for what is its own fault" {
     assert verdict(.Garbled, 2, false) is .None && verdict(.Garbled, 3, false) is .Some(BROKEN)
     assert verdict(.Busy { after_ms: 0 }, 99, false) is .None && verdict(.Stopped, 99, false) is .None
 }
+
+test "a song is as loud as its album says among its album, and by the gain it has where one is missing" {
+    let both = nav.Song { track_gain: .Some(-8.0), track_peak: .Some(0.9), album_gain: .Some(-6.0), album_peak: .Some(1.0) }
+    assert loudness_of(both, true) == (Option<f32>.Some(-6.0), Option<f32>.Some(1.0))
+    assert loudness_of(both, false) == (Option<f32>.Some(-8.0), Option<f32>.Some(0.9))
+    let own = nav.Song { track_gain: .Some(2.0), track_peak: .Some(0.5) }
+    assert loudness_of(own, true) == (Option<f32>.Some(2.0), Option<f32>.Some(0.5))
+    let album = nav.Song { track_peak: .Some(0.5), album_gain: .Some(3.0) }
+    assert loudness_of(album, false) == (Option<f32>.Some(3.0), Option<f32>.Some(0.5))
+    assert loudness_of(nav.Song {}, true) == (Option<f32>.None, Option<f32>.None)
+}

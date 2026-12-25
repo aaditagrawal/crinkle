@@ -41,6 +41,8 @@ done
 
 VERSION=${VERSION:-$(sed -nE 's/^ *version: *"([0-9.]+)".*/\1/p' app/package.blood | head -1)}
 VERSION=${VERSION:-0.1.0}
+grep -qF "VERSION: str = \"$(sed -nE 's/^ *version: *"([0-9.]+)".*/\1/p' app/package.blood | head -1)\"" app/launch.blood ||
+  die "app/launch.blood and app/package.blood name different versions"
 DB=${DB:-.blood-linux}
 mkdir -p "$DB"
 DB=$(cd "$DB" && pwd)
@@ -117,6 +119,7 @@ install -Dm644 -t "$tree/share/licenses/crinkle" packaging/licenses/*.txt
 install -Dm644 LICENSE "$tree/share/licenses/crinkle/LICENSE"
 install -Dm644 -t "$tree/share/applications" packaging/linux/crinkle.desktop
 install -Dm644 -t "$tree/share/metainfo" packaging/linux/io.github.aaditagrawal.Crinkle.metainfo.xml
+install -Dm644 -t "$tree/share/man/man1" packaging/linux/crinkle.1
 if [ -d app/assets/icon/hicolor ]; then mkdir -p "$tree/share/icons"; cp -R app/assets/icon/hicolor "$tree/share/icons/"; fi
 if [ -d app/assets/fonts ]; then cp -R app/assets/fonts "$tree/share/crinkle/fonts"; fi
 if command -v desktop-file-validate >/dev/null; then desktop-file-validate "$tree/share/applications/crinkle.desktop"; fi

@@ -22,6 +22,22 @@ pub struct NowPlaying {
     pub art_path: str = ""
     pub track: u32 = 0
     pub disc: u32 = 0
+    /// What the library knows besides. All of it may come later than the song.
+    pub genres: Vec<str> = []
+    pub composers: Vec<str> = []
+    pub year: u32 = 0
+    pub bpm: u32 = 0
+    /// 1 to 5, or 0 for none.
+    pub rating: u8 = 0
+    pub plays: u32 = 0
+    /// When it was heard last, in Unix ms, or 0.
+    pub played: i64 = 0
+    /// The words, a line each.
+    pub lyrics: str = ""
+    pub starred: bool = false
+    /// Its place in the queue from 0, and how many there are.
+    pub place: u32 = 0
+    pub queued: u32 = 0
     pub length_ms: u64 = 0
     /// Where the song is at the moment of the `publish` call.
     pub position_ms: u64 = 0
@@ -51,6 +67,7 @@ pub enum Event {
     SetVolume { level: f64 },
     SetShuffle { on: bool },
     SetRepeat { mode: Repeat },
+    SetStar { on: bool },
     /// Show the window. `note` is what a second launch passed on, or empty.
     Raise { note: str },
     Quit,
@@ -59,6 +76,10 @@ pub enum Event {
     Wake,
     /// The user wants pictures that keep still, or no longer does. Said once at the start only if so.
     Still { on: bool },
+    /// The user wants stronger contrast, or no longer does. Said as `Still` is.
+    Strong { on: bool },
+    /// The desktop is light, or no longer. Said as `Still` is.
+    Light { on: bool },
 }
 
 /// Groups of properties that change together, as bits.
@@ -73,6 +94,9 @@ pub const CAN_PLAY: u32 = 128
 pub const CAN_SEEK: u32 = 256
 /// Not a property: the position jumped.
 pub const JUMP: u32 = 512
+/// Only the Mac shows these: the star, and the place in the queue.
+pub const STAR: u32 = 1024
+pub const PLACE: u32 = 2048
 /// Every property group.
 pub const ALL: u32 = 511
 
@@ -81,7 +105,9 @@ pub fn diff(a: NowPlaying, b: NowPlaying) -> u32 {
     let bits: u32 = 0
     if a.id != b.id || a.length_ms != b.length_ms || a.title != b.title || a.artist != b.artist
         || a.album != b.album || a.album_artist != b.album_artist || a.art_path != b.art_path
-        || a.track != b.track || a.disc != b.disc { bits |= META }
+        || a.track != b.track || a.disc != b.disc || a.genres != b.genres || a.composers != b.composers
+        || a.year != b.year || a.bpm != b.bpm || a.rating != b.rating || a.plays != b.plays || a.played != b.played
+        || a.lyrics != b.lyrics { bits |= META }
     if a.status != b.status { bits |= STATUS }
     if a.volume != b.volume { bits |= VOLUME }
     if a.shuffle != b.shuffle { bits |= SHUFFLE }
@@ -90,6 +116,8 @@ pub fn diff(a: NowPlaying, b: NowPlaying) -> u32 {
     if a.can_previous != b.can_previous { bits |= CAN_PREVIOUS }
     if a.can_play != b.can_play { bits |= CAN_PLAY }
     if a.can_seek != b.can_seek { bits |= CAN_SEEK }
+    if a.starred != b.starred { bits |= STAR }
+    if a.place != b.place || a.queued != b.queued { bits |= PLACE }
     bits
 }
 
@@ -109,8 +137,19 @@ pub fn copy_over(mut to: NowPlaying, from: NowPlaying, bits: u32) {
         copy_text(mut to.art_path, from.art_path)
         to.track = from.track
         to.disc = from.disc
+        to.genres = from.genres.clone()
+        to.composers = from.composers.clone()
+        to.year = from.year
+        to.bpm = from.bpm
+        to.rating = from.rating
+        to.plays = from.plays
+        to.played = from.played
+        copy_text(mut to.lyrics, from.lyrics)
         to.length_ms = from.length_ms
     }
+    to.starred = from.starred
+    to.place = from.place
+    to.queued = from.queued
     to.position_ms = from.position_ms
     to.status = from.status
     to.volume = from.volume

@@ -48,7 +48,7 @@ pub enum Phase { Idle, Loading, Playing, Paused, Starved, Ended, NoDevice }
 pub struct Status { pub phase, pub key: u64, pub generation: u64, pub position: u64, pub position_ms: u64, pub buffered_ms: u64,
     pub length_ms: u64, pub rate: u32, pub channels: u8, pub bits: u8, pub xruns: u32, pub bars_version: u32 }
 pub enum Event { Started { key, generation }, Ended { key, generation }, Starved { key, generation }, Recovered { key, generation },
-    Failed { key, generation, fault: Fault }, SeekRefused { key, generation, ms }, DeviceLost, DeviceBack }
+    Failed { key, generation, fault: Fault }, SeekRefused { key, generation, ms }, DeviceLost, DeviceBack, DeviceLeft }
 pub enum Fault { NotAudio, Unsupported, Damaged, Refused { code: u32 } }
 ```
 
@@ -63,6 +63,8 @@ pub enum Fault { NotAudio, Unsupported, Damaged, Refused { code: u32 } }
   If you do not, the engine goes on without it. When a song breaks later, what came is played and `Failed` replaces `Ended`.
 - `Unsupported` is also a rate outside 2 to 768 kHz: such a head is damaged, and no device would open for it.
 - `SeekRefused`: the source is not seekable and the place is not held. The music goes on; load anew with `timeOffset`.
+- `DeviceLeft`, on the Mac: headphones or speakers went away while they played and the system goes on from others. Core pauses. On Linux
+  WirePlumber pauses the player over MPRIS when the output it plays on is removed.
 - `DeviceLost`: the engine keeps its place and tries again twice a second.
 - One channel of 256 events: one thread should take them, and events are dropped if nobody does.
 

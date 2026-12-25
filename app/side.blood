@@ -144,6 +144,7 @@ fn next_row(mut v: ui.View<Msg>, s: State, g: Grid, place: u64) {
             }
         }
         act_round(mut v, song.spoken, s.quiet(.Dark), ROW_R, .Jump(place))
+        if faulty { v.describe(0, song.fault.line()) }
         takes(mut v, .Next(place), .Jump(place))
         v.on_input() { move e =>
             match e.kind {

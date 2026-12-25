@@ -128,6 +128,7 @@ if [ -e "$HOME/failed" ] || [ ! -s "$HOME/window.png" ] || grep -qF "wgpu error"
 %{_datadir}/applications/crinkle.desktop
 %{_datadir}/icons/hicolor/*/apps/crinkle*
 %{_datadir}/metainfo/*.metainfo.xml
+%{_mandir}/man1/crinkle.1*
 
 %changelog
 * %{commit_day} Crinkle maintainers - %{version}-%{release}

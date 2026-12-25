@@ -54,6 +54,13 @@ pub struct NowPlaying {                  // every field has a default; id "" mea
     id, title, artist, album, album_artist: str
     art_path: str                        // absolute path of a cover file, "" for none; not a URL
     track, disc: u32
+    genres, composers: Vec<str>
+    year, bpm, plays: u32
+    rating: u8                           // 1 to 5, 0 for none
+    played: i64                          // heard last, Unix ms
+    lyrics: str                          // a line each
+    starred: bool                        // the star, and the place in the queue from 0: only the Mac shows them
+    place, queued: u32
     length_ms, position_ms: u64
     status: Status                       // Stopped | Paused | Playing
     volume: f64                          // 0.0 to 1.0
@@ -63,14 +70,23 @@ pub struct NowPlaying {                  // every field has a default; id "" mea
 }
 
 pub enum Event {
-    PlayPause, Play, Pause, Stop, Next, Previous
+    PlayPause, Play, Pause, Stop
+    Next, Previous                                  // paused stays paused, as MPRIS wants it
     SeekTo { ms: u64 }, SeekBy { ms: i64 }          // already kept inside the song when its length is known
     SetVolume { level: f64 }                        // 0.0 to 1.0
-    SetShuffle { on: bool }, SetRepeat { mode: Repeat }
+    SetShuffle { on: bool }, SetRepeat { mode: Repeat }, SetStar { on: bool }
     Raise { note: str }                             // a second launch, or the media panel (note "")
     Quit, Sleep, Wake
     Still { on: bool }                              // less motion wanted, or no longer; at the start only if so. The same wish may come twice on a Mac
+    Strong { on: bool }                             // more contrast wanted, told as `Still` is
+    Light { on: bool }                              // the desktop is light, told as `Still` is; the app heeds it on its very first start only
 }
+```
+
+Menus on a Mac:
+
+```blood
+pub fn lay_menus(name: str) needs { Panel }   // once, after the window opened: About in the menu bar, and play, next and previous in the Dock
 ```
 
 Closing the window on a Mac:
@@ -123,6 +139,11 @@ the system falls back by itself.
   changed something. The pool adds threads for blocked tasks (12 ran at once on one core), so it starves nobody.
 - `publish`, `next` and `close` belong to the UI thread (on macOS they talk to AppKit). `stop` may be called anywhere.
 - Declare `sh.fd(d.wake_fd(), msg)` every turn and take events with `next` until `.None` when it arrives.
+
+## The note of a second launch
+
+`app/launch.blood` writes and reads it: `window`, `play-pause`, `next` or `previous`, then a space and the token by which the desktop lets a
+window come forward, if there is one. An empty note asks for the window. `Raise` carries it to the first copy.
 
 ## Costs (this laptop, release build)
 

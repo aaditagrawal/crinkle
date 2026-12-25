@@ -20,6 +20,8 @@ pub struct Palette {
     pub tint: Tint = .Cover
     pub glow: Glow = .Cover
     pub face: Type = .Geist
+    /// The desktop asks for more contrast. Not a choice of the listener here, so it is never written down.
+    pub strong: bool = false
 }
 
 /// What a neutral is for. `Paper` is the strongest text and the fill of the round play button, `Ink` what is written on
@@ -68,7 +70,39 @@ pub fn Palette.parse(t: str) -> Palette {
 priv fn neutral(v: u8) -> ui.Color { ui.Color.srgb(v, v, v, 1.0) }
 priv fn rgb(r: u8, g: u8, b: u8) -> ui.Color { ui.Color.srgb(r, g, b, 1.0) }
 
+/// The quiet ones when the desktop asks for more contrast: every word at least 7 to 1 on what it lies on, and lines
+/// that can be seen, 3 to 1.
+priv fn Palette.strong_role(p: Palette, r: Role) -> Option<ui.Color> {
+    match p.base {
+        .Black => match r {
+            .Line => .Some(neutral(118))
+            .Mute => .Some(neutral(186))
+            .MuteOnPaper => .Some(neutral(66))
+            .Soft => .Some(neutral(214))
+            .Text => .Some(neutral(255))
+            _ => .None
+        }
+        .Graphite => match r {
+            .Line => .Some(rgb(134, 128, 122))
+            .Mute => .Some(rgb(202, 196, 188))
+            .MuteOnPaper => .Some(rgb(66, 62, 58))
+            .Soft => .Some(rgb(224, 218, 210))
+            .Text => .Some(rgb(255, 252, 247))
+            _ => .None
+        }
+        .Paper => match r {
+            .Line => .Some(rgb(122, 123, 132))
+            .Mute => .Some(rgb(58, 58, 66))
+            .MuteOnPaper => .Some(rgb(198, 198, 206))
+            .Soft => .Some(rgb(44, 44, 52))
+            .Text => .Some(rgb(10, 10, 12))
+            _ => .None
+        }
+    }
+}
+
 pub fn Palette.role(p: Palette, r: Role) -> ui.Color {
+    if p.strong && p.strong_role(r) is .Some(c) { return c }
     match p.base {
         .Black => match r {
             .Ground => neutral(0)
@@ -175,7 +209,7 @@ priv fn is_same(a: ui.Color, b: ui.Color) -> bool { near(a.r, b.r) && near(a.g, 
 
 /// The colour `c` of the black base, on this one. What is no constant of the theme stays: covers, accents, boards.
 pub fn Palette.dyed(p: Palette, c: ui.Color) -> ui.Color {
-    if p.base is .Black || c.a <= 0.0 && c.r + c.g + c.b == 0.0 { return c }
+    if p.base is .Black && !p.strong || c.a <= 0.0 && c.r + c.g + c.b == 0.0 { return c }
     let black = Palette {}
     // The faint ones are told by how faint they are.
     for r in [Role.Hover, .RimLight, .PaperSheer, .PaperHover] {
@@ -202,7 +236,7 @@ priv fn Palette.dyed_some(p: Palette, c: Option<ui.Color>) -> Option<ui.Color> {
 /// Gives everything this frame declares the colours of the palette. Call it last in `draw`.
 pub fn State.dye(s: State, mut v: ui.View<Msg>) {
     let p = s.worn()
-    if p.base is .Black { return }
+    if p.base is .Black && !p.strong { return }
     for i in 0..v.decl.styles.len() {
         let t = v.decl.styles[i]
         t.bg = p.dyed_some(t.bg)

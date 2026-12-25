@@ -368,6 +368,8 @@ pub fn main() -> u8 {
         let only = if args.len() > 1 { args[1].clone() } else { "" }
         let width: u64 = if args.len() > 2 { std.text.parse_u64(args[2]) ?? 0 } else { 0 }
         let worn = app.Palette.parse(if args.len() > 3 { args[3].clone() } else { "" })
+        // A palette with "strong" in it is drawn as for a desktop that asks for more contrast.
+        if args.len() > 3 && args[3].contains("strong") { worn.strong = true }
         try { run(args[0], only, width, worn)?; 0u8 } catch {
             e => {
                 std.sys.Stdio.eprintln("${e}")

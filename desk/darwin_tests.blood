@@ -83,6 +83,35 @@ test "music keeps the Mac awake and a pause lets it sleep" {
 extern service NoticeSys {
     @objc("postNotificationName:object:")
     fn post(c: Obj, name: Obj, object: Option<Obj>)
+    @objc("objectForKey:")
+    fn value(d: Obj, key: Obj) -> Option<Obj>
+    @objc("doubleValue")
+    fn double_of(n: Obj) -> f64
+    @objc("isEqualToString:")
+    fn is_text(s: Obj, other: Obj) -> bool
+    @objc("isEnabled")
+    fn is_enabled(c: Obj) -> bool
+    @objc("title")
+    fn title_of(item: Obj) -> Obj
+    // Apple's own way from a press on the panel to a handler. It is not published, so only a test may use it.
+    @objc("newCommandEvent")
+    fn new_event(c: Obj) -> Obj
+    @objc("invokeCommandWithEvent:completion:")
+    fn invoke(c: Obj, event: Obj, then: objc.ObjcBlock<fn(Obj) -> ()>)
+
+    @objc_class("NSApplication")
+    fn applications() -> objc.ObjcClass
+    @objc("sharedApplication")
+    fn shared_application(c: objc.ObjcClass) -> Obj
+    @objc("setMainMenu:")
+    fn set_main_menu(app: Obj, menu: Obj)
+    @objc("setSubmenu:")
+    fn set_submenu(item: Obj, menu: Obj)
+    // What the Dock gets to see, also unpublished.
+    @objc("applicationDockMenu:")
+    fn dock_menu(delegate: Obj, app: Obj) -> Option<Obj>
+    @objc("crinklePress:")
+    fn choose(delegate: Obj, item: Obj)
 }
 
 /// Every event that waits in `fd`.
@@ -107,13 +136,121 @@ test "less motion is asked for at the start and followed until the end" {
         defer { std.sys.Net.close_quiet(move outbox) }
         let space = MediaSys.shared_workspace(MediaSys.workspaces())
         let on = MediaSys.wants_still(space)
+        let strong = MediaSys.wants_strong(space)
         let w = mac_follow(outbox.borrow().raw_fd())
         let first = waiting(inbox)
-        if on { assert first == [.Still { on: true }] } else { assert first.is_empty() }
+        assert first.len() == (if on { 1u64 } else { 0 }) + (if strong { 1u64 } else { 0 })
         NoticeSys.post(MediaSys.notices(space), mac_name(MediaSys.display_changed()), .None)
-        assert waiting(inbox) == [.Still { on }]
+        assert waiting(inbox) == [.Still { on }, .Strong { on: strong }]
         mac_unfollow(w)
         NoticeSys.post(MediaSys.notices(space), mac_name(MediaSys.display_changed()), .None)
         assert waiting(inbox).is_empty()
+    }
+}
+
+priv fn number_of(d: Obj, key: std.ffi.Ptr<Obj>) -> f64 needs { MediaSys, NoticeSys } {
+    if NoticeSys.value(d, mac_name(key)) is .Some(n) { NoticeSys.double_of(n) } else { -1.0 }
+}
+
+priv fn reads(d: Obj, key: std.ffi.Ptr<Obj>, text: str) -> bool needs { MediaSys, NoticeSys } {
+    if NoticeSys.value(d, mac_name(key)) is .Some(s) { NoticeSys.is_text(s, mac_string(text)) } else { false }
+}
+
+/// For the moment of the test the panel's owner is this program, if anybody looks.
+@target(os: "macos")
+test "the panel holds what is played, its keys come back as events, and what can not work is off" {
+    provide {
+        std.sys.Host, MediaSys, NoticeSys, objc.BlockSys, objc.DarwinBlockRuntime, objc.Runtime, objc.DarwinAutoreleasePool
+    } {
+        let (inbox, outbox) = std.sys.Unix.pair_nonblocking()?
+        defer { std.sys.Net.close_quiet(move inbox) }
+        defer { std.sys.Net.close_quiet(move outbox) }
+        objc.with_autorelease_pool() {
+            let w = mac_start(outbox.borrow().raw_fd())
+            let _ = waiting(inbox)
+            let c = MediaSys.shared_commands(MediaSys.command_centers())
+            let center = MediaSys.default_center(MediaSys.info_centers())
+            assert !NoticeSys.is_enabled(MediaSys.toggle_command(c)) && !NoticeSys.is_enabled(MediaSys.next_command(c)) && !NoticeSys.is_enabled(MediaSys.like_command(c))
+            let n = NowPlaying {
+                id: "s1", title: "Paper Boats", artist: "Nobody Real", album: "Test Tide", track: 3, length_ms: 200_000, position_ms: 5_000, status: .Paused
+                can_play: true, can_next: true, can_seek: true, shuffle: true, repeat: .Track, starred: true, place: 4, queued: 12
+            }
+            mac_publish(n, 0xffff_ffff)
+            let .Some(d) = MediaSys.info(center) else { assert false; return }
+            assert reads(d, MediaSys.key_title(), "Paper Boats") && reads(d, MediaSys.key_artist(), "Nobody Real") && reads(d, MediaSys.key_album(), "Test Tide")
+            assert number_of(d, MediaSys.key_length()) == 200.0 && number_of(d, MediaSys.key_elapsed()) == 5.0 && number_of(d, MediaSys.key_rate()) == 0.0
+            assert number_of(d, MediaSys.key_usual_rate()) == 1.0 && number_of(d, MediaSys.key_media()) == 1.0
+            assert number_of(d, MediaSys.key_place()) == 4.0 && number_of(d, MediaSys.key_queued()) == 12.0
+            assert NoticeSys.is_enabled(MediaSys.toggle_command(c)) && NoticeSys.is_enabled(MediaSys.next_command(c)) && !NoticeSys.is_enabled(MediaSys.previous_command(c))
+            assert MediaSys.shuffle_now(MediaSys.shuffle_command(c)) == 1 && MediaSys.repeat_now(MediaSys.repeat_command(c)) == 1 && MediaSys.is_active(MediaSys.like_command(c))
+            // Moved in the queue: the title stays, and the clock is told anew.
+            mac_publish(NowPlaying { place: 5, position_ms: 9_000, ..n }, PLACE)
+            let .Some(e) = MediaSys.info(center) else { assert false; return }
+            assert number_of(e, MediaSys.key_place()) == 5.0 && number_of(e, MediaSys.key_elapsed()) == 9.0 && reads(e, MediaSys.key_title(), "Paper Boats")
+            // Such an event asks for the next kind of shuffle and repeat, and both are on.
+            for (command, want) in [
+                (MediaSys.toggle_command(c), Event.PlayPause), (MediaSys.next_command(c), .Next), (MediaSys.stop_command(c), .Stop),
+                (MediaSys.shuffle_command(c), .SetShuffle { on: false }), (MediaSys.repeat_command(c), .SetRepeat { mode: .Off }),
+                (MediaSys.like_command(c), .SetStar { on: false }), (MediaSys.position_command(c), .SeekTo { ms: 0 }),
+            ] {
+                let done = MediaSys.notice_handler() { _statuses => {} }
+                NoticeSys.invoke(command, NoticeSys.new_event(command), done)
+                objc.block_release(move done)
+                let got = waiting(inbox)
+                assert got.len() == 1 && got[0] == want
+            }
+            mac_publish(NowPlaying { id: "s1", can_play: true }, SHUFFLE | REPEAT)
+            for (command, want) in [(MediaSys.shuffle_command(c), Event.SetShuffle { on: true }), (MediaSys.repeat_command(c), .SetRepeat { mode: .Track })] {
+                let done = MediaSys.notice_handler() { _statuses => {} }
+                NoticeSys.invoke(command, NoticeSys.new_event(command), done)
+                objc.block_release(move done)
+                let got = waiting(inbox)
+                assert got.len() == 1 && got[0] == want
+            }
+            mac_publish(NowPlaying {}, 0xffff_ffff)
+            assert MediaSys.info(center) is .None && !NoticeSys.is_enabled(MediaSys.toggle_command(c))
+            mac_end(w)
+        }
+    }
+}
+
+/// An application without a window, a Dock tile or a menu bar anybody sees: this process never becomes a foreground one.
+@target(os: "macos")
+test "the Dock's menu says what plays and its lines come back as events" {
+    provide {
+        std.sys.Host, MediaSys, NoticeSys, objc.BlockSys, objc.DarwinBlockRuntime, objc.Runtime, objc.DarwinAutoreleasePool
+    } {
+        let (inbox, outbox) = std.sys.Unix.pair_nonblocking()?
+        defer { std.sys.Net.close_quiet(move inbox) }
+        defer { std.sys.Net.close_quiet(move outbox) }
+        objc.with_autorelease_pool() {
+            let w = mac_start(outbox.borrow().raw_fd())
+            let _ = waiting(inbox)
+            let app = NoticeSys.shared_application(NoticeSys.applications())
+            // Any object will do as the delegate, and this one lives as long as the process.
+            let delegate = MediaSys.this_process(MediaSys.processes())
+            MediaSys.set_delegate(app, .Some(delegate))
+            let bar = MediaSys.menu_from(MediaSys.alloc(MediaSys.menus()), mac_string(""))
+            let own = MediaSys.menu_from(MediaSys.alloc(MediaSys.menus()), mac_string("Crinkle"))
+            NoticeSys.set_submenu(MediaSys.add_item(bar, mac_string("Crinkle"), .None, mac_string("")), own)
+            let _ = MediaSys.add_item(own, mac_string("Quit"), .None, mac_string("q"))
+            NoticeSys.set_main_menu(app, bar)
+            mac_lay_menus("Crinkle")
+            assert NoticeSys.is_text(NoticeSys.title_of(MediaSys.at(MediaSys.items(own), 0)), mac_string("About Crinkle")) && MediaSys.count(MediaSys.items(own)) == 3
+            let .Some(menu) = NoticeSys.dock_menu(delegate, app) else { assert false; return }
+            let items = MediaSys.items(menu)
+            assert MediaSys.count(items) == 5 && !NoticeSys.is_enabled(MediaSys.at(items, NEXT_ITEM))
+            mac_show_dock(NowPlaying { id: "s1", title: "Paper Boats", artist: "Nobody Real", status: .Playing, can_play: true, can_next: true })
+            assert NoticeSys.is_text(NoticeSys.title_of(MediaSys.at(items, 0)), mac_string("Paper Boats, Nobody Real"))
+            assert NoticeSys.is_text(NoticeSys.title_of(MediaSys.at(items, PLAY_ITEM)), mac_string("Pause"))
+            assert NoticeSys.is_enabled(MediaSys.at(items, NEXT_ITEM)) && !NoticeSys.is_enabled(MediaSys.at(items, PREVIOUS_ITEM))
+            for (i, want) in [(PLAY_ITEM, Event.PlayPause), (NEXT_ITEM, .Next), (PREVIOUS_ITEM, .Previous)] {
+                NoticeSys.choose(delegate, MediaSys.at(items, i))
+                let got = waiting(inbox)
+                assert got.len() == 1 && got[0] == want
+            }
+            MediaSys.set_delegate(app, .None)
+            mac_end(w)
+        }
     }
 }

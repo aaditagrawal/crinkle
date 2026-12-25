@@ -10,6 +10,7 @@ the media controls all match on that name.
 | the built binary | `bin/crinkle` |
 | `packaging/linux/crinkle.desktop` | `share/applications/crinkle.desktop` |
 | `packaging/linux/io.github.aaditagrawal.Crinkle.metainfo.xml` | `share/metainfo/io.github.aaditagrawal.Crinkle.metainfo.xml` |
+| `packaging/linux/crinkle.1` | `share/man/man1/crinkle.1` |
 | `app/assets/icon/hicolor/` (the whole tree) | `share/icons/hicolor/` |
 | `packaging/licenses/`: the licences of Blood, of a Wayland protocol its `ui` contains, and of the Rust crates inside wgpu-native | `share/licenses/crinkle/` |
 

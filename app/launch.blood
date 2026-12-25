@@ -1,0 +1,82 @@
+/// The command line. One Crinkle runs at a time, so a second launch says what it wants and leaves; what it wants travels in
+/// one note, a word and after a space the token by which the desktop lets a window come forward.
+namespace app
+
+/// The version in package.blood; scripts/build-linux.sh and scripts/build-macos.sh compare them.
+pub const VERSION: str = "0.1.0"
+
+/// What a launch is for beside showing the window.
+@derive(Copy, Eq, Show)
+pub enum Nudge { Window, PlayPause, Next, Previous }
+
+@derive(Eq, Show)
+pub enum Launch {
+    Run { nudge: Nudge },
+    Help,
+    Version,
+    /// There is no such option.
+    Unknown { word: str },
+}
+
+pub const HELP: str = """
+Usage: crinkle [OPTION]
+
+Plays the music on your Navidrome server.
+
+  --play-pause  play or pause
+  --next        next song
+  --previous    previous song
+  --help        show this
+  --version     show the version
+
+Only one Crinkle runs. The first three reach it, or start it playing.
+"""
+
+/// Reads the words behind the program's name.
+pub fn read_line(words: [str]) -> Launch {
+    let nudge: Nudge = .Window
+    let i: u64 = 0
+    while i < words.len() {
+        match words[i] {
+            "--play-pause" => nudge = .PlayPause
+            "--next" => nudge = .Next
+            "--previous" => nudge = .Previous
+            "--help" | "-h" => return .Help
+            "--version" | "-V" => return .Version
+            // The window toolkit reads these itself, for a window without a screen.
+            "--headless-render" | "--frames" => i += 1
+            "--headless-daemon" => {}
+            // A Mac may add words of its own, such as `-AppleLanguages (de)`.
+            word => if !(std.os.target() is .MacOs) || word.starts_with("--") { return .Unknown { word: word.clone() } }
+        }
+        i += 1
+    }
+    .Run { nudge }
+}
+
+priv fn word_of(w: Nudge) -> str {
+    match w {
+        .Window => "window"
+        .PlayPause => "play-pause"
+        .Next => "next"
+        .Previous => "previous"
+    }
+}
+
+/// The note a second launch hands over. Nothing of a token that would not fit or that is no text of one line.
+pub fn note_of(w: Nudge, token: str) -> str {
+    let word = word_of(w)
+    if token.is_empty() || token.len() > 1000 || token.contains("\n") { word.clone() } else { "$word $token" }
+}
+
+/// What a note asks for. One that says nothing, as 0.1.0 sends it, asks for the window.
+pub fn read_note(note: str) -> (Nudge, str) {
+    let said = note.split_once(" ") ?? std.text.Pair { before: note.clone(), after: "" }
+    let nudge: Nudge = match said.before {
+        "play-pause" => .PlayPause
+        "next" => .Next
+        "previous" => .Previous
+        _ => .Window
+    }
+    (nudge, said.after)
+}

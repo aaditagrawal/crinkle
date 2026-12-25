@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright 2026 aaditagrawal -->
 <component type="desktop-application">
   <id>io.github.aaditagrawal.Crinkle</id>
   <metadata_license>CC0-1.0</metadata_license>
@@ -7,17 +8,24 @@
   <summary>Play music from your Navidrome server</summary>
   <description>
     <p>Crinkle plays the music on a Navidrome server. FLAC and WAV files arrive as they are, without gaps between songs.</p>
-    <p>It needs a Navidrome server and an account on it.</p>
+    <ul>
+      <li>Search, playlists, stars and ratings, shared with everything else on your server</li>
+      <li>Lyrics that follow the song, a radio from any song, and visualisers</li>
+      <li>Media keys, the media panel, and a short menu on the icon</li>
+      <li>Songs you played are kept, so they play again without a network</li>
+    </ul>
+    <p>It needs a Navidrome server and an account on it, and a graphics card with a Vulkan driver.</p>
   </description>
   <developer id="io.github.aaditagrawal">
     <name>aaditagrawal</name>
   </developer>
   <url type="homepage">https://github.com/aaditagrawal/crinkle</url>
   <url type="bugtracker">https://github.com/aaditagrawal/crinkle/issues</url>
+  <url type="help">https://github.com/aaditagrawal/crinkle#keys</url>
   <url type="vcs-browser">https://github.com/aaditagrawal/crinkle</url>
   <screenshots>
     <screenshot type="default">
-      <caption>Home, a visualiser, now playing and the sign-in page</caption>
+      <caption>Home, an album, now playing and a visualiser</caption>
       <image>https://raw.githubusercontent.com/aaditagrawal/crinkle/main/docs/pictures/crinkle.png</image>
     </screenshot>
   </screenshots>
@@ -34,6 +42,12 @@
     <category>Player</category>
     <category>Music</category>
   </categories>
+  <keywords>
+    <keyword>navidrome</keyword>
+    <keyword>subsonic</keyword>
+    <keyword>lyrics</keyword>
+    <keyword>playlist</keyword>
+  </keywords>
   <branding>
     <color type="primary" scheme_preference="light">#f2f2f2</color>
     <color type="primary" scheme_preference="dark">#1c1c1c</color>

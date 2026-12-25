@@ -1,0 +1,190 @@
+/// Bringing the open window forward on Wayland. A program may not do that by itself: whoever was clicked gives out a token,
+/// and the compositor takes it back with `xdg_activation_v1`, the protocol for it. The window toolkit does not speak it, so
+/// this does, on the toolkit's own connection. It learns connection and window as `stand_in.blood` learns its things: two
+/// functions of libwayland's names stand here, go on to the library's own, and leave both addresses in the environment.
+namespace app
+
+@target(os: "linux")
+priv extern service WaylandSys {
+    fn class_of(proxy: std.ffi.Ptr<()>) -> Option<std.ffi.Ptr<u8>> = "wl_proxy_get_class"
+    fn strcmp(a: std.ffi.Ptr<u8>, b: std.ffi.CStr) -> i32 = "strcmp"
+    fn calloc(n: u64, size: u64) -> Option<std.ffi.Ptr<()>> = "calloc"
+    fn free(at: std.ffi.Ptr<()>) = "free"
+    fn queue(display: u64) -> u64 = "wl_display_create_queue"
+    fn end_queue(queue: u64) = "wl_event_queue_destroy"
+    fn wrapper(proxy: u64) -> u64 = "wl_proxy_create_wrapper"
+    fn end_wrapper(proxy: u64) = "wl_proxy_wrapper_destroy"
+    fn set_queue(proxy: u64, queue: u64) = "wl_proxy_set_queue"
+    fn marshal(proxy: u64, op: u32, interface: u64, version: u32, flags: u32, args: u64) -> u64 = "wl_proxy_marshal_array_flags"
+    fn round_trip(display: u64, queue: u64) -> i32 = "wl_display_roundtrip_queue"
+    fn flush(display: u64) -> i32 = "wl_display_flush"
+    fn destroy(proxy: u64) = "wl_proxy_destroy"
+    fn listen(proxy: u64, functions: u64, data: u64) -> i32 = "wl_proxy_add_listener"
+}
+
+/// Only the addresses, as in `KeySys`.
+@target(os: "linux")
+priv extern service WaylandOwn {
+    @c_symbol("crinkle_global")
+    fn global() -> std.ffi.CFn<fn(std.ffi.MutPtr<u32>, u64, u32, std.ffi.Ptr<u8>, u32) -> ()>
+    @c_symbol("crinkle_global_gone")
+    fn gone() -> std.ffi.CFn<fn(u64, u64, u32) -> ()>
+}
+
+@target(os: "linux")
+priv extern service WaylandBehind {
+    @indirect
+    fn connect(at: u64, name: Option<std.ffi.Ptr<u8>>) -> u64
+    @indirect
+    fn listen(at: u64, proxy: std.ffi.Ptr<()>, functions: u64, data: u64) -> i32
+}
+
+/// The connection and the window, 16 hex digits each.
+priv const WINDOW: std.ffi.CStr = c"CRINKLE_WINDOW"
+
+/// Puts the two functions in front and lays out room for what they learn. Before any thread starts.
+pub fn watch_window() needs { KeySys } {
+    if std.os.target() is .Linux {
+        let _ = (KeySys.connect(), KeySys.listen())
+        if KeySys.strdup(c"CRINKLE_WINDOW=00000000000000000000000000000000") is .Some(mine) { let _ = KeySys.putenv(mine) }
+    }
+}
+
+priv fn put_address(at: u64, value: u64) needs { KeySys, std.Unsafe } {
+    let .Some(text) = KeySys.getenv(WINDOW) else { return }
+    if KeySys.strnlen(text, 33) != 32 { return }
+    let to = std.ffi.MutPtr.from_raw<u8>(text.raw() + at)
+    for i in 0u64..16 { to.write_at(i, std.enc.hex_digit_lower(value >> (60 - i * 4) & 15)) }
+}
+
+priv fn get_address(at: u64) -> u64 needs { KeySys, std.Unsafe } {
+    let .Some(text) = KeySys.getenv(WINDOW) else { return 0 }
+    if KeySys.strnlen(text, 33) != 32 { return 0 }
+    let out: u64 = 0
+    for i in 0u64..16 { out = out << 4 | (std.enc.hex_nibble(text.read_at(at + i)) ?? 0).to_u64() }
+    out
+}
+
+@target(os: "linux")
+@c_fn("wl_display_connect")
+pub fn on_connect(name: Option<std.ffi.Ptr<u8>>) -> u64 {
+    provide { std.Unsafe } {
+        provide { KeySys, XkbSys, WaylandBehind } {
+            let own = XkbSys.next(BEHIND, c"wl_display_connect")
+            if own == 0 { return 0 }
+            let display = WaylandBehind.connect(own, name)
+            put_address(0, display)
+            display
+        }
+    }
+}
+
+/// The toolkit listens to one surface, its window.
+@target(os: "linux")
+@c_fn("wl_proxy_add_listener")
+pub fn on_listen(proxy: std.ffi.Ptr<()>, functions: u64, data: u64) -> i32 {
+    provide { std.Unsafe } {
+        provide { KeySys, XkbSys, WaylandSys, WaylandBehind } {
+            let own = XkbSys.next(BEHIND, c"wl_proxy_add_listener")
+            if own == 0 { return -1 }
+            if WaylandSys.class_of(proxy) is .Some(class) && WaylandSys.strcmp(class, c"wl_surface") == 0 { put_address(16, proxy.raw()) }
+            WaylandBehind.listen(own, proxy, functions, data)
+        }
+    }
+}
+
+priv const ACTIVATION: std.ffi.CStr = c"xdg_activation_v1"
+
+/// The compositor names one thing it offers. The number of the one looked for goes into `found`.
+@target(os: "linux")
+@c_fn("crinkle_global")
+pub fn on_global(found: std.ffi.MutPtr<u32>, _registry: u64, name: u32, interface: std.ffi.Ptr<u8>, _version: u32) {
+    provide { std.Unsafe } { provide { WaylandSys } { if WaylandSys.strcmp(interface, ACTIVATION) == 0 { found.write(name) } } }
+}
+
+@target(os: "linux")
+@c_fn("crinkle_global_gone")
+pub fn on_global_gone(_found: u64, _registry: u64, _name: u32) {}
+
+/// Where things lie in the one block of memory below, in bytes: libwayland wants tables in C's shapes.
+priv const INTERFACE: u64 = 0
+priv const MESSAGES: u64 = 64
+priv const NO_TYPES: u64 = 160
+priv const ARGUMENTS: u64 = 200
+priv const FUNCTIONS: u64 = 240
+priv const FOUND: u64 = 256
+priv const ROOM: u64 = 264
+
+/// Hands `token` to the compositor for this window. False when it is no Wayland window, there is no token, or the
+/// compositor does not know the protocol; true says it was asked, not what it did. Only the window's thread calls it.
+pub fn come_forward(token: str) -> bool needs { KeySys } {
+    if token.is_empty() { return false }
+    if std.os.target() is .Linux {
+        return provide { std.mem.Arena } {
+            match try std.ffi.CStr.from_str(token) {
+                .Ok(text) => KeySys.come(text) != 0
+                .Err(_) => false
+            }
+        }
+    }
+    false
+}
+
+@target(os: "linux")
+@c_fn("crinkle_come_forward")
+pub fn on_come_forward(token: std.ffi.CStr) -> i32 {
+    provide { std.Unsafe } { provide { KeySys, XkbSys, WaylandSys, WaylandOwn } { if ask_compositor(token.as_ptr()) { 1 } else { 0 } } }
+}
+
+priv fn put(at: u64, v: u64) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(at).write(v) }
+
+priv fn ask_compositor(token: u64) -> bool needs { KeySys, XkbSys, WaylandSys, WaylandOwn, std.Unsafe } {
+    let (display, surface) = (get_address(0), get_address(16))
+    // `RTLD_DEFAULT` of <dlfcn.h>: the library's own table, which is data.
+    let registry_table = XkbSys.next(0, c"wl_registry_interface")
+    if display == 0 || surface == 0 || registry_table == 0 { return false }
+    let .Some(block) = WaylandSys.calloc(1, ROOM) else { return false }
+    let b = block.raw()
+    defer WaylandSys.free(block)
+    // `struct wl_interface`: name, version and number of requests, the requests, no events.
+    put(b + INTERFACE, ACTIVATION.as_ptr())
+    put(b + INTERFACE + 8, 1 | 3 << 32)
+    put(b + INTERFACE + 16, b + MESSAGES)
+    // `struct wl_message`: name, what it carries, and tables this has none of.
+    let nth: u64 = 0
+    for (name, shape) in [(c"destroy", c""), (c"get_activation_token", c"n"), (c"activate", c"so")] {
+        put(b + MESSAGES + nth * 24, name.as_ptr())
+        put(b + MESSAGES + nth * 24 + 8, shape.as_ptr())
+        put(b + MESSAGES + nth * 24 + 16, b + NO_TYPES)
+        nth += 1
+    }
+    put(b + FUNCTIONS, WaylandOwn.global().raw())
+    put(b + FUNCTIONS + 8, WaylandOwn.gone().raw())
+    // A queue of our own, so that nothing meant for the toolkit is heard here.
+    let queue = WaylandSys.queue(display)
+    if queue == 0 { return false }
+    defer WaylandSys.end_queue(queue)
+    let mine = WaylandSys.wrapper(display)
+    if mine == 0 { return false }
+    WaylandSys.set_queue(mine, queue)
+    let registry = WaylandSys.marshal(mine, 1, registry_table, 1, 0, b + ARGUMENTS)
+    WaylandSys.end_wrapper(mine)
+    if registry == 0 { return false }
+    defer WaylandSys.destroy(registry)
+    if WaylandSys.listen(registry, b + FUNCTIONS, b + FOUND) != 0 || WaylandSys.round_trip(display, queue) < 0 { return false }
+    let name = std.ffi.Ptr.from_raw<u32>(b + FOUND).read()
+    if name == 0 { return false }
+    put(b + ARGUMENTS, name.to_u64())
+    put(b + ARGUMENTS + 8, ACTIVATION.as_ptr())
+    put(b + ARGUMENTS + 16, 1)
+    put(b + ARGUMENTS + 24, 0)
+    let activation = WaylandSys.marshal(registry, 0, b + INTERFACE, 1, 0, b + ARGUMENTS)
+    if activation == 0 { return false }
+    put(b + ARGUMENTS, token)
+    put(b + ARGUMENTS + 8, surface)
+    let _ = WaylandSys.marshal(activation, 2, 0, 1, 0, b + ARGUMENTS)
+    // `WL_MARSHAL_FLAG_DESTROY`.
+    let _ = WaylandSys.marshal(activation, 0, 0, 1, 1, b + ARGUMENTS)
+    let _ = WaylandSys.flush(display)
+    true
+}

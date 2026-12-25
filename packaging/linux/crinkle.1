@@ -1,0 +1,67 @@
+.Dd December 26, 2026
+.Dt CRINKLE 1
+.Os
+.Sh NAME
+.Nm crinkle
+.Nd music player for Navidrome servers
+.Sh SYNOPSIS
+.Nm
+.Op Fl -play-pause | -next | -previous | -help | -version
+.Sh DESCRIPTION
+.Nm
+plays the music on a Navidrome server.
+It opens a window; the server, the name and the password are asked for there.
+.Pp
+Only one
+.Nm
+runs at a time.
+Started again, it brings the open window forward.
+.Bl -tag -width Ds
+.It Fl -play-pause
+Play or pause.
+.It Fl -next
+Play the next song.
+.It Fl -previous
+Play the previous song, or go to the beginning of this one.
+.It Fl h , -help
+Show the options.
+.It Fl V , -version
+Show the version.
+.El
+.Pp
+The first three speak to the
+.Nm
+that is running and leave its window where it is.
+When none is running, it starts and plays.
+.Pp
+Media keys, panels and
+.Xr playerctl 1
+reach it as the MPRIS player
+.Dq crinkle .
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev CRINKLE_OUTPUT
+The ALSA device to play on instead of
+.Dq default ,
+or
+.Dq null
+to play into nothing.
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa ~/.config/crinkle
+Settings.
+.It Pa ~/.local/state/crinkle
+Who is signed in, the queue, and plays the server has not heard of yet.
+.It Pa ~/.cache/crinkle
+The library, covers and songs.
+All of it comes back from the server.
+.El
+.Pp
+.Ev XDG_CONFIG_HOME ,
+.Ev XDG_STATE_HOME
+and
+.Ev XDG_CACHE_HOME
+move them.
+.Sh EXIT STATUS
+0, or 1 when it cannot start, or 2 for an unknown option.

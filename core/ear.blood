@@ -47,6 +47,7 @@ priv fn Core.pass_on(c: Core, e: sound.Event) {
         .SeekRefused { key, ms, .. } => c.hear(.SeekRefused { token: key, ms })
         .DeviceLost => c.hear(.Output(false))
         .DeviceBack => c.hear(.Output(true))
+        .DeviceLeft => c.hear(.Left)
         // Only the clock matters here, and it is asked anyway: this wakes the one who asks.
         .Starved { .. } | .Recovered { .. } => c.note(.Look)
     }

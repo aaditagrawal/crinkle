@@ -23,3 +23,25 @@ test "a seek wakes the decoder that sleeps before a full ring" {
         assert best < 150
     }
 }
+
+test "headphones that leave are asked about, another choice of speakers is let be" {
+    let e = Ears {}
+    assert e.look(7, 0) is .None && e.look(7, 1) is .None
+    // Nobody knows for a moment.
+    assert e.look(0, 2) is .None
+    // Is 7 gone, or only not chosen any more? For two seconds that is a question.
+    assert e.look(9, 1_000) is .Some(7) && e.look(9, 1_000_000_000) is .Some(7)
+    assert e.look(9, 3_000_000_000) is .None && e.look(9, 3_100_000_000) is .None
+    // Back and forth.
+    assert e.look(7, 4_000_000_000) is .Some(9) && e.look(9, 4_100_000_000) is .Some(7) && e.on == 9
+}
+
+@target(os: "macos")
+test "the Mac says which device plays, and that it is there" {
+    provide { QueueSys } {
+        // A machine without any speaker says 0.
+        let now = device_now()
+        if now != 0 { assert !is_gone(now) }
+        assert is_gone(0x7fff_fff0)
+    }
+}

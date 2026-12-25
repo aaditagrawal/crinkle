@@ -3,10 +3,28 @@ Type=Application
 Version=1.5
 Name=Crinkle
 GenericName=Music Player
+Comment=Play the music on your Navidrome server
 Exec=crinkle
 Icon=crinkle
 Terminal=false
 Categories=AudioVideo;Audio;Player;Music;
 Keywords=music;song;album;playlist;lyrics;navidrome;subsonic;
-StartupWMClass=Crinkle
+StartupNotify=true
+StartupWMClass=crinkle
 SingleMainWindow=true
+Actions=PlayPause;Next;Previous;
+
+[Desktop Action PlayPause]
+Name=Play or Pause
+Icon=media-playback-start
+Exec=crinkle --play-pause
+
+[Desktop Action Next]
+Name=Next
+Icon=media-skip-forward
+Exec=crinkle --next
+
+[Desktop Action Previous]
+Name=Previous
+Icon=media-skip-backward
+Exec=crinkle --previous

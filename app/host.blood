@@ -23,6 +23,8 @@ pub struct Host {
     /// The last news of each kind from before the last command. When that command turns out to change nothing, no newer
     /// comes, and these are the truth.
     priv late: Vec<core.Event> = []
+    /// What was told of a song whose own news is among the late ones.
+    priv facts: Vec<core.Event> = []
     /// Signed out here and not yet there: what still comes is another listener's.
     priv leaving: bool = false
     /// The library being made ready is of a listener who left.
@@ -36,6 +38,23 @@ pub struct Host {
     priv inside: bool = false
     /// The desktop asked for the window.
     priv raise: bool = false
+    /// Nobody has signed in or chosen a look on this computer yet.
+    pub new_here: bool = false
+    /// The token that lets the window come forward, when the desktop gave one.
+    priv token: str = ""
+    /// When the compositor was handed one, until the window is in front.
+    priv coming_ns: u64 = 0
+    /// What this launch is to do as soon as there is a song to do it with, and since when it waits for one.
+    pub nudge: Nudge = .Window
+    priv nudged_ns: u64 = 0
+    /// What media panels were shown last, and what the player said of the song in it.
+    pub panel: desk.NowPlaying = desk.NowPlaying {}
+    priv detail: core.Detail = core.Detail {}
+    /// The songs `detail` and the panel's words are of: the window is at the next song before the player tells of it.
+    priv detail_song: u32 = NONE
+    priv words_song: u32 = NONE
+    /// The song was stopped, not paused: it stands at its beginning until it plays again.
+    priv stopped: bool = false
     /// This turn brought a message.
     priv heard: bool = false
     /// The window is the one that gets the keys.
@@ -104,6 +123,8 @@ pub fn Host.obey(mut h: Host, mut s: State, mut out: Vec<core.Command>) {
             }
             .Pause => out.push(.Pause)
             .Resume => out.push(.Resume)
+            .Next => out.push(.Next)
+            .Previous => out.push(.Previous)
             .Seek { ms } => {
                 if out.len() > before && out[out.len() - 1] is .SeekTo(_) { out.truncate(out.len() - 1) }
                 out.push(.SeekTo(ms))
@@ -215,6 +236,9 @@ priv fn Host.leave(mut h: Host) {
     h.art_file = ""
     h.held.clear()
     h.late.clear()
+    h.facts.clear()
+    h.detail_song = NONE
+    h.words_song = NONE
     h.stale = h.shelving
     h.leaving = true
 }
@@ -503,7 +527,13 @@ priv fn Host.learn(mut h: Host, mut s: State, move e: core.Event) -> bool {
         .Queue { obeyed, .. } => obeyed
         .Place { obeyed, .. } => obeyed
         .Obeyed(n) => n
-        _ => return h.accept(mut s, move e)
+        _ => {
+            if h.is_early(s, e) {
+                h.facts.push(move e)
+                return false
+            }
+            return h.accept(mut s, move e)
+        }
     }
     // Only the last of a kind matters, and a queue says where it stands.
     if e is .Queue { .. } | .Place { .. } { h.late.retain { one => one is .Music { .. } || (e is .Place { .. } && !(one is .Place { .. })) } }
@@ -516,7 +546,21 @@ priv fn Host.learn(mut h: Host, mut s: State, move e: core.Event) -> bool {
     for one in move std.mem.take(mut h.late) {
         if !all && one is .Music { .. } { h.late.push(move one) } else if h.accept(mut s, move one) { seen = true }
     }
+    if all { for one in move std.mem.take(mut h.facts) { if h.accept(mut s, move one) { seen = true } } }
     seen
+}
+
+/// It speaks of a song the window will only be at when the news that waits is let in.
+priv fn Host.is_early(h: Host, s: State, e: core.Event) -> bool {
+    let of = match e {
+        .Detail { song, .. } => song
+        .Lyrics { song, .. } => song
+        .Peaks { song, .. } => song
+        _ => return false
+    }
+    if of == s.player.song { return false }
+    for one in h.late { if one is .Music { now, .. } && now.song == of { return true } }
+    false
 }
 
 priv fn Host.accept(mut h: Host, mut s: State, move e: core.Event) -> bool {
@@ -593,6 +637,8 @@ priv fn Host.accept(mut h: Host, mut s: State, move e: core.Event) -> bool {
             }
             s.lyric_shift = 0.0
             s.board.wordless = !pending && s.lyrics.lines.is_empty()
+            h.panel.lyrics = words_of(s.lyrics)
+            h.words_song = song
             true
         }
         .Peaks { song, peaks } => {
@@ -647,6 +693,11 @@ priv fn Host.accept(mut h: Host, mut s: State, move e: core.Event) -> bool {
             h.here = move rows
             if h.here is .Some(some) { mark_away(mut s, .Some(some)) } else { mark_away(mut s, .None) }
             true
+        }
+        .Detail { song, detail } => {
+            h.detail = move detail
+            h.detail_song = song
+            false
         }
         .Kin { artist, songs, like } => s.learn_kin(Kin { id: move artist, songs: move songs, like: move like })
         .Rate { song, stars } => {
@@ -774,52 +825,6 @@ priv fn sign_in_fault_of(f: core.SignInFault) -> SignInFault {
     }
 }
 
-// ---- the desktop ----
-
-/// What media panels show, from the state.
-pub fn Host.now_playing(h: Host, s: State) -> desk.NowPlaying {
-    let n = desk.NowPlaying {
-        volume: if s.player.muted { 0.0 } else { s.player.volume.to_f64() }
-        shuffle: h.shuffled
-        can_play: !s.lib.songs.is_empty()
-        repeat: if s.player.repeat { .Track } else { .Off }
-        can_next: h.can_next
-        can_previous: h.can_previous
-        can_seek: s.player.length_ms > 0
-    }
-    if s.song() is .Some(song) {
-        n.id = song.id.clone()
-        n.title = song.title.clone()
-        n.artist = song.artist.clone()
-        n.album = song.album.clone()
-        if song.album_ix.to_u64() < s.lib.albums.len() { n.album_artist = s.lib.albums[song.album_ix.to_u64()].artist.clone() }
-        if h.art == song.cover { n.art_path = h.art_file.clone() }
-        n.track = song.track
-        n.length_ms = s.player.length_ms
-        n.position_ms = s.player.position(s.now_ns)
-        n.status = if s.player.playing { .Playing } else { .Paused }
-    }
-    n
-}
-
-/// A media key or panel does what the same button in the window does.
-pub fn key_pressed(s: State, e: desk.Event) -> Option<Msg> {
-    match e {
-        .PlayPause => .Some(.Toggle)
-        .Play => if s.player.playing { .None } else { .Some(.Toggle) }
-        .Pause | .Stop => if s.player.playing { .Some(.Toggle) } else { .None }
-        .Next => .Some(.Next)
-        .Previous => .Some(.Previous)
-        .SeekTo { ms } => .Some(.SeekTo { ms })
-        .SeekBy { ms } => .Some(.SeekBy { ms })
-        .SetVolume { level } => .Some(.Volume(level.to_f32()))
-        // Going round the queue has no meaning here: the music never ends.
-        .SetRepeat { mode } => if (mode is .Track) != s.player.repeat { .Some(.Repeat) } else { .None }
-        .Quit => .Some(.Quit)
-        _ => .None
-    }
-}
-
 // ---- the threads beside the window ----
 
 /// Work too slow for the thread that draws.
@@ -857,7 +862,7 @@ pub struct Shop {
     priv folder: str
 }
 
-/// `cache` is a folder of the app's own. Panels read covers from files, one at a time, in a folder inside it.
+/// `cache` is a folder of the app's own. Panels read covers from files in a folder inside it.
 pub fn Shop.new(cache: str) -> Shop needs { std.sys.Unix } fails { std.sys.IoError } {
     let easel = Easel.new()?
     Shop { easel: move easel, folder: std.path.join(cache, "panel"), laid: std.sync.Channel.new(0), jobs: std.sync.Channel.new(0), waits: std.sync.Channel.new(0), fields: std.sync.Channel.new(0), shelved: std.sync.Channel.new(0), families: std.sync.Channel.new(0), painted: std.sync.Channel.new(0), orders: std.sync.Channel.new(0) }
@@ -876,15 +881,9 @@ pub fn Shop.close(move p: Shop) needs { std.sys.Net } {
     std.sync.Channel.release(move orders)
 }
 
-/// Writes the cover under a name no panel has seen, since they keep pictures by name, and takes the old ones away.
+/// Lays the cover out as a file, and answers its path.
 priv fn Shop.lay(p: Shop, c: core.Core, cover: u32) -> str needs { store.Disk, http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Clock, std.sys.Fs } {
-    let file = c.load_cover(core.CoverAsk { cover, size: 600 })
-    let _ = try std.sys.Fs.remove_tree(p.folder)
-    let .Some(bytes) = move file else { return "" }
-    let path = std.path.join(p.folder, "${std.perf.now_ns()}")
-    if (try std.sys.Fs.create_dir_mode(p.folder, 0o700)) is .Err(_) { return "" }
-    if (try std.sys.Fs.write(path, bytes)) is .Err(_) { return "" }
-    path
+    if move c.load_cover(core.CoverAsk { cover, size: 600 }) is .Some(bytes) { lay_cover(p.folder, bytes) } else { "" }
 }
 
 /// Tells the helpers that no more jobs come.
@@ -969,7 +968,8 @@ fn Host.new_look(mut h: Host, s: State) -> Option<core.Look> {
     let (w, tall) = if s.is_vast() || s.board.native_full { (h.w, h.h) } else { (s.w.to_u32(), s.h.to_u32()) }
     let note = s.board.note()
     if (w == h.w && tall == h.h && note == h.noted && s.chosen_scale == h.kept_scale && s.worn() == h.kept_palette && s.lyric_sources == h.kept_lyric_sources) || w == 0 || tall == 0 { return .None }
-    let first = h.w == 0
+    // The first time it is only noted, unless the desktop has already chosen other colours than were kept.
+    let first = h.w == 0 && s.worn() == h.kept_palette
     h.w = w
     h.h = tall
     h.noted = note.clone()
@@ -1070,29 +1070,6 @@ pub fn Host.catch_up(mut h: Host, mut s: State, c: core.Core, p: Shop) -> bool n
     seen
 }
 
-/// Takes in what the desktop asked for.
-priv fn Host.catch_keys(mut h: Host, mut s: State, c: core.Core, d: desk.Desk, mut cmds: ui.Cmds<Msg>) needs { std.sys.Net } {
-    while move d.next() is .Some(e) {
-        match e {
-            .Sleep => {
-                h.sent += 1
-                c.send(.Sleep)
-            }
-            .Wake => {
-                h.sent += 1
-                c.send(.Wake)
-            }
-            .SetShuffle { on } => {
-                h.sent += 1
-                c.send(.SetShuffle(on))
-            }
-            .Raise { .. } => h.raise = true
-            .Still { on } => s.board.calm = on
-            _ => if key_pressed(s, e) is .Some(msg) { on(mut s, msg, mut cmds) }
-        }
-    }
-}
-
 /// Shows the visualiser's next picture and tells its painter what the window wants. True when the window must be drawn.
 priv fn Host.keep_board(h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, p: Shop) -> bool needs { ui.WindowHost, std.sys.Net, KeySys } {
     if h.over { return false }
@@ -1119,6 +1096,24 @@ priv fn Host.keep_board(h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, p
 /// So the window looks for itself until its frames have arrived, and only then sleeps for good.
 fn longest_sleep(now_ns: u64, busy_ns: u64) -> u64 { if now_ns < busy_ns { 10 } else { 60_000 } }
 
+/// How long the window may take to come forward with a token: longer than a launcher takes to fold away, which has the
+/// keyboard until then. A compositor does not say when it does not like one.
+priv const COME_NS: u64 = 700_000_000
+
+/// Hands over the token when the window is wanted. True when it has to be opened anew to come forward.
+fn Host.must_push(mut h: Host, asked: bool, now_ns: u64) -> bool needs { KeySys } {
+    if !asked { return false }
+    if h.raise {
+        h.coming_ns = 0
+        if !come_forward(h.token) { return !h.front }
+        if !h.front { h.coming_ns = now_ns }
+        return false
+    }
+    if h.coming_ns == 0 || now_ns < h.coming_ns + COME_NS { return false }
+    h.coming_ns = 0
+    !h.front
+}
+
 /// One turn: draws what changed, sleeps until something happens, and passes it on both ways. False when it is over.
 pub fn Host.turn(mut h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, c: core.Core, d: desk.Desk, p: Shop, bell: Bell) -> bool
     needs { ui.WindowHost, std.sys.Net, std.sys.Clock, desk.Panel, KeySys } {
@@ -1135,7 +1130,9 @@ pub fn Host.turn(mut h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, c: c
         h.on_x = true
         h.busy_ns = now + 400_000_000
     }
-    r.set_idle_wait_ms(std.num.min<u64>(longest_sleep(now, h.busy_ns), h.rest_ms))
+    let rest = if h.nudge is .Window { h.rest_ms } else { 250 }
+    if h.coming_ns != 0 { rest = std.num.min<u64>(rest, 100) }
+    r.set_idle_wait_ms(std.num.min<u64>(longest_sleep(now, h.busy_ns), rest))
     let more = r.next(mut s,
         { s, mut sh =>
             stage(s, mut sh, bell.fd())
@@ -1157,6 +1154,7 @@ pub fn Host.turn(mut h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, c: c
             if msg is .Window(info) {
                 h.front = info.focused
                 if desk.Panel.fullscreen() is .Some(full) { s.board.window_changed(full) }
+                if h.front { h.coming_ns = 0 }
             }
             on(mut s, move msg, mut cmds)
         })
@@ -1168,15 +1166,23 @@ pub fn Host.turn(mut h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, c: c
             s.hang_field(mut w, made)
             changed = true
         }
-        if h.raise && asked && !h.front {
-            // On Linux nothing brings a window forward that is open already, but every desktop does it with a new one.
+        if h.must_push(asked, std.perf.now_ns()) {
+            // Without a token nothing on Linux brings a window forward that is open already, but every desktop does it
+            // with a new one.
             if std.os.target() is .Linux { w.set_visible(false) }
             w.set_visible(true)
+            // It is empty until it is drawn again.
+            changed = true
         }
         if h.rescale(s, mut w) { changed = true }
     }
+    if h.keep_nudge(mut s, now) { changed = true }
     // Whether the window is in front is only known in a turn that asked; the next one does.
-    if h.raise && !asked { bell.ring() } else { h.raise = false }
+    if h.raise && !asked { bell.ring() } else {
+        h.raise = false
+        h.token.clear()
+    }
+    if h.coming_ns != 0 && !asked { bell.ring() }
     let orders: Vec<Art> = []
     while p.orders.try_recv() is .Ok(a) { orders.push(a) }
     if !orders.is_empty() { c.send(h.fetch(orders)) }
@@ -1187,7 +1193,8 @@ pub fn Host.turn(mut h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, c: c
     h.keep_art(s, p)
     if h.keep_board(mut r, mut s, p) { changed = true }
     if move s.field_job() is .Some(job) { let _ = p.jobs.try_send(.Light(move job)) }
-    d.publish(h.now_playing(s))
+    h.fill_panel(s, std.perf.now_ns())
+    d.publish(h.panel)
     if changed { r.invalidate(.Main) }
     if h.over { r.request_quit() }
     true

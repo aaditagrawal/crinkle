@@ -312,6 +312,8 @@ pub enum News {
     /// This stream can't start in the middle: load it again from there.
     SeekRefused { token: u64, ms: u64 }
     Output(bool)
+    /// What the listener heard it from is gone, and other speakers go on.
+    Left
 
     Shuffled { turn: u64, songs: Vec<u32> }
     Follows { turn: u64, songs: Vec<u32> }

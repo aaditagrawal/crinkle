@@ -592,9 +592,11 @@ test "repeat goes both ways" {
     assert out.len() == 1 && out[0] is .Repeat(on) && on
     assert key_pressed(s, .SetRepeat { mode: .Track }) is .None
     assert key_pressed(s, .SetRepeat { mode: .Off }) is .Some(.Repeat)
-    assert h.now_playing(s).repeat is .Track
+    h.fill_panel(s, s.now_ns)
+    assert h.panel.repeat is .Track
     assert h.learns(mut s, .Music { obeyed: 1, now: core.Player { entry: 11, song: 0, playing: true, can_next: true } })
-    assert !s.player.repeat && h.now_playing(s).can_next
+    h.fill_panel(s, s.now_ns)
+    assert !s.player.repeat && h.panel.can_next
 }
 
 test "a cover the server is slow with holds up no library" {
@@ -700,11 +702,13 @@ test "skipping through songs leaves one cover to lay out and no queue of them" {
         assert shop.waits.try_recv() is .Err(_)
         let _ = shop.laid.try_send((1, "first"))
         h.keep_art(s, shop)
-        assert h.now_playing(s).art_path.is_empty()
+        h.fill_panel(s, s.now_ns)
+        assert h.panel.art_path.is_empty()
         assert shop.waits.try_recv() is .Ok(.Lay(6))
         let _ = shop.laid.try_send((6, "last"))
         h.keep_art(s, shop)
-        assert h.now_playing(s).art_path == "last"
+        h.fill_panel(s, s.now_ns)
+        assert h.panel.art_path == "last"
         assert shop.waits.try_recv() is .Err(_)
         shop.close()
     }

@@ -580,8 +580,16 @@ priv fn Core.gain_of(c: Core, r: Runner, song: u32) -> (Option<f32>, Option<f32>
         let s = songs.list[song.to_u64()]
         let together = false
         for a in around { if !s.album_id.is_empty() && songs.list[a.to_u64()].album_id == s.album_id && a != song { together = true } }
-        if together && s.album_gain is .Some(_) { (s.album_gain, s.album_peak) } else { (s.track_gain, s.track_peak) }
+        loudness_of(s, together)
     }) } else { (.None, .None) } })
+}
+
+/// A file with only one of the two gains is played by that one. An album's peak is never below its song's, so either of
+/// them keeps the song from clipping where the other is missing.
+fn loudness_of(s: nav.Song, together: bool) -> (Option<f32>, Option<f32>) {
+    let album = if together { s.album_gain is .Some(_) } else { !(s.track_gain is .Some(_)) }
+    if album { (s.album_gain, if s.album_peak is .Some(_) { s.album_peak } else { s.track_peak }) }
+    else { (s.track_gain, if s.track_peak is .Some(_) { s.track_peak } else { s.album_peak }) }
 }
 
 priv fn Runner.send_to(mut r: Runner, token: u64, ms: u64) needs { std.sys.Clock } {
@@ -704,6 +712,7 @@ priv fn Core.tell_window(c: Core, mut r: Runner) needs { std.sys.Net } {
         r.words.dirty = true
         r.words.explicit = false
         r.told_song = p.song
+        if c.detail_of(p.song) is .Some(detail) { c.post.tell(.Detail { song: p.song, detail }) }
         for x in r.near {
             if x.song != p.song { continue }
             if x.peaks.len() > 0 { c.post.tell(.Peaks { song: p.song, peaks: x.peaks.clone() }) }
@@ -714,6 +723,12 @@ priv fn Core.tell_window(c: Core, mut r: Runner) needs { std.sys.Net } {
     if m.obeyed != r.told_obeyed {
         r.told_obeyed = m.obeyed
         c.post.tell(.Obeyed(m.obeyed))
+    }
+}
+
+priv fn Core.detail_of(c: Core, song: u32) -> Option<Detail> {
+    c.songs.with_mutex { mut held =>
+        if held is .Some(all) { all.with({ s => if song.to_u64() < s.len() { .Some(s.detail(song.to_u64())) } else { .None } }) } else { .None }
     }
 }
 

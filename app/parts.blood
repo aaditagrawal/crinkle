@@ -10,6 +10,8 @@ pub fn line(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, ink: ui
     }
     let st = v.style(ui.Style { font: font(v, pt, face), color: .Some(ink), text_trim: .Cap })
     v.text_box(key, text, .Fill, .Fixed { pt: h }, st)
+    // It only keeps its place, and a screen reader does not stop there.
+    if text.is_empty() { v.decorative() }
 }
 
 /// `line` in a box `w` wide, set to one side of it.

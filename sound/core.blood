@@ -69,6 +69,8 @@ pub struct Core {
     starved: Atomic<u32>
     /// 1 while no output device can be opened.
     lost: Atomic<u32>
+    /// How often the speakers or headphones in use went away while something else took over.
+    left: Atomic<u64>
     clock_seq: Atomic<u64>
     clock_taken: Atomic<u64>
     clock_lag: Atomic<u64>
@@ -106,7 +108,7 @@ fn Core.new(ring_frames: u64, tape_frames: u64 = 0) -> Core {
         rows: Vec.zeroed_atomic_u64((ROWS + 1) * ROW_WORDS)
         play: Atomic.new(0u32), volume: Atomic.new(std.f32.to_bits(1.0)), quit: Atomic.new(0u32), ends_asked: Atomic.new(0u64), ends_done: Atomic.new(0u64), generations: Atomic.new(0u64)
         tail: std.sync.CachePadded.new(move Atomic.new(0u64))
-        pulls: Atomic.new(0u64), napping: Atomic.new(0u32), starved: Atomic.new(0u32), lost: Atomic.new(0u32)
+        pulls: Atomic.new(0u64), napping: Atomic.new(0u32), starved: Atomic.new(0u32), lost: Atomic.new(0u32), left: Atomic.new(0u64)
         clock_seq: Atomic.new(0u64), clock_taken: Atomic.new(0u64), clock_lag: Atomic.new(0u64)
         clock_at: Atomic.new(0u64), clock_rate: Atomic.new(0u64)
         xruns: Atomic.new(0u64), opens: Atomic.new(0u64), out_allocs: Atomic.new(0u64)

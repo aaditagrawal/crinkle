@@ -166,11 +166,12 @@ pub fn Desk.publish(d: Desk, now: NowPlaying) needs { std.sys.Clock, Panel } {
         let bits = changes(s.now, now, later)
         copy_over(mut s.now, now, bits)
         s.at_ns = t
-        s.dirty |= bits
+        s.dirty |= bits & (ALL | JUMP)
         bits
     }
     if bits == 0 { return }
     Panel.show(now, bits)
+    if bits & (ALL | JUMP) == 0 { return }
     // Not under the lock: the thread this wakes takes it first thing.
     d.waker.wake()
 }
@@ -243,6 +244,9 @@ priv const KIND_QUIT: u32 = 13
 priv const KIND_SLEEP: u32 = 14
 priv const KIND_WAKE: u32 = 15
 priv const KIND_STILL: u32 = 16
+priv const KIND_STAR: u32 = 17
+priv const KIND_STRONG: u32 = 18
+priv const KIND_LIGHT: u32 = 19
 
 /// `e` as bytes at the end of `out`.
 pub fn pack(mut out: std.bytes.Bytes, e: Event) {
@@ -263,6 +267,9 @@ pub fn pack(mut out: std.bytes.Bytes, e: Event) {
         .Sleep => (KIND_SLEEP, 0),
         .Wake => (KIND_WAKE, 0),
         .Still { on } => (KIND_STILL, if on { 1 } else { 0 }),
+        .SetStar { on } => (KIND_STAR, if on { 1 } else { 0 }),
+        .Strong { on } => (KIND_STRONG, if on { 1 } else { 0 }),
+        .Light { on } => (KIND_LIGHT, if on { 1 } else { 0 }),
     }
     out.push_u32_le(kind)
     if e is .Raise { note } {
@@ -296,6 +303,9 @@ pub fn unpack(b: [u8]) -> Option<Event> {
         KIND_SLEEP => .Some(.Sleep),
         KIND_WAKE => .Some(.Wake),
         KIND_STILL => .Some(.Still { on: v != 0 }),
+        KIND_STAR => .Some(.SetStar { on: v != 0 }),
+        KIND_STRONG => .Some(.Strong { on: v != 0 }),
+        KIND_LIGHT => .Some(.Light { on: v != 0 }),
         _ => .None,
     }
 }

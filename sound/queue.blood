@@ -176,6 +176,12 @@ priv fn figure_of(object: u32, selector: u32, scope: u32, bytes: u32) -> Option<
     .Some(value)
 }
 
+/// The device the system plays on now, 0 when there is none or nobody knows.
+fn device_now() -> u32 needs { QueueSys } { (figure_of(1, 0x644F7574, 0x676C6F62, 4) ?? 0).to_u32() }
+
+/// Whether a device is there no more: kAudioDevicePropertyDeviceIsAlive ('livn').
+fn is_gone(device: u32) -> bool needs { QueueSys } { (figure_of(device, 0x6C69766E, 0x676C6F62, 4) ?? 0) == 0 }
+
 /// The default output device's own delay in frames of `rate`, small for speakers and a fifth of a second for Bluetooth,
 /// and the nanoseconds between two of its looks at the queue.
 priv fn device_pace(rate: u32) -> (u64, u64) needs { QueueSys } {

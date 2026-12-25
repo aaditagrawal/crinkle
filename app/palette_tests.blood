@@ -10,6 +10,20 @@ test "text reads on its ground on every base" {
     }
 }
 
+test "with more contrast asked for every word is 7 to 1 and every line is seen" {
+    for b in BASES {
+        let p = Palette { base: b, strong: true }
+        for r in [Role.Mute, .Soft, .Text, .Paper] { for on in [Role.Ground, .Panel, .Raised] { assert contrast(p.role(r), p.role(on)) >= 7.0 } }
+        for r in [Role.Ink, .MuteOnPaper] { for on in [Role.Paper, .Pale, .PaleTile] { assert contrast(p.role(r), p.role(on)) >= 7.0 } }
+        for on in [Role.Ground, .Panel] { assert contrast(p.role(.Line), p.role(on)) >= 3.0 }
+        for c in [GROUND, PANEL, RAISED, LINE, MUTE, MUTE_ON_PAPER, SOFT, TEXT, PAPER, PALE, INK] { assert p.dyed(p.dyed(c)) == p.dyed(c) }
+        assert p.dyed(MUTE) == p.role(.Mute) && p.dyed(LINE) == p.role(.Line)
+        // It is the desktop's word, not the listener's, so it is not kept.
+        assert Palette.parse(p.text()) == Palette { base: b }
+        assert p.with_part(0, 2).strong
+    }
+}
+
 test "the ink of an accent reads, whatever the accent" {
     for t in TINTS {
         for b in BASES {

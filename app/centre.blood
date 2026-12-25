@@ -290,7 +290,9 @@ fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
             line_in(mut v, "time", clock(song.seconds.to_u64()), 13.0, REGULAR, t.soft, TIME_W, ROW_H, .Right)
         }
         act_round(mut v, song.spoken, s.quiet(t.under), ROW_R, .Play { from, at: at.ix.to_u32() })
-        if picked { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
+        // What the sign at the front of the row says to the eye.
+        let said = if faulty { song.fault.line() } else if !playing { "" } else if s.player.playing { "playing" } else { "paused" }
+        if picked || !said.is_empty() { v.describe(if picked { ui.SELECTABLE | ui.SELECTED } else { 0 }, said) }
         takes(mut v, load, tap)
         row_input(mut v, s, from, at.ix)
         if !cursor { glow(mut v, over) }

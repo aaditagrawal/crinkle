@@ -33,6 +33,18 @@ pub struct Lyrics {
     pub failed: bool = false
 }
 
+/// What the desktop may show of a song and the window does not.
+@derive(Eq, Show)
+pub struct Detail {
+    pub disc: u32 = 0
+    pub year: u32 = 0
+    pub bpm: u32 = 0
+    /// When it was heard last, in Unix ms, or 0.
+    pub played: i64 = 0
+    pub genres: Vec<str> = []
+    pub composers: Vec<str> = []
+}
+
 /// What a search found, as rows of the library, the best first.
 pub struct Found {
     pub songs: Vec<u32> = []
@@ -59,6 +71,8 @@ pub enum Event {
     Unsaved(Unsaved)
     /// For the current song, as soon as they are known.
     Lyrics { song: u32, lyrics: Lyrics }
+    /// Of the current song, once, when it becomes that and after every library.
+    Detail { song: u32, detail: Detail }
     /// The loudest sample of each slice of the song, 0 to 255, zeros where it has not arrived. Told again as it grows.
     Peaks { song: u32, peaks: Vec<u8> }
     Found { query: str, found: Found }

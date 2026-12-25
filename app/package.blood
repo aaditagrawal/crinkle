@@ -5,7 +5,7 @@ Package {
     entry: "app.main"
     ffi: Ffi { symbols: [
         "@indirect", "setenv", "unsetenv", "putenv", "getenv", "dlopen", "dlsym", "mallopt", "malloc_trim", "strdup", "strnlen", "atoi", "memset",
-        "xkb_*", "xcb_poll_for_event", "xcb_connect_to_fd",
+        "xkb_*", "xcb_poll_for_event", "xcb_connect_to_fd", "wl_*", "strcmp", "calloc", "free", "crinkle_*",
     ] }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
