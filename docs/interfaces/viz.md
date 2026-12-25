@@ -14,6 +14,8 @@ From another package write every name in full: `viz.Deck.open(..)`, `viz.KINDS`.
 | `Rooms` | A floor plan with a room for every range of the sound, as large as its share, hatched as thick as it is loud; a new part of the song is a new plan. | song |
 | `Recall` | The song is one groove that winds inwards; when the music repeats itself, a light runs through the old part of the groove in step with it. | song |
 | `Strata` | A core drilled out of the song: every chord a slab, the present on top, the past pressed together below, every strike a bright seam that sinks. | song |
+| `Phase` | A goniometer: left against right turned by 45 degrees on a tube that goes on shining; the correlation from -1 to +1 under it, the level of each side in dB below full scale beside it, and the last seconds of both outwards from there. The way out from the middle is bent and opens slowly for soft passages; the direction, the correlation and the levels are true. | song |
+| `Network` | The twelve notes on the circle of fifths: as large as they sound, tied the thicker the more they sound together, a chord hatched and named, a kick running out along the ties from the strongest note, and the last seconds of every note beside it. | song |
 
 Calm: Relief, Overstrike, Recall, Strata. Lively: Sheets, Rooms.
 
