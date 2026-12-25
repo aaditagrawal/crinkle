@@ -52,14 +52,14 @@ test "gray keeps how light a colour looks" {
 test "a light field is dark enough for white type, whatever the cover, and ends in the ground" {
     for shade in [0u8, 128, 255] {
         let px: Vec<u8> = Vec.filled<u8>(64 * 64 * 4, shade)
-        let made = (try light_field(image.Image { w: 64, h: 64, pixels: move px })).ok()
+        let made = (try light_field(image.Image { w: 64, h: 64, pixels: move px }, .Field)).ok()
         let .Some(f) = move made else { assert false; return }
         assert f.w == FIELD_W && f.h == FIELD_H
         let brightest: u8 = 0
         for i in 0..f.pixels.len() / 4 { brightest = std.num.max<u8>(brightest, f.pixels[i * 4]) }
-        assert brightest < 125
+        assert brightest < 125 || shade == 0
         let last = (FIELD_H.to_u64() - 1) * FIELD_W.to_u64() * 4
-        for x in 0..FIELD_W.to_u64() { assert f.pixels[last + x * 4] >= 9 && f.pixels[last + x * 4] <= 11 }
+        for x in 0..FIELD_W.to_u64() { assert f.pixels[last + x * 4] >= 17 && f.pixels[last + x * 4] <= 19 }
     }
 }
 

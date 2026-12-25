@@ -503,15 +503,18 @@ priv fn read_queue(body: [u8]) -> QueueState fails { Error } {
 
 priv fn read_lyrics(body: [u8]) -> Lyrics fails { Error } {
     let best = Lyrics {}
+    let best_main = false
     try {
         let p = std.json.Pull.new(body)
         if seek(mut p, "lyricsList")? && step_into(mut p, "structuredLyrics")? && p.peek_kind()? is .Array {
             p.enter_array()?
             while p.next_elem_kind()? is .Some(kind) {
                 if !(kind is .Object) { p.skip_value()?; continue }
-                let l = read_sheet(mut p)?
+                let (l, main) = read_sheet(mut p)?
+                // A translation or how it is spoken is not what is sung.
+                if !main && best.lines.len() > 0 { continue }
                 // Timed words win over plain ones, and the first of a kind over later translations.
-                if l.lines.len() > 0 && (best.lines.len() == 0 || (l.timed && !best.timed)) { best = l }
+                if l.lines.len() > 0 && (best.lines.len() == 0 || (main && !best_main) || (l.timed && !best.timed)) { best = l; best_main = main }
             }
         }
     } catch {
@@ -521,15 +524,26 @@ priv fn read_lyrics(body: [u8]) -> Lyrics fails { Error } {
     best
 }
 
-priv fn read_sheet(mut p: std.json.Pull) -> Lyrics fails { std.json.Bad } {
+/// The words of a line one by one, as the server lists them beside the lines.
+priv struct CueLine {
+    index: i64 = -1
+    end: i64 = 0
+    cues: Vec<Cue> = []
+}
+
+/// Also says whether these are the words that are sung.
+priv fn read_sheet(mut p: std.json.Pull) -> (Lyrics, bool) fails { std.json.Bad } {
     let l = Lyrics {}
+    let main = true
+    let sung: Vec<CueLine> = []
     let offset: i64 = 0
     p.enter_object()?
     while p.next_field_key()? is .Some(k) {
         if is_key(k, "synced") { l.timed = flag(mut p)? }
         else if is_key(k, "lang") { l.language = text(mut p)? }
         else if is_key(k, "offset") { offset = whole(num(mut p)?) }
-        else if is_key(k, "line") && p.peek_kind()? is .Array {
+        else if is_key(k, "line") {
+            if !(p.peek_kind()? is .Array) { p.skip_value()?; continue }
             p.enter_array()?
             while p.next_elem_kind()? is .Some(kind) {
                 if !(kind is .Object) { p.skip_value()?; continue }
@@ -537,24 +551,94 @@ priv fn read_sheet(mut p: std.json.Pull) -> Lyrics fails { std.json.Bad } {
                 p.enter_object()?
                 while p.next_field_key()? is .Some(f) {
                     if is_key(f, "start") { line.at = whole(num(mut p)?) }
+                    else if is_key(f, "end") { line.end = whole(num(mut p)?) }
                     else if is_key(f, "value") { line.text = text(mut p)? }
                     else { p.skip_value()? }
                 }
                 l.lines.push(line)
             }
         }
+        else if is_key(k, "kind") { let kind = text(mut p)?; main = kind == "" || kind == "main" }
+        else if is_key(k, "cueLine") {
+            if !(p.peek_kind()? is .Array) { p.skip_value()?; continue }
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(kind) {
+                if kind is .Object { sung.push(read_cues(mut p)?) } else { p.skip_value()? }
+            }
+        }
         else { p.skip_value()? }
     }
     if l.language == "xxx" || l.language == "und" { l.language = "" }
     if l.timed {
+        for c in mut sung {
+            if c.index < 0 || c.index.to_u64() >= l.lines.len() { continue }
+            let i = c.index.to_u64()
+            // Two voices on one line: the first leads.
+            if !l.lines[i].cues.is_empty() || !are_sound(c.cues, l.lines[i].text) { continue }
+            l.lines[i].cues = c.cues.clone()
+            if l.lines[i].end == 0 { l.lines[i].end = c.end }
+        }
         // A positive offset shows the words sooner.
-        for line in mut l.lines { line.at = if line.at > offset { line.at - offset } else { 0 } }
+        for line in mut l.lines {
+            line.at = sooner(line.at, offset)
+            if line.end != 0 { line.end = std.num.max(sooner(line.end, offset), line.at) }
+            for c in mut line.cues { c.at = sooner(c.at, offset); c.end = std.num.max(sooner(c.end, offset), c.at) }
+        }
         let ordered = true
         for i in 1..l.lines.len() { if l.lines[i].at < l.lines[i - 1].at { ordered = false } }
         if !ordered { l.lines.sort_by { a, b => a.at.cmp(b.at) } }
     }
-    l
+    (l, main)
 }
+
+priv fn sooner(at: i64, offset: i64) -> i64 { if at > offset { at - offset } else { 0 } }
+
+priv fn read_cues(mut p: std.json.Pull) -> CueLine fails { std.json.Bad } {
+    let out = CueLine {}
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if is_key(k, "index") { out.index = whole(num(mut p)?) }
+        else if is_key(k, "end") { out.end = whole(num(mut p)?) }
+        else if is_key(k, "cue") && p.peek_kind()? is .Array {
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(kind) {
+                if !(kind is .Object) { p.skip_value()?; continue }
+                let c = Cue {}
+                p.enter_object()?
+                while p.next_field_key()? is .Some(f) {
+                    if is_key(f, "start") { c.at = whole(num(mut p)?) }
+                    else if is_key(f, "end") { c.end = whole(num(mut p)?) }
+                    else if is_key(f, "byteStart") { c.from = place(num(mut p)?) }
+                    // The server names the last byte; here it is the one after.
+                    else if is_key(f, "byteEnd") { c.to = place(num(mut p)?) + 1 }
+                    else { p.skip_value()? }
+                }
+                out.cues.push(c)
+            }
+        }
+        else { p.skip_value()? }
+    }
+    out
+}
+
+/// A place in a line. Nothing sane is longer than this, and one more still fits.
+priv fn place(n: f64) -> u32 { std.num.clamp<i64>(whole(n), 0, 1_000_000).to_u32() }
+
+/// Every cue lies inside the text, after the one before, and cuts no letter in two.
+priv fn are_sound(cues: [Cue], line: str) -> bool {
+    let last: u32 = 0
+    let at: i64 = 0
+    for c in cues {
+        if c.from < last || c.to <= c.from || c.to.to_u64() > line.len() || c.at < at { return false }
+        if is_inside(line, c.from) || is_inside(line, c.to) { return false }
+        last = c.to
+        at = c.at
+    }
+    true
+}
+
+/// The byte there continues a letter.
+priv fn is_inside(s: str, i: u32) -> bool { i.to_u64() < s.len() && s.byte(i.to_u64()) & 0xC0 == 0x80 }
 
 priv fn read_album(mut p: std.json.Pull) -> Album fails { std.json.Bad } {
     let a = Album {}

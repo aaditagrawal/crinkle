@@ -141,6 +141,24 @@ test "timed lyrics win, are shifted by the offset and sorted" {
     assert l.line_at(0) is .Some(0) && l.line_at(1899) is .Some(0) && l.line_at(1900) is .Some(1) && l.line_at(99999) is .Some(2)
 }
 
+test "words bring their own times, wherever the server lists them" {
+    let l = read_lyrics(r#"{"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[
+      {"kind":"pronunciation","synced":true,"line":[{"start":1,"value":"no"}]},
+      {"kind":"main","synced":true,"offset":100,"cueLine":[
+        {"index":1,"start":2000,"end":2900,"cue":[{"start":2000,"end":2400,"value":"é ","byteStart":0,"byteEnd":2},{"start":2400,"end":2900,"value":"on","byteStart":3,"byteEnd":4}]},
+        {"index":1,"agentId":"two","cue":[{"start":1,"end":2,"byteStart":0,"byteEnd":1}]},
+        {"index":0,"cue":[{"start":500,"end":600,"byteStart":0,"byteEnd":0}]},
+        {"index":9,"cue":[{"start":5,"end":6,"byteStart":0,"byteEnd":1}]}],
+       "line":[{"start":500,"end":900,"value":"é"},{"start":2000,"value":"é on"}]},
+      {"kind":"translation","synced":true,"line":[{"start":1,"value":"and on"}]}]}}}"#)?
+    assert l.lines.len() == 2 && l.lines[0].at == 400 && l.lines[0].end == 800
+    // Half a letter is no word.
+    assert l.lines[0].cues.is_empty()
+    let on = l.lines[1]
+    assert on.at == 1900 && on.end == 2800 && on.cues.len() == 2
+    assert on.cues[0] == Cue { from: 0, to: 3, at: 1900, end: 2300 } && on.cues[1] == Cue { from: 3, to: 5, at: 2300, end: 2800 }
+}
+
 test "plain lyrics have no current line, and none is not a failure" {
     let plain = read_lyrics(r#"{"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[{"lang":"xxx","synced":false,"line":[{"value":"la"},{"value":"lo"}]}]}}}"#)?
     assert !plain.timed && plain.lines.len() == 2 && plain.language == "" && plain.line_at(5) is .None

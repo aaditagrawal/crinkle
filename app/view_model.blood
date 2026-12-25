@@ -140,9 +140,21 @@ pub fn Found.clear(mut f: Found) {
     f.playlists.clear()
 }
 
+/// The bytes of a line up to `to`, from where the cue before ended, are sung from `at_ms` to `end_ms`.
+@derive(Copy)
+pub struct Sung {
+    pub to: u32
+    pub at_ms: u32
+    pub end_ms: u32
+}
+
 pub struct Line {
     pub at_ms: u32
     pub text: str
+    /// When its last word ends, 0 when nobody said.
+    pub end_ms: u32 = 0
+    /// Empty when only the line has a time.
+    pub cues: Vec<Sung> = []
 }
 
 /// The words of the playing song. `synced` lines carry a time and follow the music; others only scroll.

@@ -191,7 +191,11 @@ fn Core.look_up(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Random, s
                 if id.is_empty() || c.is_troubled() { continue }
                 if move c.ask({ s => try nav.load_lyrics(s, id) }) is .Ok(l) {
                     let out = Lyrics { synced: l.timed }
-                    for line in l.lines { out.lines.push(Line { at_ms: std.num.clamp<i64>(line.at, 0, 4_000_000_000).to_u32(), text: line.text.clone() }) }
+                    for line in l.lines {
+                        let cues: Vec<Cue> = []
+                        for q in line.cues { cues.push(Cue { to: q.to, at_ms: ms_of(q.at), end_ms: ms_of(q.end) }) }
+                        out.lines.push(Line { at_ms: ms_of(line.at), end_ms: ms_of(line.end), text: line.text.clone(), cues })
+                    }
                     c.note(.Words { song, lyrics: move out })
                 }
             }
@@ -246,3 +250,6 @@ pub fn Core.load_cover(c: Core, a: CoverAsk) -> Option<Vec<u8>> needs { http.Cli
     if got is .Some(bytes) { let _ = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { (try v[0].covers.put(key, bytes)).is_ok() } else { false } }) }
     got
 }
+
+/// A time in a song as the window keeps it.
+priv fn ms_of(at: i64) -> u32 { std.num.clamp<i64>(at, 0, 4_000_000_000).to_u32() }

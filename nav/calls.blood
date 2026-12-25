@@ -117,6 +117,8 @@ pub fn random_songs(s: Session, count: u64, genre: str = "", from_year: u16 = 0,
 pub fn load_lyrics(s: Session, song: str) -> Lyrics needs { http.Client, std.tasks.Tasks, std.sys.Random } fails { Error } {
     let q = signed(s)
     add(mut q, "id", song)
+    // Word by word where the server knows it. Older ones pass over the question.
+    add(mut q, "enhanced", "true")
     read_lyrics(ask(s, "getLyricsBySongId", q)?)?
 }
 

@@ -2,13 +2,17 @@
 /// Pure and slow, so it runs on a worker and never on the UI thread.
 namespace app
 
-/// How a cover is drawn: without colour, in colour because it plays, blurred to light behind a title, or as nothing but
+/// How a cover is drawn: without colour, in colour because it plays, blurred to light behind a title or the whole window, or as nothing but
 /// the colour of one lamp in the library's field.
 @derive(Copy, Eq, Show)
-pub enum Look { Gray, Colour, Field, Lamp }
+pub enum Look { Gray, Colour, Field, Lamp, Room }
 
 pub const FIELD_W: u32 = 512
 pub const FIELD_H: u32 = 168
+pub const ROOM_W: u32 = 320
+pub const ROOM_H: u32 = 200
+/// `PANEL`, where the band ends.
+const FIELD_GROUND: f32 = 18.0 / 255.0
 
 /// The largest cover worth reading: a scan above this is refused before any pixel is allocated.
 const COVER_CAPS: image.Caps = image.Caps { max_pixels: 36_000_000 }
@@ -16,7 +20,7 @@ const COVER_CAPS: image.Caps = image.Caps { max_pixels: 36_000_000 }
 /// Decodes a cover and gives it as `look` asks: `px` by `px`, or the light field's own size.
 pub fn prepare(file: [u8], px: u32, look: Look) -> image.Image fails { image.Error } {
     let whole = square(image.decode(file, COVER_CAPS)?)
-    if look is .Field { return light_field(whole)? }
+    if look is .Field | .Room { return light_field(whole, look)? }
     if look is .Lamp { return playing_lamp(whole, px)? }
     let out = image.resample(whole, px, px, .Lanczos)?
     if look is .Gray { to_gray(mut out.pixels) }
@@ -84,45 +88,62 @@ pub fn to_gray(mut px: Vec<u8>) {
 
 const SEED: u32 = 48
 
-/// The cover as soft light: its luminance blurred until no shape is left, stretched to a band and kept dark
-/// enough for white type. The last rows fall off to the ground so the table below begins without an edge.
-pub fn light_field(whole: view image.Image) -> image.Image fails { image.Error } {
+@inline
+fn weigh(r: f32, g: f32, b: f32) -> f32 { 0.2126 * r + 0.7152 * g + 0.0722 * b }
+
+/// The cover as soft light in its own colours, blurred until no shape is left and kept dark enough for white type.
+/// `.Field` is a band behind a title, whose last rows fall off to the panel so that the table begins without an edge.
+/// `.Room` is darker and fills the whole window behind the words of a song.
+pub fn light_field(whole: view image.Image, look: Look) -> image.Image fails { image.Error } {
     let small = image.resample(whole, SEED, SEED, .Box)?
     let side = SEED.to_u64()
-    let light: Vec<f32> = Vec.with_capacity<f32>(side * side)
-    for i in 0..side * side { light.push(luminance(small.pixels[i * 4], small.pixels[i * 4 + 1], small.pixels[i * 4 + 2])) }
-    for _ in 0u64..3 {
-        light = blur_turned(light, side, 6)
-        light = blur_turned(light, side, 6)
+    let room = look is .Room
+    let reach: u64 = if room { 5 } else { 6 }
+    let light: Vec<Vec<f32>> = []
+    for c in 0u64..3 {
+        let one: Vec<f32> = Vec.with_capacity<f32>(side * side)
+        for i in 0..side * side { one.push(small.pixels[i * 4 + c].to_f32() / 255.0) }
+        for _ in 0u64..3 {
+            one = blur_turned(one, side, reach)
+            one = blur_turned(one, side, reach)
+        }
+        light.push(one)
     }
     let lo: f32 = 1.0
     let hi: f32 = 0.0
-    for v in light {
+    for i in 0..side * side {
+        let v = weigh(light[0][i], light[1][i], light[2][i])
         lo = std.num.min<f32>(lo, v)
         hi = std.num.max<f32>(hi, v)
     }
-    // Every field spans the same quiet range, whatever the cover: a dark one still glows, a white one never glares.
+    // Every field spans the same range, whatever the cover: a dark one still glows, a white one never glares.
     let span = std.num.max<f32>(hi - lo, 0.08)
-    let ground: f32 = 10.0 / 255.0
-    let out: Vec<u8> = Vec.with_capacity<u8>(FIELD_W.to_u64() * FIELD_H.to_u64() * 4)
+    let (least, more): (f32, f32) = if room { (0.10, 0.16) } else { (0.17, 0.21) }
+    let (w, h) = if room { (ROOM_W, ROOM_H) } else { (FIELD_W, FIELD_H) }
+    let out: Vec<u8> = Vec.with_capacity<u8>(w.to_u64() * h.to_u64() * 4)
     let noise: u32 = 0x9e3779b9
-    for y in 0..FIELD_H {
-        let v = y.to_f32() / (FIELD_H - 1).to_f32()
-        let fall = 1.0 - smooth((v - 0.35) / 0.65)
-        for x in 0..FIELD_W {
-            let u = x.to_f32() / (FIELD_W - 1).to_f32()
-            let t = (sample(light, side, u, 0.2 + v * 0.6) - lo) / span
-            let tone = ground + (0.07 + 0.36 * t) * fall
+    for y in 0..h {
+        let v = y.to_f32() / (h - 1).to_f32()
+        let fall = if room { 1.0 - 0.45 * smooth(v) } else { 1.0 - smooth((v - 0.25) / 0.75) }
+        for x in 0..w {
+            let u = x.to_f32() / (w - 1).to_f32()
+            let r = sample(light[0], side, u, 0.1 + v * 0.8)
+            let g = sample(light[1], side, u, 0.1 + v * 0.8)
+            let b = sample(light[2], side, u, 0.1 + v * 0.8)
+            let lum = weigh(r, g, b)
+            let tone = least + more * (lum - lo) / span
             noise = shuffle_bits(noise)
             let grain = ((noise & 255).to_f32() - ((noise >> 8) & 255).to_f32()) / 65025.0
-            let b = to_byte(tone + grain)
-            out.push(b)
-            out.push(b)
-            out.push(b)
+            for c in [r, g, b] {
+                // The hue a little stronger than it was, since the blur has grayed it. Its brightness is `tone`.
+                let hue = std.num.clamp<f32>((c + 0.02) / (lum + 0.02), 0.0, 2.6)
+                let lively = std.num.clamp<f32>(1.0 + (hue - 1.0) * 1.35, 0.1, 2.4)
+                out.push(to_byte(FIELD_GROUND * (1.0 - fall) + tone * lively * fall + grain))
+            }
             out.push(255)
         }
     }
-    image.Image { w: FIELD_W, h: FIELD_H, pixels: out }
+    image.Image { w, h, pixels: out }
 }
 
 @inline

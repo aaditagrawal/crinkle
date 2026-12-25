@@ -214,7 +214,7 @@ pub fn Host.fetch(mut h: Host, orders: [Art]) -> core.Command {
 
 /// The file a picture is made from: the smallest the server keeps ready that is not smaller than the picture.
 priv fn cover_ask(a: Art) -> core.CoverAsk {
-    let size: u32 = if a.look is .Field | .Lamp || (a.px > 64 && a.px <= 300) { 300 } else if a.px <= 64 { 64 } else { 600 }
+    let size: u32 = if a.look is .Field | .Room | .Lamp || (a.px > 64 && a.px <= 300) { 300 } else if a.px <= 64 { 64 } else { 600 }
     core.CoverAsk { cover: a.cover, size }
 }
 
@@ -559,8 +559,10 @@ priv fn Host.accept(mut h: Host, mut s: State, move e: core.Event) -> bool {
             let core.Lyrics { synced, lines } = move lyrics
             s.lyrics = Lyrics { synced, lines: Vec.with_capacity(lines.len()) }
             for one in move lines {
-                let core.Line { at_ms, text } = move one
-                s.lyrics.lines.push(Line { at_ms, text: move text })
+                let core.Line { at_ms, end_ms, text, cues: sung } = move one
+                let cues: Vec<Sung> = []
+                for q in sung { cues.push(Sung { to: q.to, at_ms: q.at_ms, end_ms: q.end_ms }) }
+                s.lyrics.lines.push(Line { at_ms, text: move text, end_ms, cues })
             }
             s.lyric_shift = 0.0
             s.board.wordless = s.lyrics.lines.is_empty()

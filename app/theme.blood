@@ -2,9 +2,9 @@
 namespace app
 
 pub const INK: ui.Color = ui.Color.srgb(0, 0, 0, 1.0)
-pub const GROUND: ui.Color = ui.Color.srgb(10, 10, 10, 1.0)
+pub const GROUND: ui.Color = ui.Color.srgb(6, 6, 6, 1.0)
 pub const PANEL: ui.Color = ui.Color.srgb(18, 18, 18, 1.0)
-pub const RAISED: ui.Color = ui.Color.srgb(28, 28, 28, 1.0)
+pub const RAISED: ui.Color = ui.Color.srgb(32, 32, 32, 1.0)
 pub const LINE: ui.Color = ui.Color.srgb(38, 38, 38, 1.0)
 pub const MUTE: ui.Color = ui.Color.srgb(126, 126, 126, 1.0)
 /// `MUTE` on paper, where the lighter one is too faint to read.
@@ -19,6 +19,14 @@ pub const REGULAR: u8 = 17
 pub const MEDIUM: u8 = 18
 pub const SEMIBOLD: u8 = 19
 pub const MONO: u8 = 20
+
+/// The air between the panels, and around them.
+pub const GUT: f32 = 8.0
+/// The corners of panels, and of covers, fields and blocks inside them.
+pub const PANEL_R: f32 = 8.0
+pub const ART_R: f32 = 4.0
+/// From a panel's edge to what it holds.
+pub const MARGIN: f32 = 24.0
 
 pub const TOP_H: f32 = 56.0
 pub const PLAYER_H: f32 = 88.0

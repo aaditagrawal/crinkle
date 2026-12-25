@@ -291,7 +291,7 @@ priv fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock
 
 fn copy_lyrics(l: Lyrics) -> Lyrics {
     let out = Lyrics { synced: l.synced }
-    for x in l.lines { out.lines.push(Line { at_ms: x.at_ms, text: x.text.clone() }) }
+    for x in l.lines { out.lines.push(Line { at_ms: x.at_ms, end_ms: x.end_ms, text: x.text.clone(), cues: x.cues.clone() }) }
     out
 }
 

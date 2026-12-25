@@ -372,11 +372,24 @@ pub struct Genre {
     pub albums: u32 = 0
 }
 
+/// A word or syllable of a line: the bytes of its text from `from` up to `to`, sung from `at` to `end`.
+@derive(Copy, Eq)
+pub struct Cue {
+    pub from: u32 = 0
+    pub to: u32 = 0
+    pub at: i64 = 0
+    pub end: i64 = 0
+}
+
 /// One line. `at` is milliseconds from the start of the song, with the file's offset already applied.
 @derive(Eq)
 pub struct Line {
     pub at: i64 = 0
+    /// When its last word ends, 0 when the server doesn't say.
+    pub end: i64 = 0
     pub text: str = ""
+    /// In the order of the text, inside it and between whole letters. Empty when only the line has a time.
+    pub cues: Vec<Cue> = []
 }
 
 /// `lines` is empty when the song has none.
