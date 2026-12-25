@@ -251,16 +251,17 @@ def scroll(app, o):
     moved = [t0, c0]  # when the list last moved, and the processor time by then
 
     def moving():
-        """Films the page. A list that moves changes it from side to side; a late cover only changes its column."""
+        """Films the page. A list that moves changes most of its width and height; a late cover only its column, the light
+        under the pointer only its row."""
         nonlocal look_at
         now = time.monotonic()
         if now > look_at:
             look_at = now + 0.02
             f = eye.look().astype(np.uint8)
             if not np.array_equal(f, frames[-1][1]):
-                across = np.flatnonzero((np.abs(f.astype(np.int16) - frames[-1][1]) > 12).any(0))
+                new = np.abs(f.astype(np.int16) - frames[-1][1]) > 12
                 frames.append((now, f))
-                if len(across) and across[-1] - across[0] > f.shape[1] / 2:
+                if all(len(at := np.flatnonzero(new.any(side))) and at[-1] - at[0] > new.shape[1 - side] / 2 for side in (0, 1)):
                     moved[:] = now, app.stage.cpu()
             if now - moved[0] > 1:
                 ended.set()
@@ -426,7 +427,7 @@ def size(app, o):
 RUN = {"cold": lambda a, o: start(a, o, True), "warm": lambda a, o: start(a, o, False), "memory": memory, "cpu": cpu, "scroll": scroll,
        "pages": pages, "search": search, "click": click, "seek": seek, "size": size}
 RUNS = {"cold": 5, "warm": 5, "memory": 1, "pages": 5}
-TIMES = {"memory": 3, "scroll": 2, "click": 2, "seek": 2}  # how often `all` repeats a scenario from a fresh start
+TIMES = {"memory": 3, "scroll": 3, "click": 2, "seek": 2}  # how often `all` repeats a scenario from a fresh start
 
 
 def busy():
@@ -491,7 +492,7 @@ def report(path):
         s = {a: spread(x) for a, x in v.items()}
         cell = lambda a: "" if a not in s else "no sample" if not s[a]["n"] else f"{s[a]['median']:g} ({s[a]['p25']:g} to {s[a]['p75']:g}, n {s[a]['n']}" + (f", {s[a]['missing']} missing)" if s[a]["missing"] else ")")
         f, c = (s.get(a, {}).get("median") for a in ("feishin", "crinkle"))
-        better = f"{f / c:.1f}" if f and c and k != "server_answer_ms" else ""
+        better = f"{f / c:.{1 if f > c else 2}f}" if f and c and k != "server_answer_ms" else ""
         if better and scenario == "click" and min(f, c) < 10:
             better = "under 10 ms"  # a sound may be dated 5 ms too early, so a ratio would mean nothing
         print(f"| {scenario} | {k} | {cell('feishin')} | {cell('crinkle')} | {better} |")
@@ -550,7 +551,7 @@ def main():
         time.sleep(30)
         o.load = os.getloadavg()[0]
     (HERE / "results").mkdir(exist_ok=True)
-    path = HERE / "results" / time.strftime(("rehearsal-" if o.load > 1.5 else "") + "%Y-%m-%d-%H%M.jsonl")
+    path = HERE / "results" / time.strftime(("rehearsal-" if o.load > 1.5 or o.once else "") + "%Y-%m-%d-%H%M.jsonl")
     with open(path, "w") as f:
         f.write(json.dumps({"machine": machine()}) + "\n")
         for scenario in SCENARIOS:

@@ -1,6 +1,6 @@
 # Feishin and Crinkle, side by side
 
-One command, on an idle machine on mains power, with nobody touching it (about 27 minutes):
+One command, on an idle machine on mains power, with nobody touching it (about 29 minutes):
 
     scripts/build-linux.sh && uv run bench/compare.py prepare && uv run bench/compare.py all
 
@@ -39,7 +39,7 @@ and in Feishin the page under its two bars, 870 x 570.
 | `warm` | The same with the files in memory | same | 5 starts |
 | `memory` | | PSS plus swapped pages of all processes, after the same walk: albums, artists, songs, an album, home. `gpu_mb` is what the apps got from the graphics driver, which PSS leaves out; without a graphics card of its own the machine pays for both, so look at `pss_and_gpu_mb` | 3 |
 | `cpu` | | Share of one core on the home page after that walk, silent, playing, and playing without the visualiser Crinkle shows beside the page (Feishin shows none there, so its number stands in both rows), windows of 4 s. Counted by the kernel for the control group, so helpers and dead processes are in. `screen_server`: what the X server used in the same windows to show the app's pictures, to 0.25 % | 4 windows each |
-| `scroll` | The wheel, turned so that the full song list moves 10,000 points a second, to its end | Time between frames that reached the screen; share later than 25 ms; CPU per frame; `content_complete_after_stop`: from the last move of the list to the last cover, to 20 ms | 2 passes |
+| `scroll` | The wheel, turned so that the full song list moves 10,000 points a second, to its end | Time between frames that reached the screen; share later than 25 ms; CPU per frame; `content_complete_after_stop`: from the last move of the list to the last cover, to 20 ms | 3 passes |
 | `pages` | Click on a page's name | `changed`: the page area first differs. `done`: it has reached its final picture, covers included, and then stood still for a second. First visits apart | 5 laps of 4 pages |
 | `search` | Last letter of a word, with the results for the letters before it on screen | same two moments in the result area, with the pointer out of it | 6 words |
 | `click` | Press on a song row (Feishin: second press of its double click) | The clicked song's first sample above -80 dBFS at the null sink. `uncached`: song never fetched, listened for up to 10 s. `cached`: same songs again. `wrong_sound_before`: other sound between click and song. `dropouts`: silence in its first 3.5 s that the file doesn't have, a swallowed beginning included | 2 x 5 songs, each twice |
@@ -53,8 +53,9 @@ because the match must be near perfect. `holes_in_the_sound_ms` counts dropouts 
 do after it was put away. A song that has words shows those instead; the test album's have none. In this column it gets 30 pictures a second.
 
 `changed` is 2,000 changed points of the area and `done` fewer than 200 still missing, the same count for both apps, whose areas differ in size: one small dark
-cover is under 400. In `scroll` the list counts as moving when a look differs over more than half the width of the page; a late cover changes only
-its own column. Rows whose text comes late, which only Feishin has, therefore count as moving.
+cover is under 400. In `scroll` the list counts as moving when a look differs over more than half the width and half the height of the page; a late cover changes
+only its own column. Rows whose text comes late, which only Feishin has, therefore count as moving. In about 30 rehearsals the last covers in
+Crinkle came 0 to 130 ms after the stop, and once 2.2 s after it, for a reason not found.
 
 Screen times come from polling the screen every 2 to 4 ms, sound times from the sink's monitor. A small player that asks
 PulseAudio for 10 ms is heard after 20 to 25 ms, measured in each `click` run as `measuring_chain_ms`; nothing is taken off either app's numbers. The
@@ -97,7 +98,7 @@ Words to search for are picked by the server's answers: their last letter must c
 the bench tells the server "now playing" and leaves a play queue there, as any use of the apps does; no song plays long enough to count.
 
 A virtual screen has no display to wait for, so frame times say what the app delivers at 62.5 Hz, not what a monitor would show. All network times
-depend on the server and the hour; the apps take turns, so a slow minute hits both. The median of `frame_ms` can't fall below 16.0, so look at late frames and CPU per frame.
+depend on the server and the hour; the apps take turns, so a slow minute hits both. `frame_ms` is 16.0 at best in the median, so look at late frames and CPU per frame.
 
 ## Files
 
