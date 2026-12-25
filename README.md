@@ -4,7 +4,18 @@ A music player for [Navidrome](https://www.navidrome.org), for Linux and macOS, 
 
 ![Home, an album, now playing and a visualiser, with invented music](docs/pictures/crinkle.png)
 
-## Run
+## Install
+
+On Fedora 43, 44 and 45:
+
+```
+sudo dnf copr enable aaditagrawal/apps
+sudo dnf install crinkle
+```
+
+Elsewhere, build it.
+
+## Build
 
 ```
 scripts/build-wgpu.sh      # Linux, once: the graphics library (needs Docker)
@@ -40,6 +51,7 @@ What each system needs is in [docs/BUILD.md](docs/BUILD.md). To install on Linux
 | R | radio from this song |
 | S | shuffle |
 | L | lyrics |
+| T | colours and typeface |
 | V | the next visualiser |
 | A | open the album |
 | Ctrl `+` `-` `0` | size of everything |
