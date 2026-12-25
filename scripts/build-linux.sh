@@ -114,8 +114,9 @@ BLOOD_CC=$cc/bin/cc blood --db "$DB" build "${ENTRY:-app.main}" -o "$tree/bin/cr
 
 if [ -d "$WGPU/licenses" ]; then cp -R "$WGPU/licenses" "$tree/share/licenses/crinkle/wgpu-native"; fi
 install -Dm644 -t "$tree/share/licenses/crinkle" packaging/licenses/*.txt
+install -Dm644 LICENSE "$tree/share/licenses/crinkle/LICENSE"
 install -Dm644 -t "$tree/share/applications" packaging/linux/crinkle.desktop
-install -Dm644 -t "$tree/share/metainfo" packaging/linux/com.crinkle.player.metainfo.xml
+install -Dm644 -t "$tree/share/metainfo" packaging/linux/io.github.aaditagrawal.Crinkle.metainfo.xml
 if [ -d app/assets/icon/hicolor ]; then mkdir -p "$tree/share/icons"; cp -R app/assets/icon/hicolor "$tree/share/icons/"; fi
 if [ -d app/assets/fonts ]; then cp -R app/assets/fonts "$tree/share/crinkle/fonts"; fi
 if command -v desktop-file-validate >/dev/null; then desktop-file-validate "$tree/share/applications/crinkle.desktop"; fi

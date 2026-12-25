@@ -36,9 +36,9 @@ FINISHED = {"succeeded", "failed", "canceled", "skipped", "forked"}
 REPO = Path(__file__).resolve().parent.parent
 SPEC = "packaging/rpm/crinkle.spec"
 # The text of Crinkle's own licence. Publishing under one cannot be taken back, so both it and the line in the spec are committed first.
-LICENCE = "packaging/licenses/crinkle.txt"
+LICENCE = "LICENSE"
 # What scripts/build-srpm.sh keeps out of the source.
-LEFT_OUT = ("bench/", "benchbin", "out2/", "docs/pictures/")
+LEFT_OUT = ("bench/", "docs/pictures/")
 # The lines at the top of the spec that scripts/build-srpm.sh fills in.
 FILLED = re.compile(r"^%global (app_version|app_release|commit|commit_day) .*$", re.MULTILINE)
 

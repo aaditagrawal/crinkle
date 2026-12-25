@@ -1,6 +1,5 @@
-# Crinkle's own licence, as an SPDX expression; its text belongs in packaging/licenses/crinkle.txt. Not decided yet:
-# scripts/copr-publish.py refuses while the committed line says UNDECIDED or the text is missing.
-%global app_license LicenseRef-UNDECIDED
+# Crinkle's own licence, as an SPDX expression; its text is LICENSE.
+%global app_license MIT
 # scripts/build-srpm.sh fills in these four.
 %global app_version 0
 %global app_release 0
@@ -20,8 +19,8 @@ Version:        %{app_version}
 Release:        %{app_release}%{?dist}
 Summary:        Music player for Navidrome servers
 # After Crinkle itself: Blood's library, a Wayland protocol in it, the crates in wgpu-native, and the fonts.
-License:        %{app_license} AND MIT AND Apache-2.0 AND (Apache-2.0 WITH LLVM-exception) AND BSD-3-Clause AND CC0-1.0 AND HPND-sell-variant AND ISC AND OFL-1.1 AND SunPro AND Unicode-3.0 AND Zlib
-URL:            https://copr.fedorainfracloud.org/coprs/aaditagrawal/apps/
+License:        %{app_license} AND Apache-2.0 AND (Apache-2.0 WITH LLVM-exception) AND BSD-3-Clause AND CC0-1.0 AND HPND-sell-variant AND ISC AND OFL-1.1 AND SunPro AND Unicode-3.0 AND Zlib
+URL:            https://github.com/aaditagrawal/crinkle
 Source0:        crinkle-%{version}.tar.gz
 Source1:        https://github.com/anomalyco/blood/releases/download/v%{blood_version}/blood-%{blood_version}-linux-x86_64.tar.gz
 Source2:        blood-packages-%{blood_version}.tar.xz

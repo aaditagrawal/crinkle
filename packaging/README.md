@@ -9,7 +9,7 @@ the media controls all match on that name.
 | --- | --- |
 | the built binary | `bin/crinkle` |
 | `packaging/linux/crinkle.desktop` | `share/applications/crinkle.desktop` |
-| `packaging/linux/com.crinkle.player.metainfo.xml` | `share/metainfo/com.crinkle.player.metainfo.xml` |
+| `packaging/linux/io.github.aaditagrawal.Crinkle.metainfo.xml` | `share/metainfo/io.github.aaditagrawal.Crinkle.metainfo.xml` |
 | `app/assets/icon/hicolor/` (the whole tree) | `share/icons/hicolor/` |
 | `packaging/licenses/`: the licences of Blood, of a Wayland protocol its `ui` contains, and of the Rust crates inside wgpu-native | `share/licenses/crinkle/` |
 
@@ -31,8 +31,3 @@ No plist key forces dark; the window sets it. No other permission text belongs i
 ## Icon
 
 `uv run --script app/assets/icon/draw.py` rewrites every icon file. Edit the script, never the output.
-
-## Still open
-
-The metainfo has no homepage, developer, project licence or release entry, because none has been decided.
-`appstreamcli validate --no-net` fails on the missing homepage until then.

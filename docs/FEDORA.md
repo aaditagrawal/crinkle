@@ -25,10 +25,6 @@ which dnf proposes by itself.
 
 Steps 2, 4 and 5 also happen on GitHub when a tag `vVERSION` is pushed (`.github/workflows/copr.yml`).
 
-Steps 4 and 5 refuse until Crinkle's licence is decided. That takes a commit with two things: the line `app_license` in
-`packaging/rpm/crinkle.spec`, and the licence's text as `packaging/licenses/crinkle.txt`. Nothing outside the commit can set it. Steps 2 and
-3 work before that.
-
 ## Credentials
 
 <https://copr.fedorainfracloud.org/api/> shows a block of text that begins with `[copr-cli]`. Save it as a file only you can read
@@ -41,7 +37,7 @@ COPR builds have no network, so it brings everything, 139 MB in all:
 
 | File | What | How it is checked |
 | --- | --- | --- |
-| `crinkle-VERSION.tar.gz` | the commit without `bench/`, `benchbin`, `out2/` and `docs/pictures/` | against git |
+| `crinkle-VERSION.tar.gz` | the commit without `bench/` and `docs/pictures/` | against git |
 | `blood-0.0.22-linux-x86_64.tar.gz` | the compiler, 132 MB, as its makers released it | `packaging/rpm/sources.txt` |
 | `blood-packages-0.0.22.tar.xz` | the packages in `package.lock`, unpacked, with Blood's receipts | by Blood when packed, then `sources.txt` |
 | `wgpu-native-29.0.1.1.tar.xz` | the graphics library and its crates; those only other systems need are empty | `sources.txt` |

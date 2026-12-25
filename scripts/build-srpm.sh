@@ -24,10 +24,10 @@ trap 'chmod -R u+w "$work"; rm -rf "$work"' EXIT
 mkdir "$work/sources" "$work/home"
 
 # Everything below follows the revision, not the folder this script lies in. What the package does not need stays out: the
-# comparison with other players, and the pictures and a program that were committed once. LEFT_OUT in scripts/copr-publish.py
+# comparison with other players, and the pictures. LEFT_OUT in scripts/copr-publish.py
 # names the same.
 archive() {
-  git archive --prefix="$1" "$commit" -- . ':(exclude)bench' ':(exclude)benchbin' ':(exclude)out2' ':(exclude)docs/pictures'
+  git archive --prefix="$1" "$commit" -- . ':(exclude)bench' ':(exclude)docs/pictures'
 }
 archive "" | tar -x -C "$work" --one-top-level=tree
 tree=$work/tree

@@ -1,13 +1,29 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>com.crinkle.player</id>
+  <id>io.github.aaditagrawal.Crinkle</id>
   <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
   <name>Crinkle</name>
   <summary>Play music from your Navidrome server</summary>
   <description>
     <p>Crinkle plays the music on a Navidrome server. FLAC and WAV files arrive as they are, without gaps between songs.</p>
     <p>It needs a Navidrome server and an account on it.</p>
   </description>
+  <developer id="io.github.aaditagrawal">
+    <name>aaditagrawal</name>
+  </developer>
+  <url type="homepage">https://github.com/aaditagrawal/crinkle</url>
+  <url type="bugtracker">https://github.com/aaditagrawal/crinkle/issues</url>
+  <url type="vcs-browser">https://github.com/aaditagrawal/crinkle</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Home, a visualiser, now playing and the sign-in page</caption>
+      <image>https://raw.githubusercontent.com/aaditagrawal/crinkle/main/docs/pictures/crinkle.png</image>
+    </screenshot>
+  </screenshots>
+  <releases>
+    <release version="0.1.0" date="2026-12-25"/>
+  </releases>
   <launchable type="desktop-id">crinkle.desktop</launchable>
   <provides>
     <binary>crinkle</binary>
