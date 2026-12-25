@@ -64,6 +64,9 @@ pub fn stage(s: State, mut sh: ui.app.Shell<Win, Msg>, bell: i32) {
             visible: !s.quitting }
         motion: if s.board.calm { .Reduced } else { .Full }
     })
+    // Without this the toolkit closes the window and its display first, and then says so: too late for the board's pane,
+    // which lives on them. On the Mac the close button only hides the window.
+    if std.os.target() is .Linux { sh.on_close(.Quit) }
     // Asking after the window takes the X server six answers, too much for every picture of the board.
     if !s.board.quiet { sh.on_change() { info => .Window(info) } }
     sh.on_quit(.Quit)

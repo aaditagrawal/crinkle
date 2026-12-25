@@ -101,10 +101,13 @@ test "a minimised window is known by the events on their way to the toolkit" {
         for (kind, hidden) in [(18u8, true), (12u8, true), (19u8, false), (146u8, true), (19u8, false)] {
             let event: [u8; 32] = [0; 32]
             event[0] = kind
+            event[8] = 0x42
+            event[11] = 0x1
             assert (try std.sys.Net.send(server, event)) is .Ok(_)
             assert XkbTestSys.poll(connection).is_some() && is_hidden() == hidden
             assert has_stirred() && !has_stirred()
         }
+        assert native_window() == pane.Native.X11 { window: 0x1000042 }
         std.sys.Net.close_quiet(move server)
         std.sys.Net.close_quiet(move ours)
     }

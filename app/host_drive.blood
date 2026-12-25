@@ -11,7 +11,7 @@ namespace app.drive
 pub fn main() -> u8 {
     provide { app.KeySys } { app.stand_in() }
     provide {
-        ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, desk.Host, sound.Native, store.Native, app.KeySys,
+        ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, desk.Host, sound.Native, store.Native, app.KeySys, pane.Sys,
         http.DnsLookup, http.Client.Reactor(nav.network()), http.Client.DecompressWith(nav.unpacking()),
     } {
         try { run()? } catch { _ => {
@@ -31,7 +31,7 @@ struct Stage {
 }
 
 fn run() -> u8
-    needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, std.sys.Random, std.sys.Process, http.Client, store.Disk, sound.AlsaSys, sound.QueueSys, desk.Panel, app.KeySys, desk.Sys, desk.FontSys }
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, std.sys.Random, std.sys.Process, http.Client, store.Disk, sound.AlsaSys, sound.QueueSys, desk.Panel, app.KeySys, pane.Sys, desk.Sys, desk.FontSys }
     fails { std.sys.IoError, store.NoHome, core.OpenError } {
     let args = std.os.args()
     if args.is_empty() { say("which folder?"); return 2 }
@@ -71,7 +71,7 @@ fn run() -> u8
 fn ms_since(t: u64) -> u64 { (std.perf.now_ns() - t) / 1_000_000 }
 
 fn steps(args: Vec<str>, c: core.Core, d: desk.Desk, shop: app.Shop, bell: app.Bell)
-    needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, desk.Panel, app.KeySys } {
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, desk.Panel, app.KeySys, pane.Sys, std.sys.Unix } {
     let began = std.perf.now_ns()
     let g = Stage { r: ui.app.Runner.open_headless<app.Win, app.Msg>(), s: app.State.blank(), h: app.Host.new() }
     defer g.r.close()
@@ -104,7 +104,7 @@ fn number(s: str) -> u64 { std.num.parse_u64(s) ?? 0 }
 
 /// Turns the loop until `done`, for at most `most_ms`. False when it never was.
 fn turn_until(mut g: Stage, most_ms: u64, c: core.Core, d: desk.Desk, shop: app.Shop, bell: app.Bell, done: (app.State) -> bool) -> bool
-    needs { ui.WindowHost, std.sys.Net, std.sys.Clock, desk.Panel, app.KeySys } {
+    needs { ui.WindowHost, std.sys.Net, std.sys.Clock, desk.Panel, app.KeySys, pane.Sys, std.sys.Unix } {
     let t = std.perf.now_ns()
     while !done(g.s) {
         if ms_since(t) >= most_ms { return false }
@@ -117,7 +117,7 @@ fn turn_until(mut g: Stage, most_ms: u64, c: core.Core, d: desk.Desk, shop: app.
 }
 
 fn step(mut g: Stage, word: str, rest: str, folder: str, c: core.Core, d: desk.Desk, shop: app.Shop, bell: app.Bell) -> bool
-    needs { ui.WindowHost, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Stdio, desk.Panel, app.KeySys } {
+    needs { ui.WindowHost, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Stdio, desk.Panel, app.KeySys, pane.Sys, std.sys.Unix } {
     let msg: Option<app.Msg> = match word {
         "home" => .Some(.Open(.Home))
         "albums" => .Some(.Open(.Albums))

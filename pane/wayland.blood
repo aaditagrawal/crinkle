@@ -1,0 +1,282 @@
+/// The pane on Wayland: a `wl_subsurface` over the program's surface, without a region for input, so the pointer passes
+/// through. It lives on the toolkit's connection, for it has to, but with a queue of events of its own.
+///
+/// Two pictures lie in memory shared with the compositor; the one it does not hold is painted next. Taking the pane up or
+/// away is part of a commit of the window's own surface, so both change in one frame.
+namespace pane
+
+// What the compositor says is written into numbers of 64 bits in a row, which outlive every call. Each object that speaks
+// has a slot of them: what it is, and what it said.
+priv const REGISTRY: u64 = 1
+priv const FRAME: u64 = 2
+priv const BUFFER: u64 = 3
+/// The registry: name and version of the compositor, the subcompositor and the shared memory.
+priv const AT_REGISTRY: u64 = 0
+/// The last frame: whether it was shown, and at which millisecond.
+priv const AT_FRAME: u64 = 4
+/// Two buffers: whether the compositor holds it.
+priv const AT_BUFFERS: u64 = 7
+priv const SLOTS: u64 = 11
+
+@target(os: "linux")
+@c_fn("crinkle_pane_event")
+pub fn on_event(slot: u64, _proxy: u64, opcode: u32, _message: u64, args: u64) -> i32 {
+    provide { std.Unsafe } {
+        provide { Sys } {
+            let to = std.ffi.MutPtr<u64>.from_raw(slot)
+            let said = std.ffi.Ptr<u64>.from_raw(args)
+            let what = to.read()
+            if opcode != 0 { return 0 }
+            if what == REGISTRY {
+                let names = [c"wl_compositor", c"wl_subcompositor", c"wl_shm"]
+                for i in 0u64..3 { if Sys.compare(said.read_at(1), names[i]) == 0 { to.write_at(1 + i, (said.read() & 0xFFFFFFFF) | said.read_at(2) << 32) } }
+            } else if what == FRAME {
+                to.write_at(1, 1)
+                to.write_at(2, said.read() & 0xFFFFFFFF)
+            } else if what == BUFFER { to.write_at(1, 0) }
+            0
+        }
+    }
+}
+
+struct Way {
+    display: u64
+    parent: u64
+    fd: i32
+    queue: u64
+    slots: u64
+    /// What the compositor offers: itself, its subcompositor and its shared memory.
+    registry: u64 = 0
+    compositor: u64 = 0
+    subcompositor: u64 = 0
+    shm: u64 = 0
+    surface: u64 = 0
+    sub: u64 = 0
+    /// Both pictures, one after the other, with a border where the pane had to be larger than the picture.
+    at: u64 = 0
+    w: u32 = 0
+    h: u32 = 0
+    buffers: [u64; 2] = [0; 2]
+    leaves: Leaves = Leaves {}
+    /// Where the picture begins in them, and how large it is.
+    left: u32 = 0
+    top: u32 = 0
+    spot: Spot = Spot {}
+    frame: u64 = 0
+    seen_ns: u64 = 0
+    /// This thread said it would read, and has to.
+    braced: bool = false
+    broken: bool = false
+}
+
+priv fn Way.slot(p: Way, i: u64) -> u64 needs { Sys } {
+    let n: u64 = 0
+    let _ = Sys.look(mut n, p.slots + i * 8, 8)
+    n
+}
+
+priv fn Way.set_slot(p: Way, i: u64, n: u64) needs { Sys } {
+    let b: [u8; 8] = [0; 8]
+    for k in 0u64..8 { b[k] = (n >> (8 * k).to_u32() & 255).to_u8() }
+    let _ = Sys.copy(p.slots + i * 8, b, 8)
+}
+
+/// Listens to an object with the slot at `i`.
+priv fn Way.hear(p: Way, proxy: u64, i: u64, what: u64) needs { Sys } {
+    p.set_slot(i, what)
+    p.set_slot(i + 1, 0)
+    let _ = Sys.listen(proxy, Sys.handler(), p.slots + i * 8, 0)
+}
+
+/// A request that makes nothing.
+priv fn ask(proxy: u64, opcode: u32, args: [u64]) needs { Sys } { let _ = Sys.request(proxy, opcode, 0, Sys.version(proxy), 0, args) }
+
+/// A request that makes something of kind `what`. The place for its number is the first argument.
+priv fn make(proxy: u64, opcode: u32, what: std.ffi.Ptr<()>, args: [u64]) -> u64 needs { Sys } {
+    Sys.request(proxy, opcode, what.raw(), Sys.version(proxy), 0, args)
+}
+
+/// The request that ends an object, which is the first of all that have one here but the pool.
+priv fn end(mut proxy: u64, opcode: u32 = 0) needs { Sys } {
+    if proxy != 0 { let _ = Sys.request(proxy, opcode, 0, Sys.version(proxy), 1, [0]) }
+    proxy = 0
+}
+
+priv fn Way.bind(p: Way, i: u64, what: std.ffi.Ptr<()>, name: std.ffi.CStr, least: u32, most: u32) -> u64 needs { Sys } {
+    let said = p.slot(AT_REGISTRY + 1 + i)
+    let version = std.num.min<u32>((said >> 32).to_u32(), most)
+    if version < least { return 0 }
+    Sys.request(p.registry, 0, what.raw(), version, 0, [said & 0xFFFFFFFF, name.as_ptr(), version.to_u64(), 0])
+}
+
+/// The least a compositor must have: surfaces that say in pixels what changed, and one over the other.
+fn Way.open(display: u64, parent: u64) -> Option<Way> needs { Sys } {
+    if display == 0 || parent == 0 { return .None }
+    let p = Way { display, parent, fd: Sys.fd(display), queue: Sys.queue(display), slots: Sys.room(SLOTS, 8) }
+    let mine = Sys.wrapper(display)
+    Sys.use_queue(mine, p.queue)
+    p.registry = make(mine, 1, Sys.a_registry(), [0])
+    Sys.wrapper_end(mine)
+    p.hear(p.registry, AT_REGISTRY, REGISTRY)
+    let _ = Sys.round_trip(display, p.queue)
+    p.compositor = p.bind(0, Sys.a_compositor(), c"wl_compositor", 4, 4)
+    p.subcompositor = p.bind(1, Sys.a_subcompositor(), c"wl_subcompositor", 1, 1)
+    p.shm = p.bind(2, Sys.a_shm(), c"wl_shm", 1, 1)
+    if p.compositor == 0 || p.subcompositor == 0 || p.shm == 0 {
+        p.close()
+        return .None
+    }
+    p.surface = make(p.compositor, 0, Sys.a_surface(), [0])
+    p.sub = make(p.subcompositor, 1, Sys.a_subsurface(), [0, p.surface, parent])
+    // The pointer finds nothing here.
+    let nothing = make(p.compositor, 1, Sys.a_region(), [0])
+    ask(p.surface, 5, [nothing])
+    end(mut nothing)
+    .Some(move p)
+}
+
+priv fn Way.make_room(mut p: Way, w: u32, h: u32) -> bool needs { Sys } {
+    p.free_room()
+    let line = w.to_u64() * 4
+    let one = line * h.to_u64()
+    // Closed in programs this one starts.
+    let fd = Sys.memory(c"crinkle pane", 1)
+    if fd < 0 { return false }
+    defer { let _ = Sys.close(fd) }
+    if Sys.size(fd, (one * 2).to_i64()) != 0 { return false }
+    // To read and write, shared.
+    let at = Sys.map(0, one * 2, 3, 1, fd, 0)
+    if at == std.u64.MAX { return false }
+    p.at = at
+    p.w = w
+    p.h = h
+    let pool = make(p.shm, 0, Sys.a_pool(), [0, fd.to_u64(), one * 2])
+    for i in 0u64..2 {
+        // Blue first, and a byte nobody looks at.
+        p.buffers[i] = make(pool, 0, Sys.a_buffer(), [0, i * one, w.to_u64(), h.to_u64(), line, 1])
+        p.hear(p.buffers[i], AT_BUFFERS + i * 2, BUFFER)
+    }
+    end(mut pool, 1)
+    true
+}
+
+fn Way.free_room(mut p: Way) needs { Sys } {
+    if p.at == 0 { return }
+    for i in 0u64..2 {
+        let b = p.buffers[i]
+        end(mut b)
+        p.buffers[i] = 0
+    }
+    let _ = Sys.unmap(p.at, p.w.to_u64() * p.h.to_u64() * 8)
+    p.at = 0
+}
+
+/// Puts the newest picture into a buffer that is free and gives it to the compositor, for its next frame. False when that
+/// holds both. The last one is the best, for it lacks the least.
+priv fn Way.give(mut p: Way, mut g: Ground, px: [u8], side: u32) -> bool needs { Sys } {
+    let last = p.leaves.last
+    let i = if p.slot(AT_BUFFERS + last * 2 + 1) == 0 { last } else if p.slot(AT_BUFFERS + 3 - last * 2) == 0 { 1 - last } else { return false }
+    let part = p.leaves.turn_to(i, mut g, px, side)
+    p.set_slot(AT_BUFFERS + i * 2 + 1, 1)
+    p.drop_frame()
+    p.frame = make(p.surface, 3, Sys.a_callback(), [0])
+    p.hear(p.frame, AT_FRAME, FRAME)
+    ask(p.surface, 1, [p.buffers[i], 0, 0])
+    // One damaged part costs a compositor less than many small ones.
+    ask(p.surface, 9, [(p.left + part.x).to_u64(), (p.top + part.y).to_u64(), part.w.to_u64(), part.h.to_u64()])
+    ask(p.surface, 6, [0])
+    true
+}
+
+priv fn Way.drop_frame(mut p: Way) needs { Sys } {
+    if p.frame != 0 { Sys.forget(p.frame) }
+    p.frame = 0
+}
+
+/// Lays the pane over the window, in one frame with everything else the window shows.
+fn Way.sit(mut p: Way, s: Spot, mut g: Ground, px: [u8]) -> bool needs { Sys } {
+    // The compositor counts in units of `t` pixels. One that shows them at one and a half or one and three quarters would
+    // begin the pane between two of its own pixels, unless that is a whole number of fours.
+    let t = std.num.max<u32>(s.times, 1)
+    let step = t * 4
+    let x = s.x / step * step
+    let y = s.y / step * step
+    let w = (s.x + s.w + step - 1) / step * step - x
+    let h = (s.y + s.h + step - 1) / step * step - y
+    let _ = Sys.dispatch(p.display, p.queue)
+    // Pictures the compositor still holds from the last time are left to it.
+    let held = p.slot(AT_BUFFERS + 1) != 0 && p.slot(AT_BUFFERS + 3) != 0
+    if (p.w != w || p.h != h || p.at == 0 || held) && !p.make_room(w, h) { return false }
+    p.left = s.x - x
+    p.top = s.y - y
+    p.spot = s
+    let line = w.to_u64() * 4
+    let one = line * h.to_u64()
+    g.fill(p.at, one / 2)
+    let corner = p.at + p.top.to_u64() * line + p.left.to_u64() * 4
+    p.leaves = Leaves.new([corner, corner + one], line, s.w, s.h)
+    ask(p.sub, 4, [0])
+    ask(p.surface, 8, [t.to_u64()])
+    ask(p.sub, 1, [(x / t).to_u64(), (y / t).to_u64()])
+    ask(p.surface, 9, [0, 0, w.to_u64(), h.to_u64()])
+    if !p.give(mut g, px, 1) { return false }
+    ask(p.parent, 6, [0])
+    ask(p.sub, 5, [0])
+    let _ = Sys.flush(p.display)
+    Sys.error(p.display) == 0
+}
+
+fn Way.show(mut p: Way, mut g: Ground, px: [u8], marks: [u64], side: u32) needs { Sys } {
+    p.leaves.mark(marks)
+    if p.give(mut g, px, side) { let _ = Sys.flush(p.display) }
+    if Sys.error(p.display) != 0 { p.broken = true }
+}
+
+fn Way.is_seen(mut p: Way) -> bool needs { Sys } {
+    if Sys.dispatch(p.display, p.queue) < 0 { p.broken = true }
+    if p.frame == 0 { return true }
+    if p.slot(AT_FRAME + 1) == 0 { return false }
+    let now = std.perf.now_ns()
+    let ago = ((now / 1_000_000).to_u32().wrapping_sub(p.slot(AT_FRAME + 2).to_u32())).to_u64()
+    p.seen_ns = if ago < 100 { now - ago * 1_000_000 } else { 0 }
+    p.drop_frame()
+    true
+}
+
+/// Says that this thread is about to read, as all threads that share the connection do before they sleep. -1 when there is
+/// something to look at already.
+fn Way.brace(mut p: Way) -> i32 needs { Sys } {
+    if p.braced { return p.fd }
+    if Sys.prepare(p.display, p.queue) != 0 { return -1 }
+    let _ = Sys.flush(p.display)
+    p.braced = true
+    p.fd
+}
+
+fn Way.unbrace(mut p: Way) needs { Sys } {
+    if !p.braced { return }
+    p.braced = false
+    if wait_on(p.fd, -1, 0).0 { if Sys.read(p.display) < 0 { p.broken = true } } else { Sys.cancel(p.display) }
+}
+
+/// Takes the pane away with the next picture of the window: until that is committed this waits with it.
+fn Way.hide(mut p: Way) needs { Sys } {
+    ask(p.sub, 4, [0])
+    ask(p.surface, 1, [0, 0, 0])
+    ask(p.surface, 6, [0])
+    p.drop_frame()
+}
+
+fn Way.close(mut p: Way) needs { Sys } {
+    if p.braced { Sys.cancel(p.display) }
+    p.braced = false
+    p.drop_frame()
+    end(mut p.sub)
+    end(mut p.surface)
+    p.free_room()
+    for one in [p.shm, p.compositor, p.registry] { if one != 0 { Sys.forget(one) } }
+    end(mut p.subcompositor)
+    Sys.queue_end(p.queue)
+    Sys.room_end(p.slots)
+    let _ = Sys.flush(p.display)
+}

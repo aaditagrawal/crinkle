@@ -1,0 +1,249 @@
+/// The pane on X11: a window without a frame inside the program's own, on a connection of its own. It asks for no key, no
+/// button and no pointer, so all of them go to the window behind it.
+///
+/// The painter writes into memory the server reads too (MIT-SHM). The server keeps the picture in a pixmap, which is also
+/// what it fills the pane with when something that lay over it goes, and brings what changed onto the screen with the
+/// next refresh (Present).
+namespace pane
+
+/// The numbers this connection gives, from its first one on.
+priv const CHILD: u32 = 1
+priv const BRUSH: u32 = 2
+priv const REGION: u32 = 3
+priv const NOTES: u32 = 4
+priv const SEGMENT: u32 = 5
+priv const PICTURE: u32 = 6
+/// `IPC_RMID`.
+priv const REMOVE: i32 = 0
+
+struct X11 {
+    wire: Wire
+    screen: Screen
+    /// The program's window.
+    window: u32
+    shm: u8 = 0
+    present: u8 = 0
+    fixes: u8 = 0
+    /// The server takes the shared memory itself for its pixmap, so nothing has to be copied into one.
+    same: bool = false
+    /// The shared memory: where it is here, and its size in pixels.
+    at: u64 = 0
+    w: u32 = 0
+    h: u32 = 0
+    /// The last picture handed over, and the last one the screen had.
+    given: u32 = 0
+    shown: u32 = 0
+    seen_ns: u64 = 0
+    /// The window is minimised; the pane is behind other windows.
+    gone: bool = false
+    /// The server said no to something.
+    refused: bool = false
+    covered: bool = false
+    /// Room for requests and for what comes back.
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+    asks: u32 = 0
+    packet: Vec<u8> = []
+}
+
+/// The least a server must have for `window`: its own memory shared, pictures timed to the screen, plain pixels.
+fn X11.open(display: str, authority: [u8], window: u32) -> X11 needs { std.sys.Unix, Sys } fails { No } {
+    let .Some((wire, screen)) = move Wire.dial(display, authority) else { fail if display_number(display) is .None { No.Never } else { No.NotNow } }
+    let x = X11 { wire: move wire, screen, window }
+    x.shm = x.extension("MIT-SHM")
+    x.fixes = x.extension("XFIXES")
+    x.present = x.extension("Present")
+    if !screen.plain || x.shm == 0 || x.fixes == 0 || x.present == 0 { fail x.give_up() }
+    // Which version we speak; before that they answer nothing else.
+    x.ask(x.fixes, 0, [5, 0])
+    let _ = x.reply()
+    x.ask(x.present, 0, [1, 0])
+    let _ = x.reply()
+    x.ask(x.shm, 0, [])
+    x.same = if x.reply() is .Some(b) { b[1] != 0 && b[16] == 2 } else { false }
+    // Only a window as deep as the screen can take a copy of the picture.
+    x.ask(14, 0, [window])
+    let fits = if x.reply() is .Some(b) { b[1].to_u32() == screen.depth } else { false }
+    if !fits { fail x.give_up() }
+    // Whether it is minimised.
+    x.ask(2, 0, [window, 0x800, 0x20000])
+    // The pane: no ground of its own yet, and only a word when it is covered.
+    x.ask(1, 0, [x.id(CHILD), window, 0, 1 | 1 << 16, 1 << 16, 0, 0x801, 0, 0x10000])
+    x.ask(55, 0, [x.id(BRUSH), window, 0x10000, 0])
+    x.ask(x.fixes, 5, [x.id(REGION)])
+    x.ask(x.present, 3, [x.id(NOTES), x.id(CHILD), 2])
+    if !x.settle() { fail x.give_up() }
+    x
+}
+
+/// Why it broke, or what it lacks: a server that did not answer in time may do so later.
+fn X11.why(x: X11) -> No { if x.wire.broken && !x.refused { .NotNow } else { .Never } }
+
+priv fn X11.give_up(mut x: X11) -> No needs { Sys } {
+    let why = x.why()
+    x.close()
+    why
+}
+
+priv fn X11.id(x: X11, which: u32) -> u32 { x.screen.base + which }
+
+/// Writes a request down. It goes out with the next `X11.go`.
+priv fn X11.ask(mut x: X11, major: u8, minor: u8, words: [u32]) {
+    x.out.push_byte(major)
+    x.out.push_byte(minor)
+    x.out.push_u16_le(words.len().to_u16() + 1)
+    for w in words { x.out.push_u32_le(w) }
+    x.asks += 1
+}
+
+priv fn X11.go(mut x: X11) needs { Sys } {
+    if x.asks > 0 { x.wire.say(x.out, x.asks) }
+    x.out.clear()
+    x.asks = 0
+}
+
+/// The number of an extension's requests, or 0.
+priv fn X11.extension(mut x: X11, name: str) -> u8 needs { Sys } {
+    let text = std.bytes.Bytes.new()
+    text.push_str(name)
+    pad(mut text)
+    let words: Vec<u32> = [name.len().to_u32()]
+    for i in 0..text.len() / 4 { words.push(u32_at(text, i * 4)) }
+    x.ask(98, 0, words)
+    if x.reply() is .Some(b) { if b[8] != 0 { b[9] } else { 0 } } else { 0 }
+}
+
+/// Takes one packet that is no answer.
+priv fn X11.note(mut x: X11) {
+    let b = x.packet.view_of()
+    match b[0] & 127 {
+        0 => {
+            x.refused = true
+            x.wire.broken = true
+        }
+        15 => x.covered = b[8] == 2
+        17 => x.wire.broken = true
+        18 => x.gone = true
+        19 => x.gone = false
+        35 => if b[1] == x.present && u16_at(b, 8) == 1 {
+            let which = u32_at(b, 20)
+            if which == x.given {
+                x.shown = which
+                x.seen_ns = (u32_at(b, 24).to_u64() | u32_at(b, 28).to_u64() << 32) * 1000
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Sends what is written down and waits for the answer to its last request.
+priv fn X11.reply(mut x: X11) -> Option<Vec<u8>> needs { Sys } {
+    x.go()
+    while x.wire.hear(mut x.packet, 300) {
+        if x.packet[0] == 1 { return .Some(x.packet.clone()) }
+        x.note()
+        if x.wire.broken { return .None }
+    }
+    x.wire.broken = true
+    .None
+}
+
+/// Has the server do everything asked so far. False when it refused something.
+priv fn X11.settle(mut x: X11) -> bool needs { Sys } {
+    x.ask(43, 0, [])
+    let done = x.reply() is .Some(_)
+    done && !x.wire.broken
+}
+
+/// Shares memory for a picture of `w` by `h`, and has the server keep one of that size.
+priv fn X11.make_room(mut x: X11, w: u32, h: u32) -> bool needs { Sys } {
+    x.free_room()
+    let n = w.to_u64() * h.to_u64() * 4
+    // `IPC_PRIVATE`, made anew, for this user alone.
+    let id = Sys.shared_new(0, n, 512 | 384)
+    if id < 0 { return false }
+    let at = Sys.shared_at(id, 0, 0)
+    if at == std.u64.MAX {
+        let _ = Sys.shared_do(id, REMOVE, 0)
+        return false
+    }
+    x.at = at
+    x.w = w
+    x.h = h
+    // A pixmap may be drawn on, so the server wants to write where it lies. Otherwise it only reads.
+    x.ask(x.shm, 1, [x.id(SEGMENT), id.to_u32(), if x.same { 0 } else { 1 }])
+    if x.same { x.ask(x.shm, 5, [x.id(PICTURE), x.window, w | h << 16, x.screen.depth, x.id(SEGMENT), 0]) } else { x.ask(53, x.screen.depth.to_u8(), [x.id(PICTURE), x.window, w | h << 16]) }
+    let fine = x.settle()
+    // Both sides hold it now, or nobody ever will: it goes with the last of them, however the program ends.
+    let _ = Sys.shared_do(id, REMOVE, 0)
+    fine
+}
+
+fn X11.free_room(mut x: X11) needs { Sys } {
+    if x.at == 0 { return }
+    x.ask(x.shm, 2, [x.id(SEGMENT)])
+    x.ask(54, 0, [x.id(PICTURE)])
+    x.go()
+    let _ = Sys.shared_leave(x.at)
+    x.at = 0
+}
+
+/// Writes the parts into the shared memory and has the server take them.
+priv fn X11.put(mut x: X11, mut g: Ground, px: [u8], parts: [Patch]) needs { Sys } {
+    let line = x.w.to_u64() * 4
+    for p in parts {
+        g.write(px, line, p, x.at, line)
+        if x.same { continue }
+        let corner = p.x | p.y << 16
+        x.ask(x.shm, 3, [x.id(PICTURE), x.id(BRUSH), x.w | x.h << 16, corner, p.w | p.h << 16, corner, x.screen.depth | 2 << 8, x.id(SEGMENT), 0])
+    }
+}
+
+/// Puts the pane at `s` with this picture in it. False when the server would not.
+fn X11.sit(mut x: X11, s: Spot, mut g: Ground, px: [u8]) -> bool needs { Sys } {
+    if (x.w != s.w || x.h != s.h || x.at == 0) && !x.make_room(s.w, s.h) { return false }
+    x.put(mut g, px, patches([], 1, s.w, s.h))
+    x.ask(2, 0, [x.id(CHILD), 1, x.id(PICTURE)])
+    x.ask(12, 0, [x.id(CHILD), 15, s.x, s.y, s.w, s.h])
+    x.ask(8, 0, [x.id(CHILD)])
+    x.covered = false
+    x.shown = x.given
+    x.settle()
+}
+
+/// Brings what changed onto the screen with its next refresh.
+fn X11.show(mut x: X11, mut g: Ground, px: [u8], marks: [u64], side: u32) needs { Sys } {
+    let parts = patches(marks, side, x.w, x.h)
+    if parts.is_empty() { return }
+    x.put(mut g, px, parts)
+    let area: Vec<u32> = [x.id(REGION)]
+    for p in parts {
+        area.push(p.x | p.y << 16)
+        area.push(p.w | p.h << 16)
+    }
+    x.ask(x.fixes, 11, area)
+    x.given = x.given.wrapping_add(1)
+    // `PresentOptionCopy`: the picture stays ours, and the next one is painted over it.
+    x.ask(x.present, 1, [x.id(CHILD), x.id(PICTURE), x.given, 0, x.id(REGION), 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0])
+    x.go()
+}
+
+/// Takes what the server said. True when the last picture was on the screen and somebody can see the next one.
+fn X11.is_seen(mut x: X11) -> bool needs { Sys } {
+    while x.wire.hear(mut x.packet, 0) { x.note() }
+    x.shown == x.given && !x.gone && !x.covered
+}
+
+/// Takes the pane away. Its last picture stays on the screen until the window draws there itself: for that moment the
+/// window has no ground, which the server would fill the hole with.
+fn X11.hide(mut x: X11) needs { Sys } {
+    x.ask(2, 0, [x.window, 1, 0])
+    x.ask(10, 0, [x.id(CHILD)])
+    x.ask(2, 0, [x.window, 2, x.screen.black])
+    let _ = x.settle()
+    x.shown = x.given
+}
+
+fn X11.close(mut x: X11) needs { Sys } {
+    x.free_room()
+    x.wire.close()
+}

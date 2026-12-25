@@ -26,8 +26,9 @@ thread never decodes, reads a file or waits for a lock held during I/O.
 - **Raise.** A second launch or a media panel brings the window forward. The toolkit has no call for that, and on Linux mapping a mapped
   window does nothing, so a window that is not in front is unmapped and mapped again: X11 and GNOME on Wayland both activate it.
 - **Visualiser.** `Host.keep_board` runs `Easel.ask` and `Easel.show` once a turn; the painter is a fork of its own beside the helpers.
-  Its bell is watched apart from the one for news, so a picture wakes the window and draws nothing else.
-- **Quit.** `.Quit` goes to core; the loop ends with `.Over`. After 1.9 s the program ends anyway.
+  Its bell is watched apart from the one for news, so a picture wakes the window and draws nothing else. Once the board stands still a `pane`
+  lies over it, and the painter needs the window no more (`pane.md`).
+- **Quit.** The board's pane closes before the window does. `.Quit` goes to core; the loop ends with `.Over`. After 1.9 s the program ends anyway.
 
 ## Environment
 

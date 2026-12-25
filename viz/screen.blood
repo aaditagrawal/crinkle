@@ -25,7 +25,13 @@ pub struct Screen {
     /// Dots with places of their own, as they were drawn last, and room for the next ones.
     lay: Vec<u64> = []
     next: Vec<u64> = []
+    /// What the last `paint` drew, for whoever shows only that. The picture is cut into squares of `PATCH` cells from its
+    /// top left corner; here are their rows, and in each a bit for every square from the left, set where something changed.
+    pub marks: Vec<u64> = []
 }
+
+/// With this many the 320 dots of the widest board have 64 squares, as many as a number has bits.
+pub const PATCH: u64 = 5
 
 /// Pictures with more pixels than this get every other row of dots in one frame and the rest in the next.
 const AT_ONCE: u64 = 1_000_000
@@ -37,7 +43,7 @@ pub fn Screen.new(cols: u64, rows: u64, cell: u64, shape: Shape) -> Screen {
     for i in 0..n { place.push(((i / cols) * cell * cols * cell * 4 + (i % cols) * cell * 4).to_u32()) }
     Screen {
         cell, width: cols * cell, height: rows * cell, pixels: Vec.filled(n * cell * cell * 4, 0), stamps: stamps_of(cell, shape)
-        shown: Vec.filled(eights(n), NEVER), place: move place, dyed: 0, coloured: false
+        shown: Vec.filled(eights(n), NEVER), place: move place, dyed: 0, coloured: false, marks: Vec.filled((rows + PATCH - 1) / PATCH, 0)
     }
 }
 
@@ -85,6 +91,7 @@ priv fn stamps_of(cell: u64, shape: Shape) -> Vec<u8> {
 /// rows, unless it is to be `whole`, because this is the last picture for a while.
 @overflow(wrap)
 pub fn Screen.paint(mut s: Screen, f: Field, whole: bool) -> bool {
+    for m in mut s.marks { m = 0 }
     if f.used > 0 { return s.scatter(f) }
     let n = f.dots()
     let half = s.width * s.height > AT_ONCE && !whole && s.dyed == f.dyed && s.coloured == f.coloured
@@ -110,6 +117,9 @@ pub fn Screen.paint(mut s: Screen, f: Field, whole: bool) -> bool {
     let one8 = std.simd.u32x8.splat(1)
     let bits: [u8; 32] = [0; 32]
     let changed = false
+    // The row of the dot that is drawn, and the first dot after it.
+    let row: u64 = 0
+    let row_end = f.cols
     let i: u64 = 0
     // Blocks of eight belong to the row they begin in.
     let skip = half && s.odd
@@ -144,6 +154,11 @@ pub fn Screen.paint(mut s: Screen, f: Field, whole: bool) -> bool {
             while mask != 0 {
                 let j = i + mask.trailing_zeros().to_u64()
                 mask = mask & (mask - 1)
+                while j >= row_end {
+                    row += 1
+                    row_end += f.cols
+                }
+                s.marks[row / PATCH] = s.marks[row / PATCH] | 1u64 << ((j + f.cols - row_end) / PATCH).to_u32()
                 let k = s.shown[j]
                 let light = (k & 127).to_f32() / LIGHTS
                 let c = if f.coloured { colour(f, (k >> 14).to_u64(), light) } else { byte_of(light * 0.97) * 0x010101 }
@@ -204,6 +219,7 @@ test "only what changed is drawn" {
     let at = (15 * 60 + 15) * 4
     assert s.pixels[at] > 240 && s.pixels[at + 3] == 255
     assert s.pixels[(10 * 60 + 10) * 4 + 3] == 0
+    assert s.marks == [1]
     // Its neighbour is still nothing.
     assert s.pixels[(15 * 60 + 25) * 4 + 3] == 0
 }

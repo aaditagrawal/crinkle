@@ -1,0 +1,88 @@
+namespace pane
+
+priv fn dark_of(byte: f64) -> f64 {
+    let s = byte / 255.0
+    if s <= 0.04045 { s / 12.92 } else { std.f64.pow((s + 0.055) / 1.055, 2.4) }
+}
+
+/// `c` at strength `a` over a grey, as a graphics card mixes them.
+priv fn mixed(c: u8, a: u8, grey: u8) -> f64 {
+    let bed = dark_of(grey.to_f64())
+    let x = bed + (dark_of(c.to_f64()) - bed) * a.to_f64() / 255.0
+    255.0 * (if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f64.pow(x, 1.0 / 2.4) - 0.055 })
+}
+
+test "a dot over the ground is mixed in light, and clear pixels are the ground itself" {
+    let g = Ground.of(1)
+    let px: Vec<u8> = []
+    for c in [0u8, 1, 12, 13, 100, 200, 255] { for a in [0u8, 1, 64, 127, 128, 254, 255] { for b in [c, 255 - c, 40, a] { px.push(b) } } }
+    let n = px.len() / 4
+    let row = g.lay(px, 0, n).to_vec()
+    assert row.len() == n
+    for i in 0..n {
+        let v = row[i]
+        assert v >> 24 == 255
+        for k in 0u64..3 {
+            let got = (v >> (16 - 8 * k).to_u32() & 255).to_f64()
+            assert std.f64.abs(got - mixed(px[i * 4 + k], px[i * 4 + 3], 1)) <= 0.502
+        }
+        // Solid ones stay to the byte.
+        if px[i * 4 + 3] == 255 { assert v & 255 == px[i * 4 + 2].to_u32() }
+    }
+    // Eight in a row that are all clear or all solid go another way, and one that begins elsewhere yet another.
+    let some: Vec<u8> = []
+    for i in 0u64..32 { for b in [90u8, 10, 200, if i < 8 { 0 } else if i < 16 { 255 } else { (i * 7).to_u8() }] { some.push(b) } }
+    let whole = g.lay(some, 0, 32).to_vec()
+    assert whole[3] == 0xFF010101 && whole[9] == 0xFF5A0AC8
+    for from in 0u64..32 { for n in 0..33 - from { assert g.lay(some, from * 4, n) == whole.view_of()[from..from + n] } }
+}
+
+test "the parts cover what is marked, once, and nothing beside it" {
+    let w: u32 = 97
+    let h: u32 = 53
+    let side: u32 = 10
+    for marks in [[0u64, 0, 0, 0, 0, 0], [1, 1, 0, 1 << 9, 0b1011, 0b1011], [std.u64.MAX, 0, std.u64.MAX, std.u64.MAX, 5, 1 << 63]] {
+        let seen: Vec<u32> = Vec.filled((w * h).to_u64(), 0)
+        let parts = patches(marks, side, w, h)
+        for p in parts {
+            assert p.x + p.w <= w && p.y + p.h <= h && p.w > 0 && p.h > 0
+            for y in p.y..p.y + p.h { for x in p.x..p.x + p.w { seen[(y * w + x).to_u64()] += 1 } }
+        }
+        for y in 0..h { for x in 0..w { assert seen[(y * w + x).to_u64()] == (marks[(y / side).to_u64()] >> (x / side) & 1).to_u32() } }
+        let all = around(parts)
+        for p in parts { assert p.x >= all.x && p.y >= all.y && p.x + p.w <= all.x + all.w && p.y + p.h <= all.y + all.h }
+    }
+    assert patches([], side, w, h) == [Patch { x: 0, y: 0, w, h }]
+    assert around([]).w == 0
+    // Rows that are alike are one part.
+    assert patches([6, 6, 6], side, w, h) == [Patch { x: 10, y: 0, w: 20, h: 30 }]
+    assert around([Patch { x: 10, y: 20, w: 5, h: 5 }, Patch { x: 3, y: 30, w: 4, h: 1 }]) == Patch { x: 3, y: 20, w: 12, h: 11 }
+}
+
+test "what is written lands where it belongs, and is carried on to the other picture" {
+    provide { Sys } {
+        let px: Vec<u8> = Vec.filled(20 * 10 * 4, 255)
+        let g = Ground.of(1)
+        // Two memories with a border around the picture.
+        let (from, to) = (Sys.room(24 * 12, 4), Sys.room(24 * 12, 4))
+        defer {
+            Sys.room_end(from)
+            Sys.room_end(to)
+        }
+        let at = (2u64 * 24 + 2) * 4
+        g.fill(to, 24 * 12)
+        g.write(px, 80, Patch { x: 3, y: 4, w: 5, h: 2 }, from + at, 96)
+        carry(from + at, Patch { x: 4, y: 4, w: 9, h: 1 }, to + at, 96)
+        for y in 0u64..12 { for x in 0u64..24 {
+            let was: u64 = if x >= 5 && x < 10 && (y == 6 || y == 7) { 0xFFFFFFFF } else { 0 }
+            assert there(from, y * 24 + x) == was
+            assert there(to, y * 24 + x) == (if y == 6 && x >= 6 && x < 15 { was } else { 0xFF010101 })
+        } }
+    }
+}
+
+priv fn there(at: u64, i: u64) -> u64 needs { Sys } {
+    let n: u64 = 0
+    let _ = Sys.look(mut n, at + i * 4, 4)
+    n
+}

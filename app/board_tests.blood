@@ -281,7 +281,7 @@ priv fn put32(mut out: Vec<u8>, x: u32) { for i in 0u32..4 { out.push(((x >> (8 
 
 /// Plays `file` in the null output and runs `body` beside a painter that hears it.
 @inline
-priv fn with_painter(move file: Vec<u8>, beats: u64, body: (Easel, sound.Deck) -> ()) needs { std.tasks.Tasks, std.sys.Unix, std.sys.Net, sound.AlsaSys, sound.QueueSys } fails { std.sys.IoError } {
+priv fn with_painter(move file: Vec<u8>, beats: u64, body: (Easel, sound.Deck) -> ()) needs { std.tasks.Tasks, std.sys.Unix, std.sys.Net, sound.AlsaSys, sound.QueueSys, pane.Sys } fails { std.sys.IoError } {
     let e = Easel.new()?
     let (engine, deck) = sound.Engine.new(sound.EngineOptions { output: .Null })
     let hand: std.sync.Channel<sound.Engine> = std.sync.Channel.new(1)
@@ -341,7 +341,7 @@ priv fn nap_ms(ms: u64) {
 }
 
 /// Plays clicks and says how many seconds after each was heard its first picture was seen.
-priv fn lateness(beats: u64) -> Vec<f64> needs { std.tasks.Tasks, std.sys.Unix, std.sys.Net, sound.AlsaSys, sound.QueueSys } fails { std.sys.IoError } {
+priv fn lateness(beats: u64) -> Vec<f64> needs { std.tasks.Tasks, std.sys.Unix, std.sys.Net, sound.AlsaSys, sound.QueueSys, pane.Sys } fails { std.sys.IoError } {
     // A click every 0.61 s, with silence between.
     let tape = viz.Tape.new(48000, 9.0)
     for i in 0u64..14 { tape.kick(0.5 + i.to_f32() * 0.61, 0.8) }
@@ -387,7 +387,7 @@ priv fn far_off(late: Vec<f64>) -> u64 {
 }
 
 test "a click is seen within 20 ms of the moment it is heard" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sound.AlsaSys, sound.QueueSys } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sound.AlsaSys, sound.QueueSys, pane.Sys } {
         let .Some(every) = (try lateness(1)).ok() else {
             assert false
             return
@@ -516,4 +516,49 @@ test "a visualiser opened while paused is one clear picture in its cover's colou
         p.turn_to(mut s, calm)
         assert p.paint(mut s.deck[0], false, 0.0, now + 300 * FRAME_NS) && s.deck[0].field.dim == 1.0 && !p.is_busy()
     }
+}
+
+test "the painter moves away from the moment of the refresh, and stays where there is room" {
+    let due: u64 = 1_000_000_000
+    let given: u64 = 990_000_000
+    // The screen had it right after it was handed over, or almost a whole refresh later: both are close to the edge.
+    assert in_step(due, given, given + 1_000_000) == due - NUDGE_NS
+    assert in_step(due, given, given + FRAME_NS - 1_000_000) == due + NUDGE_NS
+    assert in_step(due, given, given + FRAME_NS / 2) == due
+    // Nobody knows when, or it was behind something for long.
+    for seen in [0u64, given, given + 500_000_000] { assert in_step(due, given, seen) == due }
+}
+
+priv fn is_moved(by: |mut State| -> ()) -> bool {
+    let s = watching()
+    s.board.up = true
+    s.board.asked = s.board_wish()
+    let seat = s.board_seat()
+    by(mut s)
+    s.board_seat() != seat
+}
+
+test "the board keeps its seat until something moves it or lies over it" {
+    let s = watching()
+    s.board.up = true
+    s.board.asked = s.board_wish()
+    let seat = s.board_seat()
+    assert seat.clear
+    // The next song and its cover are painted where the last one was; the clock goes on.
+    s.board.asked.song += 1
+    s.board.asked.cover += 1
+    s.now_ns += 1_000_000
+    assert s.board_seat() == seat
+    // The page, the whole window, its size and scale, another design; the themes, the keyboard's frame, a still picture, no board.
+    assert is_moved() { mut s => s.page = .Home }
+    assert is_moved() { mut s => s.board.vast = true }
+    assert is_moved() { mut s => s.w += 1.0 }
+    assert is_moved() { mut s => s.board.asked.scale = 2.0 }
+    assert is_moved() { mut s => s.board.asked.kind += 1 }
+    assert is_moved() { mut s => s.dressing = true }
+    assert is_moved() { mut s => s.framing = true }
+    assert is_moved() { mut s => s.board.asked.calm = true }
+    assert is_moved() { mut s => s.board.asked = Wish {} }
+    s.dressing = true
+    assert !s.board_seat().clear
 }

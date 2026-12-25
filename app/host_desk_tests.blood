@@ -171,7 +171,7 @@ test "covers for panels: one name for one picture, and only the newest stay" {
 
 test "without a window or a token nobody is asked to bring one forward" {
     provide { KeySys } {
-        watch_window()
+        stand_in()
         assert !come_forward("") && !come_forward("a-token")
     }
 }

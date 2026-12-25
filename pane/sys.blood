@@ -1,0 +1,265 @@
+/// What this package asks the system for, and waiting for it.
+namespace pane
+
+/// Everything this package asks the system for. What only one system has is only there.
+pub shareable extern service Sys {
+    fn recv(fd: i32, mut into: [u8], flags: i32) -> i64 = "recv"
+    fn send(fd: i32, bytes: [u8], flags: i32) -> i64 = "send"
+    fn poll(mut fds: Pair, count: u64, ms: i32) -> i32 = "poll"
+    fn close(fd: i32) -> i32 = "close"
+    fn copy(to: u64, @ptr from: [u8], count: u64) -> u64 = "memcpy"
+    fn pour(to: u64, @ptr from: [u32], count: u64) -> u64 = "memcpy"
+    @target(os: "linux")
+    fn shared_new(key: i32, bytes: u64, flags: i32) -> i32 = "shmget"
+    @target(os: "linux")
+    fn shared_at(id: i32, at: u64, flags: i32) -> u64 = "shmat"
+    @target(os: "linux")
+    fn shared_leave(at: u64) -> i32 = "shmdt"
+    @target(os: "linux")
+    fn shared_do(id: i32, what: i32, with: u64) -> i32 = "shmctl"
+
+    // Libwayland, by addresses. Requests go by their number in the protocol.
+    @target(os: "linux")
+    fn queue(display: u64) -> u64 = "wl_display_create_queue"
+    @target(os: "linux")
+    fn queue_end(queue: u64) = "wl_event_queue_destroy"
+    @target(os: "linux")
+    fn wrapper(proxy: u64) -> u64 = "wl_proxy_create_wrapper"
+    @target(os: "linux")
+    fn wrapper_end(proxy: u64) = "wl_proxy_wrapper_destroy"
+    @target(os: "linux")
+    fn use_queue(proxy: u64, queue: u64) = "wl_proxy_set_queue"
+    @target(os: "linux")
+    fn version(proxy: u64) -> u32 = "wl_proxy_get_version"
+    @target(os: "linux")
+    fn request(proxy: u64, opcode: u32, makes: u64, version: u32, flags: u32, @ptr args: [u64]) -> u64 = "wl_proxy_marshal_array_flags"
+    @target(os: "linux")
+    fn listen(proxy: u64, handler: std.ffi.CFn<fn(u64, u64, u32, u64, u64) -> i32>, slot: u64, data: u64) -> i32 = "wl_proxy_add_dispatcher"
+    @target(os: "linux")
+    fn forget(proxy: u64) = "wl_proxy_destroy"
+    @target(os: "linux")
+    fn round_trip(display: u64, queue: u64) -> i32 = "wl_display_roundtrip_queue"
+    @target(os: "linux")
+    fn dispatch(display: u64, queue: u64) -> i32 = "wl_display_dispatch_queue_pending"
+    @target(os: "linux")
+    fn prepare(display: u64, queue: u64) -> i32 = "wl_display_prepare_read_queue"
+    @target(os: "linux")
+    fn read(display: u64) -> i32 = "wl_display_read_events"
+    @target(os: "linux")
+    fn cancel(display: u64) = "wl_display_cancel_read"
+    @target(os: "linux")
+    fn flush(display: u64) -> i32 = "wl_display_flush"
+    @target(os: "linux")
+    fn fd(display: u64) -> i32 = "wl_display_get_fd"
+    @target(os: "linux")
+    fn error(display: u64) -> i32 = "wl_display_get_error"
+
+    @target(os: "linux")
+    @c_symbol("crinkle_pane_event")
+    fn handler() -> std.ffi.CFn<fn(u64, u64, u32, u64, u64) -> i32>
+    @target(os: "linux")
+    @c_symbol("wl_registry_interface")
+    fn a_registry() -> std.ffi.Ptr<()>
+    @target(os: "linux")
+    @c_symbol("wl_compositor_interface")
+    fn a_compositor() -> std.ffi.Ptr<()>
+    @target(os: "linux")
+    @c_symbol("wl_subcompositor_interface")
+    fn a_subcompositor() -> std.ffi.Ptr<()>
+    @target(os: "linux")
+    @c_symbol("wl_shm_interface")
+    fn a_shm() -> std.ffi.Ptr<()>
+    @target(os: "linux")
+    @c_symbol("wl_shm_pool_interface")
+    fn a_pool() -> std.ffi.Ptr<()>
+    @target(os: "linux")
+    @c_symbol("wl_buffer_interface")
+    fn a_buffer() -> std.ffi.Ptr<()>
+    @target(os: "linux")
+    @c_symbol("wl_surface_interface")
+    fn a_surface() -> std.ffi.Ptr<()>
+    @target(os: "linux")
+    @c_symbol("wl_subsurface_interface")
+    fn a_subsurface() -> std.ffi.Ptr<()>
+    @target(os: "linux")
+    @c_symbol("wl_region_interface")
+    fn a_region() -> std.ffi.Ptr<()>
+    @target(os: "linux")
+    @c_symbol("wl_callback_interface")
+    fn a_callback() -> std.ffi.Ptr<()>
+
+    @target(os: "linux")
+    fn memory(name: std.ffi.CStr, flags: u32) -> i32 = "memfd_create"
+    @target(os: "linux")
+    fn size(fd: i32, bytes: i64) -> i32 = "ftruncate"
+    @target(os: "linux")
+    fn map(at: u64, bytes: u64, access: i32, flags: i32, fd: i32, from: i64) -> u64 = "mmap"
+    @target(os: "linux")
+    fn unmap(at: u64, bytes: u64) -> i32 = "munmap"
+    fn room(count: u64, size: u64) -> u64 = "calloc"
+    fn room_end(at: u64) = "free"
+    fn look(mut into: u64, from: u64, bytes: u64) -> u64 = "memcpy"
+    fn carry(to: u64, from: u64, bytes: u64) -> u64 = "memcpy"
+    @target(os: "linux")
+    fn compare(a: u64, b: std.ffi.CStr) -> i32 = "strcmp"
+
+    // The Mac's windows, layers and surfaces.
+    @target(os: "macos")
+    @objc_class("NSApplication")
+    fn applications() -> objc.ObjcClass
+    @target(os: "macos")
+    @objc("sharedApplication")
+    fn application(c: objc.ObjcClass) -> Obj
+    @target(os: "macos")
+    @objc("windows")
+    fn windows(app: Obj) -> Obj
+    @target(os: "macos")
+    @objc("count")
+    fn count(list: Obj) -> u64
+    @target(os: "macos")
+    @objc("objectAtIndex:")
+    fn at(list: Obj, i: u64) -> Obj
+    @target(os: "macos")
+    @objc("contentView")
+    fn content(window: Obj) -> Option<Obj>
+    @target(os: "macos")
+    @objc("occlusionState")
+    fn occlusion(window: Obj) -> u64
+    @target(os: "macos")
+    @objc("subviews")
+    fn subviews(view: Obj) -> Obj
+    @target(os: "macos")
+    @objc("isHidden")
+    fn is_hidden(view: Obj) -> bool
+    @target(os: "macos")
+    @objc("layer")
+    fn layer_of(view: Obj) -> Option<Obj>
+    @target(os: "macos")
+    @objc("isKindOfClass:")
+    fn is_kind(o: Obj, c: objc.ObjcClass) -> bool
+    @target(os: "macos")
+    @objc_class("CAMetalLayer")
+    fn metal_layers() -> objc.ObjcClass
+    @target(os: "macos")
+    @objc_class("CALayer")
+    fn layers() -> objc.ObjcClass
+    @target(os: "macos")
+    @objc("layer")
+    fn new_layer(c: objc.ObjcClass) -> Obj
+    @target(os: "macos")
+    @objc("setOpaque:")
+    fn set_opaque(l: Obj, on: bool)
+    @target(os: "macos")
+    @objc("setFrame:")
+    fn set_frame(l: Obj, move frame: objc.CgRect)
+    @target(os: "macos")
+    @objc("setContents:")
+    fn set_contents(l: Obj, picture: Option<Obj>)
+    @target(os: "macos")
+    @objc("addSublayer:")
+    fn add_layer(l: Obj, on_top: Obj)
+    @target(os: "macos")
+    @objc("removeFromSuperlayer")
+    fn take_away(l: Obj)
+    @target(os: "macos")
+    @objc("performSelector:withObject:afterDelay:")
+    fn later(o: Obj, what: Sel, with: Option<Obj>, seconds: f64)
+    @target(os: "macos")
+    @objc_class("NSObject")
+    fn objects() -> objc.ObjcClass
+    @target(os: "macos")
+    @objc("cancelPreviousPerformRequestsWithTarget:")
+    fn never_mind(c: objc.ObjcClass, o: Obj)
+    @target(os: "macos")
+    fn selector(name: std.ffi.CStr) -> Sel = "sel_registerName"
+    @target(os: "macos")
+    @objc_class("CATransaction")
+    fn transactions() -> objc.ObjcClass
+    @target(os: "macos")
+    @objc("begin")
+    fn begin(c: objc.ObjcClass)
+    @target(os: "macos")
+    @objc("setDisableActions:")
+    fn at_once(c: objc.ObjcClass, on: bool)
+    @target(os: "macos")
+    @objc("commit")
+    fn commit(c: objc.ObjcClass)
+    @target(os: "macos")
+    @objc("flush")
+    fn go_out(c: objc.ObjcClass)
+    @target(os: "macos")
+    fn retain(o: Obj) -> Obj = "objc_retain"
+    @target(os: "macos")
+    fn release(o: Obj) = "objc_release"
+    @target(os: "macos")
+    fn pool() -> u64 = "objc_autoreleasePoolPush"
+    @target(os: "macos")
+    fn pool_end(pool: u64) = "objc_autoreleasePoolPop"
+    @target(os: "macos")
+    @objc_class("NSMutableDictionary")
+    fn dictionaries() -> objc.ObjcClass
+    @target(os: "macos")
+    @objc("dictionary")
+    fn dictionary(c: objc.ObjcClass) -> Obj
+    @target(os: "macos")
+    @objc("setObject:forKey:")
+    fn put(d: Obj, value: Obj, key: Obj)
+    @target(os: "macos")
+    @objc_class("NSNumber")
+    fn numbers() -> objc.ObjcClass
+    @target(os: "macos")
+    @objc("numberWithUnsignedInt:")
+    fn number(c: objc.ObjcClass, v: u32) -> Obj
+    @target(os: "macos")
+    @c_symbol("kIOSurfaceWidth")
+    fn width_key() -> std.ffi.Ptr<Obj>
+    @target(os: "macos")
+    @c_symbol("kIOSurfaceHeight")
+    fn height_key() -> std.ffi.Ptr<Obj>
+    @target(os: "macos")
+    @c_symbol("kIOSurfaceBytesPerElement")
+    fn bytes_key() -> std.ffi.Ptr<Obj>
+    @target(os: "macos")
+    @c_symbol("kIOSurfacePixelFormat")
+    fn format_key() -> std.ffi.Ptr<Obj>
+    @target(os: "macos")
+    fn held(mut into: Option<Obj>, from: std.ffi.Ptr<Obj>, bytes: u64) -> u64 = "memcpy"
+    @target(os: "macos")
+    fn surface(like: Obj) -> Option<Obj> = "IOSurfaceCreate"
+    @target(os: "macos")
+    fn surface_line(s: Obj) -> u64 = "IOSurfaceGetBytesPerRow"
+    @target(os: "macos")
+    fn surface_at(s: Obj) -> u64 = "IOSurfaceGetBaseAddress"
+    @target(os: "macos")
+    fn surface_lock(s: Obj, how: u32, seed: u64) -> i32 = "IOSurfaceLock"
+    @target(os: "macos")
+    fn surface_unlock(s: Obj, how: u32, seed: u64) -> i32 = "IOSurfaceUnlock"
+    @target(os: "macos")
+    fn is_read(s: Obj) -> bool = "IOSurfaceIsInUse"
+}
+
+/// An Objective-C object, and the name of a method.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct Obj { priv raw: u64 }
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct Sel { priv raw: u64 }
+
+/// Two entries for `poll`: a number that is negative is passed over.
+@repr(C)
+@derive(Copy)
+struct Pair { a: i32, a_wants: i16, a_has: i16, b: i32, b_wants: i16, b_has: i16 }
+
+priv const READABLE: i16 = 1
+/// `MSG_NOSIGNAL` and `MSG_DONTWAIT`.
+priv const QUIETLY: i32 = 0x4000
+priv const AT_ONCE: i32 = 0x40
+
+/// Waits until one of the two descriptors has something to read; one below 0 is none, and `ms` below 0 waits for good. Says
+/// whether the first and whether the second has.
+fn wait_on(a: i32, b: i32, ms: i32) -> (bool, bool) needs { Sys } {
+    let p = Pair { a, a_wants: READABLE, a_has: 0, b, b_wants: READABLE, b_has: 0 }
+    if Sys.poll(mut p, 2, ms) <= 0 { return (false, false) }
+    (p.a_has != 0, p.b_has != 0)
+}

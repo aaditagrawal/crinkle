@@ -1,0 +1,64 @@
+namespace pane
+
+test "the display is one on this machine" {
+    assert display_number(":0") == Option<str>.Some("0") && display_number("unix:12.0") == Option<str>.Some("12")
+    assert display_number("far:0") is .None && display_number("") is .None && display_number(":") is .None && display_number("x") is .None
+}
+
+test "the secret is the one for this display" {
+    let b = std.bytes.Bytes.new()
+    for (number, secret) in [("7", "seven"), ("210", "right")] {
+        b.push_u16_be(256)
+        for part in ["host", number.clone(), COOKIE, secret.clone()] {
+            b.push_u16_be(part.len().to_u16())
+            b.push_str(part)
+        }
+    }
+    assert cookie_of(b, "210") == std.bytes.of_str("right")
+    assert cookie_of(b, "3").is_empty()
+    // A file cut anywhere answers nothing and does not trap.
+    for n in 0..b.len() { let _ = cookie_of(b.view_of()[0..n], "210") }
+}
+
+/// What a server says that has one screen with one way to colour it, 24 bits deep.
+priv fn greeting(red: u32, low_first: bool) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(1)
+    b.push_byte(0)
+    for n in [11u16, 0, 0] { b.push_u16_le(n) }
+    // The release, the first number of ours and the ones we may count with, a buffer nobody has.
+    for n in [1u32, 0x400000, 0x1FFFFF, 0] { b.push_u32_le(n) }
+    // The name's length, the longest request; one screen, two forms of pixels.
+    b.push_u16_le(5)
+    b.push_u16_le(65535)
+    for n in [1u8, 2, if low_first { 0 } else { 1 }, 0, 32, 32, 8, 255] { b.push_byte(n) }
+    b.push_u32_le(0)
+    b.push_str("Maker")
+    pad(mut b)
+    for form in [[1u8, 1, 32], [24, 32, 32]] {
+        for n in form { b.push_byte(n) }
+        for _ in 0u64..5 { b.push_byte(0) }
+    }
+    for n in [99u32, 1, 0xFFFFFF, 5, 0] { b.push_u32_le(n) }
+    for n in [1280u16, 800, 300, 200, 1, 1] { b.push_u16_le(n) }
+    b.push_u32_le(33)
+    for n in [0u8, 0, 24, 1] { b.push_byte(n) }
+    for n in [24u8, 0, 1, 0, 0, 0, 0, 0] { b.push_byte(n) }
+    b.push_u32_le(33)
+    for n in [4u8, 8, 0, 1] { b.push_byte(n) }
+    for n in [red, 0xFF00, 0xFF, 0] { b.push_u32_le(n) }
+    b
+}
+
+test "the greeting tells the screen, and pixels in another order are not ours" {
+    let b = greeting(0xFF0000, true)
+    assert screen_of(b) == Option<Screen>.Some(Screen { root: 99, black: 5, depth: 24, base: 0x400000, plain: true })
+    for other in [greeting(0xFF, true), greeting(0xFF0000, false)] { if screen_of(other) is .Some(s) { assert !s.plain } }
+    // Cut anywhere, or with any byte wrong, it answers something or nothing and does not trap.
+    for n in 0..b.len() { let _ = screen_of(b.view_of()[0..n]) }
+    for i in 0..b.len() {
+        let bad = b.view_of().to_vec()
+        bad[i] = 255
+        let _ = screen_of(bad)
+    }
+}

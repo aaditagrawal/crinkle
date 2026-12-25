@@ -1,5 +1,5 @@
 Workspace {
-    members: ["nav", "sound", "taste", "store", "desk", "viz", "core", "mock", "app"]
+    members: ["nav", "pane", "sound", "taste", "store", "desk", "viz", "core", "mock", "app"]
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls"], caps: [.Fs] }

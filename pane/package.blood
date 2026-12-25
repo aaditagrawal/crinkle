@@ -1,0 +1,25 @@
+/// A surface of its own for one moving picture, over the program's window: the window is not drawn for it, and the
+/// display takes only what changed. See docs/interfaces/pane.md. A program that uses it provides `pane.Sys` and lists
+/// `pane` in its `deps` with `allow_ffi: true`.
+Package {
+    name: "pane"
+    caps: [.Net]
+    deps: [Dep { name: "objc", source: .Blood, allow_ffi: true }]
+    ffi: Ffi {
+        symbols: [
+            "recv", "send", "poll", "close", "shmget", "shmat", "shmdt", "shmctl", "memfd_create", "ftruncate", "mmap", "munmap",
+            "memcpy", "calloc", "free", "strcmp", "wl_*", "crinkle_pane_*",
+            "NSApplication", "sharedApplication", "windows", "count", "objectAtIndex:", "contentView", "occlusionState", "subviews", "isHidden",
+            "layer", "isKindOfClass:", "CAMetalLayer", "CALayer", "setOpaque:", "setFrame:", "setContents:", "addSublayer:", "removeFromSuperlayer",
+            "performSelector:withObject:afterDelay:", "NSObject", "cancelPreviousPerformRequestsWithTarget:", "sel_registerName",
+            "CATransaction", "begin", "setDisableActions:", "commit", "flush", "objc_retain", "objc_release", "objc_autoreleasePoolPush",
+            "objc_autoreleasePoolPop", "NSMutableDictionary", "dictionary", "setObject:forKey:", "NSNumber", "numberWithUnsignedInt:",
+            "kIOSurface*", "IOSurface*",
+            // For the tests alone.
+            "NSWindow", "NSView", "alloc", "initWithContentRect:styleMask:backing:defer:", "setReleasedWhenClosed:", "close", "initWithFrame:",
+            "setWantsLayer:", "setLayer:", "addSubview:", "sublayers", "contents", "frame",
+        ]
+        linux: Link { libs: ["wayland-client"] }
+        macos: Link { frameworks: ["Foundation", "AppKit", "QuartzCore", "IOSurface"] }
+    }
+}

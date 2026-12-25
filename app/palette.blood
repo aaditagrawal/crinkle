@@ -35,7 +35,8 @@ pub const GLOWS: [Glow; 3] = [.Cover, .Tint, .Off]
 
 /// What lies on a picture, on an accent or on a visualiser's board, which stay as they are on every base: one step off
 /// `INK`, `PAPER` and `RAISED`, so that `dye` leaves them alone.
-pub const BOARD: ui.Color = ui.Color.srgb(1, 1, 1, 1.0)
+pub const BOARD: ui.Color = ui.Color.srgb(BOARD_GREY, BOARD_GREY, BOARD_GREY, 1.0)
+pub const BOARD_GREY: u8 = 1
 pub const CHALK: ui.Color = ui.Color.srgb(254, 254, 254, 1.0)
 pub const CHALK_BED: ui.Color = ui.Color.srgb(39, 39, 39, 1.0)
 

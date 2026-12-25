@@ -1,0 +1,93 @@
+namespace pane
+
+/// What the test needs to have a window like the toolkit's, which is never shown.
+priv extern service WindowSys {
+    @target(os: "macos")
+    @objc_class("NSWindow")
+    fn windows() -> objc.ObjcClass
+    @target(os: "macos")
+    @objc_class("NSView")
+    fn views() -> objc.ObjcClass
+    @target(os: "macos")
+    @objc("alloc")
+    fn alloc(c: objc.ObjcClass) -> Obj
+    @target(os: "macos")
+    @objc("initWithContentRect:styleMask:backing:defer:")
+    fn window(w: Obj, move frame: objc.CgRect, style: u64, backing: u64, later: bool) -> Obj
+    @target(os: "macos")
+    @objc("setReleasedWhenClosed:")
+    fn keep(w: Obj, on: bool)
+    @target(os: "macos")
+    @objc("close")
+    fn close(w: Obj)
+    @target(os: "macos")
+    @objc("initWithFrame:")
+    fn view(v: Obj, move frame: objc.CgRect) -> Obj
+    @target(os: "macos")
+    @objc("setWantsLayer:")
+    fn wants_layer(v: Obj, on: bool)
+    @target(os: "macos")
+    @objc("setLayer:")
+    fn set_layer(v: Obj, l: Obj)
+    @target(os: "macos")
+    @objc("addSubview:")
+    fn add(v: Obj, one: Obj)
+    @target(os: "macos")
+    @objc("sublayers")
+    fn sublayers(l: Obj) -> Option<Obj>
+    @target(os: "macos")
+    @objc("contents")
+    fn contents(l: Obj) -> Option<Obj>
+    @target(os: "macos")
+    @objc("frame")
+    fn frame(l: Obj) -> objc.CgRect
+}
+
+priv fn rect(x: f64, y: f64, width: f64, height: f64) -> objc.CgRect {
+    objc.CgRect { origin: objc.CgPoint { x, y }, size: objc.CgSize { width, height } }
+}
+
+/// The pixel at `i` of what the pane shows.
+priv fn shown(m: Mac, i: u64) -> u64 needs { Sys, WindowSys } {
+    let .Some(s) = WindowSys.contents(m.layer) else { return 0 }
+    let n: u64 = 0
+    let _ = Sys.look(mut n, Sys.surface_at(s) + i, 4)
+    n
+}
+
+test "on the Mac the pane is a layer over the window's, with the newest picture" {
+    if !(std.os.target() is .MacOs) { return }
+    provide { Sys, WindowSys } {
+        let pool = Sys.pool()
+        let _ = Sys.application(Sys.applications())
+        let whole = rect(0.0, 0.0, 400.0, 300.0)
+        let window = WindowSys.window(WindowSys.alloc(WindowSys.windows()), whole, 1, 2, true)
+        WindowSys.keep(window, false)
+        let .Some(root) = Sys.content(window) else { assert false; return }
+        let view = WindowSys.view(WindowSys.alloc(WindowSys.views()), whole)
+        let under = Sys.new_layer(Sys.metal_layers())
+        WindowSys.set_layer(view, under)
+        WindowSys.wants_layer(view, true)
+        WindowSys.add(root, view)
+        let .Some(m) = move Mac.open() else { assert false; return }
+        assert m.under == under && !m.is_seen()
+        let g = Ground.of(1)
+        let px: Vec<u8> = Vec.filled(60 * 20 * 4, 0)
+        assert m.sit(Spot { x: 21, y: 40, w: 60, h: 20, times: 2 }, mut g, px)
+        let .Some(over) = WindowSys.sublayers(under) else { assert false; return }
+        assert Sys.count(over) == 1 && Sys.at(over, 0) == m.layer
+        assert WindowSys.frame(m.layer) == rect(10.5, 20.0, 30.0, 10.0)
+        assert shown(m, 0) == 0xFF010101
+        // Each picture has another square, and shows the ones before it too.
+        for k in 0u64..6 {
+            let i = k * 10
+            for b in 0u64..4 { px[i * 4 + b] = 255 }
+            m.show(mut g, px, [1u64 << k.to_u32(), 0], 10)
+            for j in 0u64..6 { assert shown(m, j * 40) == (if j <= k { 0xFFFFFFFF } else { 0xFF010101 }) }
+        }
+        m.close()
+        if WindowSys.sublayers(under) is .Some(left) { assert Sys.count(left) == 0 }
+        WindowSys.close(window)
+        Sys.pool_end(pool)
+    }
+}

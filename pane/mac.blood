@@ -1,0 +1,133 @@
+/// The pane on the Mac: a layer on top of the one the window draws into. Its contents are surfaces the window server reads
+/// where they lie, so nothing is drawn or copied for a picture but what changed.
+namespace pane
+
+/// Enough that one is free while the server reads one and the next is on its way.
+priv const SURFACES: u64 = 3
+/// `NSWindowOcclusionStateVisible`.
+priv const VISIBLE: u64 = 2
+/// `BGRA`.
+priv const FORMAT: u32 = 0x42475241
+/// The pane goes one refresh after the window was told to draw, for the graphics card has to finish that first.
+priv const LEAVES_AFTER_S: f64 = 0.02
+
+struct Mac {
+    window: Obj
+    under: Obj
+    layer: Obj
+    surfaces: Vec<Obj> = []
+    w: u32 = 0
+    h: u32 = 0
+    leaves: Leaves = Leaves {}
+}
+
+/// The first window that has a layer for Metal, which is the toolkit's.
+fn Mac.open() -> Option<Mac> needs { Sys } {
+    let pool = Sys.pool()
+    defer Sys.pool_end(pool)
+    let windows = Sys.windows(Sys.application(Sys.applications()))
+    for i in 0..Sys.count(windows) {
+        let window = Sys.at(windows, i)
+        let .Some(root) = Sys.content(window) else { continue }
+        let views = Sys.subviews(root)
+        for k in 0..Sys.count(views) {
+            let .Some(under) = Sys.layer_of(Sys.at(views, k)) else { continue }
+            if Sys.is_hidden(Sys.at(views, k)) || !Sys.is_kind(under, Sys.metal_layers()) { continue }
+            let layer = Sys.retain(Sys.new_layer(Sys.layers()))
+            Sys.set_opaque(layer, true)
+            return .Some(Mac { window: Sys.retain(window), under: Sys.retain(under), layer })
+        }
+    }
+    .None
+}
+
+priv fn Mac.make_room(mut m: Mac, w: u32, h: u32) -> bool needs { Sys } {
+    m.free_room()
+    let like = Sys.dictionary(Sys.dictionaries())
+    for (key, value) in [(Sys.width_key(), w), (Sys.height_key(), h), (Sys.bytes_key(), 4), (Sys.format_key(), FORMAT)] {
+        let name: Option<Obj> = .None
+        let _ = Sys.held(mut name, key, 8)
+        if name is .Some(k) { Sys.put(like, Sys.number(Sys.numbers(), value), k) }
+    }
+    for _ in 0..SURFACES {
+        let .Some(one) = Sys.surface(like) else { return false }
+        m.surfaces.push(one)
+    }
+    m.w = w
+    m.h = h
+    true
+}
+
+priv fn Mac.free_room(mut m: Mac) needs { Sys } {
+    Sys.set_contents(m.layer, .None)
+    for one in m.surfaces { Sys.release(one) }
+    m.surfaces.clear()
+}
+
+/// Puts the newest picture into a surface that nobody reads and shows it.
+priv fn Mac.give(mut m: Mac, mut g: Ground, px: [u8], side: u32) needs { Sys } {
+    let i = (m.leaves.last + 1) % SURFACES
+    for _ in 1..SURFACES { if Sys.is_read(m.surfaces[i]) { i = (i + 1) % SURFACES } }
+    for one in m.surfaces { let _ = Sys.surface_lock(one, 0, 0) }
+    let _ = m.leaves.turn_to(i, mut g, px, side)
+    for one in m.surfaces { let _ = Sys.surface_unlock(one, 0, 0) }
+    Sys.set_contents(m.layer, .Some(m.surfaces[i]))
+}
+
+/// What is done to layers between these two is seen at once and together, and does not glide.
+priv fn begin() -> u64 needs { Sys } {
+    let pool = Sys.pool()
+    Sys.begin(Sys.transactions())
+    Sys.at_once(Sys.transactions(), true)
+    pool
+}
+
+priv fn commit(pool: u64) needs { Sys } {
+    Sys.commit(Sys.transactions())
+    Sys.go_out(Sys.transactions())
+    Sys.pool_end(pool)
+}
+
+fn Mac.sit(mut m: Mac, s: Spot, mut g: Ground, px: [u8]) -> bool needs { Sys } {
+    let pool = begin()
+    defer commit(pool)
+    if (m.w != s.w || m.h != s.h || m.surfaces.is_empty()) && !m.make_room(s.w, s.h) { return false }
+    let at: Vec<u64> = []
+    for one in m.surfaces { at.push(Sys.surface_at(one)) }
+    m.leaves = Leaves.new(at, Sys.surface_line(m.surfaces[0]), s.w, s.h)
+    m.give(mut g, px, 1)
+    // Points, from the top as the layer below counts them.
+    let t = std.num.max<u32>(s.times, 1).to_f64()
+    Sys.set_frame(m.layer, objc.CgRect {
+        origin: objc.CgPoint { x: s.x.to_f64() / t, y: s.y.to_f64() / t }, size: objc.CgSize { width: s.w.to_f64() / t, height: s.h.to_f64() / t }
+    })
+    Sys.never_mind(Sys.objects(), m.layer)
+    Sys.add_layer(m.under, m.layer)
+    true
+}
+
+fn Mac.show(mut m: Mac, mut g: Ground, px: [u8], marks: [u64], side: u32) needs { Sys } {
+    m.leaves.mark(marks)
+    let pool = begin()
+    m.give(mut g, px, side)
+    commit(pool)
+}
+
+fn Mac.is_seen(m: Mac) -> bool needs { Sys } { Sys.occlusion(m.window) & VISIBLE != 0 }
+
+fn Mac.hide(m: Mac) needs { Sys } { Sys.later(m.layer, Sys.selector(c"removeFromSuperlayer"), .None, LEAVES_AFTER_S) }
+
+fn Mac.rest(mut m: Mac) needs { Sys } {
+    let pool = begin()
+    m.free_room()
+    commit(pool)
+}
+
+fn Mac.close(mut m: Mac) needs { Sys } {
+    let pool = begin()
+    Sys.never_mind(Sys.objects(), m.layer)
+    Sys.take_away(m.layer)
+    m.free_room()
+    for one in [m.layer, m.under, m.window] { Sys.release(one) }
+    commit(pool)
+}

@@ -1,0 +1,53 @@
+/// The same picture several times in memory shared with a display. While the display reads one, the next is painted, and
+/// each is only told what it lacks.
+namespace pane
+
+struct Leaves {
+    /// Where the picture begins in each of them, how many bytes a row takes, and its size in pixels.
+    priv at: Vec<u64> = []
+    priv line: u64 = 0
+    priv w: u32 = 0
+    priv h: u32 = 0
+    /// The one with the newest picture.
+    last: u64 = 0
+    /// The squares that changed since that was painted, and what each one lacks beside them. No row of marks is all of it.
+    priv since: Vec<u64> = []
+    priv behind: Vec<Vec<u64>> = []
+    priv bare: Vec<bool> = []
+}
+
+fn Leaves.new(at: Vec<u64>, line: u64, w: u32, h: u32) -> Leaves {
+    let l = Leaves { line, w, h }
+    for one in at {
+        l.at.push(one)
+        l.behind.push([])
+        l.bare.push(true)
+    }
+    l
+}
+
+/// Notes squares that changed. There is a row of them at least.
+fn Leaves.mark(mut l: Leaves, marks: [u64]) { add_marks(mut l.since, marks) }
+
+/// Paints the newest picture into number `i`, which the display must have let go of, and gives the part that is new.
+fn Leaves.turn_to(mut l: Leaves, i: u64, mut g: Ground, px: [u8], side: u32) -> Patch needs { Sys } {
+    let news = patches(l.since, side, l.w, l.h)
+    if i != l.last && !l.since.is_empty() {
+        if l.bare[i] { l.behind[i].clear() }
+        for part in patches(l.behind[i], side, l.w, l.h) { carry(l.at[l.last], part, l.at[i], l.line) }
+    }
+    for part in news { g.write(px, l.w.to_u64() * 4, part, l.at[i], l.line) }
+    let first = l.since.is_empty()
+    for k in 0..l.at.len() { if k != i { add_marks(mut l.behind[k], l.since) } }
+    for m in mut l.behind[i] { m = 0 }
+    for m in mut l.since { m = 0 }
+    l.bare[i] = false
+    l.last = i
+    if first { Patch { x: 0, y: 0, w: l.w, h: l.h } } else { around(news) }
+}
+
+/// Adds the squares of `more` to those of `to`.
+priv fn add_marks(mut to: Vec<u64>, more: [u64]) {
+    while to.len() < more.len() { to.push(0) }
+    for i in 0..more.len() { to[i] = to[i] | more[i] }
+}

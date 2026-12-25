@@ -60,10 +60,15 @@ priv fn Kind.pitch(k: Kind, small: bool) -> u64 {
     }
 }
 
-/// Pixels that a picture has at most: a full window of 1920 by 1080 is drawn dot for dot. More is slower to draw and to
-/// upload than it is worth, so the screen enlarges a smaller one.
+/// Pixels that a picture has at most: a full window of 1920 by 1080 is drawn dot for dot. More is slower to upload than it
+/// is worth, so the screen enlarges a smaller one.
 const MOST_PIXELS: u64 = 2_100_000
 const ENLARGED: u64 = 1_500_000
+/// The same for a `sharp` one, of which only the changes go to the screen: a window of 3840 by 2160.
+const MOST_SHARP: u64 = 8_300_000
+/// Pixels from dot to dot.
+const LEAST_CELL: u64 = 4
+const MOST_CELL: u64 = 64
 
 pub struct Deck {
     pub kind: Kind
@@ -88,25 +93,30 @@ pub struct Deck {
     globe: Vec<Globe> = []
 }
 
+/// Whether a place is so large that the picture for it may be smaller than what it is shown as.
+pub fn is_huge(width: f32, height: f32, scale: f32) -> bool { width * height * scale * scale > MOST_PIXELS.to_f32() }
+
 /// A board for a place `width` by `height` points large on a screen with `scale` pixels to the point.
-/// `seed` is the song's own number and `length` its seconds.
-pub fn Deck.open(kind: Kind, width: f32, height: f32, scale: f32, seed: u64, length: f32) -> Deck {
+/// `seed` is the song's own number and `length` its seconds. A `sharp` one is drawn dot for dot where [[is_huge]] is true.
+pub fn Deck.open(kind: Kind, width: f32, height: f32, scale: f32, seed: u64, length: f32, sharp: bool = false) -> Deck {
     let pitch = kind.pitch(width < 640.0)
     while width / pitch.to_f32() >= (MOST_COLS + 1).to_f32() || height / pitch.to_f32() >= (MOST_ROWS + 1).to_f32() { pitch += 1 }
-    let cols = (width / pitch.to_f32()).to_u64()
-    let rows = (height / pitch.to_f32()).to_u64()
-    let d = Deck.of(kind, cols, rows, (pitch.to_f32() * scale + 0.5).to_u64(), seed, length)
-    d.wide = (d.field.cols * pitch).to_f32()
-    d.tall = (d.field.rows * pitch).to_f32()
+    // As many whole pixels to a dot as come closest, and as many dots as then fit: the screen shows them one to one.
+    let cell = std.num.clamp<u64>((pitch.to_f32() * scale + 0.5).to_u64(), LEAST_CELL, MOST_CELL)
+    let cols = (width * scale / cell.to_f32() + 0.001).to_u64()
+    let rows = (height * scale / cell.to_f32() + 0.001).to_u64()
+    let d = Deck.of(kind, cols, rows, cell, seed, length, sharp)
+    d.wide = (d.field.cols * cell).to_f32() / scale
+    d.tall = (d.field.rows * cell).to_f32() / scale
     d
 }
 
 /// A board of so many dots, from 8 by 8 up to 320 by 180, `cell` pixels apart.
-pub fn Deck.of(kind: Kind, cols: u64, rows: u64, cell: u64, seed: u64, length: f32) -> Deck {
+pub fn Deck.of(kind: Kind, cols: u64, rows: u64, cell: u64, seed: u64, length: f32, sharp: bool = false) -> Deck {
     let c = std.num.clamp(cols, 8, MOST_COLS)
     let r = std.num.clamp(rows, 8, MOST_ROWS)
-    let px = std.num.clamp(cell, 4, 64)
-    if c * r * px * px > MOST_PIXELS { while px > 4 && c * r * px * px > ENLARGED { px -= 1 } }
+    let px = std.num.clamp(cell, LEAST_CELL, MOST_CELL)
+    if c * r * px * px > (if sharp { MOST_SHARP } else { MOST_PIXELS }) { while px > LEAST_CELL && c * r * px * px > ENLARGED { px -= 1 } }
     let d = Deck {
         kind, field: Field.new(c, r, kind.shape()), screen: Screen.new(c, r, px, kind.shape()), wide: (c * cell).to_f32(), tall: (r * cell).to_f32()
         cover: Cover.none()

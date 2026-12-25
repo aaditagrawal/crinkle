@@ -116,6 +116,7 @@ pub fn Screen.scatter(mut s: Screen, f: Field) -> bool {
         s.lay = Vec.filled(n, 0)
         s.next = Vec.filled(n, 0)
         for p in mut s.pixels { p = 0 }
+        for m in mut s.marks { m = std.u64.MAX }
     }
     let px = s.cell.to_f32()
     let right = (s.width - 1).to_f32()
@@ -131,11 +132,18 @@ pub fn Screen.scatter(mut s: Screen, f: Field) -> bool {
     if !fresh { return false }
     let wide = s.width
     let high = s.height
-    for k in s.lay { if k != 0 { wipe(k, mut s.pixels, wide, high) } }
+    for i in 0..n {
+        let k = s.lay[i]
+        if k != 0 {
+            s.reach(k)
+            wipe(k, mut s.pixels, wide, high)
+        }
+    }
     for i in 0..n {
         let k = s.next[i]
         s.lay[i] = k
         if k == 0 { continue }
+        s.reach(k)
         let light = ((k >> 44) & 127).to_f32() / 127.0
         let c = if f.coloured { colour(f, (k >> 52) & 255, light) } else { byte_of(light * 0.97) * 0x010101 }
         disc(k, c, mut s.pixels, wide, high)
@@ -156,6 +164,17 @@ priv fn reach_of(k: u64, wide: u64, high: u64) -> (u64, u64, u64, u64) {
     let many = ((x + r) / 8 + 8 - x0) / 8
     if x0 + many * 8 > wide { x0 = if wide > many * 8 { wide - many * 8 } else { 0 } }
     (x0, y0, many, std.num.min((y + r) / 8 + 1, high))
+}
+
+/// Notes every pixel the dot can reach.
+@overflow(wrap)
+priv fn Screen.reach(mut s: Screen, k: u64) {
+    let b = reach_of(k, s.width, s.height)
+    if b.3 <= b.1 { return }
+    let side = PATCH * s.cell
+    let bits: u64 = 0
+    for c in b.0 / side..(std.num.min<u64>(b.0 + b.2 * 8, s.width) - 1) / side + 1 { bits = bits | 1u64 << c.to_u32() }
+    for r in b.1 / side..(b.3 - 1) / side + 1 { s.marks[r] = s.marks[r] | bits }
 }
 
 @overflow(wrap)
@@ -222,8 +241,12 @@ test "dots of their own places: drawn once, wiped when they move, in any order" 
     }
     let other = Screen.new(8, 8, 8, .Disc)
     assert other.paint(swapped, false) && other.pixels == s.pixels
+    let was = s.pixels.clone()
     for i in 0..2 { f.x[i] = 6.0 }
     assert s.paint(f, false) && s.pixels[mid + 3] == 0
+    // What is noted holds every pixel that changed.
+    for i in 0..was.len() { assert was[i] == s.pixels[i] || (s.marks[i / (64 * 4) / 40] >> (i / 4 % 64 / 40).to_u32() & 1) == 1 }
+    assert s.marks[0] == 3 && s.marks[1] == 0
     // Nothing that is outside, or no number, or enormous, does harm.
     f.x[0] = std.f32.NAN
     f.x[1] = -3.0

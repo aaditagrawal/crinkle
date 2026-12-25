@@ -1,0 +1,145 @@
+/// A pane: a surface of its own for one moving picture, over the program's window and under the pointer. While it is
+/// up the window itself is not drawn for the picture, and the display takes only what changed.
+///
+/// One lock around a pane is enough: the thread that paints calls `show` and `is_seen`, the window's thread everything
+/// else, and `wait` belongs outside the lock.
+namespace pane
+
+/// The program's window as its system knows it.
+@derive(Copy, Eq)
+pub enum Native {
+    None
+    X11 { window: u32 }
+    /// Addresses of libwayland's objects.
+    Wayland { display: u64, surface: u64 }
+    Mac
+}
+
+/// The place of a picture in the window, in the window's pixels from its top left corner.
+@derive(Copy, Eq, Show)
+pub struct Spot {
+    pub x: u32 = 0
+    pub y: u32 = 0
+    pub w: u32 = 0
+    pub h: u32 = 0
+    /// How many pixels the window gives to the display for one of the display's units.
+    pub times: u32 = 1
+}
+
+/// Why there is no pane: the system can't give one, or something was too slow or went away and may come back.
+@derive(Copy, Eq, Show)
+pub enum No { Never, NotNow }
+
+pub struct Pane {
+    priv ground: Ground
+    /// At most one of them holds something.
+    priv x: Vec<X11> = []
+    priv way: Vec<Way> = []
+    priv mac: Vec<Mac> = []
+    /// It lies on the window, there.
+    priv up: bool = false
+    priv spot: Spot = Spot {}
+}
+
+/// A pane for `window`, not to be seen yet, over a ground of this grey.
+pub fn Pane.open(window: Native, grey: u8, env: Env) -> Pane needs { std.sys.Unix, Sys } fails { No } {
+    // Not on the screen yet.
+    if window is .None { fail No.NotNow }
+    let p = Pane { ground: Ground.of(grey) }
+    if std.os.target() is .Linux { match window {
+        .X11 { window } => p.x.push(X11.open(env.display, env.authority, window)?)
+        .Wayland { display, surface } => if move Way.open(display, surface) is .Some(w) { p.way.push(move w) }
+        _ => {}
+    } } else if window is .Mac { if move Mac.open() is .Some(m) { p.mac.push(move m) } }
+    if p.x.is_empty() && p.way.is_empty() && p.mac.is_empty() { fail No.Never }
+    p
+}
+
+/// What the X server is found by: `DISPLAY` and the file with its secrets.
+pub struct Env {
+    pub display: str = ""
+    pub authority: Vec<u8> = []
+}
+
+pub fn Pane.is_up(p: Pane) -> bool { p.up }
+
+/// Lays the pane over `s` with this picture in it, `s.w` by `s.h` pixels of straight sRGB with alpha. Close it when
+/// that fails.
+pub fn Pane.sit(mut p: Pane, s: Spot, px: [u8]) needs { Sys } fails { No } {
+    p.spot = s
+    if std.os.target() is .Linux {
+        if !p.x.is_empty() { p.up = p.x[0].sit(s, mut p.ground, px) }
+        if !p.way.is_empty() { p.up = p.way[0].sit(s, mut p.ground, px) }
+    } else if !p.mac.is_empty() { p.up = p.mac[0].sit(s, mut p.ground, px) }
+    if !p.up { fail p.trouble() ?? No.Never }
+}
+
+/// Shows the picture after some of it changed. It is cut into squares of `side` pixels, and `marks` has for each row of
+/// them a bit for every square from the left, set where something changed. Wait for `is_seen` before the next one.
+pub fn Pane.show(mut p: Pane, px: [u8], marks: [u64], side: u32) needs { Sys } {
+    if !p.up { return }
+    if std.os.target() is .Linux {
+        if !p.x.is_empty() { p.x[0].show(mut p.ground, px, marks, side) }
+        if !p.way.is_empty() { p.way[0].show(mut p.ground, px, marks, side) }
+    } else if !p.mac.is_empty() { p.mac[0].show(mut p.ground, px, marks, side) }
+}
+
+/// Whether the last picture was on the screen and the next one would be seen.
+pub fn Pane.is_seen(mut p: Pane) -> bool needs { Sys } {
+    if std.os.target() is .Linux { if !p.x.is_empty() { p.x[0].is_seen() } else if !p.way.is_empty() { p.way[0].is_seen() } else { true } } else { p.mac.is_empty() || p.mac[0].is_seen() }
+}
+
+/// When the last picture was on the screen, by the clock of `std.perf.now_ns`; 0 when nobody knows.
+pub fn Pane.seen_ns(p: Pane) -> u64 { if !p.x.is_empty() { p.x[0].seen_ns } else if !p.way.is_empty() { p.way[0].seen_ns } else { 0 } }
+
+/// Whether it is up and lies there; how many pixels are a unit is no matter.
+pub fn Pane.covers(p: Pane, s: Spot) -> bool { p.up && p.spot == Spot { times: p.spot.times, ..s } }
+
+/// A display that never says when it shows a window again.
+priv const SILENT: i32 = -2
+priv const LOOK_EVERY_MS: i32 = 250
+
+/// What to `wait` for, without the lock, when the last picture was not seen yet; -1 when that may have changed just now.
+/// `unbrace` right after.
+pub fn Pane.brace(mut p: Pane) -> i32 needs { Sys } {
+    if std.os.target() is .Linux { if !p.x.is_empty() { p.x[0].wire.fd } else if !p.way.is_empty() { p.way[0].brace() } else { SILENT } } else { SILENT }
+}
+
+pub fn Pane.unbrace(mut p: Pane) needs { Sys } { if std.os.target() is .Linux { if !p.way.is_empty() { p.way[0].unbrace() } } }
+
+/// Sleeps until the display says something, or for a moment where it never does, or until the other descriptor has something to read.
+pub fn wait(display: i32, other: i32) needs { Sys } { let _ = wait_on(display, other, if display == SILENT { LOOK_EVERY_MS } else { -1 }) }
+
+/// Takes the pane away with the window's next frame, which must come.
+pub fn Pane.hide(mut p: Pane) needs { Sys } {
+    if !p.up { return }
+    p.up = false
+    if std.os.target() is .Linux {
+        if !p.x.is_empty() { p.x[0].hide() }
+        if !p.way.is_empty() { p.way[0].hide() }
+    } else if !p.mac.is_empty() { p.mac[0].hide() }
+}
+
+/// Whether the display took it badly or is gone. Close it then and go on without one.
+pub fn Pane.trouble(p: Pane) -> Option<No> {
+    if !p.x.is_empty() && p.x[0].wire.broken { .Some(p.x[0].why()) } else if !p.way.is_empty() && p.way[0].broken { .Some(.Never) } else { .None }
+}
+
+/// Gives back the memory of a pane that is not up.
+pub fn Pane.rest(mut p: Pane) needs { Sys } {
+    if p.up { return }
+    if std.os.target() is .Linux {
+        if !p.x.is_empty() { p.x[0].free_room() }
+        if !p.way.is_empty() { p.way[0].free_room() }
+    } else if !p.mac.is_empty() { p.mac[0].rest() }
+}
+
+pub fn Pane.close(mut p: Pane) needs { Sys } {
+    if std.os.target() is .Linux {
+        if !p.x.is_empty() { p.x[0].close() }
+        if !p.way.is_empty() { p.way[0].close() }
+    } else if !p.mac.is_empty() { p.mac[0].close() }
+    p.x.clear()
+    p.way.clear()
+    p.mac.clear()
+}

@@ -116,6 +116,16 @@ test "every size from 8 by 8 to 320 by 180" {
     }
 }
 
+test "at any scale a pixel of the picture is one of the screen, and it fits its place" {
+    for scale in [0.75f32, 1.0, 1.1, 1.25, 1.5, 2.0, 3.0] {
+        for k in KINDS {
+            let d = Deck.open(k, 324.0, 374.0, scale, 5, 6.0)
+            assert std.f32.abs(d.wide * scale - d.screen.width.to_f32()) < 0.01 && std.f32.abs(d.tall * scale - d.screen.height.to_f32()) < 0.01
+            assert d.wide <= 324.01 && d.tall <= 374.01 && d.wide > 324.0 * 0.93
+        }
+    }
+}
+
 test "broken samples and broken times never reach a dot" {
     let t = beat(3.0)
     for i in 0..96000 { if i % 7 < 3 { t.pcm[96000 + i] = if i % 7 == 0 { std.f32.NAN } else if i % 7 == 1 { -std.f32.INFINITY } else { 300000.0 } } }

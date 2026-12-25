@@ -60,8 +60,11 @@ Deck.pose(mut d, seed: u64)                                                  // 
 Cover.from_rgba(px: [u8], w: u64, h: u64) -> Cover        Cover.none() -> Cover
 ```
 
+- `Deck.open` takes a whole number of pixels for a dot, the closest to the pitch, and as many dots as then fit.
 - `deck.screen` has `pixels` (tight RGBA, sRGB, straight alpha, clear between the dots), `width`, `height`: hand them to
   `w.replace_image`. Show the image `deck.wide` by `deck.tall` points large, in the middle of its place; the ground shows through.
+- `deck.screen.marks` says what the last `paint` changed: a number for each row of squares of `PATCH` (5) cells, a bit for each square from
+  the left. It may name too much, never too little. A `pane` shows only that.
 - `seed` is the song's own number: the same song always looks the same. Two boards of one song need only one ear.
 - A design is chosen by opening another `Deck`; the ear goes on.
 - `Frame.db` and `top` drive the animated bars. `tone_hz` and `tone_db` describe one peak. `pitch()` rounds to

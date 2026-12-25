@@ -6,7 +6,6 @@ namespace app
 
 @target(os: "linux")
 priv extern service WaylandSys {
-    fn class_of(proxy: std.ffi.Ptr<()>) -> Option<std.ffi.Ptr<u8>> = "wl_proxy_get_class"
     fn strcmp(a: std.ffi.Ptr<u8>, b: std.ffi.CStr) -> i32 = "strcmp"
     fn calloc(n: u64, size: u64) -> Option<std.ffi.Ptr<()>> = "calloc"
     fn free(at: std.ffi.Ptr<()>) = "free"
@@ -29,68 +28,6 @@ priv extern service WaylandOwn {
     fn global() -> std.ffi.CFn<fn(std.ffi.MutPtr<u32>, u64, u32, std.ffi.Ptr<u8>, u32) -> ()>
     @c_symbol("crinkle_global_gone")
     fn gone() -> std.ffi.CFn<fn(u64, u64, u32) -> ()>
-}
-
-@target(os: "linux")
-priv extern service WaylandBehind {
-    @indirect
-    fn connect(at: u64, name: Option<std.ffi.Ptr<u8>>) -> u64
-    @indirect
-    fn listen(at: u64, proxy: std.ffi.Ptr<()>, functions: u64, data: u64) -> i32
-}
-
-/// The connection and the window, 16 hex digits each.
-priv const WINDOW: std.ffi.CStr = c"CRINKLE_WINDOW"
-
-/// Puts the two functions in front and lays out room for what they learn. Before any thread starts.
-pub fn watch_window() needs { KeySys } {
-    if std.os.target() is .Linux {
-        let _ = (KeySys.connect(), KeySys.listen())
-        if KeySys.strdup(c"CRINKLE_WINDOW=00000000000000000000000000000000") is .Some(mine) { let _ = KeySys.putenv(mine) }
-    }
-}
-
-priv fn put_address(at: u64, value: u64) needs { KeySys, std.Unsafe } {
-    let .Some(text) = KeySys.getenv(WINDOW) else { return }
-    if KeySys.strnlen(text, 33) != 32 { return }
-    let to = std.ffi.MutPtr.from_raw<u8>(text.raw() + at)
-    for i in 0u64..16 { to.write_at(i, std.enc.hex_digit_lower(value >> (60 - i * 4) & 15)) }
-}
-
-priv fn get_address(at: u64) -> u64 needs { KeySys, std.Unsafe } {
-    let .Some(text) = KeySys.getenv(WINDOW) else { return 0 }
-    if KeySys.strnlen(text, 33) != 32 { return 0 }
-    let out: u64 = 0
-    for i in 0u64..16 { out = out << 4 | (std.enc.hex_nibble(text.read_at(at + i)) ?? 0).to_u64() }
-    out
-}
-
-@target(os: "linux")
-@c_fn("wl_display_connect")
-pub fn on_connect(name: Option<std.ffi.Ptr<u8>>) -> u64 {
-    provide { std.Unsafe } {
-        provide { KeySys, XkbSys, WaylandBehind } {
-            let own = XkbSys.next(BEHIND, c"wl_display_connect")
-            if own == 0 { return 0 }
-            let display = WaylandBehind.connect(own, name)
-            put_address(0, display)
-            display
-        }
-    }
-}
-
-/// The toolkit listens to one surface, its window.
-@target(os: "linux")
-@c_fn("wl_proxy_add_listener")
-pub fn on_listen(proxy: std.ffi.Ptr<()>, functions: u64, data: u64) -> i32 {
-    provide { std.Unsafe } {
-        provide { KeySys, XkbSys, WaylandSys, WaylandBehind } {
-            let own = XkbSys.next(BEHIND, c"wl_proxy_add_listener")
-            if own == 0 { return -1 }
-            if WaylandSys.class_of(proxy) is .Some(class) && WaylandSys.strcmp(class, c"wl_surface") == 0 { put_address(16, proxy.raw()) }
-            WaylandBehind.listen(own, proxy, functions, data)
-        }
-    }
 }
 
 priv const ACTIVATION: std.ffi.CStr = c"xdg_activation_v1"
@@ -139,7 +76,7 @@ pub fn on_come_forward(token: std.ffi.CStr) -> i32 {
 priv fn put(at: u64, v: u64) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(at).write(v) }
 
 priv fn ask_compositor(token: u64) -> bool needs { KeySys, XkbSys, WaylandSys, WaylandOwn, std.Unsafe } {
-    let (display, surface) = (get_address(0), get_address(16))
+    let .Wayland { display, surface } = native_window() else { return false }
     // `RTLD_DEFAULT` of <dlfcn.h>: the library's own table, which is data.
     let registry_table = XkbSys.next(0, c"wl_registry_interface")
     if display == 0 || surface == 0 || registry_table == 0 { return false }

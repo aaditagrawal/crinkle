@@ -112,6 +112,7 @@ colours of the playing cover.
 The four corners open the visualiser fullscreen with a 36 pt margin. Hide the player and keep a small exit button.
 Escape returns to the same page and L goes straight to lyrics.
 They follow what is heard, not what is decoded. On pause the dots settle and then nothing is drawn. One that is opened while paused is a single clear picture. Reduced motion shows a still field.
+How a picture gets to the screen is never seen: with or without a surface of its own the board has the same pixels, and nothing blinks between the two.
 Few and excellent: ship only those that still look good after ten minutes.
 
 ## Doing things to songs

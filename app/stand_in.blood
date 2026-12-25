@@ -1,10 +1,14 @@
-/// Two things the window toolkit does not tell, heard on the way. On Linux it asks libxkbcommon what a key means and takes
-/// the X server's events from libxcb, through the three functions named here. This program has its own functions of those
+/// Things the window toolkit does not tell, heard on the way. On Linux it asks libxkbcommon what a key means, takes the X
+/// server's events from libxcb and calls libwayland with its window, through the functions named here. This program has its own functions of those
 /// names, so the question comes here first and goes on to the library's own one, which the loader finds behind ours.
 ///
-/// They have no argument to carry what we know, and Blood has no variable outside a function. So the three flags stand in the
+/// The toolkit allows itself no memory from the heap where it calls some of them, and a function here that takes any ends the
+/// program. So they compare and write in place.
+///
+/// They have no argument to carry what we know, and Blood has no variable outside a function. So a few notes stand in the
 /// process's environment, as `putenv` allows: the text is our own memory, and changing it changes the environment. Both
-/// sides find it by name, a missing one reads as "no", and only the window's thread looks or writes.
+/// sides find it by name, a missing one reads as "no", and only the window's thread looks or writes. A graphics driver calls
+/// libwayland too, for a display of its own and on any thread, so what is heard of a display counts only from that one.
 namespace app
 
 /// What the window's side calls: `stand_in` once, before there is a second thread.
@@ -13,8 +17,9 @@ pub shareable extern service KeySys {
     priv fn putenv(text: std.ffi.Ptr<u8>) -> i32 = "putenv"
     priv fn strdup(text: std.ffi.CStr) -> Option<std.ffi.Ptr<u8>> = "strdup"
     priv fn atoi(text: std.ffi.Ptr<u8>) -> i32 = "atoi"
+    priv fn number(text: std.ffi.Ptr<u8>, end: u64, base: i32) -> u64 = "strtoull"
     priv fn strnlen(text: std.ffi.Ptr<u8>, most: u64) -> u64 = "strnlen"
-    priv fn memset(at: std.ffi.Ptr<u8>, byte: i32, count: u64) -> std.ffi.Ptr<u8> = "memset"
+    priv fn memset(at: u64, byte: i32, count: u64) -> u64 = "memset"
     // Only their addresses: with them asked for, the functions are in the program, and the toolkit's calls reach them.
     @target(os: "linux")
     @c_symbol("xkb_state_key_get_one_sym")
@@ -25,13 +30,17 @@ pub shareable extern service KeySys {
     @target(os: "linux")
     @c_symbol("xcb_poll_for_event")
     priv fn poll() -> std.ffi.CFn<fn(std.ffi.Ptr<()>) -> Option<std.ffi.Ptr<u8>>>
-    // The same for `come_forward.blood`, and the one function there that does the work.
     @target(os: "linux")
     @c_symbol("wl_display_connect")
-    priv fn connect() -> std.ffi.CFn<fn(Option<std.ffi.Ptr<u8>>) -> u64>
+    priv fn connect() -> std.ffi.CFn<fn(u64) -> u64>
     @target(os: "linux")
     @c_symbol("wl_proxy_add_listener")
-    priv fn listen() -> std.ffi.CFn<fn(std.ffi.Ptr<()>, u64, u64) -> i32>
+    priv fn listen() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @target(os: "linux")
+    @c_symbol("wl_display_disconnect")
+    priv fn disconnect() -> std.ffi.CFn<fn(u64) -> ()>
+    @target(os: "linux")
+    priv fn thread() -> u64 = "pthread_self"
     @target(os: "linux")
     priv fn come(token: std.ffi.CStr) -> i32 = "crinkle_come_forward"
 }
@@ -45,6 +54,8 @@ priv extern service XkbSys {
     fn layout(state: std.ffi.Ptr<()>, key: u32) -> u32 = "xkb_state_key_get_layout"
     fn syms(map: std.ffi.Ptr<()>, key: u32, layout: u32, level: u32, mut syms: Option<std.ffi.Ptr<u32>>) -> i32 = "xkb_keymap_key_get_syms_by_level"
     fn mod(state: std.ffi.Ptr<()>, name: std.ffi.CStr, kind: i32) -> i32 = "xkb_state_mod_name_is_active"
+    fn class(proxy: u64) -> std.ffi.CStr = "wl_proxy_get_class"
+    fn compare(a: std.ffi.CStr, b: std.ffi.CStr) -> i32 = "strcmp"
 }
 
 /// The libraries' own functions, by the address the loader gave.
@@ -54,6 +65,12 @@ priv extern service Behind {
     fn key(at: u64, state: std.ffi.Ptr<()>, key: u32) -> u32
     @indirect
     fn event(at: u64, connection: std.ffi.Ptr<()>) -> Option<std.ffi.Ptr<u8>>
+    @indirect
+    fn connect(at: u64, name: u64) -> u64
+    @indirect
+    fn listen(at: u64, proxy: u64, listener: u64, data: u64) -> i32
+    @indirect
+    fn disconnect(at: u64, display: u64)
 }
 
 /// `RTLD_NEXT` of <dlfcn.h>: search behind the program itself.
@@ -64,14 +81,22 @@ priv const EFFECTIVE: i32 = 8
 priv const TYPING: std.ffi.CStr = c"CRINKLE_TYPING"
 priv const HIDDEN: std.ffi.CStr = c"CRINKLE_HIDDEN"
 priv const STIRRED: std.ffi.CStr = c"CRINKLE_STIRRED"
+/// The window, as its display knows it: a number on X11, the addresses of its display and its surface on Wayland.
+priv const WINDOW: std.ffi.CStr = c"CRINKLE_WINDOW"
+priv const DISPLAY: std.ffi.CStr = c"CRINKLE_DISPLAY"
+priv const SURFACE: std.ffi.CStr = c"CRINKLE_SURFACE"
+/// The window's thread.
+priv const THREAD: std.ffi.CStr = c"CRINKLE_THREAD"
 
-/// Puts the functions below in front of the libraries' and lays out the flags. Call it before any thread starts.
+/// Puts the functions below in front of the libraries' and lays out the flags. Call it before any thread starts, on the one
+/// that will have the window.
 pub fn stand_in() needs { KeySys } {
     if std.os.target() is .Linux {
-        let _ = (KeySys.one_sym(), KeySys.utf32(), KeySys.poll())
-        for text in [c"CRINKLE_TYPING=0", c"CRINKLE_HIDDEN=0", c"CRINKLE_STIRRED=0"] {
+        let _ = (KeySys.one_sym(), KeySys.utf32(), KeySys.poll(), KeySys.connect(), KeySys.listen(), KeySys.disconnect())
+        for text in [c"CRINKLE_TYPING=0", c"CRINKLE_HIDDEN=0", c"CRINKLE_STIRRED=0", c"CRINKLE_WINDOW=0000000000000000", c"CRINKLE_DISPLAY=0000000000000000", c"CRINKLE_SURFACE=0000000000000000", c"CRINKLE_THREAD=0000000000000000"] {
             if KeySys.strdup(text) is .Some(mine) { let _ = KeySys.putenv(mine) }
         }
+        write_down(THREAD, KeySys.thread())
     }
 }
 
@@ -81,7 +106,28 @@ priv fn is_set(name: std.ffi.CStr) -> bool needs { KeySys } {
 
 priv fn set(name: std.ffi.CStr, on: bool) needs { KeySys } {
     // The one letter that is there, never past the end.
-    if KeySys.getenv(name) is .Some(text) { let _ = KeySys.memset(text, if on { '1' } else { '0' }, KeySys.strnlen(text, 1)) }
+    if KeySys.getenv(name) is .Some(text) { let _ = KeySys.memset(text.raw(), if on { '1' } else { '0' }, KeySys.strnlen(text, 1)) }
+}
+
+/// Sixteen digits, each of them `0` to `9` or `a` to `f`.
+priv fn write_down(name: std.ffi.CStr, n: u64) needs { KeySys } {
+    let .Some(text) = KeySys.getenv(name) else { return }
+    if KeySys.strnlen(text, 16) < 16 { return }
+    for i in 0u64..16 {
+        let d = (n >> (60 - 4 * i).to_u32() & 15).to_i32()
+        let _ = KeySys.memset(text.raw() + i, if d < 10 { 48 + d } else { 87 + d }, 1)
+    }
+}
+
+priv fn read_back(name: std.ffi.CStr) -> u64 needs { KeySys } { if KeySys.getenv(name) is .Some(text) { KeySys.number(text, 0, 16) } else { 0 } }
+
+/// The program's window, for a `pane`, once it is on the screen.
+pub fn native_window() -> pane.Native needs { KeySys } {
+    if std.os.target() is .Linux {
+        let surface = read_back(SURFACE)
+        let window = read_back(WINDOW)
+        if surface != 0 { .Wayland { display: read_back(DISPLAY), surface } } else if window != 0 { .X11 { window: window.to_u32() } } else { .None }
+    } else { .Mac }
 }
 
 /// Tells the keyboard whether letters are text now. Call it every turn; it costs nothing.
@@ -171,9 +217,60 @@ pub fn on_poll(connection: std.ffi.Ptr<()>) -> Option<std.ffi.Ptr<u8>> {
                 set(STIRRED, true)
                 // The highest bit says another program sent it.
                 let kind = e.read() & 127
-                if kind == UNMAPPED { set(HIDDEN, true) } else if kind == MAPPED { set(HIDDEN, false) }
+                if kind == UNMAPPED { set(HIDDEN, true) } else if kind == MAPPED {
+                    set(HIDDEN, false)
+                    write_down(WINDOW, std.ffi.Ptr<u32>.from_raw(e.raw() + 8).read().to_u64())
+                }
             }
             event
+        }
+    }
+}
+
+/// The toolkit's thread asked for a display. A driver may do it there too, but only when the toolkit has one.
+priv fn is_ours() -> bool needs { KeySys } { KeySys.thread() == read_back(THREAD) }
+
+/// Libwayland's way to the display.
+@target(os: "linux")
+@c_fn("wl_display_connect")
+pub fn on_connect(name: u64) -> u64 {
+    provide { std.Unsafe } {
+        provide { KeySys, XkbSys, Behind } {
+            let own = XkbSys.next(BEHIND, c"wl_display_connect")
+            if own == 0 { return 0 }
+            let display = Behind.connect(own, name)
+            if is_ours() && read_back(DISPLAY) == 0 { write_down(DISPLAY, display) }
+            display
+        }
+    }
+}
+
+/// The toolkit leaves the display when it closes, or when the display would not show its window and it goes to X11 instead.
+@target(os: "linux")
+@c_fn("wl_display_disconnect")
+pub fn on_disconnect(display: u64) {
+    provide { std.Unsafe } {
+        provide { KeySys, XkbSys, Behind } {
+            if is_ours() && read_back(DISPLAY) == display {
+                write_down(SURFACE, 0)
+                write_down(DISPLAY, 0)
+            }
+            let own = XkbSys.next(BEHIND, c"wl_display_disconnect")
+            if own != 0 { Behind.disconnect(own, display) }
+        }
+    }
+}
+
+/// The toolkit listens to one surface, its window's. When that is made anew this hears of it again.
+@target(os: "linux")
+@c_fn("wl_proxy_add_listener")
+pub fn on_listen(proxy: u64, listener: u64, data: u64) -> i32 {
+    provide { std.Unsafe } {
+        provide { KeySys, XkbSys, Behind } {
+            let own = XkbSys.next(BEHIND, c"wl_proxy_add_listener")
+            if own == 0 { return -1 }
+            if XkbSys.compare(XkbSys.class(proxy), c"wl_surface") == 0 && is_ours() { write_down(SURFACE, proxy) }
+            Behind.listen(own, proxy, listener, data)
         }
     }
 }

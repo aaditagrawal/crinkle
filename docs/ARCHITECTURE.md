@@ -2,7 +2,7 @@
 
 Blood 0.0.22 workspace. Everything we write is Blood. The only foreign code is what an operating system or the Blood
 `ui` package requires: ALSA/PipeWire's ALSA front end, AudioToolbox/CoreAudio, AppKit/MediaPlayer, and `ui`'s own host.
-We call those through `extern service` from Blood; we add no C, no Objective-C, no JavaScript.
+The visualiser's `pane` speaks to the X server, libwayland and QuartzCore. We call those through `extern service` from Blood; we add no C, no Objective-C, no JavaScript.
 
 | Package | Owns | May depend on |
 |---|---|---|
@@ -10,18 +10,19 @@ We call those through `extern service` from Blood; we add no C, no Objective-C, 
 | `sound` | FLAC streaming decode, WAV, ring buffer, gapless engine, waveform peaks, ALSA + CoreAudio outputs | flac, audio |
 | `taste` | Pure: shuffle, rings, mixes, radio ordering, local search. No clock, no random, no I/O: all are arguments | nothing |
 | `viz`   | Pure: PCM in, analysis and dot fields out. No I/O, clock or random | std |
+| `pane`  | One moving picture on a surface of its own over the window: X11, Wayland, macOS | objc |
 | `store` | Disk: library snapshot, cover cache, song cache, settings, session (0600), all atomic writes, versioned | std |
 | `desk`  | OS edges: MPRIS over D-Bus (pure Blood wire protocol), macOS now playing + media keys, single instance | objc |
 | `core`  | The player without a window: session, library sync, queue, prefetch, plays, workers. Commands in, snapshots and events out | nav, sound, taste, store, desk |
 | `mock`  | Test only: a Navidrome stand-in with an invented library, generated audio and faults on demand | http, flac |
-| `app`   | View state, messages, views, image pipeline, `main`. Talks to `core` only | core, viz, ui, image |
+| `app`   | View state, messages, views, image pipeline, `main`. Talks to `core` only | core, viz, pane, ui, image |
 
-**No C of ours.** `app/stand_in.blood` stands in for two functions of libxkbcommon and one of libxcb (keys by their place, the
-minimised window): `@c_fn("name")` with the library's name replaces the function for the whole program once its address is asked for with
+**No C of ours.** `app/stand_in.blood` stands in for two functions of libxkbcommon, one of libxcb and two of libwayland (keys by their
+place, the minimised window, the window's own name for the `pane`): `@c_fn("name")` with the library's name replaces the function for the whole program once its address is asked for with
 `@c_symbol` (`stand_in()`, the first thing each `main` does; without that Blood may leave the function out, and nothing complains). The
 library's own one is found with `dlsym(RTLD_NEXT)` and called through an `@indirect` operation. Blood refuses `-Wl,--wrap` in `ld_flags`.
-What they have to know from the window (is a letter text, is the window hidden) is two letters of our own memory that `putenv` made part of
-the environment, which POSIX allows to change in place: found by name, a missing one reads as "no", nothing unsafe, no number to guess.
+What they have to know from the window (is a letter text, is the window hidden) are a few notes in our own memory that `putenv` made part of
+the environment, which POSIX allows to change in place: found by name, a missing one reads as "no" or "none", nothing unsafe, no number to guess.
 
 The C that is left in the shipped program is inside Blood's `ui` package, unchanged. Linux: `linux/shell_linux.c` (which takes in
 `x11_linux.c` and `wayland_linux.c`), `wgpu_linux.c`, `text_linux.c`, `a11y_linux.c`, `protocols_linux.c` (the tables wayland-scanner made) and
@@ -30,8 +31,11 @@ The C that is left in the shipped program is inside Blood's `ui` package, unchan
 
 ## Known limits
 - `https` is Blood's own TLS, which nobody has audited independently.
-- `ui` on Linux: no input method on X11, only left click and the vertical wheel, selected text in a fixed blue, black for 40 to 120 ms when
-  the size of everything is changed on X11, and the whole window is drawn again for each picture of a visualiser.
+- `ui` on Linux: no input method on X11, only left click and the vertical wheel, selected text in a fixed blue, and black for 40 to
+  120 ms when the size of everything is changed on X11.
+- `ui` draws and presents the whole window for every change. The visualiser goes around that with a `pane`, but not while something
+  lies over it or moves, and not where the display has none to give.
+- On Wayland the compositor's own work for each picture stays, however small it is.
 - On X11 the graphics driver reads the window's connection while a frame is on its way and may take a click with it without waking anybody.
   `Host.turn` therefore looks every 10 ms for 400 ms after any input and 60 ms after a drawn frame; `longest_sleep` in `app/host.blood`.
 - A covered window on X11 goes on drawing its visualiser; a minimised one stops.
@@ -86,7 +90,8 @@ the server ends by itself deletes nothing. Caches of accounts that nobody opened
 tight and never take the last of it. The one wish that is left, to leave nothing behind, is signing out.
 
 ## Threads
-UI thread draws and runs `on`, never blocks, never decodes, never touches the network. Workers get jobs by channel and answer by
+UI thread draws and runs `on`, never blocks, never decodes, never touches the network. The painter makes the visualiser's pictures and shows
+them by itself while a `pane` is up (`docs/interfaces/pane.md`), else hands them to the window. Workers get jobs by channel and answer by
 channel plus a wake. Audio output thread only copies from a lock-free ring: no locks, no allocation, no I/O. Decoder thread fills it.
 
 ## Non-FLAC files

@@ -863,7 +863,7 @@ pub struct Shop {
 }
 
 /// `cache` is a folder of the app's own. Panels read covers from files in a folder inside it.
-pub fn Shop.new(cache: str) -> Shop needs { std.sys.Unix } fails { std.sys.IoError } {
+pub fn Shop.new(cache: str) -> Shop needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
     let easel = Easel.new()?
     Shop { easel: move easel, folder: std.path.join(cache, "panel"), laid: std.sync.Channel.new(0), jobs: std.sync.Channel.new(0), waits: std.sync.Channel.new(0), fields: std.sync.Channel.new(0), shelved: std.sync.Channel.new(0), families: std.sync.Channel.new(0), painted: std.sync.Channel.new(0), orders: std.sync.Channel.new(0) }
 }
@@ -1071,8 +1071,8 @@ pub fn Host.catch_up(mut h: Host, mut s: State, c: core.Core, p: Shop) -> bool n
 }
 
 /// Shows the visualiser's next picture and tells its painter what the window wants. True when the window must be drawn.
-priv fn Host.keep_board(h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, p: Shop) -> bool needs { ui.WindowHost, std.sys.Net, KeySys } {
-    if h.over { return false }
+priv fn Host.keep_board(h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, p: Shop) -> bool needs { ui.WindowHost, std.sys.Net, std.sys.Unix, KeySys, pane.Sys } {
+    if s.quitting { return false }
     if p.easel.ask(mut s) is .Some(cover) { p.give(.Dress(cover)) }
     let .Some(at) = r.find_slot(.Main) else { return false }
     let leased = r.take_slot(at)
@@ -1116,7 +1116,7 @@ fn Host.must_push(mut h: Host, asked: bool, now_ns: u64) -> bool needs { KeySys 
 
 /// One turn: draws what changed, sleeps until something happens, and passes it on both ways. False when it is over.
 pub fn Host.turn(mut h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, c: core.Core, d: desk.Desk, p: Shop, bell: Bell) -> bool
-    needs { ui.WindowHost, std.sys.Net, std.sys.Clock, desk.Panel, KeySys } {
+    needs { ui.WindowHost, std.sys.Net, std.sys.Unix, std.sys.Clock, desk.Panel, KeySys, pane.Sys } {
     for f in move std.mem.take(mut h.families) { install_family(mut r, f) }
     h.faces.follow(mut r, s)
     h.heard = false
@@ -1157,6 +1157,8 @@ pub fn Host.turn(mut h: Host, mut r: ui.app.Runner<Win, Msg>, mut s: State, c: c
                 if h.front { h.coming_ns = 0 }
             }
             on(mut s, move msg, mut cmds)
+            // The window and its display are gone at the end of this turn.
+            if s.quitting { p.easel.leave(mut s.board) }
         })
     if !more { return false }
     let changed = false

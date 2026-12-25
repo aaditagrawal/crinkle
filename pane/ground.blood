@@ -1,0 +1,175 @@
+/// From the painter's pixels, which are clear between the dots, to what a display takes: no light shines through, and
+/// blue comes first. The sum is the graphics card's, in light and not in bytes, so nobody sees which of the two drew.
+namespace pane
+
+/// What lies behind the dots, a grey, and what every byte of colour becomes over it at every strength.
+pub struct Ground {
+    pub grey: u8
+    /// 256 rows, one for each byte, made when they are first asked for.
+    priv over: Vec<u8> = []
+    priv made: Vec<bool> = []
+    /// Light at which a display's byte goes on to the next one.
+    priv steps: Vec<f32> = []
+    priv row: Vec<u32> = []
+}
+
+pub fn Ground.of(grey: u8) -> Ground { Ground { grey } }
+
+priv fn light_of(byte: f64) -> f32 {
+    let s = byte / 255.0
+    (if s <= 0.04045 { s / 12.92 } else { std.f64.pow((s + 0.055) / 1.055, 2.4) }).to_f32()
+}
+
+/// Makes the row of `c`. Its bytes only rise or only fall, so one walk along the steps does it.
+priv fn Ground.make(mut g: Ground, c: u64) {
+    if g.over.is_empty() {
+        g.over = Vec.filled(256 * 256, 0)
+        g.made = Vec.filled(256, false)
+        for i in 0u64..255 { g.steps.push(light_of(i.to_f64() + 0.5)) }
+        g.steps.push(2.0)
+    }
+    let ink = light_of(c.to_f64())
+    let bed = light_of(g.grey.to_f64())
+    let at: u64 = g.grey.to_u64()
+    for a in 0u64..256 {
+        let x = bed + (ink - bed) * a.to_f32() / 255.0
+        while g.steps[at] < x { at += 1 }
+        while at > 0 && g.steps[at - 1] >= x { at -= 1 }
+        g.over[c * 256 + a] = at.to_u8()
+    }
+    g.over[c * 256 + 255] = c.to_u8()
+    g.made[c] = true
+}
+
+/// Lays `n` pixels of `px` from byte `from` on over the ground, and gives them back.
+@overflow(wrap)
+fn Ground.lay(mut g: Ground, px: [u8], from: u64, n: u64) -> [u32] {
+    if g.made.is_empty() { g.make(0) }
+    while g.row.len() < n + 8 { g.row.push(0) }
+    let bed = std.simd.u32x8.splat(g.grey.to_u32() * 0x010101 | 0xFF000000)
+    let low = std.simd.u32x8.splat(0xFF)
+    let mid = std.simd.u32x8.splat(0xFF00FF00)
+    // A dot has one colour, so the rows of the last one are kept.
+    let last: u32 = std.u32.MAX
+    let (r, h, b) = (0u64, 0u64, 0u64)
+    let some: [u32; 8] = [0; 8]
+    let x: u64 = 0
+    while x < n {
+        let few = std.num.min<u64>(8, n - x)
+        if few == 8 {
+            let v = std.simd.u32x8.load(px, from + x * 4)
+            let a = v >> 24
+            // Most of a board is dark, and the middle of a dot is solid.
+            if std.simd.u32x8.reduce_max(a) == 0 {
+                std.simd.u32x8.store_slice(bed, mut g.row, x)
+                x += 8
+                continue
+            }
+            if std.simd.u32x8.reduce_min(a) == 255 {
+                std.simd.u32x8.store_slice((v & mid) | ((v & low) << 16) | ((v >> 16) & low), mut g.row, x)
+                x += 8
+                continue
+            }
+            std.simd.u32x8.store_slice(v, mut some, 0)
+        } else { for k in 0..few { some[k] = u32_at(px, from + (x + k) * 4) } }
+        for k in 0..few {
+            let v = some[k]
+            let c = v & 0xFFFFFF
+            if c != last {
+                last = c
+                r = (c & 0xFF).to_u64()
+                h = (c >> 8 & 0xFF).to_u64()
+                b = (c >> 16).to_u64()
+                for one in [r, h, b] { if !g.made[one] { g.make(one) } }
+                r *= 256
+                h *= 256
+                b *= 256
+            }
+            let a = (v >> 24).to_u64()
+            g.row[x + k] = g.over[b + a].to_u32() | g.over[h + a].to_u32() << 8 | g.over[r + a].to_u32() << 16 | 0xFF000000
+        }
+        x += few
+    }
+    g.row.view_of()[0..n]
+}
+
+/// Fills `n` pixels at `to` with nothing but the ground.
+fn Ground.fill(mut g: Ground, to: u64, n: u64) needs { Sys } {
+    let some: Vec<u8> = []
+    for _ in 0..std.num.min<u64>(n, 1024) { for b in [g.grey, g.grey, g.grey, 255] { some.push(b) } }
+    let at: u64 = 0
+    while at < n {
+        let m = std.num.min<u64>(n - at, 1024)
+        let _ = Sys.copy(to + at * 4, some.view_of()[0..m * 4], m * 4)
+        at += m
+    }
+}
+
+/// Lays part `p` of the picture `px`, whose rows are `line` bytes, into the memory at `to`, whose rows are `stride`.
+fn Ground.write(mut g: Ground, px: [u8], line: u64, p: Patch, to: u64, stride: u64) needs { Sys } {
+    let n = p.w.to_u64()
+    for y in p.y.to_u64()..(p.y + p.h).to_u64() {
+        let left = p.x.to_u64() * 4
+        let _ = Sys.pour(to + y * stride + left, g.lay(px, y * line + left, n), n * 4)
+    }
+}
+
+/// Copies part `p` of a picture that was laid already. The rows of both are `stride` bytes.
+fn carry(from: u64, p: Patch, to: u64, stride: u64) needs { Sys } {
+    for y in p.y.to_u64()..(p.y + p.h).to_u64() {
+        let at = y * stride + p.x.to_u64() * 4
+        let _ = Sys.carry(to + at, from + at, p.w.to_u64() * 4)
+    }
+}
+
+/// A part of the picture, in pixels.
+@derive(Copy, Eq, Show)
+struct Patch { x: u32, y: u32, w: u32, h: u32 }
+
+/// The parts that changed. The picture is cut into squares of `side` pixels, and in every row of them a bit is set for each
+/// one, from the left, that did. Rows with the same bits go together. No row at all is the whole picture.
+fn patches(marks: [u64], side: u32, w: u32, h: u32) -> Vec<Patch> {
+    if marks.is_empty() { return [Patch { x: 0, y: 0, w, h }] }
+    let out: Vec<Patch> = []
+    // The parts of the row before, which grow when the next row is the same.
+    let first: u64 = 0
+    for i in 0..marks.len() {
+        let y = i.to_u32() * side
+        if y >= h { break }
+        let tall = std.num.min<u32>(side, h - y)
+        if i > 0 && marks[i] == marks[i - 1] {
+            for k in first..out.len() { out[k].h += tall }
+            continue
+        }
+        first = out.len()
+        let left = marks[i]
+        let at: u32 = 0
+        while left != 0 {
+            let skip = left.trailing_zeros().to_u32()
+            at += skip
+            left = left >> skip
+            let run = (~left).trailing_zeros().to_u32()
+            if at * side >= w { break }
+            out.push(Patch { x: at * side, y, w: std.num.min<u32>(run * side, w - at * side), h: tall })
+            if at + run >= 64 { break }
+            at += run
+            left = left >> run
+        }
+    }
+    out
+}
+
+/// One part around all of them; nothing around none.
+fn around(parts: [Patch]) -> Patch {
+    if parts.is_empty() { return Patch { x: 0, y: 0, w: 0, h: 0 } }
+    let a = parts[0]
+    for p in parts {
+        let right = std.num.max<u32>(a.x + a.w, p.x + p.w)
+        let low = std.num.max<u32>(a.y + a.h, p.y + p.h)
+        a.x = std.num.min<u32>(a.x, p.x)
+        a.y = std.num.min<u32>(a.y, p.y)
+        a.w = right - a.x
+        a.h = low - a.y
+    }
+    a
+}

@@ -20,14 +20,13 @@ pub fn main() -> u8 {
     // Before anything that starts a thread: it changes the environment.
     let (driver, token) = provide { std.sys.Host, EnvSys, KeySys } {
         stand_in()
-        watch_window()
         keep_memory_small()
         name_the_sound()
         let token = given_token()
         (choose_driver(), token)
     }
     provide {
-        ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, desk.Host, sound.Native, store.Native, EnvSys, KeySys,
+        ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, desk.Host, sound.Native, store.Native, EnvSys, KeySys, pane.Sys,
         http.DnsLookup, http.Client.Reactor(nav.network()), http.Client.DecompressWith(nav.unpacking()),
     } {
         try { play(driver, nudge, token)? } catch {
@@ -85,7 +84,7 @@ priv fn font_places() -> Vec<str> needs { std.sys.Fs, desk.Sys } {
 }
 
 priv fn play(driver: Option<str>, nudge: Nudge, token: str) -> u8
-    needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, std.sys.Random, std.sys.Process, http.Client, store.Disk, sound.AlsaSys, sound.QueueSys, desk.Panel, desk.Sys, desk.FontSys, EnvSys, KeySys }
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, std.sys.Random, std.sys.Process, http.Client, store.Disk, sound.AlsaSys, sound.QueueSys, desk.Panel, desk.Sys, desk.FontSys, EnvSys, KeySys, pane.Sys }
     fails { std.sys.IoError, store.NoHome, core.OpenError } {
     let line = Timeline.open()
     line.mark("main")
@@ -148,7 +147,7 @@ priv fn leave_in_time(leaving: std.sync.Channel<u8>) needs { std.sys.Process } {
 
 /// The window, from the first frame to the last write. False when there is no screen to open it on.
 priv fn attend(c: core.Core, d: desk.Desk, shop: Shop, bell: Bell, leaving: std.sync.Channel<u8>, holes: std.sync.Channel<u8>, chosen: bool, nudge: Nudge, token: str, line: Timeline) -> bool
-    needs { ui.WindowHost, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks, std.sys.Random, desk.Panel, desk.Sys, EnvSys, KeySys, std.sys.Env, std.sys.Unix, std.sys.Poll } {
+    needs { ui.WindowHost, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks, std.sys.Random, desk.Panel, desk.Sys, EnvSys, KeySys, pane.Sys, std.sys.Env, std.sys.Unix, std.sys.Poll } {
     let s = State {}
     let h = Host { nudge }
     s.now_ns = std.perf.now_ns()
@@ -160,7 +159,8 @@ priv fn attend(c: core.Core, d: desk.Desk, shop: Shop, bell: Bell, leaving: std.
     s.wear(Palette.parse(kept.theme))
     s.lyric_sources = kept.lyric_sources & core.ALL_LYRIC_SITES
     h.kept_palette = s.worn()
-    s.desk_scale = x11_scale() ?? 1000
+    s.board.env = x11_env()
+    s.desk_scale = x11_scale(s.board.env) ?? 1000
     let (server, user) = c.account()
     s.server = server
     s.user = user
@@ -215,6 +215,5 @@ priv fn attend(c: core.Core, d: desk.Desk, shop: Shop, bell: Bell, leaving: std.
             let _ = leaving.try_send(1)
         }
     }
-    s.board.leave()
     true
 }
