@@ -1,0 +1,194 @@
+/// Several rows at once, ratings and the sleep timer, with a real pointer and real keys going into the whole window.
+namespace app
+
+/// What a press on row `n` of the table says with Ctrl or Shift held. The toolkit's test input has no keys on a press, so
+/// the step from the press to this message is not covered here.
+priv fn Rig.press_with(mut r: Rig, n: u32, mods: ui.Mods) { r.say(.Pick { row: n - 1, reach: mods.shift }) }
+
+priv fn Rig.key_with(mut r: Rig, key: ui.KeyIn, mods: ui.Mods) {
+    r.send(.Key { key, mods })
+    r.frame()
+}
+
+const HOLD: ui.Mods = ui.Mods { cmd: true }
+const REACH: ui.Mods = ui.Mods { shift: true }
+
+priv fn in_songs(page: Page, w: f32) -> Rig {
+    let s = fixture_state(400)
+    s.w = w
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Open(page), mut cmds)
+    s.player.playing = false
+    let r = Rig.new(move s)
+    let _ = asked(mut r.s)
+    r
+}
+
+test "Ctrl and a click choose single rows, Shift everything between" {
+    let r = in_songs(.Songs, 1280.0)
+    let playing = r.s.player.song
+    r.press_with(3, HOLD)
+    r.press_with(6, HOLD)
+    assert r.s.picks.rows == [2u32, 5] && r.s.player.song == playing && r.s.asks.is_empty() && r.s.press is .None
+    r.press_with(3, HOLD)
+    assert r.s.picks.rows == [5u32]
+    r.press_with(8, HOLD)
+    r.press_with(5, REACH)
+    assert r.s.picks.rows == [4u32, 5, 6, 7]
+    // The other way round from the same row.
+    r.press_with(9, REACH)
+    assert r.s.picks.rows == [7u32, 8]
+    r.key(.Escape)
+    assert r.s.picks.is_empty() && r.s.page is .Songs
+    // A plain click plays, as ever, and lets go of what was chosen.
+    r.press_with(4, HOLD)
+    r.click_on(cell_id(2, 0))
+    assert r.s.picks.is_empty() && r.s.player.song == 1 && asked(mut r.s) == [Ask.Start]
+}
+
+test "Shift and the arrows, and Ctrl+A" {
+    let r = in_songs(.Songs, 1280.0)
+    r.key(.Down)
+    r.key_with(.Down, REACH)
+    r.key_with(.Down, REACH)
+    let a = r.s.picks.rows.clone()
+    assert a.len() == 3 && a[2] == a[0] + 2
+    r.key_with(.Up, REACH)
+    r.key_with(.Up, REACH)
+    r.key_with(.Up, REACH)
+    assert r.s.picks.rows.len() == 1 || r.s.picks.rows == [a[0] - 1, a[0]]
+    r.key(.Down)
+    assert r.s.picks.is_empty()
+    r.cmd("a")
+    assert r.s.picks.rows.len() == 400
+    // In the search field it is the field's.
+    r.key(.Escape)
+    r.key(letter("/"))
+    r.cmd("a")
+    assert r.s.picks.is_empty() && r.s.typing
+}
+
+test "keys act on all that is chosen" {
+    let r = in_songs(.Playlist { ix: 1 }, 1280.0)
+    let own = r.s.lib.playlists[1].songs.clone()
+    r.press_with(2, HOLD)
+    r.press_with(4, HOLD)
+    let two: Vec<u32> = [own[1], own[3]]
+    let to = r.s.next_place()
+    let end = r.s.queue.len()
+    r.key(letter("n"))
+    assert asked(mut r.s) == [Ask.Insert { songs: two.clone(), to }]
+    r.shift("n")
+    assert asked(mut r.s) == [Ask.Insert { songs: two.clone(), to: end + 2 }]
+    for song in two { r.s.lib.songs[song.to_u64()].starred = false; r.s.lib.songs[song.to_u64()].rating = 0 }
+    r.key(letter("f"))
+    assert asked(mut r.s) == [Ask.Star { song: two[0], on: true }, Ask.Star { song: two[1], on: true }]
+    r.key(letter("f"))
+    assert !r.s.lib.songs[two[0].to_u64()].starred && asked(mut r.s).len() == 2
+    r.shift("4")
+    assert asked(mut r.s) == [Ask.Rate { song: two[0], stars: 4 }, Ask.Rate { song: two[1], stars: 4 }]
+    // From the end, so that each place is right when its turn comes.
+    r.key(.Delete)
+    assert asked(mut r.s) == [Ask.TakeOut { list: 1, at: 3, song: two[1] }, Ask.TakeOut { list: 1, at: 1, song: two[0] }]
+    assert r.s.lib.playlists[1].songs.len() == own.len() - 2 && r.s.rows.len() == own.len() - 2 && r.s.picks.is_empty()
+}
+
+test "one of the chosen takes all along, and another row only itself" {
+    let r = in_songs(.Songs, 1280.0)
+    r.press_with(3, HOLD)
+    r.press_with(5, HOLD)
+    let (x, y) = (r.s.w - 120.0, TOP_H + SIDE_HEAD_H + 3.0)
+    r.pull(cell_id(5, 0), x, y)
+    assert r.s.carried() is .Some(p) && p.load is .Picks
+    r.put_down(x, y)
+    assert asked(mut r.s) == [Ask.Insert { songs: [2, 4], to: r.s.at + 1 }] && r.s.picks.rows.len() == 2
+    r.pull(cell_id(7, 0), x, y)
+    r.put_down(x, y)
+    assert asked(mut r.s) == [Ask.Insert { songs: [6], to: r.s.at + 1 }]
+    // Onto a playlist.
+    let had = r.s.lib.playlists[2].songs.len()
+    let .Some(list) = r.w.rect_of(rail_row_id(2)) else { assert false; return }
+    r.pull(cell_id(3, 0), list.x + 60.0, list.y + 20.0)
+    r.put_down(list.x + 60.0, list.y + 20.0)
+    assert asked(mut r.s) == [Ask.AddTo { list: 2, songs: [2, 4] }] && r.s.lib.playlists[2].songs.len() == had + 2
+}
+
+test "what was chosen is gone with its page, its order and its songs" {
+    let r = in_songs(.Playlist { ix: 1 }, 1280.0)
+    r.say(.Pick { row: 2, reach: false })
+    r.s.refresh()
+    assert r.s.picks.rows == [2u32]
+    r.s.lib.playlists[1].songs = [5, 6, 7, 8]
+    r.s.refresh()
+    assert r.s.picks.is_empty()
+    r.say(.Pick { row: 2, reach: false })
+    r.say(.SortBy(.Rating))
+    assert r.s.picks.is_empty()
+    for i in 1..r.s.shown.len() { assert r.s.lib.songs[r.s.shown[i - 1].to_u64()].rating >= r.s.lib.songs[r.s.shown[i].to_u64()].rating }
+    r.say(.PickAll)
+    assert r.s.picks.rows.len() == 4
+    r.say(.Open(.Songs))
+    assert r.s.picks.is_empty()
+    r.say(.Open(.Home))
+    r.say(.PickAll)
+    r.say(.Pick { row: 0, reach: true })
+    assert r.s.picks.is_empty()
+}
+
+test "a star in the row sets the rating, and the same again takes it away" {
+    let r = in_songs(.Songs, 1600.0)
+    r.s.lib.songs[2].rating = 0
+    r.point_at(cell_id(3, 0))
+    let third = row_id(3).index(0).child("rate").child("rating").child("set").index(3).child("act")
+    r.click_on(third)
+    assert r.s.lib.songs[2].rating == 3 && asked(mut r.s) == [Ask.Rate { song: 2, stars: 3 }]
+    r.click_on(third)
+    assert r.s.lib.songs[2].rating == 0 && asked(mut r.s) == [Ask.Rate { song: 2, stars: 0 }]
+    // Without a pointer on it only what is rated shows, and in a narrow window nothing.
+    r.carry(4.0, 4.0)
+    assert r.w.rect_of(row_id(3).index(0).child("rate")) is .None
+    assert rate_room(Grid.of(960.0, 600.0), false) == 0.0
+}
+
+test "Shift and a digit rate the row under the cursor, or what plays" {
+    let r = in_songs(.Home, 1280.0)
+    let song = r.s.player.song
+    r.s.lib.songs[song.to_u64()].rating = 0
+    r.shift("5")
+    assert r.s.lib.songs[song.to_u64()].rating == 5 && r.s.page is .Home
+    r.shift("0")
+    assert asked(mut r.s) == [Ask.Rate { song, stars: 5 }, Ask.Rate { song, stars: 0 }]
+    r.say(.Open(.Songs))
+    r.s.lib.songs[3].rating = 0
+    r.point_at(cell_id(4, 0))
+    r.shift("2")
+    assert asked(mut r.s) == [Ask.Rate { song: 3, stars: 2 }]
+    // While typing it is only a sign.
+    r.key(letter("/"))
+    r.shift("3")
+    assert r.s.typing && r.s.lib.songs[3].rating == 2 && asked(mut r.s) == [Ask.Search]
+    assert by_place(2 + 8, '!', true, false, true) == '1' && by_place(11 + 8, '=', true, false, true) == '0' && by_place(5 + 8, '4', true, false, true) == 0
+}
+
+test "the sleep timer goes round its steps and says the minutes left" {
+    let r = in_songs(.Home, 1280.0)
+    r.s.now_ns = 1_000_000_000
+    let steps: Vec<u32> = []
+    for _ in 0u64..6 {
+        r.key(letter("z"))
+        steps.push(r.s.player.nap)
+    }
+    assert steps == [15u32, 30, 45, 60, NAP_SONG, 0] && asked(mut r.s).len() == 6
+    r.click_on(body_id().child("player").child("in").child("nap").child("act"))
+    assert asked(mut r.s) == [Ask.Nap { minutes: 15 }] && r.s.player.nap_left(r.s.now_ns) == 15
+    // Paused, the window only draws when the number changes, and not at all when it is over.
+    let .Some(at) = r.s.next_beat() else { assert false; return }
+    assert at == r.s.now_ns + MINUTE_NS
+    r.s.now_ns = at
+    assert r.s.player.nap_left(r.s.now_ns) == 14
+    r.s.now_ns += 14 * MINUTE_NS
+    assert r.s.next_beat() is .None
+    r.key(letter("/"))
+    r.key(letter("z"))
+    assert r.s.typing && r.s.player.nap == 15 && asked(mut r.s) == [Ask.Search]
+}
