@@ -51,7 +51,7 @@ fn moved(s: State, before: Grid, g: Grid, old: Sheet, new: Sheet, at: Spot, cell
     let first: u64 = 0
     for i in 0..at.run { first += new.runs[i].n }
     let last = new.runs[at.run].n - 1
-    if !(old.runs[at.run].band is .Albums { .. }) || s.page is .Home { return (first + std.num.min<u64>(at.ix, last), cell) }
+    if !(old.runs[at.run].band is .Albums { .. } | .Artists { .. }) || s.page is .Home { return (first + std.num.min<u64>(at.ix, last), cell) }
     let item = at.ix * s.cells(before).n + cell
     let n = s.cells(g).n
     (first + std.num.min<u64>(item / n, last), item % n)
