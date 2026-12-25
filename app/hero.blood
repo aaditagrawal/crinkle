@@ -1,8 +1,8 @@
 /// The top of a page: a very large title in the light of its own cover, one line of numbers, and its two blocks.
 namespace app
 
-/// The corner at the lower right of Home's first tile, where no lamp stands: the shuffle button is in its middle.
-const BLOCK: f32 = 92.0
+/// The corner at the lower right of Home's first tile, where no lamp stands: the shuffle button is in it, on the margin.
+const BLOCK: f32 = 108.0
 const TITLE_MOST: f32 = 72.0
 const TITLE_LEAST: f32 = 28.0
 
@@ -235,9 +235,9 @@ pub fn home_hero(mut v: ui.View<Msg>, s: State, g: Grid) {
             }
             v.col("foot", wide(BLOCK)) { mut v =>
                 let d = ROUND_PLAY
-                drop(mut v, "above", HERO_H - BLOCK + (BLOCK - d) * 0.5)
+                drop(mut v, "above", HERO_H - m - d)
                 v.row("mid", tall(d)) { mut v =>
-                    gap(mut v, "left", (BLOCK - d) * 0.5)
+                    gap(mut v, "left", BLOCK - m - d)
                     v.stack("block", fixed(d, d)) { mut v =>
                         bed_round(mut v, PAPER, d * 0.5)
                         sign(mut v, .Shuffle, 24.0, INK, d, d)
