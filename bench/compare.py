@@ -12,6 +12,7 @@
 Scenarios: cold warm memory cpu scroll pages search click seek size. Each prints one line of JSON per app.
 """
 import argparse
+import fcntl
 import json
 import os
 import pathlib
@@ -33,6 +34,7 @@ from x11 import Eye, Repaints
 
 HERE = pathlib.Path(__file__).resolve().parent
 SPEED = 10_000  # points a second while scrolling: 15 to 18 screens
+SIGN, DETAIL = 2000, 200  # changed points that count as an answer, and as something still missing: a dark song cover has under 400
 SCENARIOS = ("size", "cold", "warm", "memory", "cpu", "scroll", "pages", "search", "click", "seek")
 
 
@@ -57,6 +59,11 @@ def differ(a, b, by=12):
     return float((np.abs(a.astype(np.int16) - b) > by).mean())
 
 
+def points(eye, a, b):
+    """How many points of the screen changed. A count, because the areas of the two apps differ in size."""
+    return int((np.abs(a.astype(np.int16) - b) > 12).sum()) * eye.step ** 2
+
+
 def film(eye, until, frames, still=None):
     """Adds (time, picture) to `frames` whenever the picture changed. With `still`, stops once nothing moved that long."""
     while (now := time.monotonic()) < until:
@@ -68,21 +75,24 @@ def film(eye, until, frames, still=None):
         time.sleep(0.002)
 
 
+def arrived(eye, frames):
+    """Since when the picture has been the one it ended with, down to the last small cover."""
+    end = frames[-1][1]
+    i = next(i for i in range(len(frames), 0, -1) if i == 1 or points(eye, frames[i - 2][1], end) > DETAIL)
+    return frames[i - 1][0]
+
+
 def response(eye, act, secs):
-    """Does `act` and films one region: when it first changed, and when it had reached the picture it ended with."""
-    frames = [(0.0, eye.look().astype(np.uint8))]
+    """Does `act` and films one region for `secs`, and on until it has stood still for a second: when it first changed,
+    and when it had reached the picture it ended with."""
+    before = eye.look().astype(np.uint8)
+    frames = [(0.0, before)]
     t = act()
     film(eye, t + secs, frames)
-    before, end = frames[0][1], frames[-1][1]
-    later = [(at - t, f) for at, f in frames[1:] if at >= t]
-    first = next((at for at, f in later if differ(f, before) > 0.005), None)
-    done = first
-    for at, f in later:
-        if differ(f, end) > 0.005:
-            done = None
-        elif done is None:
-            done = at
-    return first, done if first is not None else None
+    while time.monotonic() < min(frames[-1][0] + 1, t + 10):
+        film(eye, time.monotonic() + 0.1, frames)
+    first = next((at - t for at, f in frames[1:] if at >= t and points(eye, f, before) > SIGN), None)
+    return first, None if first is None else max(arrived(eye, frames) - t, first)
 
 
 # The scenarios. Each returns raw samples by name.
@@ -108,7 +118,7 @@ def drop_from_memory(paths):
 
 
 def start(app, o, cold):
-    first, settled, left, seen = [], [], [], []
+    first, settled, left, seen, answer = [], [], [], [], []
     app.reset()
     app.start()  # once unwatched, so both temperatures measure an ordinary later start
     app.settle()
@@ -116,6 +126,7 @@ def start(app, o, cold):
     for i in range(o.runs):
         if cold:
             left.append(drop_from_memory([*app.paths, app.profile]))
+        answer.append(ms(library.answer_time()))
         eye = Eye(app.stage.display, step=4)
         blank = eye.look()
         t, frames = app.start(), []
@@ -132,7 +143,7 @@ def start(app, o, cold):
             for what, at in (("first", first[-1]), ("settled", settled[-1])):
                 f = next((g for u, g in frames if at is not None and ms(u - t) >= at), end)
                 (o.pictures / f"{app.name}-{'cold' if cold else 'warm'}-{i}-{what}.pgm").write_bytes(b"P5 %d %d 255\n" % f.shape[::-1] + f.tobytes())
-    out = {"first_content_ms": first, "settled_ms": settled}
+    out = {"first_content_ms": first, "settled_ms": settled, "server_answer_ms": answer}
     note = {"contrast_at_the_end": seen}
     if cold:
         note["mb_left_in_page_cache_of_total"] = left
@@ -172,7 +183,7 @@ def memory(app, o):
 
 def cpu(app, o):
     """Share of one core, in windows of 4 s, on the home page after the tour: silent, playing, and playing with
-    the visualiser put away."""
+    the visualiser put away. What the X server spends meanwhile, mostly on showing the app's pictures, is counted apart."""
     album = library.album()
     app.reset()
     ear = Ear(app.stage)
@@ -198,10 +209,16 @@ def cpu(app, o):
         heard = ear.first_sound(app.play_row(song["row"]))
         app.tab("home")
         time.sleep(6)
+        moves = [app.board_moves()]
+        if app.board and moves[0] < 10:
+            raise RuntimeError(f"the visualiser isn't on the screen: {moves[0]} pictures a second in its place")
         play, play_x = windows(4)
         plain, plain_x = play, play_x  # an app without a visualiser on this page is measured once for both
         if app.fold_visualiser():
             time.sleep(1)
+            moves.append(app.board_moves())
+            if moves[1]:
+                raise RuntimeError("the visualiser wasn't put away")
             plain, plain_x = windows(4)
         x, _ = ear.since(time.monotonic() - 1)
         sounding = bool(np.abs(x).max() > 1e-4)
@@ -209,9 +226,10 @@ def cpu(app, o):
     finally:
         ear.close()
     if heard is None or not sounding:
-        play = plain = [None] * len(play)  # nothing was heard, so this isn't the cost of playing
-    return ({"rest_percent": rest, "playing_percent": play, "playing_no_visualiser_percent": plain},
-            {"full_volume": full, "screen_server_rest_percent": rest_x, "screen_server_playing_percent": play_x, "screen_server_playing_no_visualiser_percent": plain_x})
+        play = plain = play_x = plain_x = [None] * len(play)  # nothing was heard, so this isn't the cost of playing
+    return ({"rest_percent": rest, "playing_percent": play, "playing_no_visualiser_percent": plain,
+             "screen_server_rest_percent": rest_x, "screen_server_playing_percent": play_x, "screen_server_playing_no_visualiser_percent": plain_x},
+            {"full_volume": full, "visualiser_pictures_per_s": moves})
 
 
 def proc_cpu(pid):
@@ -227,47 +245,46 @@ def scroll(app, o):
     app.song_page_top()
     notch = app.points_per_notch()
     eye, eyes = Eye(app.stage.display, app.centre, 4), Repaints(app.stage.display)
-    top, stop, ended = eye.look(), threading.Event(), []
-    seen = [top, time.monotonic(), 0.0]  # the last picture, when it was new, when to look again
+    top, stop, ended = eye.look().astype(np.uint8), threading.Event(), threading.Event()
+    frames, look_at = [(time.monotonic(), top)], 0.0
+    c0, t0 = app.stage.cpu(), time.monotonic()
+    moved = [t0, c0]  # when the list last moved, and the processor time by then
 
     def moving():
+        """Films the page. A list that moves changes most of its width and height; a late cover only its column, the light
+        under the pointer only its row."""
+        nonlocal look_at
         now = time.monotonic()
-        if now > seen[2]:
-            f = eye.look()
-            if not np.array_equal(f, seen[0]):
-                seen[:2] = f, now
-            elif now - seen[1] > 1:
-                ended.append(seen[1])
+        if now > look_at:
+            look_at = now + 0.02
+            f = eye.look().astype(np.uint8)
+            if not np.array_equal(f, frames[-1][1]):
+                new = np.abs(f.astype(np.int16) - frames[-1][1]) > 12
+                frames.append((now, f))
+                if all(len(at := np.flatnonzero(new.any(side))) and at[-1] - at[0] > new.shape[1 - side] / 2 for side in (0, 1)):
+                    moved[:] = now, app.stage.cpu()
+            if now - moved[0] > 1:
+                ended.set()
                 stop.set()
-            seen[2] = now + 0.2
         return not stop.is_set()
 
-    def turn():
-        app.roll(float("inf"), SPEED, notch, moving)
-
-    c0, t0 = app.stage.cpu(), time.monotonic()
-    hand = threading.Thread(target=turn)
+    hand = threading.Thread(target=lambda: app.roll(float("inf"), SPEED, notch, moving))
     hand.start()
     times = eyes.watch(t0 + o.secs, stop)
     stop.set()
     hand.join()
-    t1 = ended[0] if ended else time.monotonic()
-    c1 = app.stage.cpu()
+    t1, c1 = moved
     times = [t for t in times if t <= t1]
     gaps = np.diff([t for t in times if t > t0 + 0.2]) * 1000
-    frames = []
-    film(eye, t1 + 10, frames, still=2)
-    end = frames[-1][1]
-    ready = next(i for i in range(len(frames)) if all(differ(f, end) <= 0.005 for _, f in frames[i:]))
-    moved = differ(top, end) > 0.02
-    late = round(100 * float((gaps > 25).mean()), 2) if len(gaps) else None
-    if not moved:
+    film(eye, time.monotonic() + 10, frames, still=2)
+    if differ(top, frames[-1][1]) <= 0.02:
         raise RuntimeError("the list never moved")
+    late = round(100 * float((gaps > 25).mean()), 2) if len(gaps) else None
     return ({"frame_ms": [round(float(g), 2) for g in gaps], "p95_ms": [pct(gaps, 95)], "p99_ms": [pct(gaps, 99)], "worst_ms": [pct(gaps, 100)],
              "late_frames_percent": [late], "cpu_ms_per_frame": [round(1000 * (c1 - c0) / max(len(times), 1), 2)],
-             "content_complete_after_stop_ms": [ms(max(frames[ready][0] - t1, 0)) if ready else 0]},
+             "content_complete_after_stop_ms": [ms(max(arrived(eye, frames) - t1, 0))]},
             {"points_per_notch": notch, "points_per_s": SPEED, "late_means_over_ms": 25, "frames_per_s": round(len(times) / (t1 - t0), 1), "cpu_percent": round(100 * (c1 - c0) / (t1 - t0), 1),
-             "seconds": round(t1 - t0, 1), "came_to_the_end": bool(ended), "share_of_list": app.scrolled()})
+             "seconds": round(t1 - t0, 1), "came_to_the_end": ended.is_set(), "share_of_list": app.scrolled()})
 
 
 def pct(x, p):
@@ -296,6 +313,7 @@ def search(app, o):
     app.reset()
     app.start()
     app.ready()
+    app.hands.move(30, 2)  # off the results, or what comes up under the pointer lights up on top of it
     eye, got = Eye(app.stage.display, app.results, 3), {"changed_ms": [], "done_ms": []}
     for w in words:
         app.open_search()
@@ -344,13 +362,19 @@ def click(app, o):
     try:
         chain = ear.self_test(app.stage)
         full = sound_ready(app, album)
-        got = {"uncached_ms": [], "cached_ms": [], "wrong_sound_before_ms": [], "uncached_dropouts_ms": [], "cached_dropouts_ms": []}
+        got = {"uncached_ms": [], "cached_ms": [], "wrong_sound_before_ms": [], "uncached_dropouts_ms": [], "cached_dropouts_ms": [], "server_answer_ms": []}
         for name in ("uncached", "cached"):
             for s, x in zip(songs, music):
+                if name == "uncached":
+                    got["server_answer_ms"].append(ms(library.answer_time()))
                 ear.hush()
                 t = app.play_row(s["row"])
                 time.sleep(3.6)
-                start, lost = began(ear, t, x) or (None, None)
+                found = began(ear, t, x)
+                if not found:  # a slow answer of the server is a slow start, not a missing one
+                    time.sleep(6.5)
+                    found = began(ear, t, x, 10)
+                start, lost = found or (None, None)
                 got[name + "_ms"].append(ms(start))
                 got[name + "_dropouts_ms"].append(lost)
                 got["wrong_sound_before_ms"].append(audible(ear.since(t, t + max(start - 0.005, 0))[0]) if start is not None else None)
@@ -405,7 +429,7 @@ def size(app, o):
 RUN = {"cold": lambda a, o: start(a, o, True), "warm": lambda a, o: start(a, o, False), "memory": memory, "cpu": cpu, "scroll": scroll,
        "pages": pages, "search": search, "click": click, "seek": seek, "size": size}
 RUNS = {"cold": 5, "warm": 5, "memory": 1, "pages": 5}
-TIMES = {"memory": 3, "scroll": 2, "click": 2, "seek": 2}  # how often `all` repeats a scenario from a fresh start
+TIMES = {"memory": 3, "scroll": 3, "click": 4, "seek": 2}  # how often `all` repeats a scenario from a fresh start
 
 
 def busy():
@@ -460,12 +484,20 @@ def report(path):
     for r in map(json.loads, path.read_text().splitlines()):
         if r.get("rehearsal_under_load") and r["load_at_start"] <= 1.5:
             print(f"DISTURBED {r['app']} {r['scenario']}: other programs used {r['others_busy_percent']} % of the machine; run it again")
+    for (scenario, k), v in rows.items():
+        for a, x in v.items():
+            s = spread(x)
+            if k == "first_content_ms" and s["n"] and s["max"] - s["min"] > 0.2 * s["median"]:
+                print(f"UNEVEN {a} {scenario}: first content came after {s['min']:g} to {s['max']:g} ms; repeat {scenario}")
     print("\n| Scenario | Number | Feishin | Crinkle | Times better |\n| --- | --- | ---: | ---: | ---: |")
     for (scenario, k), v in rows.items():
         s = {a: spread(x) for a, x in v.items()}
         cell = lambda a: "" if a not in s else "no sample" if not s[a]["n"] else f"{s[a]['median']:g} ({s[a]['p25']:g} to {s[a]['p75']:g}, n {s[a]['n']}" + (f", {s[a]['missing']} missing)" if s[a]["missing"] else ")")
         f, c = (s.get(a, {}).get("median") for a in ("feishin", "crinkle"))
-        print(f"| {scenario} | {k} | {cell('feishin')} | {cell('crinkle')} | {f'{f / c:.1f}' if f and c else ''} |")
+        better = f"{f / c:.{1 if f > c else 2}f}" if f and c and k != "server_answer_ms" else ""
+        if better and scenario == "click" and min(f, c) < 10:
+            better = "under 10 ms"  # a sound may be dated 5 ms too early, so a ratio would mean nothing
+        print(f"| {scenario} | {k} | {cell('feishin')} | {cell('crinkle')} | {better} |")
 
 
 def stopped(*_):
@@ -491,13 +523,19 @@ def main():
         raise SystemExit("set BENCH_SERVER, BENCH_USER and BENCH_PASSWORD to a Navidrome server and an account on it")
     if o.what == "report":
         return report(o.file or max((HERE / "results").glob("*.jsonl"), key=lambda p: p.stat().st_mtime))
-    if "chillibench" not in open("/proc/self/cgroup").read():
+    if "crinklebench" not in open("/proc/self/cgroup").read():
         # A scope of our own, so the app can get a control group: exact CPU time, and nothing survives.
-        unit = f"--unit=chillibench-{os.getpid()}"
+        unit = f"--unit=crinklebench-{os.getpid()}"
         os.execvp("systemd-run", ["systemd-run", "--user", "--scope", "--quiet", "--collect", "-p", "Delegate=yes",
                                   "-p", f"RuntimeMaxSec={7200 if o.what == 'all' else 600}", unit, sys.executable, *sys.argv])
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, stopped)
+    (TOOLS / "bench").mkdir(exist_ok=True)
+    alone = open(TOOLS / "bench/lock", "w")
+    try:
+        fcntl.flock(alone, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit("another bench is running, and both would use the same profiles")
     names = list(APPS) if o.app == "both" else [o.app]
     o.load = os.getloadavg()[0]
     if o.what == "prepare":
@@ -517,7 +555,7 @@ def main():
         time.sleep(30)
         o.load = os.getloadavg()[0]
     (HERE / "results").mkdir(exist_ok=True)
-    path = HERE / "results" / time.strftime(("rehearsal-" if o.load > 1.5 else "") + "%Y-%m-%d-%H%M.jsonl")
+    path = HERE / "results" / time.strftime(("rehearsal-" if o.load > 1.5 or o.once else "") + "%Y-%m-%d-%H%M.jsonl")
     with open(path, "w") as f:
         f.write(json.dumps({"machine": machine()}) + "\n")
         for scenario in SCENARIOS:
@@ -529,4 +567,5 @@ def main():
     report(path)
 
 
-main()
+if __name__ == "__main__":
+    main()

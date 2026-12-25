@@ -1,11 +1,14 @@
 """Picks what to play and what to type, from the server, the same for both apps. Nothing here is
 printed or put in a result, because the library belongs to somebody."""
 import hashlib
+import http.client
 import json
 import os
 import pathlib
 import secrets
 import subprocess
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -19,9 +22,17 @@ WORDS = "love night light heart fire dance river summer golden blue rain dream h
 def _get(path, head=None, **q):
     salt = secrets.token_hex(6)
     q |= {"u": USER, "s": salt, "t": hashlib.md5((PASSWORD + salt).encode()).hexdigest(), "v": "1.16.1", "c": "bench", "f": "json"}
-    r = urllib.request.Request(f"{SERVER}/rest/{path}?{urllib.parse.urlencode(q)}", headers={"User-Agent": "crinkle-bench/1"} | (head or {}))
-    with urllib.request.urlopen(r, timeout=30) as f:
-        return f.read()
+    r = urllib.request.Request(f"{SERVER}/rest/{path}?{urllib.parse.urlencode(q)}", headers={"User-Agent": "music-client/1.0"} | (head or {}))
+    for wait in (2, 8, 20, None):  # a server or a line may drop one question of many; that says nothing about the apps
+        try:
+            with urllib.request.urlopen(r, timeout=30) as f:
+                return f.read()
+        except urllib.error.HTTPError:
+            raise
+        except OSError:
+            if wait is None:
+                raise
+            time.sleep(wait)
 
 
 def ask(path, **q):
@@ -29,6 +40,24 @@ def ask(path, **q):
     if got["status"] != "ok":
         raise RuntimeError(f"{path} failed: code {got['error']['code']}")
     return got
+
+
+def answer_time():
+    """Seconds the server takes for the smallest question on an open line, which is one round trip of either app."""
+    u = urllib.parse.urlsplit(SERVER)
+    line = (http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection)(u.netloc, timeout=10)
+    took = []
+    try:
+        for _ in range(4):
+            t = time.monotonic()
+            line.request("GET", f"{u.path}/rest/ping?f=json&v=1.16.1&c=bench", headers={"User-Agent": "music-client/1.0"})
+            line.getresponse().read()
+            took.append(time.monotonic() - t)
+        return sorted(took[1:])[1]  # the first one opened the line
+    except (OSError, http.client.HTTPException):
+        return None
+    finally:
+        line.close()
 
 
 def decode(raw):
@@ -91,8 +120,9 @@ def find_album(want=5):
     looked = 0
     every = ask("getAlbumList2", type="alphabeticalByName", size=500)["albumList2"]["album"]
     for a in sorted(every, key=lambda a: a["id"]):
-        # The name must lead a search to this album alone: Crinkle is driven by typing it.
-        if not 7 <= a.get("songCount", 0) <= 40 or not 6 <= len(a["name"]) <= 30 or not (a["name"].isascii() and a["name"].replace(" ", "").isalpha()):
+        # The name must lead a search to this album alone: Crinkle is driven by typing it. With 11 songs its page is long
+        # enough to roll the first eight into view.
+        if not 11 <= a.get("songCount", 0) <= 40 or not 6 <= len(a["name"]) <= 30 or not (a["name"].isascii() and a["name"].replace(" ", "").isalpha()):
             continue
         found = ask("search3", query=a["name"], artistCount=5, albumCount=5, songCount=0).get("searchResult3", {})
         if found.get("artist") or [x["id"] for x in found.get("album", [])] != [a["id"]]:
@@ -117,14 +147,16 @@ def find_album(want=5):
 
 
 def find_words(n=6):
-    """Words whose last letter changes the top of the results, so a new answer can be seen on the screen."""
+    """Words whose last letter changes the top of the results, so a new answer can be seen on the screen. Crinkle has
+    room for artists and albums there, Feishin for albums first: so other artists must come, and albums or songs."""
     def top(w):
         got = ask("search3", query=w, artistCount=4, albumCount=4, songCount=4).get("searchResult3", {})
-        return [x["id"] for kind in ("artist", "album", "song") for x in got.get(kind, [])]
+        return [[x["id"] for x in got.get(kind, [])] for kind in ("artist", "album", "song")]
 
     good = []
     for w in WORDS:
-        if (full := top(w)) and full != top(w[:-1]):
+        full, less = top(w), top(w[:-1])
+        if set(full[0]) != set(less[0]) and full[1:] != less[1:]:
             good.append(w)
         if len(good) == n:
             return good
