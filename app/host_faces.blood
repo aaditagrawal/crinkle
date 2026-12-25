@@ -4,8 +4,8 @@
 namespace app
 
 /// The face for a text field, which has one face for all it holds: the first script in it that needs its own decides.
-pub fn field_face(text: str, face: u8) -> u8 {
-    if is_plain(text) { return face }
+pub fn field_face(text: str, face: u8, t: Type) -> u8 {
+    if is_plain(text, t) { return face }
     let at: u64 = 0
     while desk.next_run(text, at) is .Some(run) {
         if !(run.script is .Own) { return foreign_face(run.script, weight_of(face)) }
@@ -30,7 +30,8 @@ pub fn State.typed_scripts(s: State) -> Scripts {
 pub struct Scripts { priv bits: u32 = 0 }
 
 pub fn Scripts.see(mut s: Scripts, text: str) {
-    if is_plain(text) { return }
+    // What Geist writes, the other families do too, or the system's sans does it for them.
+    if is_plain(text, .Geist) { return }
     let at: u64 = 0
     while desk.next_run(text, at) is .Some(run) {
         if !(run.script is .Own) { s.bits |= 1u32 << run.script.index().to_u32() }

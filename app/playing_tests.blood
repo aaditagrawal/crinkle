@@ -57,6 +57,29 @@ test "the length of a very long song is whole, and the volume has what is left" 
     }
 }
 
+test "nothing in the player moves when a fault comes, and the volume keeps its room" {
+    for (w, h) in [(960.0f32, 600.0f32), (1280.0, 800.0)] {
+        for t in TYPES {
+            let s = fixture_state(120)
+            s.w = w
+            s.h = h
+            s.wear(Palette { face: t })
+            let r = rig_of(move s, .Home)
+            let read = deck_id().child("read")
+            let (.Some(mute), .Some(volume_)) = (r.w.rect_of(read.child("mute")), r.w.rect_of(read.child("volume"))) else { assert false; return }
+            assert volume_.w >= 56.0
+            for k in 0u64..2 {
+                r.s.player.no_output = k == 0
+                r.s.unsaved_settings = k == 1
+                r.w.invalidate()
+                r.frame()
+                assert r.w.rect_of(read.child("mute")) is .Some(m) && m == mute
+                assert r.w.rect_of(read.child("volume")) is .Some(b) && b == volume_
+            }
+        }
+    }
+}
+
 test "a long title takes more lines, is still one link, and stays clear of the cover" {
     let s = fixture_state(120)
     let i = s.player.song.to_u64()

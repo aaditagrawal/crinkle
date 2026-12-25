@@ -1,0 +1,205 @@
+/// The three typefaces: what is kept of the choice, and the made tables and fixed columns against the font files.
+namespace app
+
+/// A face as its file has it.
+priv struct FaceFile {
+    b: Vec<u8>
+    cmap: u64
+    hmtx: u64
+    longs: u64
+    em: f32
+}
+
+priv fn FaceFile.u16(s: FaceFile, at: u64) -> u64 { s.b[at].to_u64() * 256 + s.b[at + 1].to_u64() }
+priv fn FaceFile.u32(s: FaceFile, at: u64) -> u64 { s.u16(at) * 65536 + s.u16(at + 2) }
+
+priv fn FaceFile.open(file: str) -> FaceFile needs { std.sys.Fs } fails { std.sys.IoError } {
+    let s = FaceFile { b: std.sys.Fs.read("app/assets/fonts/${file}")?, cmap: 0, hmtx: 0, longs: 0, em: 0.0 }
+    for i in 0..s.u16(4) {
+        let at = 12 + i * 16
+        let to = s.u32(at + 8)
+        match s.u32(at) {
+            // cmap, hmtx, hhea, head
+            0x636d6170 => s.cmap = to
+            0x686d7478 => s.hmtx = to
+            0x68686561 => s.longs = s.u16(to + 34)
+            0x68656164 => s.em = s.u16(to + 18).to_f32()
+            _ => {}
+        }
+    }
+    // The table of segments for the letters of the first plane.
+    for i in 0..s.u16(s.cmap + 2) {
+        let sub = s.cmap + s.u32(s.cmap + 8 + i * 8)
+        if s.u16(sub) == 4 { s.cmap = sub; break }
+    }
+    s
+}
+
+/// The glyph of a letter, or 0.
+priv fn FaceFile.glyph(s: FaceFile, c: u64) -> u64 {
+    let n = s.u16(s.cmap + 6)
+    let ends = s.cmap + 14
+    for i in 0..n / 2 {
+        if s.u16(ends + i * 2) < c { continue }
+        let from = s.u16(ends + n + 2 + i * 2)
+        if from > c { return 0 }
+        let by = s.u16(ends + n * 2 + 2 + i * 2)
+        let slot = ends + n * 3 + 2 + i * 2
+        let off = s.u16(slot)
+        if off == 0 { return (c + by) % 65536 }
+        let g = s.u16(slot + off + (c - from) * 2)
+        return if g == 0 { 0 } else { (g + by) % 65536 }
+    }
+    0
+}
+
+/// How far `text` goes on at `pt`, without the pairs a face may draw closer.
+priv fn FaceFile.width(s: FaceFile, text: str, pt: f32) -> f32 {
+    let w: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        w += s.u16(s.hmtx + std.num.min<u64>(s.glyph(d.c.to_u64()), s.longs - 1) * 4)
+        i += d.len
+    }
+    w.to_f32() * pt / s.em
+}
+
+priv fn sheets(t: Type) -> Vec<FaceFile> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<FaceFile> = []
+    for file in t.files() { out.push(FaceFile.open(file)?) }
+    out
+}
+
+test "a family writes what its files have, and only that" {
+    provide { std.sys.SystemFs } {
+        for t in TYPES {
+            let faces = sheets(t)?
+            for c in 0x20u64..0x2e80 {
+                let all = true
+                for f in faces { if f.glyph(c) == 0 { all = false; break } }
+                // The text engine makes spaces by itself, and never draws the marks for a break.
+                let made = c < 0xa0 || c == 0xad || (c >= 0x2000 && c < 0x200b) || c == 0x2028 || c == 0x2029
+                if t.has(c.to_u32()) { assert all || made }
+                let ours = c >= 0xa0 && (c < 0x370 || (c >= 0x400 && c < 0x530) || (c >= 0x1e00 && c < 0x1f00) || c >= 0x2010)
+                if all && ours { assert t.has(c.to_u32()) }
+                // `is_plain` skips these.
+                if (c >= 0xc0 && c < 0x100) || (c >= 0x400 && c < 0x440) { assert all }
+            }
+        }
+    }
+}
+
+test "the room of a word is what its face takes, in every family" {
+    provide { std.sys.SystemFs } {
+        for t in TYPES {
+            let faces = sheets(t)?
+            for text in ["Electronic", "Hip-Hop & R'n'B", "Recently added", "WWW", "illi", "1992", "Name", "Avant-garde (live) [1]"] {
+                let w = faces[2].width(text, t.size(14.0))
+                assert t.room(text, 14.0) >= w && t.room(text, 14.0) < w + 2.0
+            }
+            // Other letters are only guessed at, and rather too much.
+            for text in ["Électronique", "Chanson française", "Русский рок", "Þjóðlög"] { assert t.room(text, 14.0) > faces[2].width(text, t.size(14.0)) - 1.0 }
+            for d in ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"] { assert t.figures(1, 13.0) >= faces[1].width(d, t.size(13.0)) - 0.01 }
+        }
+    }
+}
+
+test "the fixed columns and pills hold their longest words in every family" {
+    provide { std.sys.SystemFs } {
+        for t in TYPES {
+            let faces = sheets(t)?
+            let regular = faces[1]
+            assert regular.width("99:59:59", t.size(13.0)) <= TIME_W
+            assert regular.width("9,999,999", t.size(13.0)) <= PLAYS_W
+            for (n, digits) in [(9_999u64, "9999"), (99_999, "99999"), (999_999, "999999")] { assert regular.width(digits, t.size(number_pt(n))) + 4.0 <= INDEX_W }
+        }
+    }
+}
+
+test "the choice is kept with the colours, and older settings still load" {
+    let p = Palette { base: .Paper, tint: .Sea, glow: .Off }
+    for t in TYPES { assert Palette.parse(Palette { face: t, ..p }.text()) == Palette { face: t, ..p } }
+    assert p.text() == "paper+sea+off" && Palette { face: .Round, ..p }.text() == "paper+sea+off+round"
+    assert Palette.parse("graphite+leaf+tint").face is .Geist && Palette.parse("").face is .Geist
+    // One nobody knows, and what a later version may write behind it.
+    assert Palette.parse("paper+sea+off+comic") == p && Palette.parse("paper+sea+off+") == p
+    assert Palette.parse("paper+sea+off+mono+more") == Palette { face: .Mono, ..p }
+}
+
+test "a chosen face reaches the settings, and nothing else of the look moves" {
+    let h = Host {}
+    let s = fixture_state(40)
+    assert h.new_look(s) is .None
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Wear(Palette { base: .Graphite, face: .Mono }), mut cmds)
+    let .Some(look) = move h.new_look(s) else { assert false; return }
+    assert look.theme == "graphite+cover+cover+mono" && Palette.parse(look.theme) == s.worn()
+    assert h.new_look(s) is .None
+}
+
+test "the fourth row is reached by arrows, worn with Enter, and quits like all the rest" {
+    let r = in_use(.Songs)
+    r.key(.Char { ch: 116 })
+    for _ in 0u64..5 { r.key(.Down) }
+    assert r.w.focused() == swatch_id(3, 0) && r.s.worn().face is .Geist
+    r.key(.Right)
+    r.key(.Enter)
+    assert r.s.worn() == Palette { face: .Round } && r.s.dressing && r.w.focused() == swatch_id(3, 1)
+    for _ in 0u64..3 { r.key(.Right) }
+    r.key(.Enter)
+    assert r.s.worn() == Palette { face: .Mono } && r.w.focused() == swatch_id(3, 2)
+    r.click_on(swatch_id(1, 5))
+    r.click_on(swatch_id(3, 1))
+    assert r.s.worn() == Palette { tint: .Sea, face: .Round } && r.s.dressing
+    r.cmd("q")
+    assert r.s.quitting
+}
+
+test "a frame says which family it is set in, and is set in its size" {
+    for t in TYPES {
+        let r = in_use(.Songs)
+        r.s.wear(Palette { face: t })
+        r.w.invalidate()
+        r.frame()
+        let d = r.w.slab.v.decl
+        assert d.styles[d.style[0].to_u64()].font.face == sample_face(t)
+        // The titles of the rows, 14 points where the views say so.
+        let found = false
+        for f in d.font { if f.face == MEDIUM && f.size_pt == t.size(14.0) { found = true; break } }
+        assert found
+        // Nothing but the tile that chooses is drawn in the slots of the samples.
+        for i in 0..d.font.len() { assert d.font[i].face < SAMPLE || d.font[i].face >= SAMPLE + 3 || d.text_len[i] == 0 }
+    }
+}
+
+test "text is cut into other faces wherever the family of the window ends" {
+    for t in TYPES {
+        for text in ["Tide Tables", "Déjà vu — No. 2 ‘live’…", "Привет, мир", "Lodz Łódź İzmir", "Việt Nam", "", "∞"] { assert is_plain(text, t) }
+        for text in ["Tide 東京", "Ωδή", "한강", "🌊", "★", "سلام", "नदी", "น้ำ", "1️⃣"] { assert !is_plain(text, t) }
+        // Three pieces, whichever the family: the mixed line keeps its other scripts.
+        let faces: Vec<u8> = []
+        let at: u64 = 0
+        while next_piece("Tide 東京 🌊", at, MEDIUM, false, t) is .Some(p) {
+            faces.push(p.face)
+            at = p.to
+        }
+        assert faces.len() == 3 && faces[0] == MEDIUM && faces[2] == EMOJI
+    }
+    // What only one of them has stays with it.
+    assert Type.Mono.has(0x2588) && !Type.Geist.has(0x2588) && !Type.Round.has(0x2588)
+    assert Type.Round.has(0x52f) && !Type.Geist.has(0x52f)
+}
+
+test "the names under a large cover have their room at every size of the window" {
+    for size in [(960.0f32, 600.0f32), (1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)] {
+        let (w, h) = size
+        let g = Grid.of(w, h)
+        let m = g.margin()
+        let room = stage_h(g) - m * 2.0
+        let across = art_tile(g) - m * 2.0
+        assert art_side(g) + COVER_AIR + Names.one(across, BESIDE_SHARE).h - BY_AIR <= room
+        let side = alone_side(w - BRINK * 2.0, room)
+        assert side + COVER_AIR + Names.one(std.num.max<f32>(side, 320.0), ALONE_SHARE).h - BY_AIR <= room
+    }
+}

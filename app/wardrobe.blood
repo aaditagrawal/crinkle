@@ -1,4 +1,4 @@
-/// The colours of the window, chosen from a small tile: three rows of round swatches, one for each part of a [[Palette]].
+/// The look of the window, chosen from a small tile: four rows of round swatches, one for each part of a [[Palette]].
 /// A click changes the whole window at once, and the tile stays.
 namespace app
 
@@ -8,8 +8,11 @@ const DISC: f32 = 34.0
 const SWATCH_GAP: f32 = 4.0
 const WARDROBE_PAD: f32 = 16.0
 const ROW_AIR: f32 = 8.0
+const SAMPLE_PT: f32 = 17.0
 const WARDROBE_W: f32 = SWATCH * 7.0 + SWATCH_GAP * 6.0 + WARDROBE_PAD * 2.0
-const WARDROBE_H: f32 = SWATCH * 3.0 + ROW_AIR * 2.0 + WARDROBE_PAD * 2.0
+/// Base, tint, glow and typeface.
+const PARTS: u64 = 4
+const WARDROBE_H: f32 = SWATCH * 4.0 + ROW_AIR * 3.0 + WARDROBE_PAD * 2.0
 
 /// The row of swatches `row`, from the top: how many it has.
 fn swatches(row: u64) -> u64 { if row == 1 { 7 } else { 3 } }
@@ -19,15 +22,17 @@ fn Palette.with_part(p: Palette, row: u64, cell: u64) -> Palette {
     match row {
         0 => Palette { base: BASES[cell], ..p }
         1 => Palette { tint: TINTS[cell], ..p }
-        _ => Palette { glow: GLOWS[cell], ..p }
+        2 => Palette { glow: GLOWS[cell], ..p }
+        _ => Palette { face: TYPES[cell], ..p }
     }
 }
 
 /// What a swatch is called aloud. Nothing of it is written.
-const SPOKEN: [[str; 7]; 3] = [
+const SPOKEN: [[str; 7]; 4] = [
     ["Black", "Graphite", "Paper", "", "", "", ""],
     ["Colour of the cover", "No colour", "Ember", "Sun", "Leaf", "Sea", "Iris"],
     ["Light of the cover", "Light of the colour", "No light", "", "", "", ""],
+    ["Geist", "Rounded", "Monospaced", "", "", "", ""],
 ]
 
 pub fn wardrobe_id() -> ui.Id { root_id().child("wardrobe") }
@@ -56,8 +61,8 @@ fn open_wardrobe(mut s: State, open: bool, mut cmds: ui.Cmds<Msg>) {
 /// Moves the keyboard from the swatch it is on, or from the base in use.
 fn reach(mut s: State, rows: i64, cells: i64, mut cmds: ui.Cmds<Msg>) {
     let (row, cell) = (0u64, chosen_cell(s.worn(), 0))
-    for r in 0u64..3 { for c in 0..swatches(r) { if swatch_id(r, c) == s.focus { row = r; cell = c } } }
-    let to = std.num.clamp<i64>(row.to_i64() + rows, 0, 2).to_u64()
+    for r in 0..PARTS { for c in 0..swatches(r) { if swatch_id(r, c) == s.focus { row = r; cell = c } } }
+    let to = std.num.clamp<i64>(row.to_i64() + rows, 0, PARTS.to_i64() - 1).to_u64()
     let at = std.num.clamp<i64>(cell.to_i64() + cells, 0, swatches(to).to_i64() - 1).to_u64()
     s.focus = swatch_id(to, at)
     focus_on(mut s, s.focus, false, mut cmds)
@@ -102,7 +107,7 @@ pub fn wardrobe(mut v: ui.View<Msg>, s: State, g: Grid) {
             v.stack("edge", ui.Box { style: round_tone(mut v, GROUND, r + GUT), pad: ui.Insets.xy(GUT, GUT), ..fixed(WARDROBE_W + GUT * 2.0, WARDROBE_H + GUT * 2.0) }) { mut v =>
                 let look = v.style(panel_look(RAISED, r))
                 v.col("tile", ui.Box { h: .Fill, gap: ROW_AIR, style: look, pad: ui.Insets.xy(WARDROBE_PAD, WARDROBE_PAD) }) { mut v =>
-                    for row in 0u64..3 {
+                    for row in 0..PARTS {
                         v.row_ix(row, ui.Box { h: .Fixed { pt: SWATCH }, gap: SWATCH_GAP }) { mut v =>
                             for cell in 0..swatches(row) { swatch(mut v, s, row, cell) }
                         }
@@ -147,7 +152,7 @@ fn swatch_disc(mut v: ui.View<Msg>, s: State, p: Palette, row: u64) {
         1 => if p.tint is .Cover && cover != 0 { cover_round(mut v, s, "cover", cover, DISC, r, false) } else {
             v.rect("tone", ui.Box { h: .Fill, style: round_tone(mut v, own, r) })
         }
-        _ => {
+        2 => {
             // A page as its tile is lit: from the top, and dark at the foot.
             v.rect("tone", ui.Box { h: .Fill, style: round_tone(mut v, tile, r) })
             let light = match p.glow {
@@ -157,6 +162,12 @@ fn swatch_disc(mut v: ui.View<Msg>, s: State, p: Palette, row: u64) {
             if p.glow is .Cover && cover != 0 { cover_round(mut v, s, "cover", cover, DISC, r, false) }
             let from = if p.glow is .Cover && cover != 0 { tile.with_alpha(0.0) } else { light }
             v.rect("light", ui.Box { h: .Fill, style: v.style(ui.Style { radius: r, gradient: .Some(ui.Gradient { from, to: tile, vertical: true }) }) })
+        }
+        _ => {
+            v.rect("tone", ui.Box { h: .Fill, style: round_tone(mut v, tile, r) })
+            // Its own face, whichever the window has.
+            let own_face = ui.Font.aligned(p.face.size(SAMPLE_PT), sample_face(p.face), .Center)
+            v.text_box("text", "Aa", .Fill, .Fill, v.style(ui.Style { font: own_face, color: .Some(TEXT), text_trim: .Cap }))
         }
     }
     v.stack("rim", ui.Box { h: .Fill, style: v.style(ui.Style { radius: r, border_w: 1.0, border: .Some(TEXT.with_alpha(0.06)) }) }) { mut v => v.decorative() }

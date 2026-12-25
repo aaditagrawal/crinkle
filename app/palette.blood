@@ -1,5 +1,5 @@
-/// The look as three parts that combine freely: the neutral ramp, where the accent comes from, and what lights a page.
-/// Every shown colour is worked out from them here, so that every combination reads.
+/// The look as parts that combine freely: the neutral ramp, where the accent comes from, what lights a page, and the
+/// typeface, which `type.blood` knows about. Every shown colour is worked out from them here, so that every combination reads.
 namespace app
 
 /// The neutral ramp: black, a warmer and lighter charcoal, or a light one.
@@ -19,6 +19,7 @@ pub struct Palette {
     pub base: Base = .Black
     pub tint: Tint = .Cover
     pub glow: Glow = .Cover
+    pub face: Type = .Geist
 }
 
 /// What a neutral is for. `Paper` is the strongest text and the fill of the round play button, `Ink` what is written on
@@ -43,8 +44,11 @@ pub fn Tint.name(t: Tint) -> str {
 }
 pub fn Glow.name(g: Glow) -> str { match g { .Cover => "cover", .Tint => "tint", .Off => "off" } }
 
-/// "black+cover+cover", for the settings.
-pub fn Palette.text(p: Palette) -> str { "${p.base.name()}+${p.tint.name()}+${p.glow.name()}" }
+/// "black+cover+cover", for the settings, and "black+cover+cover+round" with another face than Geist.
+pub fn Palette.text(p: Palette) -> str {
+    let t = "${p.base.name()}+${p.tint.name()}+${p.glow.name()}"
+    if p.face is .Geist { t } else { "${t}+${p.face.name()}" }
+}
 
 /// A part that is missing or unknown takes its default, each on its own.
 pub fn Palette.parse(t: str) -> Palette {
@@ -55,6 +59,7 @@ pub fn Palette.parse(t: str) -> Palette {
         if i == 0 { for b in BASES { if b.name() == word { p.base = b } } }
         if i == 1 { for c in TINTS { if c.name() == word { p.tint = c } } }
         if i == 2 { for g in GLOWS { if g.name() == word { p.glow = g } } }
+        if i == 3 { for f in TYPES { if f.name() == word { p.face = f } } }
         i += 1
     }
     p

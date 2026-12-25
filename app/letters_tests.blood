@@ -5,7 +5,7 @@ priv fn cut(text: str) -> Vec<(str, u8)> {
     let out: Vec<(str, u8)> = []
     let at: u64 = 0
     let back = runs_back(text)
-    while next_piece(text, at, MEDIUM, back) is .Some(p) {
+    while next_piece(text, at, MEDIUM, back, .Geist) is .Some(p) {
         assert p.from >= at && p.to > p.from
         out.push((text[p.from..p.to].clone(), p.face))
         at = p.to
@@ -27,8 +27,8 @@ priv fn only_spaces(text: str, from: u64, to: u64) -> bool {
 priv fn med(s: desk.Script) -> u8 { foreign_face(s, 1) }
 
 test "what Geist can write stays one run" {
-    for text in ["Tide Tables", "Déjà vu — No. 2 ‘live’…", "Привет, мир", "Lodz Łódź İzmir", "Việt Nam", "", "∞", "A → B"] { assert is_plain(text) }
-    for text in ["Tide 東京", "Ωδή", "한강", "🌊", "★", "سلام", "नदी", "น้ำ", "1️⃣"] { assert !is_plain(text) }
+    for text in ["Tide Tables", "Déjà vu — No. 2 ‘live’…", "Привет, мир", "Lodz Łódź İzmir", "Việt Nam", "", "∞", "A → B"] { assert is_plain(text, .Geist) }
+    for text in ["Tide 東京", "Ωδή", "한강", "🌊", "★", "سلام", "नदी", "น้ำ", "1️⃣"] { assert !is_plain(text, .Geist) }
 }
 
 test "a mixed name is cut where the face changes, and spaces are nobody's" {
@@ -52,7 +52,7 @@ priv fn reads(text: str) -> str {
     let s = Strip {}
     let back = runs_back(text)
     let at: u64 = 0
-    while next_piece(text, at, MEDIUM, back) is .Some(p) {
+    while next_piece(text, at, MEDIUM, back, .Geist) is .Some(p) {
         s.slips[s.len] = Slip { p, w: 1.0 }
         s.len += 1
         at = p.to
@@ -95,7 +95,7 @@ test "fuzz: any text is cut into pieces that lose nothing but spaces" (seed: u64
     }
     let at: u64 = 0
     let back = runs_back(text)
-    while next_piece(text, at, REGULAR, back) is .Some(p) {
+    while next_piece(text, at, REGULAR, back, .Geist) is .Some(p) {
         assert only_spaces(text, at, p.from)
         assert p.to > p.from && text.is_char_boundary(p.to)
         at = p.to
@@ -107,7 +107,7 @@ test "fuzz: any text is cut into pieces that lose nothing but spaces" (seed: u64
 priv fn walk(text: str) -> u64 {
     let n: u64 = 0
     let at: u64 = 0
-    while next_piece(text, at, REGULAR, false) is .Some(p) {
+    while next_piece(text, at, REGULAR, false, .Geist) is .Some(p) {
         at = p.to
         n += 1
     }
@@ -118,9 +118,9 @@ test "cutting allocates nothing" { assert walk("Tide 東京の夜 🌊 (Live) س
 
 test "a field takes the one face that says most of what is typed" {
     if std.os.target() is .MacOs { return }
-    assert field_face("tide", REGULAR) == REGULAR && field_face("прилив", MEDIUM) == MEDIUM
-    assert field_face("Live 한강", REGULAR) == foreign_face(.Hangul, 0) && field_face("夜の港", MEDIUM) == foreign_face(.Japanese, 1)
-    assert field_face("🌊 wave", REGULAR) == EMOJI && field_face("ωδή", REGULAR) == 0
+    assert field_face("tide", REGULAR, .Geist) == REGULAR && field_face("прилив", MEDIUM, .Geist) == MEDIUM
+    assert field_face("Live 한강", REGULAR, .Geist) == foreign_face(.Hangul, 0) && field_face("夜の港", MEDIUM, .Geist) == foreign_face(.Japanese, 1)
+    assert field_face("🌊 wave", REGULAR, .Geist) == EMOJI && field_face("ωδή", REGULAR, .Geist) == 0
 }
 
 test "what is typed asks for its scripts" {
@@ -184,4 +184,29 @@ test "a line of several never ends in dots for the space it breaks at" {
         }
     })
     assert good && rows > 600
+}
+
+test "only a word wider than the line is parted, between letters that stand by themselves" {
+    let r = Rig { w: ui.Scene.open<Msg>(256, 800.0, 100.0), sh: ui.Window.headless(ui.tokens.Theme.Dark), s: State {}, now: 0 }
+    let good = true
+    let _ = r.w.step_with(r.s, mut r.sh, ui.OutlineText {}, { _, mut v =>
+        for text in ["Hintergrundgeräuschkulissen", "Die Hintergrundgeräuschkulissen", "Тихоокеанскими", "종이배와등대종이배"] {
+            for w in 40u64..300 {
+                let from: u64 = 0
+                while from < text.len() {
+                    let (shown, next) = row_of(mut v, text, from, 15.0, REGULAR, w.to_f32())
+                    let part: view str = text[from..shown]
+                    good = good && next > from && text.is_char_boundary(next) && words_width(mut v, part, 15.0, REGULAR) <= w.to_f32()
+                    from = next
+                }
+            }
+        }
+        // The short word keeps its line to itself: the long one starts the next.
+        good = good && row_of(mut v, "Die Hintergrundgeräuschkulissen", 0, 15.0, REGULAR, 90.0) == (3, 4)
+        good = good && !holds_words(mut v, "Die Hintergrundgeräuschkulissen", 15.0, REGULAR, 90.0) && holds_words(mut v, "Die Hintergrund", 15.0, REGULAR, 120.0)
+        // Joined and stacked letters stay whole, and a letter keeps its marks. A line too narrow for a letter has one.
+        for text in ["والمستقبليات", "अंतर्राष्ट्रीयकरण", "ประวัติศาสตร์"] { good = good && row_of(mut v, text, 0, 15.0, REGULAR, 30.0) == (text.len(), text.len()) }
+        good = good && row_of(mut v, "e\u{301}e\u{301}", 0, 15.0, REGULAR, 1.0).1 == 3 && row_of(mut v, "ab", 0, 15.0, REGULAR, 1.0).1 == 1
+    })
+    assert good
 }

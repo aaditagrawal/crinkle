@@ -104,10 +104,12 @@ test "bundled fonts answer to their names at every weight" {
     if !(std.os.target() is .Linux) { return }
     provide { NoPanel, std.sys.SystemFs, FontSys } {
         assert load_fonts("/nowhere") == 0
-        assert load_fonts(BUNDLED) == 7
+        assert load_fonts(BUNDLED) == 13
         for (ask, file) in [
             (c"Geist:weight=50", "Geist-Light.ttf"), (c"Geist:weight=80", "Geist-Regular.ttf"), (c"Geist:weight=100", "Geist-Medium.ttf"),
-            (c"Geist:weight=180", "Geist-SemiBold.ttf"), (c"Geist:weight=200", "Geist-Bold.ttf"), (c"Geist Mono:weight=80", "GeistMono-Regular.ttf"),
+            (c"Geist:weight=180", "Geist-SemiBold.ttf"), (c"Geist Mono:weight=50", "GeistMono-Light.ttf"), (c"Geist Mono:weight=80", "GeistMono-Regular.ttf"),
+            (c"Geist Mono:weight=100", "GeistMono-Medium.ttf"), (c"Geist Mono:weight=180", "GeistMono-SemiBold.ttf"), (c"Nunito:weight=50", "Nunito-Light.ttf"),
+            (c"Nunito:weight=80", "Nunito-Regular.ttf"), (c"Nunito:weight=180", "Nunito-SemiBold.ttf"), (c"Nunito:weight=200", "Nunito-Bold.ttf"),
         ] {
             let (_, got) = answer_for(ask)
             assert got.ends_with(file)
@@ -118,7 +120,7 @@ test "bundled fonts answer to their names at every weight" {
 test "a face is only named when it has the letters" {
     if !(std.os.target() is .Linux) { return }
     provide { NoPanel, std.sys.SystemFs, FontSys } {
-        assert load_fonts(BUNDLED) == 7
+        assert load_fonts(BUNDLED) == 13
         let result: i32 = 0
         let ours = FontSys.name_parse(c"Geist")
         FontSys.config_substitute(0, ours, 0)

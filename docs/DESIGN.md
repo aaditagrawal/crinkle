@@ -15,11 +15,15 @@ Colour never works alone: the playing row also shows a moving sign where its num
   tiles and fills do the separating. At most one line in a tile, under a table's head.
 - One tile of a page may stand out: pale with ink text, or in the colour of the music.
 - Actions are circles, choices are pills, the chosen pill is paper. One paper circle on a page: play.
-- Big things are light: page titles and numbers in Geist Light, set tight. Semibold only where a word matters.
+- Big things are light: page titles and numbers in the light weight, set tight. Semibold only where a word matters.
   A small quiet label over a large statement. Nothing under 12 pt. No all-caps.
 - Almost no copy. An icon or a number beats a word. One word beats two. No subtitles, no onboarding, no empty-state
   sentences, no tooltips that repeat a label, no toasts for things you can see. Errors are one short line where the thing failed.
-- One face: Geist (OFL), tabular figures, set right where they stand in a column. Geist Mono only for the format.
+- One face at a time: Geist, or by choice the rounder Nunito or Geist Mono, for the whole window (`docs/FONTS.md`). It is chosen in
+  the tile of the colours, each `Aa` in its own face. Figures are set right where they stand in a column. The stream format is
+  monospaced in Geist too.
+- The views give sizes for Geist; a family has its own size for each (`Type.size`), and says its widths and letters itself.
+  No view may count on a width of Geist.
 - Spaces are 4, 8, 12, 16, 20, 28 or 40. Text keeps the tile's margin; covers too.
 - Motion is short and only explains: selection slides, the lyric glides, a word fills while it is sung.
   Nothing loops while paused. Idle costs zero frames.

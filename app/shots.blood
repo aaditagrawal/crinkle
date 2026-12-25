@@ -1,8 +1,9 @@
-/// Every page at four sizes, drawn off screen at two pixels to the point: `blood build app.shots.main`, then
-/// `shots FOLDER [PAGE,PAGE] [WIDTH] [PALETTE]`, the last as `paper+sea+tint`. It is how the look is checked, and it opens no window.
+/// Every page at five sizes, drawn off screen at two pixels to the point: `blood build app.shots.main`, then
+/// `shots FOLDER [PAGE,PAGE] [WIDTH] [PALETTE]`, the last as `paper+sea+tint` or with a typeface as
+/// `paper+sea+tint+round`. It is how the look is checked, and it opens no window.
 namespace app.shots
 
-const PAGES: [str; 121] = [
+const PAGES: [str; 133] = [
     "albums-genre", "albums-open", "albums-keys", "artist-end",
     "alone", "deep", "deep-home",
     "rail-bottom", "no-lib", "err-address", "err-rejected", "err-offline", "err-secure", "sign-empty", "signing", "folded", "folded-playing", "huge", "huge-playing", "huge-songs", "long-playing", "offline", "unsynced", "ended", "typing-search", "hov-cover", "hov-bars", "hov-tab", "hov-album", "hov-ring", "hov-rail", "hov-hero", "hov-lyric", "hov-star", "hov-time", "hov-next-link", "hov-volume", "foc-1", "foc-3", "foc-8", "foc-14", "foc-25", "foc-40", "foc-album", "foc-artists", "bottom", "short-list", "world-search",
@@ -12,10 +13,11 @@ const PAGES: [str; 121] = [
     "paused", "keys", "trouble", "unsaved", "bare", "scrolled",
     "board-0", "board-1", "board-2", "board-3", "board-4", "board-5", "board-6", "board-7", "vast", "vast-tide", "slot", "beside", "beside-up",
     "over-row", "over-next", "sorted", "to-next", "to-list", "to-new", "sorting-next", "naming", "leaving", "repeat",
-    "wardrobe", "wardrobe-keys", "wardrobe-fresh",
+    "wardrobe", "wardrobe-keys", "wardrobe-fresh", "wardrobe-type",
     "world", "world-albums", "world-album", "world-artists", "world-playing",
     "list-name", "list-bin", "list-order", "next-tools", "list-title",
     "picked", "pile", "over-rated", "nap",
+    "title-0", "title-1", "title-2", "title-3", "title-4", "title-5", "title-6", "title-7", "title-8", "title-9", "long-word",
 ]
 
 /// The moods of the crew on the sign in page.
@@ -23,7 +25,7 @@ const CREW: [str; 9] = ["crew-hop", "crew-look", "crew-up", "crew-server", "crew
 
 const NOW_NS: u64 = 10_000_000_000
 
-const SIZES: [(f32, f32); 4] = [(1280.0, 800.0), (1600.0, 1000.0), (960.0, 600.0), (2560.0, 1440.0)]
+const SIZES: [(f32, f32); 5] = [(1280.0, 800.0), (1600.0, 1000.0), (1920.0, 1080.0), (960.0, 600.0), (2560.0, 1440.0)]
 
 /// The fixture turned to page `name`.
 fn posed(name: str, w: f32, h: f32) -> app.State {
@@ -48,6 +50,13 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         let i = s.player.song.to_u64()
         s.lib.songs[i].title = if name == "two-lines" { "Hollow Machinery for a Northern Shoreline" } else { "The Unreasonable Length of Certain Titles, Which Continue Well Past the Edge (Live)" }
         s.lib.songs[i].artist = if name == "two-lines" { "Marlo Vesk" } else { "The Sunday Cartographers and the Hana Oduya Quartet with the Tin Observatory" }
+    }
+    if name.starts_with("title-") { s.lib.albums[1].title = app.HARD_TITLES[std.num.parse_u64(name[6..]) ?? 0].clone() }
+    if name == "long-word" {
+        let word = app.HARD_TITLES[8].clone()
+        s.lib.songs[s.player.song.to_u64()].title = word.clone()
+        word.push("verzeichnisse")
+        s.lyrics.lines[s.lyrics.at(s.player.at_ms) ?? 0].text = move word
     }
     if name.starts_with("hour") {
         s.player.length_ms = 97_449_000
@@ -111,10 +120,11 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         "over-next" | "to-next" | "to-list" | "to-fresh" => .Some(.Open(.Songs))
         "sorted" | "list-name" | "list-bin" | "list-order" | "list-title" => .Some(.Open(.Playlist { ix: 1 }))
         "to-new" => .Some(.Open(.Album { ix: 1 }))
+        "title-0" | "title-1" | "title-2" | "title-3" | "title-4" | "title-5" | "title-6" | "title-7" | "title-8" | "title-9" => .Some(.Open(.Album { ix: 1 }))
         "ring" => .Some(.Open(.Ring { ring: .Starred }))
         "search" => .Some(.Query("sl"))
         "nothing" => .Some(.Query("zzzz"))
-        "alone" | "deep" | "two-lines" | "three-lines" | "three-beside" | "hour-playing" | "plain" | "rest" | "opening" | "line-focus" => .Some(.Open(.Playing))
+        "alone" | "deep" | "two-lines" | "three-lines" | "three-beside" | "hour-playing" | "plain" | "rest" | "opening" | "line-focus" | "long-word" => .Some(.Open(.Playing))
         "playing" | "world-playing" | "beside" | "beside-up" | "board-0" | "board-1" | "board-2" | "board-3" | "board-4" | "board-5" | "board-6" | "board-7" | "vast" | "vast-tide" => .Some(.Open(.Playing))
         "sign-in" | "err-address" | "err-rejected" | "err-offline" | "err-secure" | "sign-empty" | "signing" => .Some(.Open(.SignIn))
         "folded-playing" | "huge-playing" | "long-playing" | "unsynced" | "hov-lyric" => .Some(.Open(.Playing))
@@ -248,6 +258,12 @@ fn pose_crew(mut s: app.State, name: str) {
 fn point(name: str, s: app.State, scene: ui.Scene<app.Msg>) -> Vec<ui.Input> {
     if name == "focus" { return [.Key { key: .Tab }] }
     if name == "wardrobe-keys" { return [.Key { key: .Down }, .Key { key: .Right }, .Key { key: .Right }] }
+    if name == "wardrobe-type" {
+        // Another typeface while the window is open: the round one, or Geist when that is worn.
+        let .Some(b) = scene.rect_of(app.swatch_id(3, if s.worn().face is .Round { 0 } else { 1 })) else { return [] }
+        let (x, y) = (b.x + 20.0, b.y + 20.0)
+        return [.Move { x, y }, .Down { x, y }, .Up { x, y }]
+    }
     let plus = if app.Grid.of(s.w, s.h).compact { app.rail_row_id(s.lib.playlists.len()) } else { app.rail_plus_id() }
     let g = app.Grid.of(s.w, s.h)
     let at: Option<(f32, f32)> = match name {
@@ -359,6 +375,7 @@ fn run(folder: str, only: str, width: u64, worn: app.Palette) needs { ui.WindowH
             for page in CREW {
                 if !only.is_empty() && !only.split(",").contains(page) { continue }
                 let s = posed(page, w, h)
+                s.wear(worn)
                 shoot(mut s, page, "${folder}/${page}-${w.to_u64()}.png", jobs, done, bell)
             }
             for page in PAGES {
@@ -375,12 +392,65 @@ fn run(folder: str, only: str, width: u64, worn: app.Palette) needs { ui.WindowH
     }
 }
 
+/// How wide the text of node `i` is in one line, or nothing when it is only spoken.
+fn natural(mut v: ui.View<app.Msg>, i: u64) -> f32 {
+    let (at, n) = (v.decl.text_at[i].to_u64(), v.decl.text_len[i].to_u64())
+    let f = v.decl.font[i]
+    if n == 0 || f.size_pt <= 0.0 { return 0.0 }
+    let text = std.slice.to_vec(v.decl.bytes[at..at + n])
+    v.measure_bytes(text, f)
+}
+
+/// What has too little room on the picture: a text wider than its box, one that leaves the window or the tile it is in, and
+/// two in one line with less than a letter between them. Names may be cut; the lists of two typefaces tell what else is.
+fn tight(mut w: ui.Scene<app.Msg>) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Vec<(ui.Rect, str)> = []
+    for i in 0..w.slab.v.decl.id.len() {
+        let wide = natural(mut w.slab.v, i)
+        if wide <= 0.0 { continue }
+        let (box, clip) = (w.slab.shown.laid[i], w.slab.shown.clip[i])
+        if w.slab.shown.alpha[i] < 0.05 || box.x + box.w <= clip.x || box.x >= clip.x + clip.w || box.y + box.h <= clip.y || box.y >= clip.y + clip.h { continue }
+        let d = w.slab.v.decl
+        let at = d.text_at[i].to_u64()
+        let text = std.text.from_utf8_lossy(d.bytes[at..at + d.text_len[i].to_u64()])
+        let f = d.font[i]
+        let rows = box.h >= f.size_pt * 2.4 && wide > box.w
+        if rows { continue }
+        if wide > box.w + 0.3 { out.push("cut ${text}: ${wide} in ${box.w}") }
+        let shown = std.num.min<f32>(wide, box.w)
+        let x = match f.align { .Left => box.x, .Right => box.x + box.w - shown, _ => box.x + (box.w - shown) * 0.5 }
+        // The tile or pill it is in: the nearest box around it that is filled.
+        let p = d.parent[i]
+        while p < i.to_u32() {
+            let k = p.to_u64()
+            let look = d.styles[d.style[k].to_u64()]
+            let tile = w.slab.shown.laid[k]
+            if look.bg is .Some(c) && c.a > 0.0 && tile.w > 0.0 {
+                if x + shown > tile.x + tile.w - 6.0 { out.push("edge ${text}: ends ${tile.x + tile.w - x - shown} before its tile") }
+                break
+            }
+            if d.parent[k] >= p { break }
+            p = d.parent[k]
+        }
+        for (other, said) in seen {
+            let off = other.y + other.h * 0.5 - box.y - box.h * 0.5
+            if off > 4.0 || off < -4.0 { continue }
+            let air = if x >= other.x { x - other.x - other.w } else { other.x - x - shown }
+            if air < f.size_pt * 0.4 && !(other.x == x && other.w == shown) { out.push("near ${said} | ${text}: ${air}") }
+        }
+        seen.push((ui.Rect { x, y: box.y, w: shown, h: box.h }, move text))
+    }
+    out
+}
+
 /// Draws until every cover is there and nothing moves, then writes the picture.
 fn shoot(mut s: app.State, page: str, path: str, jobs: std.sync.Channel<app.Art>, done: std.sync.Channel<app.Painted>, bell: app.Bell) needs { ui.WindowHost, desk.FontSys, std.sys.Fs, std.sys.Net, std.sys.Stdio } {
     let r = ui.app.Runner.open_headless<app.Win, app.Msg>()
     defer r.close()
     r.set_idle_wait_ms(20)
-    app.install_fonts(mut r, app.fonts_dir(["app/assets/fonts"]))
+    let faces = app.Faces.of(app.fonts_dir(["app/assets/fonts"]))
+    faces.follow(mut r, s)
     let seen = s.lib.scripts()
     for one in s.lyrics.lines { seen.see(one.text) }
     for f in app.families(seen) { app.install_family(mut r, f) }
@@ -394,7 +464,10 @@ fn shoot(mut s: app.State, page: str, path: str, jobs: std.sync.Channel<app.Art>
     s.player.since_ns = NOW_NS
     while r.next(mut s,
         { _, mut sh => sh.window_with(.Main, "Crinkle", ui.app.WindowSpec.standard(w, h)) },
-        { _, s, mut v => app.draw(s, mut v) },
+        { _, s, mut v =>
+            app.draw(s, mut v)
+            for i in 0..v.decl.id.len() { let _ = natural(mut v, i) }
+        },
         { mut s, move msg, mut cmds => app.on(mut s, move msg, mut cmds) }) {
         bell.hush()
         let changed = false
@@ -447,7 +520,13 @@ fn shoot(mut s: app.State, page: str, path: str, jobs: std.sync.Channel<app.Art>
             let _ = r.with_window(.Main) { mut win =>
                 if !win.screenshot(path) { std.sys.Stdio.eprintln("no picture: ${path}") }
             }
+            if r.find_slot(.Main) is .Some(ix) { if move r.take_slot(ix) is .Some(slot) {
+                for told in move tight(mut slot.session.scene) { let _ = try std.sys.Stdio.write_out("${page}-${w.to_u64()} ${told}\n") }
+                r.restore_slot(ix, move slot)
+            } }
             r.request_quit()
         }
+        // As the host does it, before the next picture.
+        faces.follow(mut r, s)
     }
 }

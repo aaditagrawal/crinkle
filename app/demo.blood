@@ -79,7 +79,8 @@ fn run() needs { ui.WindowHost, std.sys.Fs, std.sys.Unix, std.sys.Net, std.tasks
         let b = fork { app.paint(jobs, done, bell, app.fixture_cover) }
         let r = ui.app.Runner.open<app.Win, app.Msg>()
         defer r.close()
-        app.install_fonts(mut r, app.fonts_dir(PLACES))
+        let faces = app.Faces.of(app.fonts_dir(PLACES))
+        faces.follow(mut r, s)
         s.player.since_ns = std.perf.now_ns()
         s.now_ns = s.player.since_ns
         while r.next(mut s,
@@ -94,6 +95,7 @@ fn run() needs { ui.WindowHost, std.sys.Fs, std.sys.Unix, std.sys.Net, std.tasks
             }) {
             bell.hush()
             app.tell_typing(s.in_field())
+            faces.follow(mut r, s)
             let changed = false
             let _ = r.with_window(.Main) { mut w => changed = s.serve_covers(mut w, jobs, done) }
             if s.asks.len() > 0 { changed = true }

@@ -514,8 +514,8 @@ test "before the library is known Home shows no number, and nothing moves when i
 }
 
 test "the longest number of a table keeps its air" {
-    for (n, digits) in [(9u64, 1.0f32), (99_999, 5.0), (100_000, 6.0), (999_999, 6.0), (1_000_000, 7.0)] {
-        assert INDEX_W - number_pt(n) * DIGIT * digits >= 4.0
+    for (n, digits) in [(9u64, 1u64), (99_999, 5), (100_000, 6), (999_999, 6), (1_000_000, 7)] {
+        for t in TYPES { assert INDEX_W - t.figures(digits, number_pt(n)) >= 4.0 }
     }
     assert number_pt(3400) == 13.0
 }

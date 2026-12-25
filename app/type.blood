@@ -1,0 +1,109 @@
+/// The typeface of the whole window: one of three families, chosen with the colours. A family has the five slots of
+/// `theme.blood`, so the views name a weight and never a family; when another is chosen its files take the same slots.
+/// What differs between them, their size, their letters and their widths, is asked here.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub enum Type { Geist, Round, Mono }
+
+pub const TYPES: [Type; 3] = [.Geist, .Round, .Mono]
+
+/// The name in the settings file.
+pub fn Type.name(t: Type) -> str { match t { .Geist => "geist", .Round => "round", .Mono => "mono" } }
+
+pub fn Type.place(t: Type) -> u64 { match t { .Geist => 0, .Round => 1, .Mono => 2 } }
+
+/// The files of a family by slot, from `LIGHT` to `MONO`. The last is for figures that stand by themselves: Geist has its
+/// own monospaced sister for them, and in the other two all figures are of one width already.
+pub fn Type.files(t: Type) -> [str; 5] {
+    match t {
+        .Geist => ["Geist-Light.ttf", "Geist-Regular.ttf", "Geist-Medium.ttf", "Geist-SemiBold.ttf", "GeistMono-Regular.ttf"]
+        // Nunito is drawn thinner than Geist. Its semibold and bold have the stems of Geist's medium and semibold.
+        .Round => ["Nunito-Light.ttf", "Nunito-Regular.ttf", "Nunito-SemiBold.ttf", "Nunito-Bold.ttf", "Nunito-Regular.ttf"]
+        .Mono => ["GeistMono-Light.ttf", "GeistMono-Regular.ttf", "GeistMono-Medium.ttf", "GeistMono-SemiBold.ttf", "GeistMono-Regular.ttf"]
+    }
+}
+
+/// The size a family is set at where the views say `pt`. Nunito's small letters are low, so it is a little larger; the
+/// monospaced one is wide, so it is smaller, but what is small already stays as it is.
+pub fn Type.size(t: Type, pt: f32) -> f32 {
+    match t {
+        .Geist => pt
+        .Round => pt * 1.05
+        .Mono => std.num.max<f32>(pt * 0.92, std.num.min<f32>(pt, 12.0))
+    }
+}
+
+/// Whether the family can write the letter `c`.
+pub fn Type.has(t: Type, c: u32) -> bool {
+    if c < 0xa0 { return true }
+    match t {
+        .Geist => within(COVER_GEIST, c)
+        .Round => within(COVER_ROUND, c)
+        .Mono => within(COVER_MONO, c)
+    }
+}
+
+priv fn within(spans: [(u32, u32)], c: u32) -> bool {
+    let (lo, hi): (u64, u64) = (0, spans.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let (first, last) = spans[mid]
+        if c > last { lo = mid + 1 } else if c < first { hi = mid } else { return true }
+    }
+    false
+}
+
+/// The room of a word in the medium at `pt`, without asking the window. Letters of other scripts get plenty.
+pub fn Type.room(t: Type, text: str, pt: f32) -> f32 {
+    let w: u64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        w += if b >= 32 && b < 127 { t.advance(b) } else if b >= 224 { 1050 } else if b >= 192 { OTHERS[t.place()].to_u64() } else { 0 }
+    }
+    std.f32.ceil(w.to_f32() * t.size(pt) * 0.001 + 0.5)
+}
+
+priv fn Type.advance(t: Type, b: u8) -> u64 {
+    let i = (b - 32).to_u64()
+    (match t { .Geist => ADVANCE_GEIST[i], .Round => ADVANCE_ROUND[i], .Mono => ADVANCE_MONO[i] }).to_u64()
+}
+
+/// The most room `n` figures take in the regular at `pt`.
+pub fn Type.figures(t: Type, n: u64, pt: f32) -> f32 { n.to_f32() * t.size(pt) * DIGITS[t.place()].to_f32() * 0.001 }
+
+/// The air a face keeps at the left of the first letter of a large title: stems have some, crossbars almost none. What is
+/// past ASCII gets that of the O.
+pub fn Type.air(t: Type, text: str, pt: f32, face: u8) -> f32 {
+    if text.is_empty() { return 0.0 }
+    let b = text.byte(0)
+    let i = (if b >= 32 && b < 127 { b - 32 } else { 47 }).to_u64()
+    let k: u64 = if face == LIGHT { 0 } else if face == SEMIBOLD { 2 } else { 1 }
+    (match t { .Geist => AIR_GEIST[k][i], .Round => AIR_ROUND[k][i], .Mono => AIR_MONO[k][i] }).to_f32() * t.size(pt) * 0.001
+}
+
+// ---- how the views come to it ----
+
+/// The family is the one of the palette worn. `draw` writes it into the style of the first node, the ground of the window,
+/// where whatever sets text finds it again.
+pub fn ground_look(t: Type) -> ui.Style { ui.Style { bg: .Some(GROUND), font: ui.Font.sized(14.0, sample_face(t)) } }
+
+/// The slot in which a family shows itself in the tile that chooses it, whichever is worn.
+pub fn sample_face(t: Type) -> u8 { SAMPLE + t.place().to_u8() }
+
+pub fn typeface(v: ui.View<Msg>) -> Type {
+    if v.decl.style.is_empty() { return .Geist }
+    let face = v.decl.styles[v.decl.style[0].to_u64()].font.face
+    if face >= SAMPLE && face < SAMPLE + 3 { TYPES[(face - SAMPLE).to_u64()] } else { .Geist }
+}
+
+/// Every text of the window is set and measured in this: what the views call `pt` points, at the family's own size.
+pub fn font(v: ui.View<Msg>, pt: f32, face: u8) -> ui.Font { ui.Font.sized(typeface(v).size(pt), face) }
+
+pub fn font_to(v: ui.View<Msg>, pt: f32, face: u8, align: ui.TextAlign) -> ui.Font { ui.Font.aligned(typeface(v).size(pt), face, align) }
+
+/// How wide a line is in one face.
+pub fn run_width(mut v: ui.View<Msg>, text: str, pt: f32, face: u8) -> f32 {
+    let f = font(v, pt, face)
+    v.measure_text(text, f)
+}
