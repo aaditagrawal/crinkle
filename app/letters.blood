@@ -517,3 +517,7 @@ pub fn words_over(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, i
         }
     }
 }
+
+/// Where the row of `text` that starts at `from` ends when it is set in `face`, and where the next one begins. Rows broken
+/// for the heavier of two faces hold the lighter one too, and nothing moves when one takes the place of the other.
+pub fn row_in(mut v: ui.View<Msg>, text: str, from: u64, pt: f32, face: u8, w: f32) -> (u64, u64) { row_of(mut v, text, from, pt, face, w) }

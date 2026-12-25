@@ -157,6 +157,35 @@ pub struct Line {
     pub cues: Vec<Sung> = []
 }
 
+/// How far a line has been sung: all before byte `from`, and `share` of what lies between `from` and `to`.
+@derive(Copy, Eq, Show)
+pub struct Voice {
+    pub from: u64
+    pub to: u64
+    pub share: f32
+}
+
+/// Where the voice is in a line with cues at `ms`.
+pub fn Line.voice(l: Line, ms: u64) -> Voice {
+    let from: u64 = 0
+    for one in l.cues {
+        let (at, end) = (one.at_ms.to_u64(), one.end_ms.to_u64())
+        if ms < at { return Voice { from, to: one.to.to_u64(), share: 0.0 } }
+        if ms < end { return Voice { from, to: one.to.to_u64(), share: (ms - at).to_f32() / (end - at).to_f32() } }
+        from = one.to.to_u64()
+    }
+    Voice { from, to: l.text.len(), share: 1.0 }
+}
+
+/// When the look of a line with cues changes next: `step` from now inside a word, at the next word between two.
+pub fn Line.voice_beat(l: Line, ms: u64, step: u64) -> Option<u64> {
+    for one in l.cues {
+        if ms < one.at_ms.to_u64() { return .Some(one.at_ms.to_u64()) }
+        if ms < one.end_ms.to_u64() { return .Some(std.num.min<u64>(ms + step, one.end_ms.to_u64())) }
+    }
+    .None
+}
+
 /// The words of the playing song. `synced` lines carry a time and follow the music; others only scroll.
 pub struct Lyrics {
     pub synced: bool = false
