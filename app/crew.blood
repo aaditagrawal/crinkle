@@ -23,6 +23,7 @@ priv const NOD_MS: u64 = 517
 /// How long a peek at the password lasts.
 priv const PEEK_MS: u64 = 850
 
+@derive(Copy)
 pub struct Crew {
     /// Where the pointer is in the window, and whether it moved since a line got the caret.
     pub x: f32 = 0.0
@@ -263,7 +264,7 @@ priv fn crinkled(mut c: ui.canvas.Ctx, l: Limb, from: f32, way: f32, to: f32, in
     let right: [ui.canvas.Pt; 64] = [NOWHERE; 64]
     for i in 0..n {
         let t = i.to_f32() / (n - 1).to_f32()
-        let wave = 7.0 * std.f32.cos(t * 6.2831855 * 6.0)
+        let wave = 7.0 * std.f32.cos(t * 6.2831855 * 5.0)
         left[i] = l.at(from + wave * way, t * l.b.h)
         right[i] = l.at(to + wave, t * l.b.h)
     }
@@ -457,7 +458,7 @@ priv fn pose(mut v: ui.View<Msg>, s: State, f: Floor, i: u64, gaze: Option<(f32,
         stretch: stretch * (1.0 - kick * 0.06) * (1.0 + 0.10 * std.f32.sin(std.num.min<f32>(hop * 2.0, 1.0) * 3.1415927))
         gx: std.num.clamp<f32>(v.spring("gx", gx, EYES) + no * 1.6, -1.2, 1.2)
         gy: v.spring("gy", if sad { 0.55 } else { gy }, EYES)
-        mood: v.spring("mood", if sad { -1.0 } else if s.signing_in { 1.0 } else if s.crew.line is .Some(_) { 0.75 } else { 0.5 }, FEEL)
+        mood: v.spring("mood", if sad { -1.0 } else if s.signing_in || hop > 0.0 { 1.0 } else if s.crew.line is .Some(_) { 0.75 } else { 0.5 }, FEEL)
         shut: if s.crew.who.to_u64() == i { blink } else { 0.0 }
         hide
         kick

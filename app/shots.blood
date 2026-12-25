@@ -19,7 +19,7 @@ const PAGES: [str; 121] = [
 ]
 
 /// The moods of the crew on the sign in page.
-const CREW: [str; 8] = ["crew-look", "crew-up", "crew-server", "crew-user", "crew-password", "crew-peek", "crew-nod", "crew-no"]
+const CREW: [str; 9] = ["crew-hop", "crew-look", "crew-up", "crew-server", "crew-user", "crew-password", "crew-peek", "crew-nod", "crew-no"]
 
 const NOW_NS: u64 = 10_000_000_000
 
@@ -231,6 +231,8 @@ fn pose_crew(mut s: app.State, name: str) {
     s.server = "https://music.example.org"
     s.user = "listener"
     match name {
+        // The door opens once the first picture is there.
+        "crew-hop" => {}
         "crew-look" => { s.crew.led = true; s.crew.x = s.w * 0.62; s.crew.y = s.h * 0.9 }
         "crew-up" => { s.crew.led = true; s.crew.x = 40.0; s.crew.y = 60.0 }
         "crew-server" => s.crew.line = .Some(.Server)
@@ -434,7 +436,14 @@ fn shoot(mut s: app.State, page: str, path: str, jobs: std.sync.Channel<app.Art>
                 app.on(mut s, .NameList("Late suppers"), mut cmds)
             }
         }
-        if (calm > 8 && ms > 900) || ms > 8000 {
+        if page == "crew-hop" && pointed && !s.crew.off {
+            s.crew.off = true
+            s.page = .Home
+            began = std.perf.now_ns()
+            r.invalidate(.Main)
+            continue
+        }
+        if (page == "crew-hop" && s.crew.off && ms > 170) || (calm > 8 && ms > 900) || ms > 8000 {
             let _ = r.with_window(.Main) { mut win =>
                 if !win.screenshot(path) { std.sys.Stdio.eprintln("no picture: ${path}") }
             }
