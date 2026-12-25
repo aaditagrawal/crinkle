@@ -1,0 +1,54 @@
+# Chillifries
+
+A music player for [Navidrome](https://www.navidrome.org), for Linux and macOS, written in [Blood](https://blood-lang.org).
+
+## Run
+
+```
+scripts/build-wgpu.sh      # Linux, once: the graphics library (needs Docker)
+scripts/build-linux.sh     # build/chillifries-linux/bin/chillifries
+scripts/build-macos.sh     # build/Chillifries.app
+```
+
+What each system needs is in [docs/BUILD.md](docs/BUILD.md). To install on Linux, copy `bin` and `share` into `~/.local`.
+
+## Keys
+
+| | |
+|---|---|
+| Space | play, pause |
+| Ctrl+Left, Ctrl+Right | previous, next |
+| Ctrl+Up, Ctrl+Down, M | louder, softer, mute |
+| Left, Right | seek, in now playing |
+| 1 2 3 4 | Home, Albums, Artists, Songs |
+| Esc | back |
+| `/` | search |
+| Enter | play the row |
+| N, Shift+N | play next, play last |
+| Alt+Up, Alt+Down | move in Up next |
+| Delete | remove from Up next or from your playlist |
+| Ctrl+Z | take the last queue edit back |
+| F | star; over the visualiser, fill the window with it |
+| O | repeat this song |
+| R | radio from this song |
+| S | shuffle |
+| L | lyrics |
+| V | the next visualiser |
+| A | open the album |
+| Ctrl `+` `-` `0` | size of everything |
+| Ctrl+Q | quit, from anywhere |
+
+On a Mac, Cmd takes the place of Ctrl. Drag songs onto Up next or onto a playlist; click a column to sort.
+
+## Read on
+
+- [docs/DESIGN.md](docs/DESIGN.md): what it should be, and what was decided
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the packages, and what each may know
+- [docs/PERFORMANCE.md](docs/PERFORMANCE.md): measured beside Feishin, misses included
+- [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md): the checks, and where they stand
+- [bench/README.md](bench/README.md): how to measure again
+
+## Good to know
+
+Blood is young, and the encryption behind `https` is its own, not independently audited. Drawing goes through Blood's `ui`
+package, which holds some C, and on Linux through wgpu-native, which is Rust. Everything in this repository that ends up in the program is Blood.
