@@ -55,7 +55,7 @@ const NAMES_H: f32 = 112.0
 /// The cover in full colour, and a click for the next visualiser.
 fn board_cover(mut v: ui.View<Msg>, s: State, id: u32, side: f32) {
     v.stack("cover", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { mut v =>
-        cover(mut v, s, "cover", id, side, true)
+        colour_cover(mut v, s, "cover", id, side)
         act(mut v, "Next visualiser", .Still, .NextBoard)
     }
 }

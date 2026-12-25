@@ -29,6 +29,7 @@ priv const GIVE_BACK_TURNS: u64 = 60
 priv const SLEPT_NS: u64 = 1_000_000_000
 
 /// When to give the holes between what is still used back to the system. A window at rest leaves no new ones.
+@derive(Copy)
 pub struct Tidy {
     priv turns: u64 = 0
     priv last_ns: u64 = 0
@@ -44,7 +45,7 @@ pub fn Tidy.due(mut t: Tidy, began_ns: u64, now_ns: u64) -> bool {
 }
 
 /// Gives freed memory back whenever `due` hears something, until it closes. Not on the window's thread: it takes milliseconds.
-pub fn give_back(due: std.sync.Channel<u8>) needs { EnvSys, std.tasks.Tasks } {
+pub fn give_back(due: std.sync.Channel<u8>) needs { EnvSys } {
     loop {
         if (try due.recv()) is .Err(_) { return }
         if std.os.target() is .Linux { let _ = EnvSys.malloc_trim(0) }
@@ -100,6 +101,8 @@ pub fn choose_driver() -> Option<str> needs { std.sys.Env, std.sys.Fs, EnvSys } 
                 if !set { return .None }
                 // Overlays and choosers of cards: one of them opens every card, and wakes the one that sleeps.
                 let _ = EnvSys.setenv(c"VK_LOADER_LAYERS_DISABLE", c"~implicit~", 0)
+                // Mesa sorts Intel's small buffers into nine boxes of 2 MB, for a few hundred kilobytes in all.
+                if prefix == "intel_icd" { let _ = EnvSys.setenv(c"ANV_DEBUG", c"no-slab", 0) }
                 return .Some(library_in(text_of(file)))
             }
         }
@@ -112,6 +115,7 @@ pub fn choose_driver() -> Option<str> needs { std.sys.Env, std.sys.Fs, EnvSys } 
 pub fn allow_all_drivers() needs { EnvSys } {
     let _ = EnvSys.unsetenv(c"VK_ICD_FILENAMES")
     let _ = EnvSys.unsetenv(c"VK_LOADER_LAYERS_DISABLE")
+    let _ = EnvSys.unsetenv(c"ANV_DEBUG")
 }
 
 /// Loads the driver's library while the window's thread still talks to the desktop. It stays loaded, so the loader
@@ -126,10 +130,8 @@ pub fn warm_driver(library: str) needs { EnvSys } {
 
 /// The library a driver's description names, or nothing.
 pub fn library_in(json: str) -> str {
-    try {
-        let at = std.json.Cursor.new(std.bytes.of_str(json))
-        at.field("ICD")?.field("library_path")?.as_str()?
-    } catch { _ => "" }
+    let at = std.json.Cursor.new(std.bytes.of_str(json))
+    (try { at.field("ICD")?.field("library_path")?.as_str()? }).ok() ?? ""
 }
 
 priv fn text_of(path: str) -> str needs { std.sys.Fs } { (try std.sys.Fs.read_text(path)).ok() ?? "" }

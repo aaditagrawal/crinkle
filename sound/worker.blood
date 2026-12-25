@@ -268,6 +268,7 @@ fn Worker.obey(mut w: Worker, c: Core, move cmd: Command) {
         .Load(track, generation) => {
             w.drop_from(0)
             w.begin(c, move track, generation)
+            w.carried_out(c)
         }
         .Enqueue(track, generation) => {
             w.unqueue(c)
@@ -283,9 +284,16 @@ fn Worker.obey(mut w: Worker, c: Core, move cmd: Command) {
             w.drop_from(0)
             w.cut(c, true)
             c.clear_rows()
+            w.carried_out(c)
         }
         .Poke => {}
     }
+}
+
+/// The skip of a load or a stop is in place: the output may start again from silence.
+priv fn Worker.carried_out(w: Worker, c: Core) {
+    let _ = c.ends_done.fetch_add(1, .AcqRel)
+    let _ = w.bell.try_send(1)
 }
 
 priv fn Worker.begin(mut w: Worker, c: Core, move track: Track, generation: u64) {
@@ -520,7 +528,8 @@ priv fn Worker.wait_after(w: Worker, c: Core, wrote: Wrote) -> u64 {
             // Sleep until half the ring is free.
             std.num.max(level.saturating_sub((c.mask + 1) / 2) * 1_000_000_000 / rate, 2_000_000)
         }
-        .Dry => if level < rate && w.dry < 200 { 5_000_000 } else { 25_000_000 }
+        // From the disk they come within a moment, and a seek asks a few times.
+        .Dry => if level < rate && w.dry < 12 { 500_000 } else if level < rate && w.dry < 200 { 5_000_000 } else { 25_000_000 }
         .Held => 20_000_000
     }
 }

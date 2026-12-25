@@ -183,10 +183,21 @@ priv fn Deck.poke(d: Deck) { d.send(.Poke) }
 priv fn Deck.ring(d: Deck) { let _ = d.bell.try_send(1) }
 
 /// Drops everything that is loaded and queued and takes this song instead, from its start. The old
-/// one fades out within 12 ms. Plays at once unless paused. Answers the song's generation.
+/// one fades out within 12 ms. Plays at once unless paused; `play` after it lets nothing of a paused old song be heard.
+/// Answers the song's generation.
 pub fn Deck.load(d: Deck, move track: Track) -> u64 {
     let generation = d.core.with({ c => c.generations.fetch_add(1, .Relaxed) + 1 })
+    d.core.with({ c => { let _ = c.ends_asked.fetch_add(1, .AcqRel) } })
     d.send(.Load(move track, generation))
+    generation
+}
+
+/// `load`, and then plays or stays silent as `play` says. Nothing of the old song is heard after it but its fade, and
+/// nothing at all when it was paused.
+pub fn Deck.swap(d: Deck, move track: Track, play: bool) -> u64 {
+    if !play { d.pause() }
+    let generation = d.load(move track)
+    if play { d.play() }
     generation
 }
 
@@ -207,6 +218,7 @@ pub fn Deck.seek(d: Deck, ms: u64) { d.send(.Seek(std.num.min(ms, MOST_MS))) }
 /// Unloads everything and pauses.
 pub fn Deck.stop(d: Deck) {
     d.set_play(0)
+    d.core.with({ c => { let _ = c.ends_asked.fetch_add(1, .AcqRel) } })
     d.send(.Stop)
 }
 

@@ -119,7 +119,6 @@ pub struct FieldMade {
 }
 
 /// One picture on the GPU.
-@derive(Copy)
 struct Pane {
     image: ui.ImageId = ui.ImageId.none()
     of: FieldWish = FieldWish {}
@@ -205,7 +204,7 @@ pub fn State.hang_field(mut s: State, mut w: ui.Window, made: FieldMade) needs {
 fn Field.take(mut f: Field, made: FieldMade, image: ui.ImageId) {
     f.busy = false
     let pane = Pane { image, of: made.of, lattice: made.lattice }
-    if made.of.ring == NO_RING { f.all = pane } else { f.lit = pane }
+    if made.of.ring == NO_RING { f.all = move pane } else { f.lit = move pane }
 }
 
 // ---- the worker's side ----

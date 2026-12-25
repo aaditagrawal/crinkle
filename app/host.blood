@@ -413,6 +413,7 @@ priv fn Host.learn(mut h: Host, mut s: State, move e: core.Event) -> bool {
         .Music { obeyed, .. } => obeyed
         .Queue { obeyed, .. } => obeyed
         .Place { obeyed, .. } => obeyed
+        .Obeyed(n) => n
         _ => return h.accept(mut s, move e)
     }
     // Only the last of a kind matters, and a queue says where it stands.
@@ -420,7 +421,7 @@ priv fn Host.learn(mut h: Host, mut s: State, move e: core.Event) -> bool {
     if e is .Music { .. } { h.late.retain { one => !(one is .Music { .. }) } }
     // The player tells the queue before the music. So after a queue the music may still come, and an old one waits on.
     let all = !(e is .Queue { .. } | .Place { .. })
-    h.late.push(move e)
+    if !(e is .Obeyed(_)) { h.late.push(move e) }
     if told < h.sent { return false }
     let seen = false
     for one in move std.mem.take(mut h.late) {
@@ -537,7 +538,7 @@ priv fn Host.accept(mut h: Host, mut s: State, move e: core.Event) -> bool {
             s.unsaved_settings = what.settings
             true
         }
-        _ => false
+        .Library(_) | .Cover { .. } | .Obeyed(_) => false
     }
 }
 

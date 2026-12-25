@@ -47,6 +47,7 @@ priv linear struct Runner {
     near: Vec<Near> = []
     told: Player = Player {}
     told_rev: u64 = 0
+    told_obeyed: u64 = 0
     told_lists: u64 = 0
     told_unsaved: Unsaved = Unsaved {}
     told_door: Door = .Opening
@@ -323,8 +324,7 @@ priv fn Core.do_work(c: Core, mut r: Runner, move w: Work) needs { std.sys.Clock
         .Load { token, song, from_ms, play } => c.load(mut r, token, song, from_ms, play)
         .Follow { token, song } => {
             c.come_near(mut r, song)
-            if move c.track(mut r, token, song, 0) is .Some(t) {
-                let (track, _) = move t
+            if move c.track(mut r, token, song, 0) is .Some(track) {
                 let _ = r.deck.enqueue(move track)
             } else { c.hear(.Failed { token, why: .Unavailable }) }
         }
@@ -377,12 +377,12 @@ priv fn Core.do_work(c: Core, mut r: Runner, move w: Work) needs { std.sys.Clock
             .None => c.hear(.PlaySent { ticket, answer: .Never })
         }
         .Star { song, on } => { let _ = c.talk_jobs.try_send(.Star { song, id: c.id_of(song), on }) }
-        .EditList { ticket, list, edit, before } => {
+        .EditList { ticket, list, edit, before, known } => {
             let held: Option<Vec<str>> = match before {
                 .Some(rows) => .Some(c.ids_of(rows))
                 .None => .None
             }
-            let _ = c.talk_jobs.try_send(.List { ticket, list, edit: c.list_edit(edit, r.mind.lists.shown), before: held })
+            let _ = c.talk_jobs.try_send(.List { ticket, list, edit: c.list_edit(edit, known), before: held })
         }
         .SavePromises => {
             let (stars, edits) = r.mind.promises()
@@ -462,8 +462,8 @@ priv fn Core.mend(c: Core, mut r: Runner, token: u64) -> bool needs { std.sys.Cl
     true
 }
 
-/// Makes the engine's side of a song and sends a feeder for the other. The second answer is where to seek to at once.
-priv fn Core.track(c: Core, mut r: Runner, token: u64, song: u32, from_ms: u64) -> Option<(sound.Track, u64)> {
+/// Makes the engine's side of a song and sends a feeder for the other.
+priv fn Core.track(c: Core, mut r: Runner, token: u64, song: u32, from_ms: u64) -> Option<sound.Track> {
     let plan = c.plan(song, from_ms)?
     let here = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].songs.has(plan.id, plan.tag) } else { false } })
     if r.spoilt.contains(song) {
@@ -489,7 +489,7 @@ priv fn Core.track(c: Core, mut r: Runner, token: u64, song: u32, from_ms: u64) 
     }
     r.forget_token(token)
     r.tokens.push(Loaded { token, song, here, stop: move stop })
-    .Some((sound.Track.new(token, move source, sound.TrackOptions { gain_db: gain, peak, begin_ms: begin }), if begin == 0 { from_ms } else { 0 }))
+    .Some(sound.Track.new(token, move source, sound.TrackOptions { gain_db: gain, peak, begin_ms: begin, from_ms }))
 }
 
 /// ReplayGain: the album's where the song stands among its album in the queue, else its own.
@@ -523,12 +523,13 @@ priv fn Core.load(c: Core, mut r: Runner, token: u64, song: u32, from_ms: u64, p
         w.drop()
     }
     c.come_near(mut r, song)
-    if play { r.deck.play() } else { r.deck.pause() }
-    if move c.track(mut r, token, song, from_ms) is .Some(t) {
-        let (track, seek) = move t
-        let _ = r.deck.load(move track)
-        if seek > 0 { r.send_to(token, seek) } else { r.clock.aim(token, from_ms, clock_ms()) }
-    } else { c.hear(.Failed { token, why: .Unavailable }) }
+    if move c.track(mut r, token, song, from_ms) is .Some(track) {
+        let _ = r.deck.swap(move track, play)
+        r.clock.aim(token, from_ms, clock_ms())
+    } else {
+        if !play { r.deck.pause() }
+        c.hear(.Failed { token, why: .Unavailable })
+    }
 }
 
 priv fn Core.warm(c: Core, mut r: Runner, song: u32) {
@@ -614,6 +615,11 @@ priv fn Core.tell_window(c: Core, mut r: Runner) needs { std.sys.Net } {
             if x.lyrics is .Some(l) { c.post.tell(.Lyrics { song: p.song, lyrics: copy_lyrics(l) }) }
             if x.peaks.len() > 0 { c.post.tell(.Peaks { song: p.song, peaks: x.peaks.clone() }) }
         }
+    }
+    // Last: a window that ignored something older than its last click takes it now, if that click changed nothing.
+    if m.obeyed != r.told_obeyed {
+        r.told_obeyed = m.obeyed
+        c.post.tell(.Obeyed(m.obeyed))
     }
 }
 

@@ -19,7 +19,7 @@ We call those through `extern service` from Blood; we add no C, no Objective-C, 
 **Open, and it blocks the release:** `app/keys_linux.c` and `app/board_linux.c` break the rule above. Both must become Blood
 (`@export("symbol") pub fn` for the functions the toolkit calls, `dlsym(RTLD_NEXT, ..)` with an `@indirect` extern service for the
 library's own ones, XCB calls through `extern service`), with the same tests and the same behaviour, and the `c_sources` lines go.
-Lane `port` is doing this since 05:41; the joining lane leaves it alone and picks up the result. If one of the two cannot be done in Blood, find another way to the same result
+Lane `port` is doing this since 05:41; the joining lane leaves it alone and picks up the result. `keys_linux.c` is done already: `app/keys_linux.blood`. If one of the two cannot be done in Blood, find another way to the same result
 and say why; no C file ships.
 
 ## Polish still owed

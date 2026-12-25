@@ -46,6 +46,8 @@ pub enum Event {
     Cover { ask: CoverAsk, file: Option<Vec<u8>> }
     Door { door: Door, fault: SignInFault }
     Trouble(Trouble)
+    /// So many commands have been carried out, and all that came of them was told before this.
+    Obeyed(u64)
     /// Everything is written; `Core.serve` returns.
     Over
 }

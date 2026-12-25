@@ -106,7 +106,7 @@ priv fn play(driver: Option<str>) -> u8
 }
 
 /// Ends the program when quitting takes too long, whatever hangs. The queue and the plays were written when they changed.
-priv fn leave_in_time(leaving: std.sync.Channel<u8>) needs { std.tasks.Tasks, std.sys.Process } {
+priv fn leave_in_time(leaving: std.sync.Channel<u8>) needs { std.sys.Process } {
     if (try leaving.recv()) is .Err(_) { return }
     if leaving.recv_timeout(QUIT_MOST_NS) is .Err(.Timeout) { std.sys.Process.exit(0) }
 }

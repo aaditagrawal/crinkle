@@ -327,6 +327,9 @@ pub struct Plate {
     pub of: Wish = Wish {}
 }
 
+/// How many turns without a place for the board before its picture is let go.
+priv const AWAY_TURNS: u64 = 8
+
 /// The board's part of the window's state.
 pub struct Board {
     /// The design, by its place in `viz.KINDS`.
@@ -353,6 +356,8 @@ pub struct Board {
     priv host: u64 = 0
     priv watch: u64 = 0
     priv rung: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16)
+    /// Turns since the page had a place for the board.
+    priv away: u64 = 0
 }
 
 /// Whether the player bar shows. Over a board that fills the window it goes when nothing moved for a while.
@@ -488,6 +493,12 @@ pub fn Board.leave(mut b: Board) needs { ui.WindowHost } {
 /// the picture has another size or stands for the first time.
 pub fn Easel.show(e: Easel, mut s: State, mut slot: ui.app.WindowSlot<Win, Msg>) -> bool needs { ui.WindowHost, std.sys.Net, KeySys } {
     e.listen(mut s, slot.sh.host_handle())
+    // Its picture is let go once no frame can still show it.
+    s.board.away = if s.board.asked.w == 0.0 { s.board.away + 1 } else { 0 }
+    if s.board.away >= AWAY_TURNS && !s.board.plate.image.is_none() {
+        slot.sh.release_image(s.board.plate.image)
+        s.board.plate.image = ui.ImageId.none()
+    }
     // The painter waits for its last picture to be taken, so it sleeps until the window is back.
     if is_hidden() { return false }
     // The last picture was not seen, and a frame since then was: the window is back.

@@ -170,30 +170,23 @@ fn sample(src: Vec<f32>, side: u64, u: f32, v: f32) -> f32 {
     a * (1.0 - fy) + b * fy
 }
 
-/// How loud each of `n` bars of a song is, from the loudness of its slices: their mean power, so one bar shows a
-/// section and not its hardest hit. Where there are almost as many bars as slices each looks at its neighbours too.
-pub fn bar_levels(peaks: [u8], n: u64) -> Vec<f32> {
-    let out: Vec<f32> = Vec.with_capacity<f32>(n)
+/// How loud bar `i` of `n` is, from the loudness of a song's slices: their mean power, so one bar shows a section
+/// and not its hardest hit. Where there are almost as many bars as slices each looks at its neighbours too.
+pub fn bar_level(peaks: [u8], n: u64, i: u64) -> f32 {
     let len = peaks.len()
-    for i in 0..n {
-        if len == 0 {
-            out.push(0.0)
-            continue
-        }
-        let from = i * len / n
-        let to = std.num.max<u64>((i + 1) * len / n, from + 1)
-        if to - from < 2 {
-            from = if from > 0 { from - 1 } else { 0 }
-            to = std.num.min<u64>(to + 1, len)
-        }
-        let sum: f32 = 0.0
-        for k in from..to {
-            let v = peaks[k].to_f32() / 255.0
-            sum += v * v
-        }
-        out.push(std.f32.sqrt(sum / (to - from).to_f32()))
+    if len == 0 { return 0.0 }
+    let from = i * len / n
+    let to = std.num.max<u64>((i + 1) * len / n, from + 1)
+    if to - from < 2 {
+        from = if from > 0 { from - 1 } else { 0 }
+        to = std.num.min<u64>(to + 1, len)
     }
-    out
+    let sum: f32 = 0.0
+    for k in from..to {
+        let v = peaks[k].to_f32() / 255.0
+        sum += v * v
+    }
+    std.f32.sqrt(sum / (to - from).to_f32())
 }
 
 /// How a song's loudness becomes the height of its bars: a louder bar is never the lower one.
@@ -209,15 +202,28 @@ pub struct Shaping {
 pub const UNSHAPED: Shaping = Shaping { top: 0.6, curve: 1.4 }
 
 /// Fits the shape to a whole song: its loudest bar stands full, and half of its bars stand above the middle.
-pub fn Shaping.of(levels: [f32]) -> Shaping {
+/// It runs in every frame of the player, so it counts loudnesses in a table and keeps no list.
+pub fn Shaping.of(peaks: [u8], n: u64) -> Shaping {
     let top: f32 = 0.0
-    for v in levels { top = std.num.max<f32>(top, v) }
+    for i in 0..n { top = std.num.max<f32>(top, bar_level(peaks, n, i)) }
     if top <= 0.0 { return UNSHAPED }
-    // Silence before and after says nothing about the song.
-    let heard: Vec<u32> = []
-    for v in levels { if v > top * 0.02 { heard.push((v / top * 1_000_000.0).to_u32()) } }
-    heard.sort()
-    let mid = std.num.clamp<f32>(heard[heard.len() / 2].to_f32() / 1_000_000.0, 0.01, 0.98)
+    let bins: [u64; 256] = [0; 256]
+    let heard: u64 = 0
+    for i in 0..n {
+        let v = bar_level(peaks, n, i) / top
+        // Silence before and after says nothing about the song.
+        if v > 0.02 {
+            bins[std.num.min<u64>((v * 256.0).to_u64(), 255)] += 1
+            heard += 1
+        }
+    }
+    let at: u64 = 0
+    let under = bins[0]
+    while under <= heard / 2 && at < 255 {
+        at += 1
+        under += bins[at]
+    }
+    let mid = std.num.clamp<f32>(at.to_f32() / 256.0, 0.01, 0.98)
     Shaping { top, curve: std.num.clamp<f32>(std.f32.ln(0.5) / std.f32.ln(mid), 0.7, 2.4) }
 }
 

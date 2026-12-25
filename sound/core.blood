@@ -45,10 +45,15 @@ pub struct Core {
     row_count: Atomic<u64>
     rows: Vec<Atomic<u64>>
 
+    ends_done: Atomic<u64>
+
     // Written by whoever holds the engine.
     play: Atomic<u32>
     /// Amplitude, as the bits of an `f32`.
     volume: Atomic<u32>
+    /// Times the music was told to end for another song, and how many of these the decoder thread has carried out. While
+    /// they differ, silence stays silence: what the ring holds is not wanted any more.
+    ends_asked: Atomic<u64>
     /// Songs loaded or enqueued so far.
     generations: Atomic<u64>
     quit: Atomic<u32>
@@ -99,7 +104,7 @@ fn Core.new(ring_frames: u64, tape_frames: u64 = 0) -> Core {
         reach: Atomic.new(0u64), work_allocs: Atomic.new(0u64), pending: Atomic.new(0u64)
         rows_seq: Atomic.new(0u64), row_count: Atomic.new(0u64)
         rows: Vec.zeroed_atomic_u64((ROWS + 1) * ROW_WORDS)
-        play: Atomic.new(0u32), volume: Atomic.new(std.f32.to_bits(1.0)), quit: Atomic.new(0u32), generations: Atomic.new(0u64)
+        play: Atomic.new(0u32), volume: Atomic.new(std.f32.to_bits(1.0)), quit: Atomic.new(0u32), ends_asked: Atomic.new(0u64), ends_done: Atomic.new(0u64), generations: Atomic.new(0u64)
         tail: std.sync.CachePadded.new(move Atomic.new(0u64))
         pulls: Atomic.new(0u64), napping: Atomic.new(0u32), starved: Atomic.new(0u32), lost: Atomic.new(0u32)
         clock_seq: Atomic.new(0u64), clock_taken: Atomic.new(0u64), clock_lag: Atomic.new(0u64)

@@ -390,6 +390,114 @@ test "what the server could not be told outlives the app" {
     assert next.promised_stars.is_empty() && next.promised.is_empty()
 }
 
+test "a star taken back while it was on its way is taken back at the server too, now or in the next run" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    s.dead_disk = false
+    s.weather.slow_ms = 0
+    s.m.obey(.Star { song: 3, on: true }, s.now)
+    // It goes out and arrives, but nothing comes back before the end.
+    s.starred[3] = true
+    let _ = s.m.take()
+    s.m.obey(.Star { song: 3, on: false }, s.now)
+    s.m.obey(.Quit, s.now)
+    let kept = s.m.promises().0
+    assert kept == [(3, false)] && !s.m.over
+
+    let next = ready_sim(60, calm(), mut t)
+    next.starred[3] = true
+    next.m.hear(.Promised { stars: kept, edits: [] }, next.now)
+    pass(mut next, mut t, 3000)
+    assert !next.starred[3] && !next.m.stars[3] && next.m.promises().0.is_empty()
+
+    // Without an answer nobody knows what the server has, so the last wish goes out whatever it was before.
+    let other = ready_sim(60, calm(), mut t)
+    other.m.obey(.Star { song: 4, on: true }, other.now)
+    let _ = other.m.take()
+    other.starred[4] = true
+    other.m.obey(.Star { song: 4, on: false }, other.now)
+    other.m.hear(.Starred { song: 4, on: true, answer: .Later }, other.now)
+    pass(mut other, mut t, 5000)
+    assert !other.starred[4] && !other.m.stars[4]
+}
+
+test "a sync that fails while the server is well is tried again soon" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    s.m.obey(.Refresh, s.now)
+    let _ = s.m.take()
+    s.m.hear(.Synced { turn: s.m.sync_turn, ok: false }, s.now)
+    s.starred[7] = true
+    pass(mut s, mut t, 5000)
+    assert s.m.stars[7]
+}
+
+test "ten failures in a row are not the songs' fault, and marks go when the server is back" {
+    let t = std.tape.fresh(3)
+    let s = ready_sim(60, Weather { fail_song: 100 }, mut t)
+    say(mut s, mut t, .Play { songs: row(0, 40), at: 0, source: "" })
+    pass(mut s, mut t, 60_000)
+    assert !s.m.playing
+    for f in s.m.faults { assert f == .Fine }
+    // The line beside the player says it.
+    assert s.m.player().refused != NO_SONG
+    // Three that fail are marked, until the server was away and is back.
+    s.m.faults[5] = .Unplayable
+    s.m.hear(.Lost(.Unreachable), s.now)
+    assert s.m.faults[5] == .Unplayable
+    s.m.hear(.Reached, s.now)
+    assert s.m.faults[5] == .Fine
+}
+
+priv fn plays_kept(mut s: Sim) -> u64 {
+    let n: u64 = 0
+    for w in s.m.take() { if w is .KeepPlay { .. } { n += 1 } }
+    n
+}
+
+test "a song of a second counts however late the word of it is" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, Weather { song_ms: 1000 }, mut t)
+    s.m.obey(.Play { songs: [1, 2, 3], at: 0, source: "" }, s.now)
+    let first = if s.m.cur is .Some(d) { d.token } else { 0 }
+    let _ = s.m.take()
+    s.m.hear(.Buffered { token: first, ms: 1000, whole: true }, s.now)
+    // Its clock is first looked at when most of it is over.
+    step_time(mut s, s.now.ms + 750)
+    s.m.hear(.Began(first), s.now)
+    s.m.hear(.Clock { token: first, ms: 700, moving: true }, s.now)
+    assert plays_kept(mut s) == 1
+    let second = if s.m.next is .Some(d) { d.token } else { 0 }
+    // The word that the second began comes 800 ms late, that of the third in time.
+    step_time(mut s, s.now.ms + 300 + 800)
+    s.m.hear(.Began(second), s.now)
+    s.m.hear(.Buffered { token: second, ms: 1000, whole: true }, s.now)
+    assert s.m.position() == 800 && plays_kept(mut s) == 1
+    let third = if s.m.next is .Some(d) { d.token } else { 0 }
+    step_time(mut s, s.now.ms + 200)
+    s.m.hear(.Began(third), s.now)
+    assert s.m.position() == 0 && plays_kept(mut s) == 0
+    // Of a song that was started by hand nothing is heard before its end.
+    s.m.obey(.Play { songs: [4], at: 0, source: "" }, s.now)
+    let last = if s.m.cur is .Some(d) { d.token } else { 0 }
+    step_time(mut s, s.now.ms + 1100)
+    s.m.hear(.Began(last), s.now)
+    s.m.hear(.Ended(last), s.now)
+    assert plays_kept(mut s) == 1
+}
+
+test "a song that breaks off early is not a play" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    s.m.obey(.Play { songs: [1, 2], at: 0, source: "" }, s.now)
+    let _ = s.m.take()
+    let first = if s.m.cur is .Some(d) { d.token } else { 0 }
+    s.m.hear(.Began(first), s.now)
+    step_time(mut s, s.now.ms + 10_000)
+    s.m.hear(.Ended(first), s.now)
+    for w in s.m.take() { assert !(w is .KeepPlay { .. }) }
+}
+
 test "a star the server takes at once never touches the disk" {
     let t = std.tape.zeros()
     let s = ready_sim(60, calm(), mut t)

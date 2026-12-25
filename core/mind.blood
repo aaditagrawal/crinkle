@@ -12,6 +12,8 @@ priv const LEFT_MIN: u64 = 5
 /// So many songs failing one after the other means it is not the songs.
 priv const FAILS_MAX: u32 = 10
 priv const PLACE_EVERY_MS: u64 = 5000
+/// The word that a song began is at most this late.
+priv const LATE_MS: u64 = 2000
 /// When to try again after the disk refused something.
 priv const UNSAVED_MS: u64 = 10_000
 priv const SYNC_EVERY_MS: u64 = 900_000
@@ -45,10 +47,15 @@ priv struct Wish {
     want: bool
     server: bool
     busy: bool = false
+    /// False once a request got no answer: it may have arrived, so `server` is a guess.
+    sure: bool = true
     tries: u32 = 0
     /// When the server got it, on the scale of turns. A library asked for before that is older than the wish.
     settled: u64 = 0
 }
+
+/// The server has to be told, or was told and has not answered.
+priv fn Wish.is_open(w: Wish) -> bool { w.busy || !w.sure || w.want != w.server }
 
 /// Things that must reach the disk or the server before the end.
 @derive(Copy, Eq)
@@ -93,6 +100,8 @@ pub struct Mind {
     priv no_output: bool = false
     priv refused: u32 = NO_SONG
     priv fails: u32 = 0
+    /// The songs that failed one after the other.
+    priv fallen: Vec<u32> = []
     /// The last song was asked for by name, so its failure is said out loud.
     priv chosen: bool = false
     /// The music ran out of songs while it should go on.
@@ -114,6 +123,11 @@ pub struct Mind {
     /// The last song for which nothing more was found.
     priv barren: u64 = 0
     priv sync_turn: u64 = 0
+    /// Syncs that failed in a row, and whether one went well in this run.
+    priv unsynced: u32 = 0
+    /// Another one fell due while one runs, which may have asked too early.
+    priv sync_again: bool = false
+    priv current: bool = false
 
     priv mail: Vec<Mail> = []
     priv wishes: Vec<Wish> = []
@@ -255,6 +269,17 @@ priv fn soak(mut m: Mind, now: Now) {
     if !m.counted && m.heard_ms >= enough(m) { count_play(mut m) }
 }
 
+/// The song sounded for `ms` that no clock told of: a busy machine hears of a short song only when it is over.
+priv fn heard_too(mut m: Mind, ms: u64) {
+    m.heard_ms += ms
+    if !m.counted && m.cur is .Some(_) && m.heard_ms >= enough(m) { count_play(mut m) }
+}
+
+/// The current song came to its own end. When it was not seen moving, it moved since it was started or let go.
+priv fn heard_out(mut m: Mind) {
+    if !m.moving { heard_too(mut m, std.num.min(length(m, m.song()).saturating_sub(m.at_ms), m.now.ms - m.since)) }
+}
+
 priv fn enough(m: Mind) -> u64 {
     let len = length(m, m.song())
     if len == 0 { 240_000 } else { std.num.min(len / 2, 240_000) }
@@ -372,11 +397,7 @@ priv fn play_chosen(mut m: Mind) {
     m.refused = NO_SONG
     m.fails = 0
     // Asked for by name, it gets another chance.
-    let song = m.song()
-    if song.to_u64() < m.faults.len() && m.faults[song.to_u64()] != .Fine {
-        m.faults[song.to_u64()] = .Fine
-        m.marks.push(song)
-    }
+    forgive(mut m, m.song())
     start(mut m, 0)
 }
 
@@ -440,6 +461,15 @@ priv fn seek(mut m: Mind, to: u64) {
     m.place_at = soon(m, m.place_at, 500)
 }
 
+/// The song gets another chance.
+priv fn forgive(mut m: Mind, song: u32) {
+    if song.to_u64() >= m.faults.len() || m.faults[song.to_u64()] == .Fine { return }
+    m.faults[song.to_u64()] = .Fine
+    m.marks.push(song)
+}
+
+priv fn forgive_all(mut m: Mind) { for i in 0..m.faults.len() { forgive(mut m, i.to_u32()) } }
+
 /// The song can't play: marks it, and goes on with the next.
 priv fn fail_song(mut m: Mind, token: u64, why: Fault) {
     let is_cur = m.cur is .Some(d) && d.token == token
@@ -455,8 +485,13 @@ priv fn fail_song(mut m: Mind, token: u64, why: Fault) {
         return
     }
     if m.chosen { m.refused = song }
+    if m.fails == 0 { m.fallen.clear() }
+    m.fallen.push(song)
     m.fails += 1
     if m.fails >= FAILS_MAX {
+        // It is not the songs, so none of them keeps a mark: only the one where the music stopped says why.
+        for s in std.mem.take(mut m.fallen) { forgive(mut m, s) }
+        m.refused = song
         stop(mut m)
         return
     }
@@ -627,6 +662,9 @@ priv fn sign_out(mut m: Mind) {
     m.door = .Shut
     m.knock = 0
     m.sync_turn = 0
+    m.unsynced = 0
+    m.sync_again = false
+    m.current = false
     m.facts = []
     m.stars = []
     m.faults = []
@@ -697,38 +735,74 @@ priv fn star(mut m: Mind, song: u32, on: bool) {
 /// Sends what the listener wants and the server doesn't have. One request a song at a time, so the last wish wins.
 priv fn send_stars(mut m: Mind) {
     m.star_at = 0
+    let settled = turn(mut m)
     for w in mut m.wishes {
-        if !w.busy && w.want != w.server {
+        if w.busy { continue }
+        if w.is_open() {
             w.busy = true
             m.work.push(.Star { song: w.song, on: w.want })
+        } else if w.settled == 0 {
+            // Set and taken back before anything was sent.
+            w.settled = settled
         }
+    }
+}
+
+/// A star the last run could not tell the server, or got no answer for. What the server has is not known.
+priv fn star_again(mut m: Mind, song: u32, on: bool) {
+    let i = song.to_u64()
+    if i >= m.stars.len() { return }
+    m.vows += 1
+    m.star_at = m.now.ms
+    for w in mut m.wishes {
+        if w.song == song {
+            // The listener changed it again since.
+            w.sure = false
+            return
+        }
+    }
+    m.wishes.push(Wish { song, want: on, server: m.stars[i], sure: false })
+    if m.stars[i] != on {
+        m.stars[i] = on
+        m.marks.push(song)
     }
 }
 
 priv fn star_answer(mut m: Mind, song: u32, on: bool, answer: Answer) {
     let undo = false
+    let unsure = answer is .Later
     let settled = turn(mut m)
     m.vows += 1
     for w in mut m.wishes {
         if w.song == song {
             w.busy = false
             match answer {
-                .Done => w.server = on
+                .Done => {
+                    w.server = on
+                    w.sure = true
+                }
                 .Later => {
+                    w.sure = false
                     w.tries += 1
                     if w.tries >= 5 { undo = true }
                 }
                 .Never => undo = w.want == on
             }
-            if undo { w.want = w.server }
+            if undo {
+                if !w.sure { unsure = true }
+                w.want = w.server
+                w.sure = true
+            }
             if undo && song.to_u64() < m.stars.len() {
                 m.stars[song.to_u64()] = w.server
                 m.marks.push(song)
             }
-            if w.want == w.server { w.settled = settled }
+            if !w.is_open() { w.settled = settled }
             m.star_at = if answer is .Later { m.now.ms + backoff(w.tries) } else { m.now.ms }
         }
     }
+    // What came of the tries is not known: the server is asked.
+    if undo && unsure { m.sync_at = soon(m, m.sync_at, 2000) }
 }
 
 priv fn edited(mut m: Mind) {
@@ -740,7 +814,7 @@ priv fn edited(mut m: Mind) {
 priv fn send_lists(mut m: Mind) {
     m.list_at = 0
     if !(m.trouble is .None) || !(m.door is .Open) { return }
-    if m.lists.send() is .Some(w) {
+    if m.lists.send(m.current) is .Some(w) {
         m.work.push(w)
         if m.vows_there {
             // The disk has to know that it may have arrived.
@@ -753,7 +827,7 @@ priv fn send_lists(mut m: Mind) {
 /// The stars and the edits of playlists the server has not taken.
 pub fn Mind.promises(m: Mind) -> (Vec<(u32, bool)>, Vec<Promise>) {
     let stars: Vec<(u32, bool)> = []
-    for w in m.wishes { if w.want != w.server { stars.push((w.song, w.want)) } }
+    for w in m.wishes { if w.is_open() { stars.push((w.song, w.want)) } }
     (stars, m.lists.promises())
 }
 
@@ -761,7 +835,7 @@ pub fn Mind.promises(m: Mind) -> (Vec<(u32, bool)>, Vec<Promise>) {
 priv fn keep_promises(mut m: Mind) {
     if m.vows == m.vows_kept { return }
     let open = m.lists.pending() > 0
-    for w in m.wishes { if w.want != w.server { open = true } }
+    for w in m.wishes { if w.is_open() { open = true } }
     if !open && !m.vows_there {
         m.vows_kept = m.vows
         m.promise_at = 0
@@ -824,6 +898,8 @@ priv fn recover(mut m: Mind) {
     m.probes = 0
     m.probe_at = 0
     m.trouble = .None
+    // What failed just before may have been the server's fault as well.
+    forgive_all(mut m)
     m.mail_at = m.now.ms
     m.star_at = m.now.ms
     m.list_at = m.now.ms
@@ -890,8 +966,17 @@ pub fn Mind.hear(mut m: Mind, move n: News, now: Now) {
         }
         .Synced { turn, ok } => if turn == m.sync_turn {
             m.sync_turn = 0
-            m.sync_at = m.now.ms + SYNC_EVERY_MS
             if !ok && m.facts.is_empty() { m.trouble = .NoLibrary }
+            m.unsynced = if ok { 0 } else { m.unsynced + 1 }
+            // The end of an outage brings a sync by itself.
+            // What was asked for since this one began is not forgotten.
+            m.sync_at = soon(m, m.sync_at, if ok || !(m.trouble is .None) { SYNC_EVERY_MS } else { backoff(m.unsynced) })
+            if ok && m.sync_again { m.sync_at = m.now.ms }
+            m.sync_again = false
+            if ok && !m.current {
+                m.current = true
+                m.list_at = m.now.ms
+            }
             if !ok && m.probe_at == 0 { m.probe_at = m.now.ms + backoff(m.probes) }
         }
         // Several of these come at once.
@@ -900,6 +985,7 @@ pub fn Mind.hear(mut m: Mind, move n: News, now: Now) {
         .Reached => reached(mut m)
         .Began(token) => began(mut m, token)
         .Clock { token, ms, moving } => if m.cur is .Some(d) && d.token == token {
+            if !m.moving && m.playing { heard_too(mut m, std.num.min(ms.saturating_sub(m.at_ms), m.now.ms - m.since)) }
             m.at_ms = ms
             m.since = m.now.ms
             // A pause the engine has not heard of yet wins over its clock.
@@ -913,7 +999,10 @@ pub fn Mind.hear(mut m: Mind, move n: News, now: Now) {
             if m.cur is .Some(d) && d.token == token { m.cur = .Some(d.reached(ms, whole)) }
             if m.next is .Some(d) && d.token == token { m.next = .Some(d.reached(ms, whole)) }
         }
-        .Ended(token) => if m.cur is .Some(d) && d.token == token { advance(mut m) }
+        .Ended(token) => if m.cur is .Some(d) && d.token == token {
+            heard_out(mut m)
+            advance(mut m)
+        }
         .Failed { token, why } => fail_song(mut m, token, why)
         .SeekRefused { token, ms } => if m.cur is .Some(d) && d.token == token {
             let fresh = turn(mut m)
@@ -974,17 +1063,23 @@ pub fn Mind.hear(mut m: Mind, move n: News, now: Now) {
         }
         .Starred { song, on, answer } => star_answer(mut m, song, on, answer)
         .Listed { ticket, answer, list } => {
-            let now = turn(mut m)
+            let stamp = turn(mut m)
             m.vows += 1
-            let tries = m.lists.answer(ticket, answer, list, now, m.facts)
-            if tries is .Some(n) { m.list_at = m.now.ms + backoff(n) } else {
+            if answer is .Later && !(m.trouble is .None) {
+                // It goes on when the server is back.
+                m.lists.hold(ticket)
+                settle(mut m)
+                return
+            }
+            let tries = m.lists.answer(ticket, answer, list, stamp, m.facts)
+            if tries is .Some(tried) { m.list_at = m.now.ms + backoff(tried) } else {
                 m.list_at = m.now.ms
                 // What the disk has of the playlists comes with the next look at the server.
                 if m.door is .Open { m.sync_at = m.now.ms + 2000 }
             }
         }
         .Promised { stars, edits } => {
-            for (song, on) in stars { star(mut m, song, on) }
+            for (song, on) in stars { star_again(mut m, song, on) }
             let tickets: Vec<u64> = []
             for _ in edits { tickets.push(turn(mut m)) }
             m.lists.take_up(edits, tickets, m.facts)
@@ -1008,16 +1103,23 @@ pub fn Mind.hear(mut m: Mind, move n: News, now: Now) {
 
 priv fn began(mut m: Mind, token: u64) {
     if m.next is .Some(n) && n.token == token {
-        // The engine went on by itself, without a gap.
-        if m.cur is .Some(_) { leave(mut m) }
+        // The engine went on by itself, without a gap: when the last song was due to end, however late the word of it is.
+        let began = m.now.ms
+        if m.cur is .Some(d) {
+            let left = length(m, d.song).saturating_sub(m.at_ms)
+            if m.moving && left > 0 { began = std.num.clamp(m.since + left, m.now.ms.saturating_sub(LATE_MS), m.now.ms) }
+            heard_out(mut m)
+            leave(mut m)
+        }
         if !m.queue.jump(n.key) { return }
         m.cur = m.next
         m.next = .None
         m.chosen = false
         m.began_wall = m.now.wall
         m.at_ms = 0
-        m.since = m.now.ms
+        m.since = began
         m.moving = m.playing
+        if m.moving { heard_too(mut m, m.now.ms - began) }
     }
     if m.cur is .Some(d) && d.token == token {
         if !d.began { m.began_wall = m.now.wall }
@@ -1031,6 +1133,8 @@ priv fn began(mut m: Mind, token: u64) {
 priv fn library(mut m: Mind, asked: u64, move facts: Vec<Fact>) {
     let old = m.stars.len()
     m.facts = facts
+    // The server read its files anew: a song that was missing or broken may be whole.
+    if asked != 0 { forgive_all(mut m) }
     while m.faults.len() < m.facts.len() { m.faults.push(.Fine) }
     m.stars.clear()
     for f in m.facts { m.stars.push(f.starred) }
@@ -1056,8 +1160,8 @@ priv fn settle(mut m: Mind) {
             // A star or a song given to a playlist a moment ago still goes out.
             if due(m, m.star_at) { send_stars(mut m) }
             if due(m, m.list_at) { send_lists(mut m) }
-            for w in m.wishes { if w.want != w.server { left += 1 } }
-            left += m.lists.pending().to_u32()
+            for w in m.wishes { if w.is_open() { left += 1 } }
+            if m.lists.can_go(m.current) { left += 1 }
         } else {
             m.star_at = 0
             m.list_at = 0
@@ -1107,6 +1211,7 @@ priv fn settle(mut m: Mind) {
     }
     if due(m, m.sync_at) {
         m.sync_at = 0
+        m.sync_again = m.sync_turn != 0
         sync(mut m)
     }
 }

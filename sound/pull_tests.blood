@@ -149,6 +149,26 @@ test "a skip fades the old music out and starts the new song at its first sample
     assert roughest(a.left) <= SMOOTH
 }
 
+test "a song that was let go is not heard again before the next one is there" {
+    let (c, p) = playing()
+    p.fade = 0.0
+    fill(c, 20000)
+    // Paused in the old song; a load is asked for, and play right after it.
+    c.ends_asked.store(1, .Release)
+    assert p.next(c) == .Quiet
+    // Sound that was on already ends by the skip, so that what the device still holds can be taken back.
+    p.fade = 1.0
+    assert p.next(c) == .Flow
+    p.fade = 0.0
+    let head = c.head.value.load(.Relaxed)
+    c.head.value.store(head + 1, .Release)
+    c.skip.store((head + 1) << 1, .Release)
+    fill(c, 5000)
+    c.ends_done.store(1, .Release)
+    let t = take(c, mut p, 10)
+    assert t.right[0].to_u64() == head + 1 && t.left[0] == 1000000000
+}
+
 test "a change of rate stops the reader exactly there" {
     let (c, p) = playing()
     fill(c, 5000)

@@ -2,7 +2,7 @@
 Package {
     name: "app"
     entry: "app.main"
-    ffi: Ffi { symbols: ["setenv", "unsetenv", "dlopen", "mallopt", "malloc_trim", "chillifries_*"], linux: Link { c_sources: ["keys_linux.c", "board_linux.c"], c_flags: ["-std=c11", "-Wall", "-Wextra"] } }
+    ffi: Ffi { symbols: ["setenv", "unsetenv", "dlopen", "mallopt", "malloc_trim", "chillifries_*", "xkb_*", "dlsym"], linux: Link { c_sources: ["board_linux.c"], c_flags: ["-std=c11", "-Wall", "-Wextra"] } }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }

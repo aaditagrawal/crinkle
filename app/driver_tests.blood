@@ -27,7 +27,7 @@ test "memory is given back after work, not while the window rests" {
     let t = Tidy {}
     let now = 100 * s
     // Sixty quick turns are work.
-    let said = 0
+    let said: u64 = 0
     for _ in 0u64..60 {
         if t.due(now, now + 16_000_000) { said += 1 }
         now += 16_000_000

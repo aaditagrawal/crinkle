@@ -54,6 +54,9 @@ priv struct Sim {
     lists: Vec<Playlist> = []
     made: u64 = 0
     edited: u64 = 0
+    /// The edit the server did and could not say so.
+    done_ticket: u64 = 0
+    done_list: Option<Playlist> = .None
     /// The stars and edits on the disk.
     promised: Vec<Promise> = []
     promised_stars: Vec<(u32, bool)> = []
@@ -92,8 +95,15 @@ priv fn sim_lists(s: Sim) -> Vec<Playlist> { s.lists.clone() }
 priv fn sim_edit(mut s: Sim, mut t: std.Tape, ticket: u64, list: str, edit: Edit) {
     let r = t.pick(100)
     let d = lag(mut t, s)
-    if r < s.weather.lose_request {
-        post(mut s, d, .Listed { ticket, answer: if r % 3 == 0 { .Never } else { .Later }, list: .None })
+    let lost = r < s.weather.lose_request
+    // The hands look before they do it again.
+    let done = s.done_ticket == ticket && s.done_list is .Some(_)
+    if lost && (done || r % 3 != 1) {
+        post(mut s, d, .Listed { ticket, answer: if r % 3 == 0 && !done { .Never } else { .Later }, list: .None })
+        return
+    }
+    if done {
+        post(mut s, d, .Listed { ticket, answer: .Done, list: s.done_list.clone() })
         return
     }
     s.edited += 1
@@ -108,6 +118,12 @@ priv fn sim_edit(mut s: Sim, mut t: std.Tape, ticket: u64, list: str, edit: Edit
         if p.id != id { continue }
         apply(mut p, edit)
         got = .Some(p.clone())
+    }
+    if lost {
+        s.done_ticket = ticket
+        s.done_list = got
+        post(mut s, d, .Listed { ticket, answer: .Later, list: .None })
+        return
     }
     post(mut s, d, .Listed { ticket, answer: if got is .Some(_) { .Done } else { .Never }, list: got })
 }
@@ -217,6 +233,8 @@ priv fn work_all(mut s: Sim, mut t: std.Tape) {
             .Star { song, on } => {
                 let r = t.pick(100)
                 if r < s.weather.lose_request {
+                    // Now and then it arrived and only the answer is lost.
+                    if r % 3 == 1 { s.starred[song.to_u64()] = on }
                     post(mut s, lag(mut t, s), .Starred { song, on, answer: if r % 3 == 0 { .Never } else { .Later } })
                 } else {
                     s.starred[song.to_u64()] = on

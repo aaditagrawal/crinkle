@@ -66,7 +66,7 @@ fn player_cover(mut v: ui.View<Msg>, s: State) {
         return
     }
     v.stack("cover", wide(PLAYER_H)) { mut v =>
-        cover(mut v, s, "art", id, PLAYER_H, true)
+        colour_cover(mut v, s, "art", id, PLAYER_H)
         // The sign comes up under the pointer, on a dark corner so it reads over any cover.
         if v.hover_within(v.scope_id()) {
             v.col("open", ui.Box.fill()) { mut v =>
@@ -119,11 +119,15 @@ fn bars(mut v: ui.View<Msg>, s: State, w: f32) {
         .Some(at) if on && s.seeking is .None => .Some(std.num.min<u64>((at * n.to_f32()).to_u64(), n - 1))
         _ => .None
     }
-    let levels = bar_levels(p.peaks, n)
-    let want = if is_whole(p.peaks, p.buffered) { Shaping.of(levels) } else { UNSHAPED }
+    let want = if is_whole(p.peaks, p.buffered) { Shaping.of(p.peaks, n) } else { UNSHAPED }
     // The bars take their final height in one move once the whole song is known, and another song starts with its own.
-    let name = if p.peaks.is_empty() { "bare" } else { "bars ${p.song}" }
-    let shape = Shaping { top: v.spring("$name top", want.top, SLIDE), curve: v.spring("$name curve", want.curve, SLIDE) }
+    let top = "top"
+    let curve = "curve"
+    if !p.peaks.is_empty() {
+        top.push_u64(p.song.to_u64())
+        curve.push_u64(p.song.to_u64())
+    }
+    let shape = Shaping { top: v.spring(top, want.top, SLIDE), curve: v.spring(curve, want.curve, SLIDE) }
     v.stack("bars", wide(w)) { mut v =>
         act(mut v, "Seek", .Still, .Wake)
         v.describe(if on { 0 } else { ui.DISABLED }, "${clock(s.shown_ms() / 1000)} / ${clock(length / 1000)}")
@@ -146,7 +150,7 @@ fn bars(mut v: ui.View<Msg>, s: State, w: f32) {
                     v.canvas_static("ink", ui.Size { w: (to - from).to_f32() * TICK, h: PLAYER_H }) { mut c =>
                         for i in from..to {
                             let x = (i - from).to_f32() * TICK + 1.0
-                            let tall_ = std.num.max<f32>(std.f32.round(shape.height(levels[i]) * BAR_MOST), BAR_LEAST)
+                            let tall_ = std.num.max<f32>(std.f32.round(shape.height(bar_level(p.peaks, n, i)) * BAR_MOST), BAR_LEAST)
                             let head = on && i == lit
                             let ink = if head || i < lit { PAPER } else if hint == Option<u64>.Some(i) { TEXT } else if i < ready { MUTE } else { LINE }
                             let h = if head { BAR_MOST + 12.0 } else if hint == Option<u64>.Some(i) { BAR_MOST } else { tall_ }

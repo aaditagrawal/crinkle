@@ -99,7 +99,7 @@ test "an edit is tried a few times and then taken back" {
     let facts = some_facts()
     let l = some_lists()
     let _ = l.add(3, "z", [7], facts)
-    for i in 1u32..5 {
+    for i in 1u32..EDIT_TRIES {
         assert l.send() is .Some(_)
         assert l.answer(3, .Later, .None, 10, facts) == .Some(i)
         assert l.shown[2].songs == [7]
@@ -107,6 +107,31 @@ test "an edit is tried a few times and then taken back" {
     assert l.send() is .Some(_)
     assert l.answer(3, .Later, .None, 10, facts) is .None
     assert l.shown[2].songs.is_empty() && l.pending() == 0
+}
+
+test "a new list whose answer was lost is told from every list there was before, also after a restart" {
+    let facts = some_facts()
+    let l = some_lists()
+    // Two of one name, the second of them on its way when all ends.
+    assert l.create(4, "Fog", [5], facts) && l.create(5, "Fog", [6], facts)
+    assert l.send() is .Some(.EditList { ticket: 4, known, .. }) && known == ["a", "m", "z"]
+    let _ = l.answer(4, .Done, .Some(Playlist { id: "f1", name: "Fog", songs: [5] }), 9, facts)
+    assert l.send() is .Some(.EditList { ticket: 5, known, .. }) && known.contains("f1")
+    // It arrived, the answer did not, and a look at the server brings it before the next try.
+    l.hold(5)
+    l.renew([
+        Playlist { id: "a", name: "Ash" }, Playlist { id: "f1", name: "Fog", songs: [5] }, Playlist { id: "f2", name: "Fog", songs: [6] }
+        Playlist { id: "m", name: "Mist", fixed: true }, Playlist { id: "z", name: "zinc" },
+    ], 12, facts)
+    assert l.send() is .Some(.EditList { known, .. }) && known.contains("f1") && !known.contains("f2")
+    let kept = l.promises()
+    assert kept.len() == 1 && kept[0].sent && kept[0].known.contains("f1") && !kept[0].known.contains("f2")
+    // The next run's disk has never heard of either.
+    let next = some_lists()
+    next.take_up(kept, [7], facts)
+    assert next.create(8, "Fog", [1], facts)
+    assert next.send(false) is .None
+    assert next.send() is .Some(.EditList { ticket: 7, known, before, .. }) && known == kept[0].known && before is .Some(_)
 }
 
 test "an earlier try is found in what the list holds now" {

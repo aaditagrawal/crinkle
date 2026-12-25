@@ -132,9 +132,31 @@ pub fn sign(mut v: ui.View<Msg>, icon: Icon, side: f32, ink: ui.Color, w: f32, h
 /// drains away. A cover that is missing or on its way is a quiet box of the same size.
 pub fn cover(mut v: ui.View<Msg>, s: State, key: str, id: u32, side: f32, lit: bool) { cover_box(mut v, s, key, id, side, side, side, lit) }
 
+/// The cover of the playing song where it never stands in gray. The gray one is there until the colour has flooded in,
+/// and is then let go.
+pub fn colour_cover(mut v: ui.View<Msg>, s: State, key: str, id: u32, side: f32) {
+    let px = art_px(side, s.scale)
+    let st = v.style(ui.Style { bg: .Some(RAISED), clip_children: true })
+    v.stack(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, style: st }) { mut v =>
+        v.decorative()
+        let size = ui.Size { w: side, h: side }
+        let colour = s.covers.get(Art { cover: id, px, look: .Colour })
+        let full = v.spring("full", if colour.is_none() { 0.0 } else { 1.0 }, FLOODED)
+        if colour.is_none() || full < 1.0 {
+            let gray = s.covers.get(Art { cover: id, px, look: .Gray })
+            if !gray.is_none() { v.image("gray", size, gray) }
+        }
+        let flood = v.style(ui.Style { fade_enter: true, fade_exit: true, transition: .Curve(FLOOD) })
+        if !colour.is_none() { v.image_styled("colour", size, colour, flood) }
+    }
+}
+
+/// The pixels to a side of a cover shown `side` points large.
+fn art_px(side: f32, scale: f32) -> u32 { std.num.min<u32>(std.f32.round(side * scale).to_u32(), ART_MOST) }
+
 /// `cover` in a box that may differ from the picture by the point that makes grid cells come out even.
 pub fn cover_box(mut v: ui.View<Msg>, s: State, key: str, id: u32, w: f32, h: f32, side: f32, lit: bool) {
-    let px = std.f32.round(side * s.scale).to_u32()
+    let px = art_px(side, s.scale)
     let st = v.style(ui.Style { bg: .Some(RAISED), clip_children: true })
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: st }) { mut v =>
         v.decorative()

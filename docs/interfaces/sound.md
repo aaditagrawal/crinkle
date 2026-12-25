@@ -138,8 +138,9 @@ if p.phase is .Playing { ear.look(p.now) } else { ear.rest(dt) }
 - `run` makes its caller the decoder thread and forks the output thread, which takes one `PoolTasks` slot while music plays. It
   copies from a lock-free ring: no locks, no allocation, no I/O. With 16 spinning pool jobs, a song still started after 113 ms.
 - A device change of rate (44.1 to 96 kHz) reopens the device between songs; equal rates join sample to sample.
-- Pause, seek and skip fade over 12 ms and are heard after the device buffer, about 120 ms. The buffer doubles up to 500 ms
-  after two underruns. The device closes after 20 s of silence.
+- Pause, seek and skip fade over 12 ms. A pause is heard after the device buffer, about 120 ms. A seek or skip takes back what the
+  device has not played yet, all but a fifth of the buffer, so it is heard after about 40 ms; where the device can't take frames
+  back, after the whole buffer. The buffer doubles up to 500 ms after two underruns. The device closes after 20 s of silence.
 - Playing through PipeWire: 0.7 % of one core at 16/44.1 and at 24/96. Memory: 4 MB ring (Chillifries asks for 2, 4.5 s ahead), plus the source windows,
   which are taken in 256 KB pieces that go back to the system when read past. A paused player whose bytes are all there wakes nothing.
 

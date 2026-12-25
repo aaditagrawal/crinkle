@@ -40,6 +40,8 @@ pub const ROLL: ui.motion.Token = ui.motion.INSTANT
 pub const GLIDE: ui.motion.Spring = ui.motion.Spring { duration: 0.42, bounce: 0.0 }
 /// Colour entering and leaving a cover.
 pub const FLOOD: ui.motion.Spring = ui.motion.Spring { duration: 0.5, bounce: 0.0 }
+/// Says when it is over: a little later than the colour is.
+pub const FLOODED: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.6, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.6, bounce: 0.0 } }
 
 /// Where every column stands for a window size. Every view reads it, so edges line up by construction.
 @derive(Copy, Eq, Show)

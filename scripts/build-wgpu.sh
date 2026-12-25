@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds the wgpu-native that Chillifries ships on Linux: the official C API, with less memory.
 #   scripts/build-wgpu.sh [OUTDIR]     (default build/wgpu-lean) gets include/ lib/ static/ licenses/ BUILD.txt
-# Needs git and docker. It compiles in a pinned Debian 11 image, so the result runs on glibc 2.31 and newer.
+# Needs git, patch and docker. It compiles in a pinned Debian 11 image, so the result runs on glibc 2.31 and newer.
 #   VARIANT=stock   upstream's source and features with our compiler flags, to compare against
 #   OPT=s|2|3       optimisation level (default s: 1 MB smaller than 3, and just as fast for a user interface)
 #   WORK=DIR        sources and caches (default OUTDIR.work); it can be deleted afterwards
@@ -26,8 +26,9 @@ flags="-C link-arg=-Wl,-soname,libwgpu_native.so -C link-arg=-Wl,-z,separate-cod
 [ "$(uname -m)" != x86_64 ] || flags+=" -C target-cpu=x86-64-v3" # what Blood itself asks for
 features=()
 panic=unwind
+target=$VARIANT-$OPT
 if [ "$VARIANT" = lean ]; then
-  # Take GPU memory in blocks of 8 MiB and 4 MiB instead of 128 and 64. The C API has no switch for it.
+  # Take GPU memory in small blocks instead of 128 and 64 MiB, the C API has no switch for it, and see the patch below.
   sed -i 's/memory_hints: Default::default(),/memory_hints: wgt::MemoryHints::MemoryUsage,/' "$SRC/src/conv.rs"
   [ "$(grep -c 'memory_hints: wgt::MemoryHints::MemoryUsage,' "$SRC/src/conv.rs")" = 1 ]
   # With no working driver, answer NULL as `ui` expects, so the app can say so. Upstream aborts the process.
@@ -37,6 +38,9 @@ if [ "$VARIANT" = lean ]; then
   features=(--no-default-features --features wgsl,vulkan)
   # The C API never catches a panic: `extern "C"` aborts on one either way.
   panic=abort
+  # Blocks of 2 MiB that stay so, where the allocator doubles each next one, and none kept that nobody uses.
+  patch=$(realpath "$(dirname "$0")/gpu-allocator.patch")
+  target+=-$(sha256sum "$patch" | cut -c1-8) # Cargo takes a dependency for unchanged, whatever is in its files
   flags+=" -C force-unwind-tables=no"
 fi
 
@@ -46,14 +50,19 @@ RUN printf 'deb http://snapshot.debian.org/archive/%s/$DEBIAN %s main\n' debian 
  && apt-get -o Acquire::Check-Valid-Until=false update -qq && apt-get install -qq -y --no-install-recommends libclang-11-dev
 DOCKER
 
-docker run --rm --init -u "$(id -u):$(id -g)" -v "$WORK:/work" -w "/work/src-$VARIANT" \
-  -e HOME=/tmp -e CARGO_HOME=/work/cargo -e CARGO_TARGET_DIR="/work/target/$VARIANT-$OPT" -e RUSTUP_TOOLCHAIN=1.93.1-x86_64-unknown-linux-gnu \
+in_box() { docker run --rm --init -u "$(id -u):$(id -g)" -v "$WORK:/work" -w "/work/src-$VARIANT" \
+  -e HOME=/tmp -e CARGO_HOME=/work/cargo -e CARGO_TARGET_DIR="/work/target/$target" -e RUSTUP_TOOLCHAIN=1.93.1-x86_64-unknown-linux-gnu \
   -e SOURCE_DATE_EPOCH=0 -e RUSTFLAGS="$flags" -e CARGO_PROFILE_RELEASE_PANIC=$panic \
   -e CARGO_PROFILE_RELEASE_LTO=fat -e CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
   -e CARGO_PROFILE_RELEASE_OPT_LEVEL="$OPT" -e CARGO_PROFILE_RELEASE_STRIP=symbols \
-  chillifries-wgpu-build cargo build --locked --release "${features[@]}"
+  chillifries-wgpu-build cargo "$@"; }
 
-built=$WORK/target/$VARIANT-$OPT/release
+rm -rf "$WORK"/cargo/registry/src/*/gpu-allocator-0.28.0 # unpacked anew, without the patch
+in_box fetch --locked
+[ -z "${patch:-}" ] || patch -p1 -d "$WORK"/cargo/registry/src/*/gpu-allocator-0.28.0 < "$patch"
+in_box build --locked --release "${features[@]}"
+
+built=$WORK/target/$target/release
 rm -rf "$OUT"/{include,lib,static,licenses}
 install -Dm755 "$built/libwgpu_native.so" "$OUT/lib/libwgpu_native.so"
 install -Dm644 "$built/libwgpu_native.a" "$OUT/static/libwgpu_native.a"

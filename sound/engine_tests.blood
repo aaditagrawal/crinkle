@@ -187,6 +187,31 @@ test "a new song replaces the old one at once" {
     }
 }
 
+test "a click on a song while paused lets no sample of the old one be heard" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(memory(400000), { d =>
+            let from: u64 = 0
+            for round in 0u64..12 {
+                // Paused in the middle of a song that has a lot more of itself ready.
+                let old = round * 2 + 1
+                d.allow(from + 6000)
+                let _ = d.swap(tone(old, 0, 90000), true)
+                assert settle(d, { s => s.key == old && s.position > 1000 })
+                d.pause()
+                d.allow(NEVER)
+                assert settle(d, { _ => d.core.with({ c => c.napping.load(.Acquire) == 1 }) })
+                let n = d.captured().len() / 2
+                let g = d.swap(tone(old + 1, 200000, 9000), true)
+                assert await(d, { e => e == .Ended { key: old + 1, generation: g } })
+                let got = d.captured()
+                // Everything that came after the click is the new song, from its first sample to its last.
+                assert got.len() / 2 == n + 9000 && off(got, n, 200000, 9000) == 0
+                from = n + 9000
+            }
+        })
+    }
+}
+
 test "what follows can change after it was decoded already" {
     provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
         assert with_engine(memory(200000), { d =>

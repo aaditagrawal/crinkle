@@ -3,7 +3,7 @@ namespace core
 
 /// An [[Edit]] in the server's words.
 enum ListEdit {
-    /// `known` are the lists there were: one more by this name is ours, made by a try whose answer was lost.
+    /// `known` are the lists there were before the first try: one more by this name is ours, made by a try whose answer was lost.
     New { name: str, ids: Vec<str>, known: Vec<str> }
     Add(Vec<str>)
     Remove { id: str, nth: u32 }
@@ -15,13 +15,9 @@ struct Tried {
     before: Vec<str> = []
 }
 
-fn Core.list_edit(c: Core, e: Edit, lists: [Playlist]) -> ListEdit {
+fn Core.list_edit(c: Core, e: Edit, known: [str]) -> ListEdit {
     match e {
-        .New { name, songs } => {
-            let known: Vec<str> = []
-            for p in lists { known.push(p.id.clone()) }
-            .New { name: name.clone(), ids: c.ids_of(songs), known }
-        }
+        .New { name, songs } => .New { name: name.clone(), ids: c.ids_of(songs), known: known.to_vec() }
         .Add(songs) => .Add(c.ids_of(songs))
         .Remove { song, nth } => .Remove { id: c.id_of(song), nth }
     }
@@ -69,20 +65,17 @@ fn was_added(before: [str], now: [str], ids: [str]) -> bool {
 fn Core.send_edit(c: Core, mut tried: Tried, ticket: u64, list: str, edit: ListEdit, before: Option<Vec<str>>)
     needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs } {
     if before is .Some(ids) && tried.ticket != ticket { tried = Tried { ticket, before: ids.clone() } }
-    let again = tried.ticket == ticket
     let got: Result<Playlist, nav.Error> = match edit {
-        .New { name, ids, known } => c.make_list(again, name, ids, known)
-        .Add(_) | .Remove { .. } => c.change_list(mut tried, again, list, edit)
+        .New { name, ids, known } => c.make_list(mut tried, ticket, name, ids, known)
+        .Add(_) | .Remove { .. } => c.change_list(mut tried, ticket, list, edit)
     }
-    // An error that says the server never saw it leaves nothing to look for next time.
-    tried.ticket = if got is .Err(e) && !e.is_unsent() { ticket } else { 0 }
     let answer = answer_of(got)
     c.hear(.Listed { ticket, answer, list: got.ok() })
 }
 
-priv fn Core.make_list(c: Core, again: bool, name: str, ids: [str], known: [str]) -> Result<Playlist, nav.Error>
+priv fn Core.make_list(c: Core, mut tried: Tried, ticket: u64, name: str, ids: [str], known: [str]) -> Result<Playlist, nav.Error>
     needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs } {
-    if again {
+    if tried.ticket == ticket {
         let there = c.ask({ s =>
             let mine = s.clone()
             try nav.load_playlists(mut mine)
@@ -96,14 +89,24 @@ priv fn Core.make_list(c: Core, again: bool, name: str, ids: [str], known: [str]
     }
     match c.ask({ s => try nav.create_playlist(s, name, ids) }) {
         .Ok(p) => .Ok(Playlist { id: p.id.clone(), name: p.name.clone(), songs: c.rows_of(ids) })
-        .Err(e) => .Err(e)
+        .Err(e) => {
+            tried.sent(ticket, e, [])
+            .Err(e)
+        }
     }
 }
 
-priv fn Core.change_list(c: Core, mut tried: Tried, again: bool, list: str, edit: ListEdit) -> Result<Playlist, nav.Error>
+/// A change failed. Unless the server surely never saw it, the next try looks first whether it arrived. What an earlier try
+/// may have done stays in doubt whatever becomes of a later one.
+priv fn Tried.sent(mut t: Tried, ticket: u64, e: nav.Error, before: [str]) {
+    if !e.is_unsent() { t = Tried { ticket, before: before.to_vec() } }
+}
+
+priv fn Core.change_list(c: Core, mut tried: Tried, ticket: u64, list: str, edit: ListEdit) -> Result<Playlist, nav.Error>
     needs { http.Client, std.tasks.Tasks, std.sys.Random, std.sys.Fs } {
     // The list as it is now, not as it was shown: somebody may have edited it elsewhere.
     let now = c.ask({ s => playlist_ids(s, list) })?
+    let again = tried.ticket == ticket
     let done = false
     let place: Option<u64> = .None
     match edit {
@@ -116,14 +119,19 @@ priv fn Core.change_list(c: Core, mut tried: Tried, again: bool, list: str, edit
     }
     let after = now.clone()
     if !done {
-        tried.before = now
         match edit {
             .Add(ids) => {
-                let _ = c.ask({ s => try nav.add_to_playlist(s, list, ids) })?
+                if c.ask({ s => try nav.add_to_playlist(s, list, ids) }) is .Err(e) {
+                    tried.sent(ticket, e, now)
+                    return .Err(e)
+                }
                 after.append_cloned(ids)
             }
             .Remove { .. } => if place is .Some(at) {
-                let _ = c.ask({ s => try nav.remove_from_playlist(s, list, [at]) })?
+                if c.ask({ s => try nav.remove_from_playlist(s, list, [at]) }) is .Err(e) {
+                    tried.sent(ticket, e, now)
+                    return .Err(e)
+                }
                 let _ = after.try_remove(at)
             }
             .New { .. } => {}
@@ -142,6 +150,7 @@ fn Core.written(c: Core, stars: [(u32, bool)], edits: [Promise]) -> store.Promis
         let e = store.Edit { list: p.list.clone(), sent: p.sent, before: c.ids_of(p.before) }
         match p.edit {
             .New { name, songs } => {
+                e.before = p.known.clone()
                 e.name = name.clone()
                 e.songs = c.ids_of(songs)
             }
@@ -165,7 +174,8 @@ fn Core.read_promises(c: Core, p: store.Promises) -> News {
     for e in p.edits {
         let songs = c.rows_of(e.songs)
         let edit: Edit = if !e.name.is_empty() { .New { name: e.name.clone(), songs } } else if songs.is_empty() { continue } else if e.takes_out { .Remove { song: songs[0], nth: e.nth } } else { .Add(songs) }
-        edits.push(Promise { list: e.list.clone(), edit, sent: e.sent, before: c.rows_of(e.before) })
+        let known: Vec<str> = if edit is .New { .. } { e.before.clone() } else { [] }
+        edits.push(Promise { list: e.list.clone(), edit, sent: e.sent, before: if known.is_empty() { c.rows_of(e.before) } else { [] }, known })
     }
     .Promised { stars, edits }
 }

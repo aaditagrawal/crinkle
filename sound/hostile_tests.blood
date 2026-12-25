@@ -156,13 +156,13 @@ test "a seek past any end is the end" {
 
 test "a seek in the current song leaves the next one's beginning" {
     provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
-        assert with_engine(memory(300000), { d =>
+        assert with_engine(EngineOptions { output: .Memory { frames: 300000 }, ring_frames: 2 * FULL }, { d =>
             d.play()
             d.allow(4000)
             let _ = d.load(tone(1, 0, 44100))
             let g = d.enqueue(Track.new(2, move Source.from_bytes(flac_of(0, 88200)), TrackOptions { from_ms: 1000 }))
             // Both are in the ring already.
-            assert settle(d, { _ => d.core.with({ c => c.last.load(.Acquire) == c.head.value.load(.Acquire) }) })
+            assert settle(d, { _ => d.core.with({ c => c.head.value.load(.Acquire) > 88200 && c.last.load(.Acquire) == c.head.value.load(.Acquire) }) })
             d.seek(500)
             assert settle(d, { s => s.position_ms >= 500 })
             d.allow(NEVER)

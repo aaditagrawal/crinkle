@@ -36,6 +36,12 @@ pub fn Art.unpack(key: u64) -> Art {
 /// Textures the renderer has room for are 256; the rest stay free for a frame that shows more than it should.
 pub const MAX_ART: u64 = 224
 pub const ART_BUDGET: u64 = 64 * 1024 * 1024
+/// What is kept in any case, so that a small window or a page of rows still finds the covers of the pages before it.
+priv const ART_LEAST: u64 = 8 * 1024 * 1024
+/// A cover that lost its colour drains away for half a second and is no longer asked for: this many frames.
+priv const DRAINS_FOR: u64 = 90
+/// Covers come at most this many pixels wide from the server's 600; what is shown larger has no more in it.
+pub const ART_MOST: u32 = 1200
 priv const MAX_WANTS: u64 = 256
 /// Covers being painted at one time. What does not fit is wanted again by the next frame if it is still in
 /// view, so scrolling fast never leaves a queue of covers nobody sees any more.
@@ -59,12 +65,17 @@ pub struct Covers {
     priv want_n: Atomic<u64>
     priv frame: Atomic<u64>
     priv bytes: u64
+    /// The most that one frame showed, sinking slowly: a page that is left can come back whole.
+    priv tide: u64
 }
+
+/// What a picture takes on the graphics card: rows of whole tiles, 128 bytes by 32 lines, as Intel's cards lay them out.
+priv fn weight(w: u32, h: u32) -> u64 { ((w.to_u64() * 4 + 127) / 128) * 128 * ((h.to_u64() + 31) / 32) * 32 }
 
 pub fn Covers.new() -> Covers {
     let wants: Vec<Atomic<u64>> = Vec.with_capacity<Atomic<u64>>(MAX_WANTS)
     for _ in 0..MAX_WANTS { wants.push(Atomic.new(0)) }
-    Covers { held: [], index: Map.new(), pending: Set.new(), failed: Set.new(), wants, want_n: Atomic.new(0), frame: Atomic.new(1), bytes: 0 }
+    Covers { held: [], index: Map.new(), pending: Set.new(), failed: Set.new(), wants, want_n: Atomic.new(0), frame: Atomic.new(1), bytes: 0, tide: 0 }
 }
 
 /// The picture for `a` if it is on the GPU. If not, it is noted as wanted and the slot stays empty this frame.
@@ -147,6 +158,40 @@ fn Covers.stalest(c: Covers, incoming: u64) -> Option<u64> {
     best
 }
 
+/// How much may stay: what the last frame showed and as much again above and below it, so that scrolling back finds
+/// every cover, or the largest page of late beside it.
+fn Covers.room(mut c: Covers) -> u64 {
+    let now = c.frame.load(.Relaxed)
+    let shown: u64 = 0
+    let held: [Held] = c.held.view_of()
+    for i in 0..held.len() { if std.sync.Atomic.load<u64>(held[i].seen, .Relaxed) == now { shown += held[i].bytes } }
+    c.tide = std.num.max<u64>(shown, c.tide - c.tide / 512)
+    std.num.max<u64>(std.num.max<u64>(shown * 3, shown + c.tide), ART_LEAST)
+}
+
+/// The held picture there is no room for: the one unseen for longest, never one that is on screen or draining away.
+fn Covers.spare(c: Covers, room: u64) -> Option<u64> {
+    if c.bytes <= room { return .None }
+    let now = c.frame.load(.Relaxed)
+    let best: Option<u64> = .None
+    let oldest: u64 = now
+    let held: [Held] = c.held.view_of()
+    for i in 0..held.len() {
+        let seen = std.sync.Atomic.load<u64>(held[i].seen, .Relaxed)
+        if seen >= oldest || (Art.unpack(held[i].key).look is .Colour && now - seen < DRAINS_FOR) { continue }
+        oldest = seen
+        best = .Some(i)
+    }
+    best
+}
+
+/// Once a turn: lets go of the covers that the pages of late have no use for.
+pub fn Covers.trim(mut c: Covers, mut w: ui.Window) needs { ui.WindowHost } {
+    if c.bytes <= ART_LEAST { return }
+    let room = c.room()
+    while c.spare(room) is .Some(at) { w.release_image(c.drop_at(at)) }
+}
+
 /// Files an uploaded picture under its name.
 pub fn Covers.keep(mut c: Covers, a: Art, image: ui.ImageId, bytes: u64) {
     let key = a.pack()
@@ -171,7 +216,7 @@ fn Covers.drop_at(mut c: Covers, at: u64) -> ui.ImageId {
 
 /// Uploads `made` and keeps it, first letting go of what has not been seen for longest while over budget.
 pub fn Covers.upload(mut c: Covers, mut w: ui.Window, a: Art, made: view image.Image) needs { ui.WindowHost } {
-    let bytes = made.pixels.len()
+    let bytes = weight(made.w, made.h)
     while c.stalest(bytes) is .Some(at) { w.release_image(c.drop_at(at)) }
     c.keep(a, w.upload_image(made.pixels.view_of(), made.w.to_u64(), made.h.to_u64()), bytes)
 }

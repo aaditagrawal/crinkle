@@ -15,7 +15,8 @@ pub struct Edit {
     pub takes_out: bool = false
     /// Which of the equal songs to take out, from 0.
     pub nth: u32 = 0
-    /// It was sent, and nobody knows whether it arrived. `before` is what the playlist held then.
+    /// It was sent, and nobody knows whether it arrived. `before` is what the playlist held then; for a new one, the
+    /// playlists there were.
     pub sent: bool = false
     pub before: Vec<str> = []
 }

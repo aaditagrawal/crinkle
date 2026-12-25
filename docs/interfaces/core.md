@@ -77,7 +77,7 @@ once ignores `Music` and `Queue` with fewer than it sent.
 ## Library (`core/library.blood`)
 
 `songs`, `order` (songs that are there, by title), `albums` (by title; songs by disc and track), `artists` (by name; newest album first), `playlists`, `rings`
-(`Starred Played New Unplayed` as in COPY.md), `recent` and `newest` (albums, at most 60). Rows of songs and covers keep their meaning while the
+(`Starred Played New Unplayed` as in COPY.md), `recent` and `newest` (albums, at most 60), `joined` (songs there by the day they were added, oldest first, albums together) and `heard` (songs by last play, latest first, at most 512). Rows of songs and covers keep their meaning while the
 program runs, new ones come at the end; rows of albums, artists and playlists are new with each library: keep their `id`. A song that left the server keeps
 its row with `gone: true` and is in no list but playlists and the queue. Cover 0 is none.
 

@@ -83,8 +83,9 @@ The current song's cover is laid out as a file in `<cache>/panel`, one at a time
    ```
 
    Then in `Host.learn`: `.Obeyed(n) => n` in the first match, and only news other than `Obeyed` is pushed to `h.late`. Proven in a copy:
-   `drive storm:SEED sum`, then `drive sum` gives the same queue for 9 seeds of 9; without it for 4 of 6.
+   `drive storm:SEED sum`, then `drive sum` gives the same queue for 14 seeds of 14. The host that dropped old news: 4 of 6. The host as it is
+   now, without `Obeyed`: 4 of 4.
 2. **core**: `Mind.promises` leaves out a star that is on its way to the server while the listener has taken it back already, since `want`
    equals `server` then. Quitting in that moment leaves the star at the server. In `mind.blood`: `if w.busy || w.want != w.server`.
-3. **core**: with every sixth request refused and up to 0.5 s of latency, a playlist made just before quitting is lost in some runs and
-   doubled in others (one of three each). Stars and playlists agree again in the runs without a quit in the middle of a request.
+3. **core**: with every sixth request refused and up to 0.5 s of latency, the playlists after a restart differed from those before in
+   two runs of three: one fewer once, one more once. Without the faults they were the same in every run. Not traced further.

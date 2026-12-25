@@ -162,7 +162,7 @@ priv fn play_along(c: core.Core, start: u64, server: str, user: str, password: s
     say("24 covers: ${ms(t)} ms, ${s.covers} came, ${s.cover_bytes / 1024} KB")
 
     t = now()
-    c.send(.Search("a"))
+    c.send(.Search("the"))
     let _ = wait(c, mut s, 5000, { s => s.found > 0 })
     say("search: ${ms(t)} ms, ${s.found} songs")
 

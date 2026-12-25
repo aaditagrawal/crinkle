@@ -98,12 +98,12 @@ pub fn Queue.insert_next(mut q: Queue, songs: [u32], ms: u64) { q.insert(songs, 
 pub fn Queue.insert(mut q: Queue, songs: [u32], to: u64, ms: u64) {
     if songs.len() == 0 { return }
     remember(mut q, ms)
-    let to = if q.list.is_empty() { 0 } else { std.num.clamp(to, q.at + 1, q.list.len()) }
-    let nth = if to == 0 { 0 } else { q.list[to - 1].nth }
+    let place = if q.list.is_empty() { 0 } else { std.num.clamp(to, q.at + 1, q.list.len()) }
+    let nth = if place == 0 { 0 } else { q.list[place - 1].nth }
     let add: Vec<Entry> = []
     for s in songs { add.push(fresh(mut q, s, nth, false)) }
-    let tail = q.list.slice(to, q.list.len())
-    q.list.truncate(to)
+    let tail = q.list.slice(place, q.list.len())
+    q.list.truncate(place)
     q.list.append_copy(add)
     q.list.append_copy(tail)
     q.rev += 1

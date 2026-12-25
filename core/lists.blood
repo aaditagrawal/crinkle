@@ -19,6 +19,10 @@ priv struct Pending {
     /// The run before this one sent it, when the list held `before`, and never heard whether it arrived.
     sent: bool = false
     before: Vec<u32> = []
+    /// This run sent it.
+    asked: bool = false
+    /// For a new list: the ids there were when it was first sent. One more by its name is ours.
+    known: Vec<str> = []
 }
 
 /// An edit the server has not answered, as it is kept over a restart.
@@ -28,6 +32,8 @@ pub struct Promise {
     pub edit: Edit
     pub sent: bool = false
     pub before: Vec<u32> = []
+    /// The lists there were when a new one was sent.
+    pub known: Vec<str> = []
 }
 
 /// A list as the server had it after an edit, and when that was, on the scale of turns.
@@ -50,8 +56,8 @@ pub struct Lists {
     priv busy: bool = false
 }
 
-/// Tries before an edit is given up while the server can be reached.
-priv const EDIT_TRIES: u32 = 5
+/// Tries before an edit is given up while the server can be reached: about two minutes.
+priv const EDIT_TRIES: u32 = 8
 
 priv fn place_of(lists: [Playlist], id: str) -> Option<u64> {
     for i in 0..lists.len() { if lists[i].id == id { return .Some(i) } }
@@ -170,21 +176,32 @@ pub fn Lists.take_out(mut l: Lists, ticket: u64, list: str, at: u64, song: u32, 
     true
 }
 
-/// The next edit to send, if none is on its way.
-pub fn Lists.send(mut l: Lists) -> Option<Work> {
-    if l.busy || l.edits.is_empty() { return .None }
+/// The next edit to send, if none is on its way. `current`: the server's lists were asked for in this run. Before that a new
+/// one waits: one made at the end of the last run would be taken for it.
+pub fn Lists.send(mut l: Lists, current: bool = true) -> Option<Work> {
+    if l.busy || !l.can_go(current) { return .None }
     l.busy = true
+    if l.edits[0].edit is .New { .. } && !l.edits[0].sent && !l.edits[0].asked {
+        // Also when the answer is lost and the list is seen before the next try, it is not among these.
+        for p in l.server { l.edits[0].known.push(p.id.clone()) }
+    }
+    l.edits[0].asked = true
     let e = l.edits[0]
-    .Some(.EditList { ticket: e.ticket, list: e.list.clone(), edit: e.edit.clone(), before: if e.sent { .Some(e.before.clone()) } else { .None } })
+    .Some(.EditList { ticket: e.ticket, list: e.list.clone(), edit: e.edit.clone(), before: if e.sent { .Some(e.before.clone()) } else { .None }, known: e.known.clone() })
 }
+
+/// Whether there is an edit the server could be told of now.
+pub fn Lists.can_go(l: Lists, current: bool) -> bool { !l.edits.is_empty() && (current || !(l.edits[0].edit is .New { .. })) }
+
+/// The edit on its way got no answer for a reason that is not its own. It goes again and is not counted as a try.
+pub fn Lists.hold(mut l: Lists, ticket: u64) { if !l.edits.is_empty() && l.edits[0].ticket == ticket { l.busy = false } }
 
 /// The edits the server has not answered, oldest first.
 pub fn Lists.promises(l: Lists) -> Vec<Promise> {
     let out: Vec<Promise> = []
-    for i in 0..l.edits.len() {
-        let e = l.edits[i]
-        let one = Promise { list: e.list.clone(), edit: e.edit.clone(), sent: e.sent, before: e.before.clone() }
-        if !e.sent && i == 0 && (l.busy || e.tries > 0) {
+    for e in l.edits {
+        let one = Promise { list: e.list.clone(), edit: e.edit.clone(), sent: e.sent, before: e.before.clone(), known: e.known.clone() }
+        if !e.sent && e.asked {
             one.sent = true
             if place_of(l.server, e.list) is .Some(k) { one.before = l.server[k].songs.clone() }
         }
@@ -198,7 +215,7 @@ pub fn Lists.take_up(mut l: Lists, promises: [Promise], tickets: [u64], facts: [
     let named: Vec<Alias> = []
     for i in 0..promises.len() {
         let p = promises[i]
-        let one = Pending { ticket: tickets[i], list: p.list.clone(), edit: p.edit.clone(), sent: p.sent, before: p.before.clone() }
+        let one = Pending { ticket: tickets[i], list: p.list.clone(), edit: p.edit.clone(), sent: p.sent, before: p.before.clone(), known: p.known.clone() }
         if p.edit is .New { .. } {
             one.list = "+${tickets[i]}"
             named.push(Alias { was: p.list.clone(), id: one.list.clone() })

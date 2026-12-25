@@ -239,7 +239,7 @@ pub enum Work {
     Star { song: u32, on: bool }
     /// `list` is the server's id, or a made-up one for `Edit.New`. The answer is `News.Listed` with this ticket.
     /// `before`: an earlier run may have sent it already, when the list held these.
-    EditList { ticket: u64, list: str, edit: Edit, before: Option<Vec<u32>> }
+    EditList { ticket: u64, list: str, edit: Edit, before: Option<Vec<u32>>, known: Vec<str> }
     /// Keep `Mind.promises` over a restart.
     SavePromises
 

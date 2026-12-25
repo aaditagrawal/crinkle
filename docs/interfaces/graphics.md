@@ -28,7 +28,8 @@ Choose one before the first window and before any thread starts, and try again w
 `app/driver.blood` does it on Linux:
 
 1. `keep_memory_small()`: a fixed mmap threshold of 128 KB, a trim threshold of 256 KB and three malloc arenas, so large buffers go
-   back to the system when freed.
+   back to the system when freed. `Tidy` and `give_back` do the rest: after 30 s with work in them a helper calls `malloc_trim`. A
+   random tour of 300 s on the real library, a song loaded, ends at 58 MB PSS with it and at 86 without.
 2. `choose_driver()` finds the card the machine booted on (`boot_vga`) and sets `VK_ICD_FILENAMES` to its driver's description, and
    `VK_LOADER_LAYERS_DISABLE=~implicit~`: a layer that sorts cards opens all of them. It changes nothing when any of the loader's own
    variables is set or the driver is not one it knows. `VK_ICD_FILENAMES` works in every loader, unlike `VK_LOADER_DRIVERS_SELECT`.
@@ -89,6 +90,6 @@ AMD is not measured. Fedora's Radeon driver links LLVM, so expect about 9 MB mor
 | Swapchain images | No. `ui` asks for 3 and Mesa's minimum on X11 is 3 (read on lavapipe; Wayland not checked) |
 | Shader cache | Leave it on. The first start without a cache showed 96 MB instead of 82 on lavapipe |
 | Fontconfig | A private config with one folder saved under 0.5 MB, and loses the system's faces. Not worth it |
-| `malloc_trim`, `MALLOC_ARENA_MAX`, a lower mmap threshold | 0.4, 0 and 1 MB in this small window. In the player, where songs come and go, the last two are set |
+| `malloc_trim`, `MALLOC_ARENA_MAX`, a lower mmap threshold | 0.4, 0 and 1 MB in this small window. In the player, where songs come and go, all three are worth it |
 | Naga (the shader compiler inside wgpu) at `opt-level=3` | 344 KB more and no faster start: medians 304 and 303 ms, 24 starts each by turns on a busy laptop |
 | Implicit Vulkan layers | Turning them off saved nothing |

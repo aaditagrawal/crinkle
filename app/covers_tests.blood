@@ -100,6 +100,71 @@ test "what is on screen is never dropped for something new" {
     for id in ids[1..] { assert !c.get(gray(id)).is_none() }
 }
 
+/// What `trim` does, without a GPU.
+priv fn tidy(mut c: Covers) {
+    let room = c.room()
+    while c.spare(room) is .Some(at) { let _ = c.drop_at(at) }
+}
+
+test "a page that scrolled through a thousand covers keeps the screen and a screen above and below it" {
+    let c = Covers.new()
+    let one: u64 = 147_456
+    // Forty covers at a time, eight new ones in every frame.
+    for top in 0u32..125 {
+        let ids: Vec<u32> = []
+        for i in 0u32..40 { ids.push(1 + top * 8 + i) }
+        frame(c, ids.view_of())
+        for id in ids { if c.get(gray(id)).is_none() { arrive(mut c, gray(id), one) } }
+        tidy(mut c)
+        for id in ids { assert !c.get(gray(id)).is_none() }
+        assert c.bytes <= one * 120
+    }
+    assert c.len() == 120
+    // Back up by a screen: not one is missing.
+    for i in 0u32..80 { assert !c.get(gray(1 + 124 * 8 - i)).is_none() }
+}
+
+test "a page that is left comes back whole, and is let go in the end" {
+    let c = Covers.new()
+    let big: Vec<u32> = []
+    for i in 1u32..41 { big.push(i) }
+    for id in big { arrive(mut c, gray(id), 400_000) }
+    frame(c, big.view_of())
+    tidy(mut c)
+    // A page of rows for a while.
+    for i in 0u32..50 {
+        frame(c, [1000 + i])
+        arrive(mut c, gray(1000 + i), 16_384)
+        tidy(mut c)
+    }
+    frame(c, big.view_of())
+    for id in big { assert !c.get(gray(id)).is_none() }
+    for _ in 0u64..2000 {
+        frame(c, [1049])
+        tidy(mut c)
+    }
+    assert c.bytes <= ART_LEAST
+}
+
+test "a colour that drains away keeps its picture until it is gone" {
+    let c = Covers.new()
+    let lit = Art { cover: 7, px: 991, look: .Colour }
+    arrive(mut c, lit, 4_000_000)
+    c.begin_frame()
+    assert !c.get(lit).is_none()
+    for n in 0u64..200 {
+        frame(c, [1, 2])
+        for id in [1u32, 2] { if c.get(gray(id)).is_none() { arrive(mut c, gray(id), 3_000_000) } }
+        tidy(mut c)
+        assert c.index.contains(lit.pack()) == (n + 1 < DRAINS_FOR)
+    }
+}
+
+test "a picture weighs what its tiles take" {
+    // Measured on Intel: 168 pixels take 0.145 MB with what the driver adds, 48 take 0.020.
+    assert weight(168, 168) == 147_456 && weight(48, 48) == 16_384 && weight(1, 1) == 4096
+}
+
 test "looking up covers costs no allocation" {
     let c = Covers.new()
     for id in 1u32..30 { arrive(mut c, gray(id), 9216) }

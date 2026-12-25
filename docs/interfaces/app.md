@@ -94,7 +94,7 @@ Keys act on the row under the pointer or under the keyboard, whichever moved las
 pub fn Bell.new() -> Bell needs { std.sys.Unix } fails { std.sys.IoError } // also ring, hush, fd, close
 pub fn paint(jobs: Channel<Art>, done: Channel<Painted>, bell: Bell, load: |u32| -> Option<Vec<u8>>) needs { std.sys.Net }
 pub fn State.serve_covers(mut s: State, mut w: ui.Window, jobs: Channel<Art>, done: Channel<Painted>) -> bool needs { ui.WindowHost }
-pub fn prepare(file: [u8], px: u32, look: Look) -> image.Image fails { image.Error } // Look: Gray, Colour, Field
+pub fn prepare(file: [u8], px: u32, look: Look) -> image.Image fails { image.Error } // Look: Gray, Colour, Field, Lamp (the playing song in the field; `px` is `glow_name`)
 ```
 
 A view asks `s.covers.get(Art { cover, px, look })` while drawing. A miss draws the raised ground and is noted.
@@ -162,7 +162,7 @@ while one has the focus. Now playing: Left and Right move 5 seconds, Up and Down
 Ctrl/Cmd `+`, `-` and `0`: a larger, a smaller and the desktop's own interface, also while signing in.
 
 A letter goes by what the layout says, and by the key's place where the layout is not Latin (Russian, Greek, Hebrew, Arabic, Thai, Hindi).
-On Linux `keys_linux.c` puts itself before the two xkbcommon calls with which `ui` reads a key, so all of `ui`'s own chords, Ctrl+Q first
+On Linux `keys_linux.blood` puts itself before the two xkbcommon calls with which `ui` reads a key, so all of `ui`'s own chords, Ctrl+Q first
 among them, follow too. What is typed into a field stays as the layout has it: the host says each turn whether one has the caret
 (`tell_typing`). Elsewhere `same_place(mut v, letter, mods) { msg }` binds the letter and its neighbours in those layouts. Bind plain and
 Ctrl/Cmd letters with it.

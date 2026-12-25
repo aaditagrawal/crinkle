@@ -34,7 +34,10 @@ struct Player {
 /// Decides what comes next, doing a pending skip once the sound has faded out.
 fn Player.next(mut p: Player, c: Core) -> Next {
     let tail = c.tail.value.load(.Relaxed)
+    // In this order: whoever sees `play` sees the load that was asked for before it, and whoever sees that load carried
+    // out sees its skip.
     let wants = c.play.load(.Acquire) != 0
+    if wants && p.fade <= 0.0 && c.ends_asked.load(.Acquire) != c.ends_done.load(.Acquire) { return .Quiet }
     let skip = c.skip.load(.Acquire)
     if (skip >> 1) > tail {
         // The slot before the target is no music.
