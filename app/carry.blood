@@ -246,8 +246,6 @@ fn hand_keys(mut v: ui.View<Msg>, s: State, g: Grid) {
     if named < s.lib.songs.len() { rate_keys(mut v) { n => .Rate { song: named, stars: n } } }
     if song == NONE { return }
     same_place(mut v, 'n', plain) { .PlayNext { song } }
-    // A keyboard tells the capital, or the letter and Shift.
-    v.key(char_key("N"), shift, .PlayLast { song })
     same_place(mut v, 'n', shift) { .PlayLast { song } }
 }
 

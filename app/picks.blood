@@ -176,7 +176,6 @@ fn pick_keys(mut v: ui.View<Msg>, s: State) -> bool {
     let shift = ui.Mods { shift: true }
     if s.can_edit() { v.key(.Delete, plain, .PicksOut) }
     same_place(mut v, 'n', plain) { .PicksNext { last: false } }
-    v.key(char_key("N"), shift, .PicksNext { last: true })
     same_place(mut v, 'n', shift) { .PicksNext { last: true } }
     rate_keys(mut v) { n => .PicksRate(n) }
     true

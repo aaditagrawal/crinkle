@@ -22,3 +22,14 @@ test "a Latin letter is that letter wherever it is" {
     // Keys that are not characters are nobody's.
     assert heard(28, 0, false, true) == 0 && heard(1, 0, false, true) == 0 && heard(200, 0, false, true) == 0
 }
+
+test "native capital letters with Shift open lyrics and collection radio without queuing any music" {
+    let r = mix_fixture(.Album { ix: 1 }, 960.0)
+    let queue = r.s.queue.clone()
+    r.shift("L")
+    assert r.s.dialog is .Lyrics && r.s.asks.is_empty()
+    r.key(.Escape)
+    r.shift("R")
+    assert r.s.dialog is .Radio && r.s.mix.id == "album-one"
+    assert r.s.queue == queue
+}
