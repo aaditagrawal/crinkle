@@ -44,10 +44,20 @@ cancellation, source changes, old settings files and timing. `blood run nav.lyri
 live network check using a fictional title and artist, with no account. It prints search counts or errors.
 A count of results is not evidence that any of them is the right recording.
 
-## How to use them
+### Provider availability
 
-1. **Album and artist radio.** Feishin has [artist](https://github.com/jeffvli/feishin/blob/v1.17.0/src/renderer/features/context-menu/actions/play-artist-radio-action.tsx) and [album](https://github.com/jeffvli/feishin/blob/v1.17.0/src/renderer/features/context-menu/actions/play-album-radio-action.tsx) queue actions.
-   Open **Radio** on either page or press **Shift+R**. The [preview](../app/radio.blood) leaves the queue intact
+In the 0.2.0 release checks, LRCLIB supplied the same 23 timed lines for a test recording on Linux and macOS.
+Genius answered a search on both. NetEase responded on Linux and closed the connection on the test Mac.
+SimpMusic rejected both clients with HTTP 403. Its [frontend documentation](https://github.com/maxrave-dev/lyrics-frontend)
+describes a challenge for automated requests. Availability depends on the provider and the connection.
+
+If a chosen source fails, Crinkle can still display available Navidrome lyrics. Press **Shift+L** and choose
+**Reset** to restore automatic matching. To limit automatic requests to your own music server, disable all providers in Settings.
+
+## Playback and library controls
+
+1. **Album, artist and playlist radio.** Feishin has [artist](https://github.com/jeffvli/feishin/blob/v1.17.0/src/renderer/features/context-menu/actions/play-artist-radio-action.tsx) and [album](https://github.com/jeffvli/feishin/blob/v1.17.0/src/renderer/features/context-menu/actions/play-album-radio-action.tsx) queue actions.
+   Crinkle also accepts playlists. Open **Radio** on any of these pages or press **Shift+R**. The [preview](../app/radio.blood) leaves the queue intact
    until you choose Play now, Play next or Add to queue. Empty results and errors leave playback alone.
 2. **Per-song lyric corrections.** Click the source name or press **Shift+L** to open [a search picker](https://github.com/jeffvli/feishin/blob/v1.17.0/src/renderer/features/lyrics/components/lyrics-search-form.tsx)
    with [a timing offset](https://github.com/jeffvli/feishin/blob/v1.17.0/src/renderer/features/lyrics/api/lyrics-api.ts#L84-L115). Use **Reset** to clear both the choice and

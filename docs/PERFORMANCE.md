@@ -1,5 +1,31 @@
 # Performance
 
+## Crinkle 0.2.0
+
+The Linux x86-64 archive from [the release](https://github.com/aaditagrawal/crinkle/releases/tag/v0.2.0) was tested on
+26 December 2026 on Fedora 45, on mains power, with a Core i5-10300H and a private 1280 × 800 Xvnc display.
+The test profile already had a paused queue and a 720-song library from the local [mock server](interfaces/mock.md).
+The archive expands to 14.6 MiB. These measurements use the [benchmark harness](../bench/README.md).
+
+| Measured from outside the app | Samples | Median |
+| --- | ---: | ---: |
+| Cold launch to first content | 5 | 127.3 ms |
+| Cold launch to settled window | 5 | 190.0 ms |
+| Warm launch to first content | 5 | 106.1 ms |
+| Warm launch to settled window | 5 | 171.4 ms |
+| First visit to each library tab, until settled | 4 | 78.4 ms |
+| Repeat visits, until settled | 16 | 20.1 ms |
+
+Cold starts evicted the app and test profile from the file cache. In both cases the library had already synced.
+A separate playback check sent audio to a private PipeWire output, verified that samples arrived and counted
+30 visualiser updates per second in the side panel. The same region showed zero updates during a one-second sample after
+switching to the static lyrics panel. The native surface and the fallback are described in [pane](interfaces/pane.md).
+
+## Earlier comparison
+
+The results below predate the separate visualiser surface. They use a different library and a packaged RPM.
+They describe version 0.1.0. A fresh comparison with Feishin needs the same library, machine and workload for both apps.
+
 Crinkle 0.1.0 beside Feishin 1.17.0. Measured on 25 December 2026 from 23:46 to 00:17 on one laptop (Core i5-10300H, 8 threads, Intel UHD
 graphics, Fedora 45, on mains) with nothing else running. Crinkle is the package from COPR, as anyone installs it. Same server, same account,
 same library of 3,251 songs, same window of 1280 x 800, a fresh start for every run, both apps in turn.

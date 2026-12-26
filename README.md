@@ -55,7 +55,7 @@ Crinkle that runs. What else it keeps to is in [docs/STANDARDS.md](docs/STANDARD
 | Ctrl+click, Shift+click, Shift+Up, Shift+Down | choose several songs |
 | Ctrl+A, Esc | choose all, none |
 | R | radio from this song |
-| Shift+R | preview radio on an album or artist page |
+| Shift+R | preview radio on an album, artist or playlist page |
 | J | jump to the playing song |
 | S | shuffle |
 | L | show Lyrics, or fold them when already open in the sidebar |
@@ -74,7 +74,7 @@ The four corners beside Visualiser open it fullscreen. Use **Esc** to return to 
 
 ## Your library
 
-- Open an album or artist and choose **Radio**. Preview the selection, then play it now, play it next or add it to the queue.
+- Open an album, artist or playlist and choose **Radio**. Preview the selection, then play it now, play it next or add it to the queue.
 - In **Settings → End of queue**, choose **For you**, **Library shuffle** or **Stop**. Press **Z** to set a sleep timer, including the end of this song.
 - Playlist names such as `Road/Summer` make collapsible folders in the sidebar. Open **Rules** on a smart playlist to see its conditions and the first songs in server order. Edit rules in Navidrome.
 - Choose **Save offline** on an album and confirm. Check the ticks beside the tracks before disconnecting. Interrupted saves resume on launch. Open **Settings → Offline albums** to review or remove them.
