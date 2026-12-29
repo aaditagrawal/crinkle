@@ -91,6 +91,15 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Open(page) => open(mut s, page)
         .JumpToSong => jump_to_song(mut s, mut cmds)
+        .OpenDevices => if !(s.page is .SignIn) {
+            open_wardrobe(mut s, false, mut cmds)
+            s.device_page = 0
+            s.dialog = .Devices
+        }
+        .DevicePage(next) => {
+            s.device_page = if next { std.num.min(s.device_page + 1, s.devices.devices.len().saturating_sub(1) / 4) } else { s.device_page.saturating_sub(1) }
+        }
+        .DeviceAction { op, target, value } => s.asks.push(.Device { op, target, value })
         .Downloads => show_downloads(mut s, mut cmds)
         .DownloadPage(next) => step_downloads(mut s, next)
         .SaveAlbum { id, keep } => save_album(mut s, id, keep)
@@ -154,13 +163,13 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .ShuffleAll => shuffle_all(mut s)
         .Ring(r) => s.field.ring = r
-        .Toggle => toggle(mut s)
-        .Next => {
+        .Toggle => if s.devices.remote() { s.asks.push(if s.devices.playing { .Pause } else { .Resume }) } else { toggle(mut s) }
+        .Next => if s.devices.remote() { s.asks.push(.Next) } else {
             let at = s.at + 1
             while at < s.queue.len() && !s.can_play(at) { at += 1 }
             play_at(mut s, at)
         }
-        .Previous => {
+        .Previous => if s.devices.remote() { s.asks.push(.Previous) } else {
             let at = s.at
             while at > 0 && (at == s.at || !s.can_play(at)) { at -= 1 }
             // Nothing before it plays: the song starts over.

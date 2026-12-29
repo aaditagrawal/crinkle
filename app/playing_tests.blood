@@ -21,22 +21,24 @@ priv fn line_id(i: u64) -> ui.Id { page_words().child("words").child("lines").in
 
 test "the bars get the room of the repeat mark on a narrow window" {
     let wide_ = Deck.of(Grid.of(1280.0, 800.0), true)
-    // The sleep timer stands beside the repeat mark.
-    assert wide_.bars == 260.0 && wide_.repeat && wide_.title == 200.0
+    // The Devices control gets one button width on each layout.
+    assert wide_.bars == 216.0 && wide_.repeat && wide_.title == 200.0
     let narrow = Deck.of(Grid.of(960.0, 600.0), true)
-    assert narrow.bars == 176.0 && !narrow.repeat
+    assert narrow.bars == 138.0 && !narrow.repeat
     assert Deck.of(Grid.of(960.0, 600.0), false).repeat
     let s = fixture_state(120)
     s.w = 960.0
     s.h = 600.0
     let r = rig_of(move s, .Home)
     assert r.w.rect_of(deck_id().child("repeat")) is .None
+    let .Some(devices) = r.w.rect_of(deck_id().child("devices")) else { assert false; return }
     r.key(.Char { ch: 111 })
     assert r.s.player.repeat
     // Nothing overlaps, and the row ends at the edge.
     let .Some(bars_) = r.w.rect_of(deck_id().child("bars")) else { assert false; return }
     let .Some(read) = r.w.rect_of(deck_id().child("read")) else { assert false; return }
-    assert bars_.x + bars_.w + 16.0 == read.x && read.x + read.w == 960.0 - BRINK
+    assert bars_.x + bars_.w + 16.0 == devices.x && devices.x + devices.w == read.x
+    assert read.x + read.w == 960.0 - BRINK
 }
 
 test "the length of a very long song is whole, and the volume has what is left" {
@@ -275,4 +277,32 @@ test "a waiting word looks as faint on a light tile as on a deep one" {
     let deep = share_on(ui.Color { r: 0.05, g: 0.05, b: 0.05, a: 1.0 }, PAPER, 0.5)
     let light_ = share_on(ui.Color { r: 0.6, g: 0.6, b: 0.6, a: 1.0 }, INK, 0.5)
     assert deep < 0.4 && light_ > 0.6
+}
+
+test "devices opens without taking control and remote actions keep the local queue intact" {
+    for w in [MIN_W, 1280.0f32] {
+        let s = fixture_state(120)
+        s.w = w
+        s.h = MIN_H
+        let r = rig_of(move s, .Home)
+        let before = r.s.queue.clone()
+        r.click_on(deck_id().child("devices").child("act"))
+        assert r.s.dialog is .Devices && r.s.asks.is_empty() && !r.s.devices.enabled
+        r.click_on(dialog_tile().child("on").child("act"))
+        assert asked(mut r.s) == [Ask.Device { op: "enable", target: "", value: 0 }]
+        r.key(.Escape)
+        r.s.devices = core.DeviceView { enabled: true, me: "this", owner: "other", outputs: ["other"], playing: true, title: "A song" }
+        r.w.invalidate()
+        r.frame()
+        let remote = body_id().child("player").child("remote")
+        r.click_on(remote.child("play").child("act"))
+        r.click_on(remote.child("after").child("act"))
+        r.click_on(remote.child("before").child("act"))
+        assert asked(mut r.s) == [Ask.Pause, .Next, .Previous]
+        r.click_on(remote.child("devices").child("act"))
+        assert r.s.dialog is .Devices && r.s.asks.is_empty()
+        r.click_on(dialog_tile().child("bottom").child("off").child("act"))
+        assert asked(mut r.s) == [Ask.Device { op: "disable", target: "", value: 0 }]
+        assert r.s.queue == before && !r.s.player.playing
+    }
 }

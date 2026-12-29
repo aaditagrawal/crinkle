@@ -45,6 +45,8 @@ priv struct Near {
 /// What the window was told last, and what the hands need between two calls.
 priv linear struct Runner {
     mind: Mind
+    link: DeviceLink = DeviceLink {}
+    quiet_exit: bool = false
     deck: sound.Deck
     /// The words of the last sign in, until they are used.
     login: Login = Login {}
@@ -124,6 +126,8 @@ pub fn Core.serve(c: Core) needs {
         let brain = fork { c.think() }
         let waves = fork { c.draw_waves() }
         let watch = fork { c.watch_server() }
+        let devices = fork { c.device_worker() }
+        let controls = fork { c.device_worker() }
         let feed0 = fork { c.feed_songs() }
         let feed1 = fork { c.feed_songs() }
         let feed2 = fork { c.feed_songs() }
@@ -145,6 +149,7 @@ pub fn Core.serve(c: Core) needs {
         std.sync.Channel.close(c.taste_jobs)
         std.sync.Channel.close(c.wave_jobs)
         std.sync.Channel.close(c.watch_jobs)
+        std.sync.Channel.close(c.device_jobs)
         std.sync.Channel.close(c.feed_jobs)
         std.sync.Channel.close(c.cover_bell)
         std.sync.Channel.close(c.kin_jobs)
@@ -160,6 +165,8 @@ pub fn Core.serve(c: Core) needs {
         brain.join_ok()
         waves.join_ok()
         watch.join_ok()
+        devices.join_ok()
+        controls.join_ok()
         feed0.join_ok()
         feed1.join_ok()
         feed2.join_ok()
@@ -180,6 +187,7 @@ pub fn clock_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_0
 
 priv fn Core.run_mind(c: Core, move deck: sound.Deck) needs { std.sys.Clock, std.sys.Net } {
     let r = Runner { mind: Mind.new(now_is()), deck: move deck }
+    r.link.saved = c.settings.devices_for.clone()
     r.mind.ending = c.settings.ending
     r.words.sources = c.settings.lyric_sources & ALL_LYRIC_SITES
     c.hand_out(mut r)
@@ -189,6 +197,7 @@ priv fn Core.run_mind(c: Core, move deck: sound.Deck) needs { std.sys.Clock, std
             .None => 60_000_000_000
         }
         nap = std.num.min(nap, r.clock.nap_ms(r.mind.playing && r.mind.song() != NO_SONG, std.sys.Clock.now() / 1_000_000) * 1_000_000)
+        if r.link.enabled { nap = std.num.min(nap, r.link.nap_ms(std.sys.Clock.now() / 1_000_000) * 1_000_000) }
         let first = c.inbox.recv_timeout(nap)
         if move first is .Ok(n) {
             c.take_in(mut r, move n)
@@ -202,6 +211,7 @@ priv fn Core.run_mind(c: Core, move deck: sound.Deck) needs { std.sys.Clock, std
         } else { r.mind.tick(now_is()) }
         c.hand_out(mut r)
         c.ask_clock(mut r)
+        c.device_tick(mut r, now_is())
         c.hand_out(mut r)
         c.tell_window(mut r)
     }
@@ -247,7 +257,9 @@ priv fn Core.ask_clock(c: Core, mut r: Runner) needs { std.sys.Clock, std.sys.Ne
 priv fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock, std.sys.Net } {
     let now = now_is()
     match move n {
+        .DeviceReply { generation, op, sent, data } => c.device_reply(mut r, generation, op, sent, move data, now)
         .Do(cmd) => {
+            if c.device_command(mut r, cmd, now) { r.mind.obeyed += 1; return }
             match cmd {
                 .SignIn { server, user, password } => r.login = Login { server: server.clone(), user: user.clone(), password: password.clone() }
                 .SaveAlbum { id, keep } => if r.mind.door is .Open && !id.is_empty() { c.refresh_downloads(mut r.downloads, id, keep) }
@@ -474,8 +486,13 @@ priv fn Core.do_work(c: Core, mut r: Runner, move w: Work) needs { std.sys.Clock
         }
         .Heard { song, at, share, chosen } => { let _ = c.taste_jobs.try_send(.Heard { song, at, share, chosen }) }
 
-        .Report { song, stand, ms } => { let _ = c.talk_jobs.try_send(.Report { song: c.id_of(song), stand, ms }) }
+        .Report { song, stand, ms } => if !r.quiet_exit && !r.link.silent() { let _ = c.talk_jobs.try_send(.Report { song: c.id_of(song), stand, ms }) }
         .KeepPlay { ticket, song, at } => {
+            if r.quiet_exit || r.link.silent() || (r.link.live.owner != "" && r.link.live.counted && r.link.entry == r.mind.player().entry) {
+                c.hear(.PlaySent { ticket, answer: .Never })
+                return
+            }
+            if r.link.live.owner != "" { r.link.claim = r.link.live.play_id.clone() }
             let id = c.id_of(song)
             r.plays.insert(ticket, store.Play { song: id.clone(), played_ms: at })
             let _ = c.disk_jobs.try_send(.Keep { ticket, song: id, at })
@@ -515,7 +532,7 @@ priv fn Core.do_work(c: Core, mut r: Runner, move w: Work) needs { std.sys.Clock
             let look = std.mem.replace(mut r.look, .None)
             let _ = c.disk_jobs.try_send(.Settings { volume: r.mind.volume, muted: r.mind.muted, look: move look })
         }
-        .PushQueue => {
+        .PushQueue => if r.quiet_exit || r.link.silent() { c.note(.Wrote(.QueuePushed(true))) } else {
             let q = r.mind.queue
             let songs: Vec<str> = []
             let _ = c.songs.with_mutex({ mut held => if held is .Some(all) { all.with({ s => for e in q.list { songs.push(s.id(e.song.to_u64()).to_owned()) } }) } else { () } })

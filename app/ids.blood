@@ -66,8 +66,8 @@ pub fn Deck.of(g: Grid, full: bool) -> Deck {
     let lead: f32 = if full { DECK_PAD + DECK_COVER + DECK_PAD } else { DECK_PAD }
     // On a narrow window the bars get the room of the repeat mark, except in now playing.
     let repeat = !full || !g.compact
-    let left = BRINK + lead + title + small * (if repeat { 6.0 } else { 4.0 }) + play
-    Deck { lead, title, small, play, bars: std.num.max<f32>(g.side_x() - left - 32.0, 60.0), side: g.side, repeat }
+    let left = BRINK + lead + title + small * (if repeat { 7.0 } else { 5.0 }) + play
+    Deck { lead, title, small, play, bars: std.num.max<f32>(g.side_x() - left - 32.0, 28.0), side: g.side, repeat }
 }
 
 /// The cover in the player's tile, and the air around it.

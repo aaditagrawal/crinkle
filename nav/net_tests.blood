@@ -518,3 +518,28 @@ test "collection radio uses the given id on instant mix even with sonic analysis
         assert sent[1].url.ends_with("id=artist&count=500")
     }
 }
+
+test "devices discovers on the signed-in origin and keeps credentials out of URLs" {
+    let cap = r#"{"protocol":"navidrome-devices","version":1,"origin":"https://music.test","features":["move","control"]}"#
+    let state = r#"{"key":"shortlived","me":"this","owner":"x","at":10001,"devices":[{"id":"x","name":"Kitchen","app":"Other","volume":45,"levelSeq":5}],"outputs":["x"],"queue":"a,b,a","index":2,"start":10202,"move":"id","playing":true,"rate":1.0,"counted":true}"#
+    provide { http.Client.Stub(http.ClientStubConfig {}), Script([text_reply(200, cap), text_reply(200, state)]) } {
+        let s = device_request(guest(), true, "name=Crinkle&app=Crinkle")?
+        assert s.key == "shortlived" && s.playing && s.counted && s.transfer == "id" && s.index == 2
+        assert s.includes("x") && !s.includes("this") && s.devices[0].level_seq == 5 && s.devices[0].volume == 45
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 2 && requests[0].url == "https://music.test/__connect/v1/capabilities"
+        assert requests[1].url == "https://music.test/__connect/v1/session"
+        assert requests[1].body is .Text(form) && form.starts_with("u=me&t=t0ken&s=pepper&")
+    }
+}
+
+test "devices refuses a different origin and cleartext before sending any credentials" {
+    let other = r#"{"protocol":"navidrome-devices","version":1,"origin":"https://other.test"}"#
+    provide { http.Client.Stub(http.ClientStubConfig {}), Script([text_reply(200, other)]) } {
+        assert (try device_request(guest(), true, "name=Crinkle")).is_err()
+        let plain = guest()
+        plain.server = "http://music.test"
+        assert (try device_request(plain, true, "name=Crinkle")).is_err()
+        assert http.ClientStubCtrl.requests().len() == 1
+    }
+}

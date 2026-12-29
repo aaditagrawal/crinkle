@@ -1,0 +1,119 @@
+/// The destination picker is shared by the local player and the remote transport.
+namespace app
+
+priv fn device(op: str, target: str = "", value: u64 = 0) -> Msg {
+    .DeviceAction { op: op.clone(), target: target.clone(), value }
+}
+
+priv fn output_text(d: core.DeviceView) -> str {
+    let prefix = if d.playing { "Playing on " } else { "Paused on " }
+    let others = d.outputs.len().saturating_sub(1)
+    let extra = if others == 0 { "" } else { " + $others" }
+    "$prefix${d.name(d.owner)}$extra"
+}
+
+fn devices_dialog(mut v: ui.View<Msg>, s: State) {
+    let d = s.devices
+    dialog_title(mut v, "Devices")
+    drop(mut v, "intro", 10.0)
+    if !d.enabled {
+        line(mut v, "offer", "Move music between devices signed into this account.", 16.0, MEDIUM, PAPER, 26.0)
+        line(mut v, "detail", "Other signed-in players can control playback here while Crinkle is open.", 13.0, REGULAR, SOFT, 20.0)
+        drop(mut v, "space", 20.0)
+        action_button(mut v, "on", "Enable devices", 156.0, true, device("enable"))
+        return
+    }
+    let heading = if d.me == "" { "Connecting…" } else if d.target != "" { "Connecting to ${d.name(d.target)}…" }
+        else if d.owner != "" { output_text(d) } else { "This computer" }
+    line(mut v, "current", heading, 18.0, MEDIUM, PAPER, 28.0)
+    let hint = if d.notice != "" { d.notice.clone() } else if d.me == "" { "Looking for compatible players on this server." }
+        else if d.owner == "" { "Play a song or share the current queue to get started." }
+        else if d.devices.len() == 1 { "Enable Devices in another player signed into the same account." }
+        else { "Move playback or add an output to play together. Group timing is approximate." }
+    words(mut v, "detail", hint, 13.0, REGULAR, SOFT, 512.0, 24.0)
+    drop(mut v, "gap", 12.0)
+    let first = s.device_page * 4
+    let end = std.num.min(first + 4, d.devices.len())
+    for i in first..end {
+        let peer = d.devices[i]
+        let active = d.active(peer.id)
+        let current = peer.id == d.owner
+        let pending = peer.id == d.target
+        let id = peer.id
+        let name = d.name(id)
+        v.row_ix(i, ui.Box { h: .Fixed { pt: 60.0 }, align: .Center, gap: 6.0 }) { mut v =>
+            let sub = if pending { "Preparing…" } else if current { "Current output" } else if active { "Playing together" } else { peer.app.clone() }
+            let gain = active && peer.volume >= 0
+            let width: f32 = if gain { 200.0 } else { 280.0 }
+            v.col("labels", fixed(width, 46.0)) { mut v =>
+                words(mut v, "name", name, 16.0, MEDIUM, if active { PAPER } else { TEXT }, width, 24.0)
+                let suffix = if gain { "  ·  ${peer.volume}%" } else { "" }
+                words(mut v, "status", "$sub$suffix", 13.0, REGULAR, SOFT, width, 20.0)
+            }
+            if gain {
+                let level = peer.volume.to_u64()
+                action_button(mut v, "softer", "−", 40.0, false, device("volume", id, level.saturating_sub(5)))
+                action_button(mut v, "louder", "+", 40.0, false, device("volume", id, std.num.min(100, level + 5)))
+            }
+            if pending {
+                action_button(mut v, "cancel", "Cancel", 96.0, false, device("cancel"))
+            } else if d.owner != "" && d.target == "" {
+                if active && d.outputs.len() > 1 {
+                    action_button(mut v, "only", "Only here", 100.0, true, device("move", id))
+                    action_button(mut v, "remove", "Remove", 92.0, false, device("leave", id))
+                } else if !active {
+                    action_button(mut v, "take", if id == d.me { "Play here" } else { "Move" }, 100.0, true, device("move", id))
+                    action_button(mut v, "add", "Add", 92.0, false, device("join", id))
+                }
+            }
+        }
+    }
+    drop(mut v, "rest", 254.0 - (end - first).to_f32() * 60.0)
+    v.row("bottom", ui.Box { h: .Fixed { pt: 44.0 }, gap: 8.0 }) { mut v =>
+        if d.me != "" && d.owner == "" && s.player.song != NONE {
+            action_button(mut v, "share", "Share queue", 140.0, true, device("share"))
+        } else if d.me != "" && d.owner == d.me {
+            action_button(mut v, "stop", "Stop sharing", 140.0, false, device("end"))
+        }
+        if first > 0 { action_button(mut v, "back", "Back", 84.0, false, .DevicePage(false)) }
+        if end < d.devices.len() { action_button(mut v, "more", "More", 84.0, false, .DevicePage(true)) }
+        action_button(mut v, "off", "Disable devices", 156.0, false, device("disable"))
+    }
+}
+
+fn remote_bar(mut v: ui.View<Msg>, s: State, g: Grid) {
+    let d = s.devices
+    let title = if d.title == "" { "Shared playback" } else { d.title.clone() }
+    let duration = d.duration
+    let pos = d.position + (if d.playing { (s.now_ns / 1_000_000).saturating_sub(d.measured) } else { 0 })
+    v.stack("player", ui.Box { h: .Fixed { pt: PLAYER_H }, pad: ui.Insets { left: BRINK, top: GUT, right: BRINK, bottom: BRINK } }) { mut v =>
+        v.row("remote", ui.Box { h: .Fill, style: v.style(panel_look(PANEL, g.panel_r())), align: .Center, gap: 12.0 }) { mut v =>
+            gap(mut v, "lead", 6.0)
+            deck_button(mut v, "devices", "Devices", 48.0, SMALL_DISC, Sign { icon: .Devices, ink: INK, rest: PAPER }, .OpenDevices)
+            let label_width = g.w * 0.28
+            v.col("song", fixed(label_width, 48.0)) { mut v =>
+                words(mut v, "title", title, 16.0, MEDIUM, PAPER, label_width, 26.0)
+                words(mut v, "output", output_text(d), 13.0, REGULAR, SOFT, label_width, 20.0)
+            }
+            deck_button(mut v, "before", "Previous song", 44.0, SMALL_DISC, Sign { icon: .Previous, ink: TEXT }, .Previous)
+            deck_button(mut v, "play", if d.playing { "Pause" } else { "Play" }, 56.0, PLAY_DISC, Sign { icon: if d.playing { .Pause } else { .Play }, ink: INK, rest: PAPER }, .Toggle)
+            deck_button(mut v, "after", "Next song", 44.0, SMALL_DISC, Sign { icon: .Next, ink: TEXT }, .Next)
+            let width = std.num.max<f32>(g.w - label_width - 2.0 * BRINK - 476.0, 60.0)
+            v.stack("seek", fixed(width, 44.0)) { mut v =>
+                act(mut v, "Seek", .Still, .Wake)
+                if duration > 0 {
+                    v.on_drag() { e => if e.kind is .End { .Some(device("seek", "", (e.ratio_x() * duration.saturating_sub(1).to_f32()).to_u64())) } else { .None } }
+                }
+                v.col("track", ui.Box { h: .Fill, pad: ui.Insets { top: 19.0 } }) { mut v =>
+                    v.stack("bar", fixed(width, 6.0)) { mut v =>
+                        bed_round(mut v, RAISED, 3.0)
+                        let share = std.num.min(pos, duration).to_f32() / std.num.max<u64>(duration, 1).to_f32()
+                        v.stack("at", fixed(share * width, 6.0)) { mut v => bed_round(mut v, PAPER, 3.0) }
+                    }
+                }
+            }
+            line_in(mut v, "time", clock(pos / 1000), 14.0, MEDIUM, TEXT, 56.0, 44.0, .Center)
+            action_button(mut v, "here", if d.active(d.me) { "Only here" } else { "Play here" }, 104.0, true, device("move", d.me))
+        }
+    }
+}

@@ -1,0 +1,146 @@
+/// Optional same-server playback extension. Credentials stay in the request body.
+/// Discovery never carries a Subsonic token and no request follows a redirect.
+namespace nav
+
+pub struct OutputDevice {
+    pub id: str = ""
+    pub name: str = ""
+    pub app: str = ""
+    pub volume: i64 = -1
+    pub level_seq: u64 = 0
+}
+
+pub struct Playback {
+    pub protocol: str = ""
+    pub version: u64 = 0
+    pub origin: str = ""
+    pub me: str = ""
+    pub key: str = ""
+    pub owner: str = ""
+    pub queue: str = ""
+    pub title: str = ""
+    pub artist: str = ""
+    pub repeat: str = ""
+    pub action: str = ""
+    pub play_id: str = ""
+    pub transfer: str = ""
+    pub target: str = ""
+    pub problem: str = ""
+    pub error: str = ""
+    pub rate: f64 = 1.0
+    pub index: u64 = 0
+    pub position: u64 = 0
+    pub duration: u64 = 0
+    pub rev: u64 = 0
+    pub seq: u64 = 0
+    pub epoch: u64 = 0
+    pub at: u64 = 0
+    pub start: u64 = 0
+    pub deadline: u64 = 0
+    pub playing: bool = false
+    pub joining: bool = false
+    pub counted: bool = false
+    pub devices: Vec<OutputDevice> = []
+    pub outputs: Vec<str> = []
+}
+
+pub fn Playback.includes(s: Playback, id: str) -> bool {
+    for x in s.outputs { if x == id { return true } }
+    false
+}
+
+priv fn read_devices(mut p: std.json.Pull) -> Vec<OutputDevice> fails { std.json.Bad } {
+    let out: Vec<OutputDevice> = []
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(_) {
+        let d = OutputDevice {}
+        p.enter_object()?
+        while p.next_field_key()? is .Some(k) {
+            if is_key(k, "id") { d.id = text(mut p)? }
+            else if is_key(k, "name") { d.name = text(mut p)? }
+            else if is_key(k, "app") { d.app = text(mut p)? }
+            else if is_key(k, "volume") { d.volume = whole(num(mut p)?) }
+            else if is_key(k, "levelSeq") { d.level_seq = num_u64(mut p)? }
+            else { p.skip_value()? }
+        }
+        out.push(move d)
+    }
+    out
+}
+
+priv fn playback_of(body: [u8]) -> Playback fails { Error } {
+    let s = Playback {}
+    try {
+        let p = std.json.Pull.new(body)
+        p.enter_object()?
+        while p.next_field_key()? is .Some(k) {
+            if is_key(k, "protocol") { s.protocol = text(mut p)? }
+            else if is_key(k, "version") { s.version = num_u64(mut p)? }
+            else if is_key(k, "origin") { s.origin = text(mut p)? }
+            else if is_key(k, "me") { s.me = text(mut p)? }
+            else if is_key(k, "key") { s.key = text(mut p)? }
+            else if is_key(k, "owner") { s.owner = text(mut p)? }
+            else if is_key(k, "queue") { s.queue = text(mut p)? }
+            else if is_key(k, "title") { s.title = text(mut p)? }
+            else if is_key(k, "artist") { s.artist = text(mut p)? }
+            else if is_key(k, "repeat") { s.repeat = text(mut p)? }
+            else if is_key(k, "action") { s.action = text(mut p)? }
+            else if is_key(k, "playId") { s.play_id = text(mut p)? }
+            else if is_key(k, "move") { s.transfer = text(mut p)? }
+            else if is_key(k, "target") { s.target = text(mut p)? }
+            else if is_key(k, "problem") { s.problem = text(mut p)? }
+            else if is_key(k, "error") { s.error = text(mut p)? }
+            else if is_key(k, "rate") { s.rate = num(mut p)? }
+            else if is_key(k, "index") { s.index = num_u64(mut p)? }
+            else if is_key(k, "position") { s.position = num_u64(mut p)? }
+            else if is_key(k, "duration") { s.duration = num_u64(mut p)? }
+            else if is_key(k, "rev") { s.rev = num_u64(mut p)? }
+            else if is_key(k, "seq") { s.seq = num_u64(mut p)? }
+            else if is_key(k, "epoch") { s.epoch = num_u64(mut p)? }
+            else if is_key(k, "at") { s.at = num_u64(mut p)? }
+            else if is_key(k, "start") { s.start = num_u64(mut p)? }
+            else if is_key(k, "deadline") { s.deadline = num_u64(mut p)? }
+            else if is_key(k, "playing") { s.playing = flag(mut p)? }
+            else if is_key(k, "joining") { s.joining = flag(mut p)? }
+            else if is_key(k, "counted") { s.counted = flag(mut p)? }
+            else if is_key(k, "devices") { s.devices = read_devices(mut p)? }
+            else if is_key(k, "outputs") {
+                p.enter_array()?
+                while p.next_elem_kind()? is .Some(_) { s.outputs.push(text(mut p)?) }
+            }
+            else { p.skip_value()? }
+        }
+        if !p.at_end() { fail Error.Garbled }
+    } catch {
+        std.json.Bad { .. } => fail Error.Garbled,
+        _ => ?,
+    }
+    s
+}
+
+pub fn device_request(s: Session, login: bool, form: str) -> Playback needs { http.Client } fails { Error } {
+    if !s.server.starts_with("https://") { fail Error.Downgrade }
+    let base = "${s.server}/__connect/v1"
+    let patience = http.ClientTimeout { connect_ms: 3500, headers_ms: 13_000, total_ms: 16_000, idle_ms: 13_000 }
+    if login {
+        let req = http.ClientRequest.get("$base/capabilities").with_timeout(patience).with_max_response_bytes(8192)
+        let r = try { http.Client.execute(req)? } catch { e => fail fault(e) }
+        if r.status != 200 { fail Error.NotFound }
+        let cap = playback_of(r.body)?
+        if cap.protocol != "navidrome-devices" || cap.version != 1 || !cap.origin.starts_with("https://") ||
+            !(cap.origin == s.server || s.server.starts_with("${cap.origin}/")) { fail Error.NotFound }
+    }
+    let path = if login { "session" } else { "action" }
+    let data = if login { "${signed(s)}&$form" } else { form.clone() }
+    let req = http.ClientRequest {
+        method: http.Method.Post, url: "$base/$path", body: http.ClientBody.Text(move data),
+        timeout: patience, max_response_bytes: 1024 * 1024,
+    }
+    let typed = try { (move req).with_header("content-type", "application/x-www-form-urlencoded")? } catch { _ => fail Error.BadAddress }
+    let r = try { http.Client.execute(typed)? } catch { e => fail fault(e) }
+    if r.status == 401 { fail Error.SignedOut }
+    if r.status != 200 && r.status != 409 { fail status_fault(r.status) }
+    let live = playback_of(r.body)?
+    if live.me == "" || live.at == 0 || (login && live.key == "") { fail Error.Garbled }
+    live
+}

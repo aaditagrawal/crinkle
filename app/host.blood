@@ -214,6 +214,7 @@ pub fn Host.obey(mut h: Host, mut s: State, mut out: Vec<core.Command>) {
             }
             .Kin { artist, name } => out.push(.Kin { artist: move artist, name: move name })
             .Rate { song, stars } => out.push(.Rate { song, stars })
+            .Device { op, target, value } => out.push(.Devices { op: op.clone(), target: target.clone(), value })
             .Nap { minutes } => out.push(.Doze(minutes))
         }
     }
@@ -599,6 +600,11 @@ priv fn Host.is_early(h: Host, s: State, e: core.Event) -> bool {
 
 priv fn Host.accept(mut h: Host, mut s: State, move e: core.Event) -> bool {
     match move e {
+        .Devices(snapshot) => {
+            s.device_page = std.num.min(s.device_page, snapshot.devices.len().saturating_sub(1) / 4)
+            s.devices = move snapshot
+            true
+        }
         .Music { now, .. } => {
             h.can_next = now.can_next
             h.can_previous = now.can_previous

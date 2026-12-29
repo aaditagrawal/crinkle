@@ -2,7 +2,7 @@
 namespace app
 
 @derive(Copy, Eq)
-pub enum Dialog { None, Radio, Rules, Lyrics, Shortcuts { settings: bool }, Downloads { settings: bool } }
+pub enum Dialog { None, Devices, Radio, Rules, Lyrics, Shortcuts { settings: bool }, Downloads { settings: bool } }
 
 fn dialog_tile() -> ui.Id { root_id().child("dialog").child("at").child("edge").child("content") }
 
@@ -18,6 +18,7 @@ fn close_dialog(mut s: State, mut cmds: ui.Cmds<Msg>) {
 
 fn dialog(mut v: ui.View<Msg>, s: State, g: Grid) {
     let (w, h) = match s.dialog {
+        .Devices => (560.0f32, if !s.devices.enabled { 224.0f32 } else { 484.0f32 })
         .Radio => (480.0f32, 388.0f32)
         .Rules => (576.0f32, s.rules_height())
         .Lyrics => (592.0f32, if s.picker.matches.is_empty() { 310.0f32 } else { 544.0f32 })
@@ -39,6 +40,7 @@ fn dialog(mut v: ui.View<Msg>, s: State, g: Grid) {
                 v.describe_dialog()
                 v.col("content", ui.Box { h: .Fill, pad: ui.Insets.xy(24.0, 24.0) }) { mut v =>
                     match s.dialog {
+                        .Devices => devices_dialog(mut v, s)
                         .Radio => radio_dialog(mut v, s)
                         .Rules => rules_dialog(mut v, s)
                         .Lyrics => picker_dialog(mut v, s)

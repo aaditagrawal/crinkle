@@ -16,6 +16,14 @@ sudo dnf install crinkle
 [Download the latest release](https://github.com/aaditagrawal/crinkle/releases/latest) for Linux x86-64 or Apple silicon.
 The Mac app is ad hoc signed and has no Apple notarisation. For Linux, unpack the archive and run `bin/crinkle` inside the extracted directory.
 
+## Devices
+
+Open **Devices** beside volume and choose **Enable devices** on each player using the same Navidrome account. On a server with the optional Devices service, playing a track shares your queue. Use **Share queue** to share a paused queue. The player bar controls the current output even when the sound comes from another device.
+
+Choose **Move** or **Play here** to transfer playback. The source keeps playing until the destination confirms that it has started. Choose **Add** for experimental group playback, **Only here** to return to one output, or **Remove** to leave the group. Each output streams directly from Navidrome. Buffering and speaker latency can cause audible differences.
+
+Crinkle can receive queues from its own library at normal speed. Keep the receiving app open. **Disable devices** ends participation on this computer. This feature is off by default and requires a compatible service at `/__connect/v1/capabilities` on the same HTTPS server. Ordinary Navidrome servers need no changes for local playback.
+
 ## Build
 
 ```

@@ -27,6 +27,7 @@ pub enum Fault { Fine, Unavailable, Unplayable }
 
 /// What the window asks for. Songs are rows of `Library.songs`, entries are `Entry.key`.
 pub enum Command {
+    Devices { op: str, target: str, value: u64 }
     SignIn { server: str, user: str, password: str }
     SignOut
     /// Plays `songs` from place `at` on. `source` is the app's own note of where they came from.

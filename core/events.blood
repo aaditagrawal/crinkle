@@ -59,6 +59,7 @@ pub struct Found {
 
 /// Something the window could show. `obeyed` is how many commands had been carried out when it was made.
 pub enum Event {
+    Devices(DeviceView)
     /// The library is here, or anew. Rows of songs and covers keep their meaning; other rows don't.
     Library(Library)
     Music { obeyed: u64, now: Player }

@@ -572,6 +572,7 @@ pub fn Mind.obey(mut m: Mind, move c: Command, now: Now) {
         _ => {}
     }
     match move c {
+        .Devices { .. } => {}
         .SignIn { .. } => {
             m.door = .Knocking
             m.sign_in_fault = .None

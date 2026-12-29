@@ -198,3 +198,18 @@ test "an older server-only setting stays private when the end of queue choice is
         }
     }
 }
+
+test "devices enrollment is opt in and can be forgotten without changing other settings" {
+    provide { std.sys.MemFs } {
+        let h = mem_home()?
+        let base = Settings { theme: "paper", page: "albums", ending: .Stop }
+        h.save_settings(base)?
+        let before = std.sys.Fs.read("/config/settings")?
+        assert h.load_settings().devices_for == ""
+        let enabled = Settings { devices_for: "abc123", ..h.load_settings() }
+        h.save_settings(enabled)?
+        assert h.load_settings() == enabled
+        h.save_settings(base)?
+        assert h.load_settings() == base && before == std.sys.Fs.read("/config/settings")?
+    }
+}

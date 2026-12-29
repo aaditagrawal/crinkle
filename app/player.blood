@@ -9,6 +9,7 @@ const HEAD_TALL: f32 = 60.0
 const BAR_THICK: f32 = 3.0
 
 pub fn player_bar(mut v: ui.View<Msg>, s: State, g: Grid, full: bool) {
+    if s.devices.remote() { remote_bar(mut v, s, g); return }
     let d = Deck.of(g, full)
     let idle = s.player.song == NONE
     let quiet = if idle { MUTE } else { TEXT }
@@ -34,6 +35,8 @@ pub fn player_bar(mut v: ui.View<Msg>, s: State, g: Grid, full: bool) {
             gap(mut v, "before", 16.0)
             bars(mut v, s, d.bars)
             gap(mut v, "after", 16.0)
+            let active = s.devices.owner != ""
+            deck_button(mut v, "devices", "Devices", d.small, SMALL_DISC, Sign { icon: .Devices, ink: if active { INK } else { TEXT }, rest: if active { PAPER } else { ui.Color.clear() } }, .OpenDevices)
             readout(mut v, s, g, d)
         }
     }

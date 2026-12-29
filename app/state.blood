@@ -43,6 +43,9 @@ pub enum Msg {
     Settle
     Quit
     Shortcuts
+    OpenDevices
+    DevicePage(bool)
+    DeviceAction { op: str, target: str, value: u64 }
     Downloads
     SaveAlbum { id: str, keep: bool }
     ViewDownload(str)
@@ -204,6 +207,7 @@ pub enum Msg {
 /// and the host takes them after each turn.
 @derive(Eq, Show)
 pub enum Ask {
+    Device { op: str, target: str, value: u64 }
     /// Play `queue[at]` from its start.
     Start
     Pause
@@ -274,6 +278,8 @@ pub struct Naming {
 
 pub struct State {
     pub dialog: Dialog = .None
+    pub devices: core.DeviceView = core.DeviceView {}
+    pub device_page: u64 = 0
     pub rules: RuleSheet = RuleSheet {}
     pub picker: LyricPicker = LyricPicker {}
     pub serial: u64 = 0
