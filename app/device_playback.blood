@@ -1,0 +1,127 @@
+/// The window follows the shared clock even on the computer leading a group.
+namespace app
+
+fn State.shared_transport(s: State) -> bool {
+    s.devices.remote() || s.devices.owner != "" && s.devices.outputs.len() > 1
+}
+
+/// The queue, lyrics, visualiser and samples can belong to a different song while controlling another player.
+fn State.spectating(s: State) -> bool {
+    s.devices.remote() && (!s.devices.active(s.devices.me) || s.device_row == NONE || s.device_row != s.player.song)
+}
+
+fn State.playback_row(s: State) -> u32 { if s.devices.remote() { s.device_row } else { s.player.song } }
+
+fn State.playback_song(s: State) -> Option<view Song> {
+    if !s.devices.remote() { return s.song() }
+    if s.device_row == NONE { return .Some(s.device_track) }
+    s.lib.songs.get_view(s.device_row.to_u64())
+}
+
+/// Resolve the server id once per track or library change, never while drawing a frame.
+fn State.match_device_track(mut s: State) {
+    s.device_row = NONE
+    let d = s.devices
+    if !d.remote() {
+        s.device_track = Song { id: "", title: "Shared playback", artist: "", album: "" }
+        return
+    }
+    s.device_track = Song { id: d.song_id.clone(), title: if d.title.is_empty() { "Shared playback" } else { d.title.clone() }, artist: d.artist.clone(), album: "" }
+    if d.song_id.is_empty() { return }
+    for i in 0..s.lib.songs.len() {
+        if s.lib.songs[i].id == d.song_id { s.device_row = i.to_u32(); return }
+    }
+}
+
+fn State.receive_devices(mut s: State, move d: core.DeviceView) {
+    let track = d.song_id != s.devices.song_id || d.remote() != s.devices.remote() || d.title != s.devices.title || d.artist != s.devices.artist
+    let route = d.me != s.devices.me || d.owner != s.devices.owner || d.outputs != s.devices.outputs
+    if track || route || d.index != s.devices.index || d.play_id != s.devices.play_id { s.seeking = .None; s.hint = .None }
+    if route { s.device_unmute = 0 }
+    if route || d.target != "" || !d.active(s.device_drag) { s.device_drag = "" }
+    s.device_page = std.num.min(s.device_page, d.devices.len().saturating_sub(1) / DEVICE_ROWS)
+    s.devices = move d
+    if track { s.match_device_track() }
+}
+
+fn State.playback_running(s: State) -> bool { if s.shared_transport() { s.devices.playing } else { s.player.playing } }
+
+fn State.playback_length(s: State) -> u64 { if s.shared_transport() { s.devices.duration } else { s.player.length_ms } }
+
+fn State.playback_position(s: State) -> u64 { s.position_at(s.now_ns) }
+
+fn State.position_at(s: State, now_ns: u64) -> u64 {
+    if !s.shared_transport() { return s.player.position(now_ns) }
+    let d = s.devices
+    let elapsed = if d.playing { (now_ns / 1_000_000).saturating_sub(d.measured) } else { 0 }
+    let at = d.position + (elapsed.to_f64() * std.num.clamp(d.rate, 0.25, 4.0)).to_u64()
+    if d.duration > 0 { std.num.min(at, d.duration) } else { at }
+}
+
+/// Recheck membership at release. A disappearing peer must not turn a removal into a move.
+fn State.device_allows(s: State, op: str, id: str) -> bool {
+    let d = s.devices
+    if op == "enable" { return !d.enabled }
+    if !d.enabled { return false }
+    if op == "disable" { return true }
+    if op == "cancel" { return id != "" && id == d.target }
+    if d.me == "" || d.target != "" { return false }
+    if op == "share" { return d.owner == "" && s.player.song != NONE }
+    if d.owner == "" { return false }
+    if op == "end" { return d.owner == d.me }
+    for peer in d.devices {
+        if peer.id == id {
+            if op == "leave" { return d.outputs.len() > 1 && d.active(id) }
+            if op == "join" { return !d.active(id) }
+            if op == "move" { return d.outputs.len() > 2 || !d.active(id) }
+            if op == "volume" { return d.active(id) && peer.volume >= 0 }
+        }
+    }
+    false
+}
+
+/// Preview at pointer speed, committing a single volume change when the button comes up.
+fn State.adjust_output(mut s: State, id: str, to: f32, held: bool) {
+    if !s.device_allows("volume", id) { s.device_drag = ""; return }
+    let value = std.f32.round(std.num.clamp<f32>(to, 0.0, 1.0) * 100.0).to_u64()
+    if held {
+        s.device_drag = id.clone()
+        s.device_level = value
+    } else if s.device_drag == id {
+        s.device_drag = ""
+        s.send_volume(id, value)
+    }
+}
+
+fn State.send_volume(mut s: State, id: str, value: u64) {
+    if !s.device_allows("volume", id) { return }
+    let level = std.num.min<u64>(100, value)
+    for peer in mut s.devices.devices {
+        if peer.id == id {
+            if peer.volume == level.to_i64() { return }
+            peer.volume = level.to_i64()
+            s.asks.push(.Device { op: "volume", target: id.clone(), value: level })
+            return
+        }
+    }
+}
+
+/// A group member controls its own speaker. A controller follows the lead speaker.
+fn State.volume_output(s: State) -> str {
+    let d = s.devices
+    if d.active(d.me) { d.me.clone() } else { d.owner.clone() }
+}
+
+fn State.output_key(mut s: State, by: f32, mute: bool) {
+    let id = s.volume_output()
+    if !s.device_allows("volume", id) { return }
+    let at = 0u64
+    for peer in s.devices.devices { if peer.id == id { at = peer.volume.to_u64() } }
+    let to = std.f32.round(std.num.clamp<f32>(at.to_f32() + 100.0 * by, 0.0, 100.0)).to_u64()
+    if mute {
+        if at > 0 { s.device_unmute = at; to = 0 }
+        else if s.device_unmute > 0 { to = s.device_unmute }
+        else { return }
+    }
+    s.send_volume(id, to)
+}

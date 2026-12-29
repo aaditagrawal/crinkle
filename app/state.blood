@@ -45,6 +45,8 @@ pub enum Msg {
     Shortcuts
     OpenDevices
     DevicePage(bool)
+    DeviceVolume { id: str, to: f32, held: bool }
+    DeviceVolumeCancel
     DeviceAction { op: str, target: str, value: u64 }
     Downloads
     SaveAlbum { id: str, keep: bool }
@@ -280,6 +282,11 @@ pub struct State {
     pub dialog: Dialog = .None
     pub devices: core.DeviceView = core.DeviceView {}
     pub device_page: u64 = 0
+    pub device_row: u32 = NONE
+    pub device_track: Song = Song { id: "", title: "Shared playback", artist: "", album: "" }
+    pub device_drag: str = ""
+    pub device_level: u64 = 0
+    pub device_unmute: u64 = 0
     pub rules: RuleSheet = RuleSheet {}
     pub picker: LyricPicker = LyricPicker {}
     pub serial: u64 = 0
@@ -410,7 +417,7 @@ pub fn State.grid(s: State) -> Grid { s.grid_of(s.w, s.h) }
 /// The grid of a window `w` by `h`.
 pub fn State.grid_of(s: State, w: f32, h: f32) -> Grid {
     let g = Grid.of(w, h)
-    if s.player.song == NONE && s.queue.is_empty() { g.bared() } else { g }
+    if s.spectating() || s.player.song == NONE && s.queue.is_empty() { g.bared() } else { g }
 }
 
 /// The song that plays, if any.
@@ -419,8 +426,8 @@ pub fn State.song(s: State) -> Option<view Song> { s.lib.songs.get_view(s.player
 /// The position to show now: the held playhead first, then the music.
 pub fn State.shown_ms(s: State) -> u64 {
     match s.seeking {
-        .Some(to) => (to * s.player.length_ms.to_f32()).to_u64()
-        .None => s.player.position(s.now_ns)
+        .Some(to) => (to * s.playback_length().to_f32()).to_u64()
+        .None => s.playback_position()
     }
 }
 

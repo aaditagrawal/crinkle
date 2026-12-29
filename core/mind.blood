@@ -500,14 +500,17 @@ priv fn resume(mut m: Mind) {
     }
 }
 
-priv fn seek(mut m: Mind, to: u64) {
+priv fn seek(mut m: Mind, to: u64, shared: bool = false) {
     let .Some(e) = m.queue.now() else { return }
     let end = length(m, e.song)
-    if end > 0 && to >= end && after(m) is .Some(_) {
+    if !shared && end > 0 && to >= end && after(m) is .Some(_) {
         advance(mut m)
         return
     }
-    let ms = if end > 0 { std.num.min(to, end.saturating_sub(200)) } else { to }
+    // A shared cursor can be anywhere in the final 200 ms. Only local
+    // scrubbing needs the extra padding or the gesture to skip to Next.
+    let pad: u64 = if shared { 1 } else { 200 }
+    let ms = if end > 0 { std.num.min(to, end.saturating_sub(pad)) } else { to }
     m.at_ms = ms
     m.since = m.now.ms
     m.moving = false
@@ -557,6 +560,10 @@ priv fn fail_song(mut m: Mind, token: u64, why: Fault) {
 /// Does what the listener asked.
 pub fn Mind.obey(mut m: Mind, move c: Command, now: Now) {
     m.obeyed += 1
+    apply_control(mut m, move c, now, false)
+}
+
+priv fn apply_control(mut m: Mind, move c: Command, now: Now, shared: bool) {
     if m.over || m.is_quitting() { return }
     soak(mut m, now)
     let ms = m.position()
@@ -665,7 +672,7 @@ pub fn Mind.obey(mut m: Mind, move c: Command, now: Now) {
                 seek(mut m, 0)
             }
         }
-        .SeekTo(to) => seek(mut m, to)
+        .SeekTo(to) => seek(mut m, to, shared)
         .SeekBy(by) => seek(mut m, if by >= 0 { ms + by.to_u64() } else { ms.saturating_sub((0 - by).to_u64()) })
         .Volume(level) => {
             m.volume = if level.is_nan() { m.volume } else { std.num.clamp<f32>(level, 0.0, 1.0) }

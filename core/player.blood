@@ -283,6 +283,7 @@ priv fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock
             r.mind.obey(move cmd, now)
         }
         .Hear(news) => {
+            if news is .Output(false) | .Left { c.device_detach(mut r) }
             if news is .Stranger {
                 // Rows of songs mean others now.
                 r.downloads.cancel()
@@ -692,6 +693,18 @@ priv fn Core.warm(c: Core, mut r: Runner, songs: [u32]) {
     }
     let old = std.mem.replace(mut r.warming, .Some(move stop))
     if move old is .Some(o) { o.drop() }
+}
+
+/// The window deliberately smooths small clock changes. Synchronization
+/// needs the actual frame position, including the sound device's delay.
+fn device_position(r: Runner, p: Player, ms: u64) -> u64 {
+    let raw = r.deck.status()
+    if raw.key != 0 && raw.key == r.clock.key && r.song_of(raw.key) == p.song &&
+        ((p.moving && raw.phase is .Playing) || (!p.playing && raw.phase is .Paused)) &&
+        !r.clock.is_behind(raw, ms) && r.mind.work.is_empty() {
+        return raw.position_ms
+    }
+    p.position(ms)
 }
 
 priv fn Runner.song_of(r: Runner, token: u64) -> u32 {

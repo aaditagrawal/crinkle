@@ -56,7 +56,7 @@ fn rail_row(mut v: ui.View<Msg>, s: State, g: Grid, row: u64, i: u64, taking: bo
     let p = s.lib.playlists[i]
     let ix = i.to_u32()
     let open = s.page == Page.Playlist { ix }
-    let lit = s.source == ix && s.player.song != NONE
+    let lit = !s.spectating() && s.source == ix && s.player.song != NONE
     let grouped = !g.compact && i < s.folders.parent.len() && s.folders.parent[i] != 0
     let indent: f32 = if grouped { s.folders.indent(s.folders.parent[i]) } else { 0.0 }
     v.stack_ix(row, rail_box(g)) { mut v =>

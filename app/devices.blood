@@ -1,21 +1,29 @@
-/// The destination picker is shared by the local player and the remote transport.
+/// One destination picker, whether Crinkle is playing the song or controlling it.
 namespace app
+
+const DEVICE_ROWS: u64 = 4
+const DEVICE_ROW_H: f32 = 72.0
+const DEVICE_INFO: f32 = 224.0
 
 priv fn device(op: str, target: str = "", value: u64 = 0) -> Msg {
     .DeviceAction { op: op.clone(), target: target.clone(), value }
 }
 
-priv fn output_text(d: core.DeviceView) -> str {
-    let prefix = if d.playing { "Playing on " } else { "Paused on " }
-    let others = d.outputs.len().saturating_sub(1)
-    let extra = if others == 0 { "" } else { " + $others" }
-    "$prefix${d.name(d.owner)}$extra"
+fn output_text(d: core.DeviceView) -> str {
+    let state = if d.playing { "Playing on" } else { "Paused on" }
+    if d.outputs.len() > 1 { return "$state ${d.outputs.len()} devices" }
+    if d.owner == d.me { return "$state this computer" }
+    "$state ${d.name(d.owner)}"
+}
+
+fn State.device_slots(s: State) -> u64 {
+    if !s.devices.enabled { 0 } else { std.num.min<u64>(DEVICE_ROWS, s.devices.devices.len()) }
 }
 
 fn devices_dialog(mut v: ui.View<Msg>, s: State) {
     let d = s.devices
     dialog_title(mut v, "Devices")
-    drop(mut v, "intro", 10.0)
+    drop(mut v, "intro", 8.0)
     if !d.enabled {
         line(mut v, "offer", "Move music between devices signed into this account.", 16.0, MEDIUM, PAPER, 26.0)
         line(mut v, "detail", "Other signed-in players can control playback here while Crinkle is open.", 13.0, REGULAR, SOFT, 20.0)
@@ -23,97 +31,148 @@ fn devices_dialog(mut v: ui.View<Msg>, s: State) {
         action_button(mut v, "on", "Enable devices", 156.0, true, device("enable"))
         return
     }
-    let heading = if d.me == "" { "Connecting…" } else if d.target != "" { "Connecting to ${d.name(d.target)}…" }
+    let pending = d.target != ""
+    let heading = if d.me == "" { "Connecting…" } else if pending && d.joining { "Adding ${d.name(d.target)}…" }
+        else if pending { "Moving to ${d.name(d.target)}…" }
         else if d.owner != "" { output_text(d) } else { "This computer" }
-    line(mut v, "current", heading, 18.0, MEDIUM, PAPER, 28.0)
     let hint = if d.notice != "" { d.notice.clone() } else if d.me == "" { "Looking for compatible players on this server." }
+        else if pending { "You can cancel while the player connects." }
         else if d.owner == "" { "Play a song or share the current queue to get started." }
         else if d.devices.len() == 1 { "Enable Devices in another player signed into the same account." }
-        else { "Move playback or add an output to play together. Group timing is approximate." }
-    words(mut v, "detail", hint, 13.0, REGULAR, SOFT, 512.0, 24.0)
-    drop(mut v, "gap", 12.0)
-    let first = s.device_page * 4
-    let end = std.num.min(first + 4, d.devices.len())
-    for i in first..end {
-        let peer = d.devices[i]
-        let active = d.active(peer.id)
-        let current = peer.id == d.owner
-        let pending = peer.id == d.target
-        let id = peer.id
-        let name = d.name(id)
-        v.row_ix(i, ui.Box { h: .Fixed { pt: 60.0 }, align: .Center, gap: 6.0 }) { mut v =>
-            let sub = if pending { "Preparing…" } else if current { "Current output" } else if active { "Playing together" } else { peer.app.clone() }
-            let gain = active && peer.volume >= 0
-            let width: f32 = if gain { 200.0 } else { 280.0 }
-            v.col("labels", fixed(width, 46.0)) { mut v =>
-                words(mut v, "name", name, 16.0, MEDIUM, if active { PAPER } else { TEXT }, width, 24.0)
-                let suffix = if gain { "  ·  ${peer.volume}%" } else { "" }
-                words(mut v, "status", "$sub$suffix", 13.0, REGULAR, SOFT, width, 20.0)
-            }
-            if gain {
-                let level = peer.volume.to_u64()
-                action_button(mut v, "softer", "−", 40.0, false, device("volume", id, level.saturating_sub(5)))
-                action_button(mut v, "louder", "+", 40.0, false, device("volume", id, std.num.min(100, level + 5)))
-            }
-            if pending {
-                action_button(mut v, "cancel", "Cancel", 96.0, false, device("cancel"))
-            } else if d.owner != "" && d.target == "" {
-                if active && d.outputs.len() > 1 {
-                    action_button(mut v, "only", "Only here", 100.0, true, device("move", id))
-                    action_button(mut v, "remove", "Remove", 92.0, false, device("leave", id))
-                } else if !active {
-                    action_button(mut v, "take", if id == d.me { "Play here" } else { "Move" }, 100.0, true, device("move", id))
-                    action_button(mut v, "add", "Add", 92.0, false, device("join", id))
-                }
-            }
+        else if d.outputs.len() > 1 { "Remove a device to stop playback there." }
+        else { "Choose a device to move playback, or add one to play together." }
+    let width: f32 = if pending { 404.0 } else { 512.0 }
+    v.row("status", ui.Box { h: .Fixed { pt: 52.0 }, gap: 8.0, align: .Center }) { mut v =>
+        v.col("info", fixed(width, 52.0)) { mut v =>
+            words(mut v, "current", heading, 18.0, MEDIUM, PAPER, width, 28.0)
+            words(mut v, "detail", hint, 13.0, REGULAR, if d.notice != "" { TEXT } else { SOFT }, width, 24.0)
+        }
+        // Cancellation stays visible even when the connecting player is on a different page.
+        if pending {
+            let target = d.target
+            action_button(mut v, "cancel-$target", "Cancel", 100.0, false, device("cancel", target))
         }
     }
-    drop(mut v, "rest", 254.0 - (end - first).to_f32() * 60.0)
+    drop(mut v, "gap", 12.0)
+    let first = s.device_page * DEVICE_ROWS
+    let end = std.num.min(first + DEVICE_ROWS, d.devices.len())
+    for i in first..end { output_row(mut v, s, i) }
+    drop(mut v, "rest", 16.0 + (s.device_slots() - (end - first)).to_f32() * DEVICE_ROW_H)
     v.row("bottom", ui.Box { h: .Fixed { pt: 44.0 }, gap: 8.0 }) { mut v =>
-        if d.me != "" && d.owner == "" && s.player.song != NONE {
+        if s.device_allows("share", "") {
             action_button(mut v, "share", "Share queue", 140.0, true, device("share"))
-        } else if d.me != "" && d.owner == d.me {
+        } else if s.device_allows("end", "") {
             action_button(mut v, "stop", "Stop sharing", 140.0, false, device("end"))
         }
         if first > 0 { action_button(mut v, "back", "Back", 84.0, false, .DevicePage(false)) }
         if end < d.devices.len() { action_button(mut v, "more", "More", 84.0, false, .DevicePage(true)) }
-        action_button(mut v, "off", "Disable devices", 156.0, false, device("disable"))
+        v.spacer("space", .Fill, .Fill)
+        v.stack("off", fixed(156.0, 44.0)) { mut v =>
+            line_in(mut v, "label", "Disable devices", 14.0, MEDIUM, SOFT, 156.0, 44.0, .Center)
+            act_round(mut v, "Disable devices", .Dark, 22.0, device("disable"))
+        }
     }
 }
 
-fn remote_bar(mut v: ui.View<Msg>, s: State, g: Grid) {
+priv fn output_row(mut v: ui.View<Msg>, s: State, i: u64) {
     let d = s.devices
-    let title = if d.title == "" { "Shared playback" } else { d.title.clone() }
-    let duration = d.duration
-    let pos = d.position + (if d.playing { (s.now_ns / 1_000_000).saturating_sub(d.measured) } else { 0 })
-    v.stack("player", ui.Box { h: .Fixed { pt: PLAYER_H }, pad: ui.Insets { left: BRINK, top: GUT, right: BRINK, bottom: BRINK } }) { mut v =>
-        v.row("remote", ui.Box { h: .Fill, style: v.style(panel_look(PANEL, g.panel_r())), align: .Center, gap: 12.0 }) { mut v =>
-            gap(mut v, "lead", 6.0)
-            deck_button(mut v, "devices", "Devices", 48.0, SMALL_DISC, Sign { icon: .Devices, ink: INK, rest: PAPER }, .OpenDevices)
-            let label_width = g.w * 0.28
-            v.col("song", fixed(label_width, 48.0)) { mut v =>
-                words(mut v, "title", title, 16.0, MEDIUM, PAPER, label_width, 26.0)
-                words(mut v, "output", output_text(d), 13.0, REGULAR, SOFT, label_width, 20.0)
-            }
-            deck_button(mut v, "before", "Previous song", 44.0, SMALL_DISC, Sign { icon: .Previous, ink: TEXT }, .Previous)
-            deck_button(mut v, "play", if d.playing { "Pause" } else { "Play" }, 56.0, PLAY_DISC, Sign { icon: if d.playing { .Pause } else { .Play }, ink: INK, rest: PAPER }, .Toggle)
-            deck_button(mut v, "after", "Next song", 44.0, SMALL_DISC, Sign { icon: .Next, ink: TEXT }, .Next)
-            let width = std.num.max<f32>(g.w - label_width - 2.0 * BRINK - 476.0, 60.0)
-            v.stack("seek", fixed(width, 44.0)) { mut v =>
-                act(mut v, "Seek", .Still, .Wake)
-                if duration > 0 {
-                    v.on_drag() { e => if e.kind is .End { .Some(device("seek", "", (e.ratio_x() * duration.saturating_sub(1).to_f32()).to_u64())) } else { .None } }
+    let peer = d.devices[i]
+    let id = peer.id
+    let active = d.active(id)
+    let name = d.name(id)
+    let grouped = d.outputs.len() > 1
+    let can_move = s.device_allows("move", id)
+    let can_adjust = s.device_allows("volume", id)
+    let sub = if id == d.target { if d.joining { "Joining…" } else { "Moving…" } } else if active { if d.playing { "Playing" } else { "Paused" } }
+        else if peer.app.is_empty() { "Available" } else { peer.app.clone() }
+    // The peer and the action both name the control. A refresh can reorder rows between press and release.
+    v.row("output-$id", ui.Box { h: .Fixed { pt: DEVICE_ROW_H }, align: .Center, gap: 8.0 }) { mut v =>
+        if can_move && !grouped {
+            // A single destination can be changed by the row itself. Adding never shares this hit area.
+            v.stack("move", fixed(408.0, 56.0)) { mut v =>
+                v.row("body", ui.Box { align: .Center, gap: 8.0, ..ui.Box.fill() }) { mut v =>
+                    v.decorative()
+                    sign(mut v, .Devices, 20.0, SOFT, 32.0, 32.0)
+                    output_labels(mut v, name, sub)
+                    line_in(mut v, "move", "Move here", 14.0, MEDIUM, TEXT, 136.0, 56.0, .Center)
                 }
-                v.col("track", ui.Box { h: .Fill, pad: ui.Insets { top: 19.0 } }) { mut v =>
-                    v.stack("bar", fixed(width, 6.0)) { mut v =>
-                        bed_round(mut v, RAISED, 3.0)
-                        let share = std.num.min(pos, duration).to_f32() / std.num.max<u64>(duration, 1).to_f32()
-                        v.stack("at", fixed(share * width, 6.0)) { mut v => bed_round(mut v, PAPER, 3.0) }
+                act_round(mut v, "Move playback to $name", .Dark, ROW_R, device("move", id))
+            }
+            action_button(mut v, "add", "Add", 96.0, true, device("join", id), "Add $name to playback")
+            return
+        }
+        if active && d.playing { playing_sign(mut v, "active", 32.0, 32.0, true, PAPER) }
+        else if active { sign(mut v, .Pause, 16.0, PAPER, 32.0, 32.0) }
+        else { sign(mut v, .Devices, 20.0, SOFT, 32.0, 32.0) }
+        if can_adjust {
+            v.col("info", fixed(DEVICE_INFO, 56.0)) { mut v =>
+                words(mut v, "name", name, 16.0, MEDIUM, PAPER, DEVICE_INFO, 26.0)
+                output_volume(mut v, s, id, peer.volume.to_u64(), DEVICE_INFO, 30.0)
+            }
+        } else { output_labels(mut v, name, sub) }
+        if can_move || s.device_allows("leave", id) {
+            // With two speakers, removing the other one already means playing here alone.
+            if !can_move { gap(mut v, "space", 136.0) }
+            else {
+                v.stack("solo", fixed(136.0, 44.0)) { mut v =>
+                    line_in(mut v, "label", "Play only here", 14.0, MEDIUM, TEXT, 136.0, 44.0, .Center)
+                    act_round(mut v, "Play only on $name", .Dark, 22.0, device("move", id))
+                }
+            }
+            if active { action_button(mut v, "remove", "Remove", 96.0, false, device("leave", id), "Remove $name from playback") }
+            else { action_button(mut v, "add", "Add", 96.0, true, device("join", id), "Add $name to playback") }
+        } else if active && can_adjust {
+            line_in(mut v, "status", sub, 14.0, MEDIUM, TEXT, 224.0, 44.0, .Right)
+        }
+    }
+}
+
+priv fn output_labels(mut v: ui.View<Msg>, name: str, sub: str) {
+    v.col("info", fixed(DEVICE_INFO, 50.0)) { mut v =>
+        words(mut v, "name", name, 16.0, MEDIUM, TEXT, DEVICE_INFO, 26.0)
+        words(mut v, "status", sub, 13.0, REGULAR, SOFT, DEVICE_INFO, 24.0)
+    }
+}
+
+/// A continuous thumb and a large hit area. The percentage follows the hand before the network replies.
+fn output_volume(mut v: ui.View<Msg>, s: State, id: str, level: u64, w: f32, h: f32) {
+    let value = if s.device_drag == id { s.device_level } else { std.num.min<u64>(100, level) }
+    let width = w - 48.0
+    v.row("gain", fixed(w, h)) { mut v =>
+        v.stack("volume-$id", fixed(width, h)) { mut v =>
+            act(mut v, "Volume on ${s.devices.name(id)}", .Still, .Wake)
+            v.describe(0, "$value%")
+            v.on_drag() { e =>
+                match e.kind {
+                    .Cancel => .Some(.DeviceVolumeCancel)
+                    _ => .Some(.DeviceVolume { id: id.clone(), to: e.ratio_x(), held: !(e.kind is .End) })
+                }
+            }
+            v.on_input() { move e =>
+                match e.kind {
+                    .Wheel { dy, .. } if dy != 0.0 => .Send(device("volume", id, if dy < 0.0 { value + 5 } else { value.saturating_sub(5) }))
+                    .Key { key: .Up, .. } => .Send(device("volume", id, value + 5))
+                    .Key { key: .Down, .. } => .Send(device("volume", id, value.saturating_sub(5)))
+                    _ => .Pass
+                }
+            }
+            v.col("in", ui.Box.fill()) { mut v =>
+                v.decorative()
+                drop(mut v, "above", (h - LEVEL_H) * 0.5)
+                v.stack("track", fixed(width, LEVEL_H)) { mut v =>
+                    bed_round(mut v, LINE, LEVEL_H * 0.5)
+                    if value > 0 {
+                        let full = std.f32.round(width * value.to_f32() / 100.0)
+                        v.rect("on", ui.Box { style: round_tone(mut v, PAPER, LEVEL_H * 0.5), w: .Fixed { pt: full }, h: .Fill })
                     }
                 }
             }
-            line_in(mut v, "time", clock(pos / 1000), 14.0, MEDIUM, TEXT, 56.0, 44.0, .Center)
-            action_button(mut v, "here", if d.active(d.me) { "Only here" } else { "Play here" }, 104.0, true, device("move", d.me))
+            v.row("thumb", ui.Box { align: .Center, ..ui.Box.fill() }) { mut v =>
+                v.decorative()
+                gap(mut v, "before", std.f32.round((width - 10.0) * value.to_f32() / 100.0))
+                v.rect("dot", ui.Box { style: round_tone(mut v, PAPER, 5.0), ..fixed(10.0, 10.0) })
+            }
         }
+        line_in(mut v, "level", "$value%", 12.0, MEDIUM, SOFT, 48.0, h, .Right)
     }
 }

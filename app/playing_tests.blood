@@ -291,15 +291,21 @@ test "devices opens without taking control and remote actions keep the local que
         r.click_on(dialog_tile().child("on").child("act"))
         assert asked(mut r.s) == [Ask.Device { op: "enable", target: "", value: 0 }]
         r.key(.Escape)
-        r.s.devices = core.DeviceView { enabled: true, me: "this", owner: "other", outputs: ["other"], playing: true, title: "A song" }
+        r.s.receive_devices(core.DeviceView { enabled: true, me: "this", owner: "other", outputs: ["other"], playing: true, title: "A song" })
         r.w.invalidate()
         r.frame()
-        let remote = body_id().child("player").child("remote")
-        r.click_on(remote.child("play").child("act"))
-        r.click_on(remote.child("after").child("act"))
-        r.click_on(remote.child("before").child("act"))
+        let deck = deck_id()
+        assert r.s.playback_song() is .Some(song) && song.title == "A song"
+        let at = r.s.at
+        r.click_on(deck.child("play").child("act"))
+        r.click_on(deck.child("next").child("act"))
+        r.click_on(deck.child("previous").child("act"))
         assert asked(mut r.s) == [Ask.Pause, .Next, .Previous]
-        r.click_on(remote.child("devices").child("act"))
+        r.send(.Key { key: .Right, mods: ui.Mods { cmd: true } })
+        r.send(.Key { key: .Left, mods: ui.Mods { cmd: true } })
+        r.frame()
+        assert asked(mut r.s) == [Ask.Next, .Previous] && r.s.at == at
+        r.click_on(deck.child("read").child("devices").child("act"))
         assert r.s.dialog is .Devices && r.s.asks.is_empty()
         r.click_on(dialog_tile().child("bottom").child("off").child("act"))
         assert asked(mut r.s) == [Ask.Device { op: "disable", target: "", value: 0 }]

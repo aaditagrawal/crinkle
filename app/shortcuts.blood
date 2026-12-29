@@ -54,7 +54,7 @@ fn State.playing_row(s: State) -> Option<u64> {
             let fallback: Option<u64> = .None
             let playlist = from is .Page && s.source != NONE && s.source == source_of(s.page)
             for j in 0..std.num.min<u64>(run.n, songs.len()) {
-                if songs[j] != s.player.song { continue }
+                if songs[j] != s.playback_row() { continue }
                 if j == s.at || (playlist && s.place_of(from, j) == s.at) { return .Some(first + j) }
                 if fallback is .None { fallback = .Some(first + j) }
             }
@@ -66,7 +66,7 @@ fn State.playing_row(s: State) -> Option<u64> {
 }
 
 fn jump_to_song(mut s: State, mut cmds: ui.Cmds<Msg>) {
-    if s.player.song.to_u64() >= s.lib.songs.len() || s.page is .SignIn || !s.lib.known || s.typing { return }
+    if s.playback_row().to_u64() >= s.lib.songs.len() || s.page is .SignIn || !s.lib.known || s.typing { return }
     let row = s.playing_row()
     if row is .None && !(s.page is .Songs) {
         if s.trouble is .NoLibrary { return }

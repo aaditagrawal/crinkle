@@ -131,7 +131,7 @@ pub fn Peer.tell(mut p: Peer, bits: u32, n: NowPlaying, at_us: i64) {
 /// Asks the desktop not to suspend while music plays, once, and takes it back when it stops.
 priv fn Peer.stay_awake(mut p: Peer, n: NowPlaying) {
     if !(p.step is .Up) || !(p.role is .Session) { return }
-    if p.awake.want(n.status is .Playing, next_serial(mut p), mut p.msg) { send(mut p) }
+    if p.awake.want(n.keeps_awake(), next_serial(mut p), mut p.msg) { send(mut p) }
 }
 
 /// Takes `bytes` off the socket, answers what they ask and adds wishes to `events`.

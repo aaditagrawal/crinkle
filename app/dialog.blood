@@ -8,6 +8,7 @@ fn dialog_tile() -> ui.Id { root_id().child("dialog").child("at").child("edge").
 
 fn close_dialog(mut s: State, mut cmds: ui.Cmds<Msg>) {
     if s.dialog is .Lyrics { cancel_picker(mut s); forget_picker(mut s) }
+    if s.dialog is .Devices { s.device_drag = "" }
     s.dialog = .None
     s.mix = Mix {}
     s.rules = RuleSheet {}
@@ -18,7 +19,7 @@ fn close_dialog(mut s: State, mut cmds: ui.Cmds<Msg>) {
 
 fn dialog(mut v: ui.View<Msg>, s: State, g: Grid) {
     let (w, h) = match s.dialog {
-        .Devices => (560.0f32, if !s.devices.enabled { 224.0f32 } else { 484.0f32 })
+        .Devices => (560.0f32, 224.0f32 + s.device_slots().to_f32() * DEVICE_ROW_H)
         .Radio => (480.0f32, 388.0f32)
         .Rules => (576.0f32, s.rules_height())
         .Lyrics => (592.0f32, if s.picker.matches.is_empty() { 310.0f32 } else { 544.0f32 })
@@ -61,11 +62,11 @@ fn dialog_title(mut v: ui.View<Msg>, title: str) {
     }
 }
 
-fn action_button(mut v: ui.View<Msg>, key: str, name: str, width: f32, primary: bool, move msg: Msg) {
+fn action_button(mut v: ui.View<Msg>, key: str, name: str, width: f32, primary: bool, move msg: Msg, spoken: str = "") {
     v.stack(key, fixed(width, 44.0)) { mut v =>
         bed_round(mut v, if primary { PAPER } else { RAISED }, 22.0)
         line_in(mut v, "name", name, 14.0, MEDIUM, if primary { INK } else { TEXT }, width, 44.0, .Center)
-        act_round(mut v, name, if primary { .Paper } else { .Dark }, 22.0, move msg)
+        act_round(mut v, if spoken.is_empty() { name } else { spoken }, if primary { .Paper } else { .Dark }, 22.0, move msg)
     }
 }
 

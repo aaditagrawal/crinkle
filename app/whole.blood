@@ -39,7 +39,7 @@ fn art_tile(g: Grid) -> f32 { std.f32.floor((g.w - BRINK * 2.0 - GUT) * 0.4) }
 /// From the edge of the words' tile to the words: it grows with them.
 fn stage_margin(g: Grid) -> f32 { std.f32.round(std.num.clamp<f32>(g.w * 0.028, g.margin(), 72.0)) }
 
-pub fn State.stands_alone(s: State) -> bool { s.player.song == NONE }
+pub fn State.stands_alone(s: State) -> bool { s.player.song == NONE || s.spectating() }
 
 /// Round, in the ink of the tile with a sign in its fill.
 fn close_button(mut v: ui.View<Msg>, w: f32, ink: ui.Color, fill: ui.Color, quiet: bool) {
@@ -51,7 +51,7 @@ fn close_button(mut v: ui.View<Msg>, w: f32, ink: ui.Color, fill: ui.Color, quie
 
 /// The cover and what it is called, on the light the cover throws.
 fn art_side_of(mut v: ui.View<Msg>, s: State, g: Grid, w: f32, h: f32, alone: bool) {
-    let id = match s.song() {
+    let id = match s.playback_song() {
         .Some(song) => song.cover
         .None => 0
     }
@@ -63,8 +63,8 @@ fn art_side_of(mut v: ui.View<Msg>, s: State, g: Grid, w: f32, h: f32, alone: bo
         }
     }
     let m = g.margin()
-    let side = if alone && !s.board.up { alone_side(w, h - 2.0 * m) } else { art_side(g) }
-    if s.song() is .Some(song) {
+    let side = if alone && (!s.board.up || s.spectating()) { alone_side(w, h - 2.0 * m) } else { art_side(g) }
+    if s.playback_song() is .Some(song) {
         // Beside the words the cover fills its tile from side to side, and its names stand at the foot. Alone they are one
         // group in the middle.
         let most = if alone { std.num.max<f32>(side, 320.0) } else { w - 2.0 * m }
@@ -73,7 +73,12 @@ fn art_side_of(mut v: ui.View<Msg>, s: State, g: Grid, w: f32, h: f32, alone: bo
         let y = if alone { std.num.max<f32>(std.f32.floor((h - side - COVER_AIR - n.h) * 0.5), m) } else { m }
         let foot = if alone { y + side + COVER_AIR } else { h - m - n.h + BY_AIR }
         v.col("place", ui.Box { pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
-            if s.board.up && !s.show_board() {
+            if s.spectating() {
+                v.stack("cover", fixed(side, side)) { mut v =>
+                    cover_round(mut v, s, "art", id, side, SLEEVE_BIG_R, false)
+                    if id == 0 { sign(mut v, .Note, 44.0, SOFT, side, side) }
+                }
+            } else if s.board.up && !s.show_board() {
                 let in_ = side - SLEEVE_IN * 2.0
                 panel(mut v, "board", fixed(side, side), BOARD, SLEEVE_BIG_R) { mut v => board_tile(mut v, s, SLEEVE_IN, SLEEVE_IN, in_, in_) }
             } else { board_cover(mut v, s, id, side) }
@@ -108,7 +113,7 @@ fn over_names(h: f32, w: f32, share: f32) -> f32 {
 /// Title and artist, both of them links.
 fn names(mut v: ui.View<Msg>, s: State, song: Song, n: Names, x: f32, most: f32, w: f32) {
     v.stack("names", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: n.h } }) { mut v =>
-        let load = Load.Song(s.player.song)
+        let load = Load.Song(s.playback_row())
         let album: Option<Page> = if song.album_ix == NONE { .None } else { .Some(.Album { ix: song.album_ix }) }
         // The letters stand on the edge, not the air before the first of them.
         let at = x - std.f32.round(typeface(v).air(song.title, n.pt, SEMIBOLD))

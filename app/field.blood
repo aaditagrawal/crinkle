@@ -226,10 +226,10 @@ priv fn marks_of(l: Library) -> Vec<u8> {
 
 /// Finds the playing song in the field. Only when another plays or the library changed.
 priv fn State.find_seat(mut s: State) {
-    if s.field.seat_of == s.player.song && s.field.seat_turn == s.field.turn { return }
-    s.field.seat_of = s.player.song
+    if s.field.seat_of == s.playback_row() && s.field.seat_turn == s.field.turn { return }
+    s.field.seat_of = s.playback_row()
     s.field.seat_turn = s.field.turn
-    s.field.seat = if s.player.song == NONE { .None } else { s.lib.joined.find_index({ x => x == s.player.song }) }
+    s.field.seat = if s.playback_row() == NONE { .None } else { s.lib.joined.find_index({ x => x == s.playback_row() }) }
 }
 
 /// Puts a new picture on the GPU in place of the one before.
@@ -451,7 +451,7 @@ pub fn field(mut v: ui.View<Msg>, s: State, w: f32) {
         let size = ui.Size { w: l.w.to_f32() / l.scale, h: l.h.to_f32() / l.scale }
         layer(mut v, "all", size, f.all.image, 1.0, g, l.scale)
         if on > 0.0 { layer(mut v, "lit", size, f.lit.image, on, g, l.scale) }
-        if f.seat is .Some(i) && s.song() is .Some(song) && i < s.lib.joined.len() && l.holds(s.lib.joined.len()) {
+        if f.seat is .Some(i) && s.playback_song() is .Some(song) && i < s.lib.joined.len() && l.holds(s.lib.joined.len()) {
             let (at_col, at_row) = l.place(l.lamp_of(i, s.lib.joined.len()))
             let (col, row) = l.beside_words(at_col, at_row)
             let px = glow_name(l, col, row)

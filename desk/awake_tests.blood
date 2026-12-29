@@ -79,3 +79,28 @@ test "without a portal the power service is asked, and nobody twice" {
     q.tell(0, on, 0)
     assert q.pending().is_empty() && q.step() is .Up
 }
+
+test "shared playback lets a controller sleep and holds only while this computer is an output" {
+    let p = talk()?
+    let ev: Vec<Event> = []
+    let panel = NowPlaying { status: .Playing, controller: true }
+    let speaker = NowPlaying { status: .Playing }
+    assert !panel.keeps_awake() && speaker.keeps_awake()
+    p.tell(0, panel, 0)
+    assert p.pending().is_empty()
+    let joined = changes(panel, speaker, 0)
+    assert joined == STATUS
+    copy_over(mut panel, speaker, joined)
+    assert !panel.controller
+    p.tell(0, panel, 0)
+    let asked = next_of(mut p)?
+    assert is_call(asked, "org.freedesktop.portal.Desktop", "Inhibit")?
+    p.feed(reply(asked, RETURN, "o", "/org/request/7")?, panel, 0, mut ev)
+    panel.controller = true
+    let left = changes(speaker, panel, 0)
+    assert left == STATUS
+    copy_over(mut speaker, panel, left)
+    assert speaker.controller && !speaker.keeps_awake() && position_after(speaker, 5_000_000_000) == 5_000
+    p.tell(0, speaker, 0)
+    assert is_call(next_of(mut p)?, "/org/request/7", "Close")? && p.pending().is_empty()
+}

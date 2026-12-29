@@ -239,7 +239,7 @@ fn hand_keys(mut v: ui.View<Msg>, s: State, g: Grid) {
         }
     }
     // With no row in question A opens the album of what plays.
-    let named = if song == NONE { s.player.song } else { song }
+    let named = if song == NONE { s.playback_row() } else { song }
     if named < s.lib.songs.len() && s.lib.songs[named.to_u64()].album_ix != NONE {
         same_place(mut v, 'a', plain) { .Open(.Album { ix: s.lib.songs[named.to_u64()].album_ix }) }
     }

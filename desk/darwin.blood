@@ -549,7 +549,7 @@ priv fn mac_stay_awake(on: bool) needs { MediaSys } {
 /// Shows `n` in the Now Playing panel. `bits` says what changed since the last time.
 priv fn mac_publish(n: NowPlaying, bits: u32) needs { MediaSys, objc.BlockRuntime, objc.AutoreleasePool } {
     objc.with_autorelease_pool() {
-        if bits & STATUS != 0 { mac_stay_awake(n.status is .Playing) }
+        if bits & STATUS != 0 { mac_stay_awake(n.keeps_awake()) }
         let c = MediaSys.shared_commands(MediaSys.command_centers())
         if bits & (META | CAN_PLAY | CAN_NEXT | CAN_PREVIOUS | CAN_SEEK) != 0 { mac_allow(n) }
         if bits & SHUFFLE != 0 { MediaSys.set_shuffle(MediaSys.shuffle_command(c), if n.shuffle { SHUFFLE_SONGS } else { SHUFFLE_OFF }) }

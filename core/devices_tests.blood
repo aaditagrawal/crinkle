@@ -22,3 +22,366 @@ test "a receiver wakes for the scheduled instant without spinning on a late mess
     l.live.target = ""
     assert l.nap_ms(1200) == 250
 }
+
+test "group playback holds the playhead until the common resume time" {
+    let l = DeviceLink { offset: 500, resume_at: 1720,
+        live: nav.Playback { me: "a", owner: "b", outputs: ["b","a"], playing: true,
+            at: 1500, position: 6157, resume_at: 1720, duration: 40_000 } }
+    assert l.position(1040) == 6157 && l.position(1220) == 6157
+    assert l.position(1260) == 6197 && l.position(1700) == 6637
+    assert l.nap_ms(1050) == 60 && l.nap_ms(1205) == 15 && l.nap_ms(1228) == 1
+    l.live.playing = false
+    l.resume_at = 0
+    assert l.position(1700) == 6157 && l.nap_ms(1700) == 250
+}
+
+/// Drive the player's reply, command and pump paths without starting workers.
+/// Supply every snapshot and inspect outbound requests on the channel.
+priv fn with_group(run: |Core, mut Runner| -> ()) needs { std.sys.Fs, std.sys.Net, std.sys.Unix } fails { nav.Error, OpenError, std.sys.IoError } {
+    let lib = first_catalog()?
+    let folder = std.r#test.TempDir.new_in("/tmp", "crinkle-devices")?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    let root = folder.path()
+    let places = store.Places { config: "$root/config", cache: "$root/cache", state: "$root/state" }
+    let c = open(Options { places, output: .Null })?
+    defer c.close()
+    let .Ok(deck) = move c.decks.try_recv() else { fail OpenError.Disk }
+    let now = Now { ms: 1000 }
+    let r = Runner { mind: Mind { door: .Open, ending: .Stop }, deck: move deck,
+        link: DeviceLink { enabled: true, account: "test", watching: true } }
+    let facts: Vec<Fact> = []
+    for song in lib.list { facts.push(Fact { ms: song.duration_ms }) }
+    r.mind.hear(.Library { turn: 0, facts, lists: [] }, now)
+    c.swap_songs(.Some(Shared.new(move lib)))
+    c.device_reply(mut r, 1, "session", 1000, nav.Playback {
+        key: "test", me: "desk", owner: "phone", outputs: ["phone","desk"], queue: "s-ash,s-ash,s-bay",
+        title: "Ash", play_id: "first", at: 1000, position: 4200, duration: 61_000, rev: 5, seq: 3, epoch: 1
+    }, now)
+    assert r.mind.player().song == 0 && r.mind.position() == 4200
+    r.link.probe_after = 50_000
+    r.link.revision = r.mind.queue.rev
+    r.link.entry = r.mind.player().entry
+    r.mind.work.clear()
+    run(c, mut r)
+    let Runner { deck: ours, tokens, warming, words, downloads, .. } = move r
+    downloads.close()
+    words.close()
+    for t in move tokens { let Loaded { stop, .. } = move t; stop.drop() }
+    if move warming is .Some(w) { w.drop() }
+    ours.close()
+}
+
+priv fn pump_at(c: Core, mut r: Runner, ms: u64) needs { std.sys.Net } {
+    c.device_tick(mut r, Now { ms })
+}
+
+priv fn countdown(c: Core, mut r: Runner) {
+    let s = r.link.live.clone()
+    s.action = "play"
+    s.playing = true
+    s.resume_at = 1260
+    s.seq += 1
+    s.rev += 1
+    c.device_reply(mut r, 1, "watch", 900, move s, Now { ms: 1000 })
+    assert r.link.resume_at == 1260 && !r.mind.playing
+}
+
+test "devices rearm the watch during countdown and honor pause or removal before the alarm" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live } {
+        for remove in [false, true] {
+            with_group({ c, mut r =>
+                countdown(c, mut r)
+                r.link.busy = true
+                pump_at(c, mut r, 1000)
+                assert c.device_jobs.try_recv() is .Ok(j) && j.op == "watch" && j.form.contains("&since=6")
+                pump_at(c, mut r, 1050)
+                assert c.device_jobs.try_recv() is .Err(_)
+                let s = r.link.live.clone()
+                s.rev += 1
+                s.at = 1100
+                if remove { s.outputs = ["phone"] }
+                else { s.playing = false; s.resume_at = 0; s.action = "pause"; s.seq += 1 }
+                c.device_reply(mut r, 1, "watch", 1000, move s, Now { ms: 1100 })
+                pump_at(c, mut r, 1260)
+                assert r.link.resume_at == 0 && !r.mind.playing
+                for w in r.mind.work { assert !(w is .Resume) }
+            })?
+        }
+    }
+}
+
+test "devices send a queued leave during countdown and let the sole survivor cancel on pause or lost output" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live } {
+        for lost in [false, true] {
+            with_group({ c, mut r =>
+                countdown(c, mut r)
+                r.link.busy = true
+                assert c.device_command(mut r, .Devices { op: "leave", target: "phone", value: 0 }, Now { ms: 1020 })
+                let level = r.link.live.clone()
+                level.at = 1020
+                c.device_reply(mut r, 1, "level", 1020, move level, Now { ms: 1020 })
+                pump_at(c, mut r, 1020)
+                assert c.device_jobs.try_recv() is .Ok(w) && w.op == "watch"
+                assert c.device_jobs.try_recv() is .Ok(j) && j.op == "leave" && j.form.contains("&target=phone")
+                let solo = r.link.live.clone()
+                solo.outputs = ["desk"]
+                solo.owner = "desk"
+                solo.rev += 1
+                solo.epoch += 1
+                solo.at = 1100
+                c.device_reply(mut r, 1, "leave", 1100, move solo, Now { ms: 1100 })
+                assert r.link.resume_at == 1260 && !r.mind.playing
+                if lost {
+                    c.device_detach(mut r)
+                    r.mind.hear(.Left, Now { ms: 1120 })
+                } else { assert c.device_command(mut r, .Pause, Now { ms: 1120 }) }
+                assert c.device_jobs.try_recv() is .Ok(j) && j.op == "pause" && j.form.contains("&epoch=2")
+                pump_at(c, mut r, 1260)
+                assert !r.mind.playing && r.link.resume_at == 0
+            })?
+        }
+    }
+}
+
+test "devices fire the alarm while busy and never publish a stalled leader's cursor" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live } {
+        with_group({ c, mut r =>
+            r.link.live.owner = "desk"
+            countdown(c, mut r)
+            r.link.watching = true
+            r.link.busy = true
+            r.link.retry = 1500
+            pump_at(c, mut r, 1259)
+            assert !r.mind.playing
+            pump_at(c, mut r, 1260)
+            assert r.mind.playing && !r.mind.player().moving && r.link.calibrate_at == 1480
+            r.link.busy = false
+            pump_at(c, mut r, 4100)
+            assert c.device_jobs.try_recv() is .Err(_) && r.link.calibrate_at == 1480
+            r.link.revision = 0
+            pump_at(c, mut r, 4200)
+            assert c.device_jobs.try_recv() is .Err(_)
+            if r.mind.cur is .Some(d) {
+                r.mind.hear(.Clock { token: d.token, ms: 4250, moving: true }, Now { ms: 4300 })
+                pump_at(c, mut r, 4300)
+                assert r.mind.position() == 7240 && !r.mind.player().moving
+                pump_at(c, mut r, 5200)
+                assert c.device_jobs.try_recv() is .Err(_)
+                r.mind.hear(.Clock { token: d.token, ms: 8240, moving: true }, Now { ms: 5300 })
+                pump_at(c, mut r, 5300)
+                assert c.device_jobs.try_recv() is .Ok(j) && j.op == "publish" && j.form.contains("&position=8240")
+            } else { assert false }
+        })?
+    }
+}
+
+test "devices pause the earlier occurrence after a native advance even when both songs have the same id" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live } {
+        for leader in [false, true] {
+            with_group({ c, mut r =>
+                if leader { r.link.live.owner = "desk" }
+                let first = r.mind.player().entry
+                r.link.live.playing = true
+                r.link.live.position = 60_800
+                r.mind.obey(.Resume, Now { ms: 1000 })
+                if r.mind.cur is .Some(d) { r.mind.hear(.Ended(d.token), Now { ms: 1080 }) }
+                assert r.mind.queue.at == 1 && r.mind.song() == 0
+                let early = r.mind.player().entry
+                r.mind.work.clear()
+                let pause = r.link.live.clone()
+                pause.at = 1100
+                pause.position = 60_900
+                pause.playing = false
+                pause.action = "pause"
+                pause.seq += 1
+                pause.rev += 1
+                c.device_reply(mut r, 1, "watch", 1000, move pause, Now { ms: 1100 })
+                assert !r.mind.playing && r.mind.queue.at == 0 && r.mind.player().entry == first && first != early
+                assert r.link.live.play_id == "first" && r.mind.position() == 60_900
+                for w in r.mind.work { assert !(w is .SeekTo { .. }) }
+            })?
+        }
+    }
+}
+
+test "a paused shared seek can reach the last millisecond without changing entries" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live } {
+        with_group({ c, mut r =>
+            let s = r.link.live.clone()
+            s.seq += 1
+            s.rev += 1
+            s.at = 1020
+            s.action = "seek"
+            s.position = 60_950
+            c.device_reply(mut r, 1, "watch", 1010, move s, Now { ms: 1020 })
+            assert !r.mind.playing && r.mind.queue.at == 0 && r.mind.position() == 60_950
+            let end = r.link.live.clone()
+            end.seq += 1
+            end.rev += 1
+            end.at = 1030
+            end.position = 61_000
+            c.device_reply(mut r, 1, "watch", 1020, move end, Now { ms: 1030 })
+            assert r.mind.position() == 60_999 && r.mind.queue.at == 0
+            r.mind.obey(.SeekTo(60_950), Now { ms: 1040 })
+            assert r.mind.position() == 60_800
+        })?
+    }
+}
+
+test "devices keep a pending pause across promotion but discard stale controls on a new listen" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live } {
+        for promote in [true, false] {
+            with_group({ c, mut r =>
+                countdown(c, mut r)
+                r.link.watching = true
+                r.link.busy = true
+                assert c.device_command(mut r, .Pause, Now { ms: 1030 })
+                assert c.device_command(mut r, .SeekTo(8000), Now { ms: 1040 })
+                if !promote { assert c.device_command(mut r, .Resume, Now { ms: 1050 }) }
+                let s = r.link.live.clone()
+                s.at = 1100
+                s.rev += 1
+                if promote {
+                    s.epoch += 1
+                    s.owner = "desk"
+                    s.outputs = ["desk"]
+                } else {
+                    s.action = "skip"
+                    s.seq += 1
+                    s.play_id = "second"
+                    s.index = 1
+                    s.position = 0
+                    s.resume_at = 1500
+                }
+                c.device_reply(mut r, 1, "level", 1100, move s, Now { ms: 1100 })
+                pump_at(c, mut r, 1100)
+                if promote {
+                    assert c.device_jobs.try_recv() is .Ok(j) && j.op == "pause" && j.form.contains("&epoch=2")
+                    assert !r.mind.playing && r.link.resume_at == 0
+                } else {
+                    assert r.link.resume_at == 1500 && !r.mind.playing && r.mind.queue.at == 1
+                    pump_at(c, mut r, 1500)
+                    assert r.mind.playing
+                }
+                assert r.link.pending.is_empty() && c.device_jobs.try_recv() is .Err(_)
+            })?
+        }
+    }
+}
+
+test "devices bound catch-up to the current entry even while the shared duration is unknown" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live } {
+        with_group({ c, mut r =>
+            r.mind.obey(.Resume, Now { ms: 1000 })
+            let now = Now { ms: 5000 }
+            if r.mind.cur is .Some(d) { r.mind.hear(.Clock { token: d.token, ms: 59_500, moving: true }, now) }
+            r.link.live.playing = true
+            r.link.live.at = now.ms
+            r.link.live.position = 60_750
+            r.link.live.duration = 0
+            r.link.seek_lead = 500
+            pump_at(c, mut r, now.ms)
+            assert r.mind.queue.at == 0 && r.mind.position() >= 59_500 && r.mind.position() < 61_000
+        })?
+    }
+}
+
+test "devices adopt a matching native advance and a promoted leader publishes the right duplicate" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live } {
+        for promote in [false, true] {
+            with_group({ c, mut r =>
+                r.link.live.playing = true
+                r.link.live.position = 60_800
+                r.mind.obey(.Resume, Now { ms: 1000 })
+                if r.mind.cur is .Some(d) { r.mind.hear(.Ended(d.token), Now { ms: 1080 }) }
+                let now = Now { ms: 1100 }
+                if r.mind.cur is .Some(d) { r.mind.hear(.Clock { token: d.token, ms: 20, moving: true }, now) }
+                let early = r.mind.player().entry
+                r.mind.work.clear()
+                let s = r.link.live.clone()
+                s.at = now.ms
+                s.rev += 1
+                if promote {
+                    s.owner = "desk"
+                    s.outputs = ["desk"]
+                    s.epoch += 1
+                    s.position = 60_900
+                } else {
+                    s.action = "publish"
+                    s.seq += 1
+                    s.index = 1
+                    s.play_id = "second"
+                    s.position = 20
+                }
+                c.device_reply(mut r, 1, "read", now.ms, move s, now)
+                pump_at(c, mut r, now.ms)
+                assert r.mind.queue.at == 1 && r.mind.player().entry == early && r.mind.position() == 20
+                for w in r.mind.work { assert !(w is .SeekTo { .. } | .Load { .. }) }
+                if promote {
+                    assert c.device_jobs.try_recv() is .Ok(j) && j.op == "publish" &&
+                        j.form.contains("&index=1") && !j.form.contains("&edit=1")
+                }
+                assert c.device_jobs.try_recv() is .Err(_)
+            })?
+        }
+    }
+}
+
+test "devices keep a paused entry when the final native end event arrives after Pause" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live } {
+        with_group({ c, mut r =>
+            let first = r.mind.player().entry
+            r.link.live.playing = true
+            r.mind.obey(.Resume, Now { ms: 1000 })
+            let pause = r.link.live.clone()
+            pause.at = 1100
+            pause.position = 60_900
+            pause.playing = false
+            pause.action = "pause"
+            pause.seq += 1
+            pause.rev += 1
+            let token = if r.mind.cur is .Some(d) { d.token } else { 0 }
+            c.device_reply(mut r, 1, "watch", 1000, move pause, Now { ms: 1100 })
+            r.mind.hear(.Ended(token), Now { ms: 1101 })
+            pump_at(c, mut r, 1101)
+            assert !r.mind.playing && r.mind.queue.at == 0 && r.mind.player().entry == first
+            assert r.mind.position() == 60_900
+        })?
+    }
+}
+
+test "devices follow a publish coalesced with promotion and ignore stale responses after removal" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live } {
+        with_group({ c, mut r =>
+            let s = r.link.live.clone()
+            s.owner = "desk"
+            s.outputs = ["desk"]
+            s.epoch += 1
+            s.action = "publish"
+            s.seq += 1
+            s.rev += 2
+            s.index = 1
+            s.play_id = "second"
+            s.playing = true
+            s.at = 1200
+            s.position = 90
+            c.device_reply(mut r, 1, "watch", 1000, move s, Now { ms: 1200 })
+            assert r.mind.queue.at == 1 && r.mind.playing && r.mind.position() == 90
+            let late = r.link.live.clone()
+            let removed = r.link.live.clone()
+            removed.owner = "phone"
+            removed.outputs = ["phone"]
+            removed.epoch += 1
+            removed.rev += 1
+            removed.at = 1250
+            c.device_reply(mut r, 1, "watch", 1200, move removed, Now { ms: 1250 })
+            late.error = "invalid queue"
+            c.device_reply(mut r, 1, "publish", 1200, move late, Now { ms: 1300 })
+            assert !r.link.blocked && r.link.live.owner == "phone" && !r.mind.playing
+            assert c.device_command(mut r, .Devices { op: "share", target: "", value: 0 }, Now { ms: 1300 })
+            pump_at(c, mut r, 1350)
+            assert c.device_jobs.try_recv() is .Ok(w) && w.op == "watch"
+            assert c.device_jobs.try_recv() is .Err(_)
+        })?
+    }
+}

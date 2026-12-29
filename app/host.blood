@@ -527,6 +527,7 @@ pub fn Host.shelve(mut h: Host, mut s: State, move lib: Library) -> Errand {
         h.stale = false
     } else {
         let was = std.mem.replace(mut s.lib, move lib)
+        s.match_device_track()
         s.group_lists()
         s.field.turn += 1
         h.faults.for_each { song, fault => if song.to_u64() < s.lib.songs.len() { s.lib.songs[song.to_u64()].fault = fault } }
@@ -601,8 +602,7 @@ priv fn Host.is_early(h: Host, s: State, e: core.Event) -> bool {
 priv fn Host.accept(mut h: Host, mut s: State, move e: core.Event) -> bool {
     match move e {
         .Devices(snapshot) => {
-            s.device_page = std.num.min(s.device_page, snapshot.devices.len().saturating_sub(1) / 4)
-            s.devices = move snapshot
+            s.receive_devices(move snapshot)
             true
         }
         .Music { now, .. } => {
@@ -797,7 +797,7 @@ priv fn show_music(mut s: State, now: core.Player) -> bool {
         s.lyrics = Lyrics {}
         s.board.wordless = false
         s.lyric_shift = 0.0
-        s.seeking = .None
+        if !s.shared_transport() { s.seeking = .None }
     }
     s.player.song = song
     s.player.playing = now.playing
@@ -1086,7 +1086,7 @@ fn Host.keep_art(mut h: Host, s: State, p: Shop) {
         h.laying = false
         if cover == h.art { h.art_file = move file } else if h.art != 0 { h.lay(p) }
     }
-    let .Some(song) = s.song() else { return }
+    let .Some(song) = s.playback_song() else { return }
     if song.cover == h.art { return }
     h.art = song.cover
     h.art_file.clear()

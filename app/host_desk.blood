@@ -22,16 +22,22 @@ fn words_of(l: Lyrics) -> str {
 /// a place that is behind would look like a seek.
 pub fn Host.fill_panel(mut h: Host, s: State, now_ns: u64) {
     let p = s.player
-    if p.playing { h.stopped = false }
+    if s.playback_running() { h.stopped = false }
     let n = std.mem.replace(mut h.panel, desk.NowPlaying {})
     n.volume = if p.muted { 0.0 } else { p.volume.to_f64() }
-    n.shuffle = h.shuffled
-    n.repeat = if p.repeat { .Track } else { .Off }
-    n.can_play = !s.lib.songs.is_empty()
-    n.can_next = h.can_next
-    n.can_previous = h.can_previous
-    n.can_seek = p.length_ms > 0
-    let .Some(song) = s.song() else {
+    if s.shared_transport() {
+        let id = s.volume_output()
+        for peer in s.devices.devices { if peer.id == id && peer.volume >= 0 { n.volume = peer.volume.to_f64() / 100.0 } }
+    }
+    let remote = s.devices.remote()
+    n.controller = remote && !s.devices.active(s.devices.me)
+    n.shuffle = !remote && h.shuffled
+    n.repeat = if !remote && p.repeat { .Track } else { .Off }
+    n.can_play = remote || !s.lib.songs.is_empty()
+    n.can_next = remote || h.can_next
+    n.can_previous = remote || h.can_previous
+    n.can_seek = s.playback_length() > 0
+    let .Some(song) = s.playback_song() else {
         // Nothing of the song before stays.
         h.panel = desk.NowPlaying { volume: n.volume, shuffle: n.shuffle, repeat: n.repeat, can_play: n.can_play, can_next: n.can_next, can_previous: n.can_previous }
         return
@@ -46,6 +52,23 @@ pub fn Host.fill_panel(mut h: Host, s: State, now_ns: u64) {
     n.starred = song.starred
     n.rating = song.rating
     n.plays = song.plays
+    n.length_ms = s.playback_length()
+    n.position_ms = s.position_at(now_ns)
+    n.status = if s.playback_running() { .Playing } else if h.stopped && n.position_ms == 0 { .Stopped } else { .Paused }
+    if s.spectating() {
+        // Never attach a local queue, lyrics or audio details to a different server track.
+        n.lyrics.clear()
+        n.genres.clear()
+        n.composers.clear()
+        n.bpm = 0
+        n.year = 0
+        n.played = 0
+        n.disc = song.disc
+        n.place = 0
+        n.queued = 0
+        h.panel = move n
+        return
+    }
     // Nothing of the song before, though the player has not told of this one yet.
     if h.words_song != p.song { n.lyrics.clear() }
     if h.detail_song != p.song {
@@ -60,9 +83,6 @@ pub fn Host.fill_panel(mut h: Host, s: State, now_ns: u64) {
     if n.composers != h.detail.composers { n.composers = h.detail.composers.clone() }
     n.place = s.at.to_u32()
     n.queued = s.queue.len().to_u32()
-    n.length_ms = p.length_ms
-    n.position_ms = p.position(now_ns)
-    n.status = if p.playing { .Playing } else if h.stopped && n.position_ms == 0 { .Stopped } else { .Paused }
     h.panel = move n
 }
 
@@ -70,8 +90,8 @@ pub fn Host.fill_panel(mut h: Host, s: State, now_ns: u64) {
 pub fn key_pressed(s: State, e: desk.Event) -> Option<Msg> {
     match e {
         .PlayPause => .Some(.Toggle)
-        .Play => if s.player.playing { .None } else { .Some(.Toggle) }
-        .Pause => if s.player.playing { .Some(.Toggle) } else { .None }
+        .Play => if s.playback_running() { .None } else { .Some(.Toggle) }
+        .Pause => if s.playback_running() { .Some(.Toggle) } else { .None }
         .Next => .Some(.Next)
         .Previous => .Some(.Previous)
         .SeekTo { ms } => .Some(.SeekTo { ms })
@@ -79,7 +99,7 @@ pub fn key_pressed(s: State, e: desk.Event) -> Option<Msg> {
         .SetVolume { level } => .Some(.Volume(level.to_f32()))
         // Going round the queue has no meaning here: the music never ends.
         .SetRepeat { mode } => if (mode is .Track) != s.player.repeat { .Some(.Repeat) } else { .None }
-        .SetStar { on } => if s.song() is .Some(song) && song.starred != on { .Some(.Star) } else { .None }
+        .SetStar { on } => if s.playback_row() != NONE && s.playback_song() is .Some(song) && song.starred != on { .Some(.Star) } else { .None }
         .Quit => .Some(.Quit)
         _ => .None
     }
@@ -87,7 +107,7 @@ pub fn key_pressed(s: State, e: desk.Event) -> Option<Msg> {
 
 /// A panel's Next and Previous leave a song that is paused paused, as MPRIS wants it. The buttons in the window play.
 fn step_still(s: State, e: desk.Event) -> Option<Ask> {
-    if s.player.playing || s.player.song == NONE { return .None }
+    if s.playback_running() || s.player.song == NONE { return .None }
     match e {
         .Next => .Some(.Next)
         .Previous => .Some(.Previous)
@@ -113,7 +133,7 @@ fn Host.catch_keys(mut h: Host, mut s: State, c: core.Core, d: desk.Desk, mut cm
             }
             .Stop => {
                 // The next Play begins the song anew, as the specification of MPRIS wants it.
-                if s.player.playing { on(mut s, .Toggle, mut cmds) }
+                if s.playback_running() { on(mut s, .Toggle, mut cmds) }
                 on(mut s, .SeekTo { ms: 0 }, mut cmds)
                 h.stopped = true
             }
@@ -152,13 +172,13 @@ fn Host.keep_nudge(mut h: Host, mut s: State, now: u64) -> bool {
     if h.nudge is .Window { return false }
     if h.nudged_ns == 0 { h.nudged_ns = now }
     let waited = now.saturating_sub(h.nudged_ns)
-    if s.player.song == NONE && (s.lib.songs.is_empty() || waited < SONGLESS_NS) {
+    if !s.shared_transport() && s.player.song == NONE && (s.lib.songs.is_empty() || waited < SONGLESS_NS) {
         if waited > NUDGE_MOST_NS { h.nudge = .Window }
         return false
     }
     let cmds = ui.Cmds.new<Msg>()
-    if !(h.nudge is .PlayPause) && s.player.song != NONE { nudge(mut s, h.nudge, mut cmds) }
-    if !s.player.playing { on(mut s, .Toggle, mut cmds) }
+    if !(h.nudge is .PlayPause) && (s.player.song != NONE || s.shared_transport()) { nudge(mut s, h.nudge, mut cmds) }
+    if !s.playback_running() { on(mut s, .Toggle, mut cmds) }
     h.nudge = .Window
     true
 }

@@ -9,9 +9,10 @@ const HEAD_TALL: f32 = 60.0
 const BAR_THICK: f32 = 3.0
 
 pub fn player_bar(mut v: ui.View<Msg>, s: State, g: Grid, full: bool) {
-    if s.devices.remote() { remote_bar(mut v, s, g); return }
-    let d = Deck.of(g, full)
-    let idle = s.player.song == NONE
+    let d = s.deck(g, full)
+    let remote = s.devices.remote()
+    let playing = s.playback_running()
+    let idle = !remote && s.player.song == NONE
     let quiet = if idle { MUTE } else { TEXT }
     v.stack("player", ui.Box { h: .Fixed { pt: PLAYER_H }, pad: ui.Insets { left: BRINK, top: GUT, right: BRINK, bottom: BRINK } }) { mut v =>
         v.row("in", ui.Box { h: .Fill, style: v.style(panel_look(PANEL, g.panel_r())) }) { mut v =>
@@ -19,22 +20,28 @@ pub fn player_bar(mut v: ui.View<Msg>, s: State, g: Grid, full: bool) {
                 player_cover(mut v, s, d)
                 player_title(mut v, s, d)
             } else { gap(mut v, "lead", d.lead) }
-            let lit = match s.song() {
+            let lit = match s.playback_song() {
                 .Some(song) => song.starred
                 .None => false
             }
             let small = Sign { icon: .Star, ink: quiet }
-            deck_button(mut v, "star", if lit { "Unstar song" } else { "Star song" }, d.small, SMALL_DISC, Sign { icon: if lit { .StarLit } else { .Star }, ..small }, .Star)
+            if !remote || s.device_row != NONE {
+                deck_button(mut v, "star", if lit { "Unstar song" } else { "Star song" }, d.small, SMALL_DISC, Sign { icon: if lit { .StarLit } else { .Star }, ..small }, .Star)
+            }
             deck_button(mut v, "previous", "Previous song", d.small, SMALL_DISC, Sign { icon: .Previous, ..small }, .Previous)
-            deck_button(mut v, "play", if s.player.playing { "Pause" } else { "Play" }, d.play, PLAY_DISC, Sign { icon: if s.player.playing { .Pause } else { .Play }, side: 20.0, ink: if idle { MUTE } else { INK }, rest: if idle { RAISED } else { PAPER } }, .Toggle)
+            deck_button(mut v, "play", if playing { "Pause" } else { "Play" }, d.play, PLAY_DISC, Sign { icon: if playing { .Pause } else { .Play }, side: 20.0, ink: if idle { MUTE } else { INK }, rest: if idle { RAISED } else { PAPER } }, .Toggle)
             deck_button(mut v, "next", "Next song", d.small, SMALL_DISC, Sign { icon: .Next, ..small }, .Next)
-            if d.repeat { repeat_button(mut v, s, d.small, quiet) }
-            if d.repeat || s.player.nap == 0 { deck_button(mut v, "radio", "Start radio from this song", d.small, SMALL_DISC, Sign { icon: .Radio, ..small }, .Radio) }
+            if !remote && d.repeat { repeat_button(mut v, s, d.small, quiet) }
+            if !remote && (d.repeat || s.player.nap == 0) { deck_button(mut v, "radio", "Start radio from this song", d.small, SMALL_DISC, Sign { icon: .Radio, ..small }, .Radio) }
             // Where only one of them has room, a timer that runs is the one to see.
-            if d.repeat || s.player.nap != 0 { nap_button(mut v, s, d.small, quiet) }
+            if !remote && (d.repeat || s.player.nap != 0) { nap_button(mut v, s, d.small, quiet) }
             gap(mut v, "before", 16.0)
             bars(mut v, s, d.bars)
             gap(mut v, "after", 16.0)
+            if s.shared_transport() {
+                shared_readout(mut v, s, d.side + d.small)
+                return
+            }
             let active = s.devices.owner != ""
             deck_button(mut v, "devices", "Devices", d.small, SMALL_DISC, Sign { icon: .Devices, ink: if active { INK } else { TEXT }, rest: if active { PAPER } else { ui.Color.clear() } }, .OpenDevices)
             readout(mut v, s, g, d)
@@ -63,16 +70,17 @@ fn repeat_button(mut v: ui.View<Msg>, s: State, w: f32, ink: ui.Color) {
 }
 
 fn player_cover(mut v: ui.View<Msg>, s: State, d: Deck) {
-    let id = match s.song() {
+    let id = match s.playback_song() {
         .Some(song) => song.cover
         .None => 0
     }
     v.stack("cover", ui.Box { w: .Fixed { pt: d.lead }, h: .Fill, pad: ui.Insets.xy(DECK_PAD, DECK_PAD) }) { mut v =>
-        if s.player.song == NONE {
+        if !s.devices.remote() && s.player.song == NONE {
             bed_round(mut v, RAISED, ART_R)
             return
         }
         cover_round(mut v, s, "art", id, DECK_COVER, ART_R, false)
+        if id == 0 && s.devices.remote() { sign(mut v, .Note, 22.0, SOFT, DECK_COVER, DECK_COVER) }
         // The sign comes up under the pointer, on a veil so it reads over any cover.
         if v.hover_within(v.scope_id()) {
             v.stack("open", ui.Box.fill()) { mut v =>
@@ -82,19 +90,19 @@ fn player_cover(mut v: ui.View<Msg>, s: State, d: Deck) {
             }
         }
         act_round(mut v, "Open now playing", .Still, ART_R, .Open(.Playing))
-        takes(mut v, .Song(s.player.song), .Open(.Playing))
+        if s.playback_row() != NONE { takes(mut v, .Song(s.playback_row()), .Open(.Playing)) }
     }
 }
 
 fn player_title(mut v: ui.View<Msg>, s: State, d: Deck) {
     v.stack("song", wide(d.title)) { mut v =>
-        let .Some(song) = s.song() else { return }
-        let fault = match s.lib.songs.get_view(s.player.refused.to_u64()) {
+        let .Some(song) = s.playback_song() else { return }
+        let fault = if s.devices.remote() { Fault.Fine } else { match s.lib.songs.get_view(s.player.refused.to_u64()) {
             .Some(lost) => lost.fault
             .None => song.fault
-        }
+        } }
         let most = d.title - 12.0
-        let load = Load.Song(s.player.song)
+        let load = Load.Song(s.playback_row())
         // The title opens its album, the artist the artist's page.
         let title = Link { x: 2.0, y: 20.0, most, h: 24.0, pt: 14.0, face: MEDIUM, ink: PAPER, bright: PAPER, focus: s.focus }
         name_or_link(mut v, "title", song.title, title, load, if song.album_ix == NONE { .None } else { .Some(.Album { ix: song.album_ix }) })
@@ -111,40 +119,38 @@ const CANVAS_TICKS: u64 = 240
 fn bars(mut v: ui.View<Msg>, s: State, w: f32) {
     let n = (w / TICK).to_u64()
     let p = s.player
-    let length = p.length_ms
-    let on = length > 0 && p.song != NONE
+    let length = s.playback_length()
+    let has_song = p.song != NONE || s.devices.remote()
+    let on = length > 0 && has_song
+    let decoded = !s.spectating()
     let share: f32 = if on { s.shown_ms().to_f32() / length.to_f32() } else { 0.0 }
     let lit = (share * n.to_f32()).to_u64()
-    let ready = std.num.max<u64>(p.buffered.to_u64() * n / 1000, lit)
+    let ready = if decoded { std.num.max<u64>(p.buffered.to_u64() * n / 1000, lit) } else { n }
     let hint: Option<u64> = match s.hint {
         .Some(at) if on && s.seeking is .None => .Some(std.num.min<u64>((at * n.to_f32()).to_u64(), n - 1))
         _ => .None
     }
-    let want = if is_whole(p.peaks, p.buffered) { Shaping.of(p.peaks, n) } else { UNSHAPED }
+    let want = if decoded && is_whole(p.peaks, p.buffered) { Shaping.of(p.peaks, n) } else { UNSHAPED }
     // The bars take their final height in one move once the whole song is known, and another song starts with its own.
     let top = "top"
     let curve = "curve"
-    if !p.peaks.is_empty() {
+    if decoded && !p.peaks.is_empty() {
         top.push_u64(p.song.to_u64())
         curve.push_u64(p.song.to_u64())
     }
     let shape = Shaping { top: v.spring(top, want.top, SLIDE), curve: v.spring(curve, want.curve, SLIDE) }
     v.stack("bars", wide(w)) { mut v =>
-        act(mut v, "Seek", .Still, .Wake)
-        v.describe(if on { 0 } else { ui.DISABLED }, "${clock(s.shown_ms() / 1000)} / ${clock(length / 1000)}")
-        if on {
-            v.on_drag() { e =>
-                match e.kind {
-                    .Start | .Move => .Some(.Seek { to: e.ratio_x(), held: true })
-                    .End => .Some(.Seek { to: e.ratio_x(), held: false })
-                    .Cancel => .Some(.SeekCancel)
-                }
+        if s.shared_transport() {
+            // Dropping an old pointer capture after a skip must never reposition the next track.
+            let d = s.devices
+            v.stack("seek-${d.owner}-${d.play_id}-${d.index}-${d.song_id}", ui.Box.fill()) { mut v =>
+                seek_handle(mut v, s, length, on)
             }
-        }
+        } else { seek_handle(mut v, s, length, on) }
         v.row("ticks", ui.Box.fill()) { mut v =>
             v.decorative()
             // With no song there is nothing to draw, not even a line.
-            let from: u64 = if s.player.song == NONE { n } else { 0 }
+            let from: u64 = if has_song { 0 } else { n }
             while from < n {
                 let to = std.num.min<u64>(from + CANVAS_TICKS, n)
                 let part = from / CANVAS_TICKS
@@ -152,7 +158,7 @@ fn bars(mut v: ui.View<Msg>, s: State, w: f32) {
                     v.canvas_static("ink", ui.Size { w: (to - from).to_f32() * TICK, h: DECK_H }) { mut c =>
                         for i in from..to {
                             let x = (i - from).to_f32() * TICK + BAR_THICK * 0.5
-                            let tall_ = std.num.max<f32>(std.f32.round(shape.height(bar_level(p.peaks, n, i)) * BAR_MOST), BAR_LEAST)
+                            let tall_ = if decoded { std.num.max<f32>(std.f32.round(shape.height(bar_level(p.peaks, n, i)) * BAR_MOST), BAR_LEAST) } else { 10.0 }
                             let head = on && i == lit
                             let ink = if head || i < lit { PAPER } else if hint == Option<u64>.Some(i) { TEXT } else if i < ready { MUTE } else { LINE }
                             let h = if head { HEAD_TALL } else if hint == Option<u64>.Some(i) { BAR_MOST } else { tall_ }
@@ -173,6 +179,20 @@ fn bars(mut v: ui.View<Msg>, s: State, w: f32) {
                 .Move => .Send(.Hint(.Some(std.num.clamp<f32>(e.x / std.num.max<f32>(e.rect.w, 1.0), 0.0, 1.0))))
                 .Leave => .Send(.Hint(.None))
                 _ => .Pass
+            }
+        }
+    }
+}
+
+priv fn seek_handle(mut v: ui.View<Msg>, s: State, length: u64, on: bool) {
+    act(mut v, "Seek", .Still, .Wake)
+    v.describe(if on { 0 } else { ui.DISABLED }, "${clock(s.shown_ms() / 1000)} / ${clock(length / 1000)}")
+    if on {
+        v.on_drag() { e =>
+            match e.kind {
+                .Start | .Move => .Some(.Seek { to: e.ratio_x(), held: true })
+                .End => .Some(.Seek { to: e.ratio_x(), held: false })
+                .Cancel => .Some(.SeekCancel)
             }
         }
     }
@@ -251,6 +271,46 @@ fn volume(mut v: ui.View<Msg>, s: State, w: f32) {
         match e.kind {
             .Wheel { dy, .. } => .Send(.VolumeBy(if dy > 0.0 { -VOLUME_STEP } else { VOLUME_STEP }))
             _ => .Pass
+        }
+    }
+}
+
+/// Time and volume stay on the right. The destination below them opens the picker even while paused.
+fn shared_readout(mut v: ui.View<Msg>, s: State, w: f32) {
+    let d = s.devices
+    let text = if d.target == "" { output_text(d) }
+        else if d.joining { "Adding ${d.name(d.target)}…" } else { "Moving to ${d.name(d.target)}…" }
+    let shown = match s.hint {
+        .Some(at) if s.seeking is .None => (at * d.duration.to_f32()).to_u64()
+        _ => s.shown_ms()
+    }
+    let elapsed = clock(shown / 1000)
+    let total = if d.duration == 0 { "—" } else { clock(d.duration / 1000) }
+    let width = w - MARGIN_SIDE
+    let numbers = std.num.max<f32>(clock_width(mut v, total) * 2.0 + 24.0, 106.0)
+    v.col("read", ui.Box { w: .Fixed { pt: w }, h: .Fill, pad: ui.Insets { top: 6.0, right: MARGIN_SIDE } }) { mut v =>
+        v.row("times", fixed(width, 36.0)) { mut v =>
+            let here = clock_width(mut v, elapsed) + 14.0
+            line_in(mut v, "now", elapsed, TIME_PT, MEDIUM, PAPER, here, 36.0, .Left)
+            line_in(mut v, "length", total, TIME_PT, REGULAR, SOFT, numbers - here, 36.0, .Left)
+            let id = s.volume_output()
+            for peer in d.devices {
+                if peer.id == id && s.device_allows("volume", id) {
+                    let silent = peer.volume == 0
+                    icon_button(mut v, "mute", if silent { "Unmute ${d.name(id)}" } else { "Mute ${d.name(id)}" }, 36.0, 36.0, Sign { icon: if silent { .Muted } else { .Speaker }, ink: TEXT, side: 18.0 }, .Mute)
+                    output_volume(mut v, s, id, peer.volume.to_u64(), width - numbers - 36.0, 36.0)
+                }
+            }
+        }
+        v.stack("devices", fixed(width, 36.0)) { mut v =>
+            bed_round(mut v, RAISED, 18.0)
+            v.row("output", ui.Box { align: .Center, ..ui.Box.fill() }) { mut v =>
+                v.decorative()
+                sign(mut v, .Devices, 18.0, PAPER, 40.0, 36.0)
+                words(mut v, "name", text, 13.0, MEDIUM, PAPER, width - 76.0, 36.0)
+                app.icon(mut v, "arrow", .Down, 16.0, SOFT, ui.StyleId.none())
+            }
+            act_round(mut v, "$text. Choose devices", .Dark, 18.0, .OpenDevices)
         }
     }
 }

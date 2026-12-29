@@ -36,6 +36,7 @@ pub struct Playback {
     pub epoch: u64 = 0
     pub at: u64 = 0
     pub start: u64 = 0
+    pub resume_at: u64 = 0
     pub deadline: u64 = 0
     pub playing: bool = false
     pub joining: bool = false
@@ -99,6 +100,7 @@ priv fn playback_of(body: [u8]) -> Playback fails { Error } {
             else if is_key(k, "epoch") { s.epoch = num_u64(mut p)? }
             else if is_key(k, "at") { s.at = num_u64(mut p)? }
             else if is_key(k, "start") { s.start = num_u64(mut p)? }
+            else if is_key(k, "resumeAt") { s.resume_at = num_u64(mut p)? }
             else if is_key(k, "deadline") { s.deadline = num_u64(mut p)? }
             else if is_key(k, "playing") { s.playing = flag(mut p)? }
             else if is_key(k, "joining") { s.joining = flag(mut p)? }

@@ -9,6 +9,12 @@ struct DeviceJob {
     form: str
 }
 
+struct DeviceIntent {
+    op: str
+    extra: str
+    play_id: str
+}
+
 pub struct DeviceView {
     pub enabled: bool = false
     pub notice: str = ""
@@ -17,6 +23,11 @@ pub struct DeviceView {
     pub target: str = ""
     pub title: str = ""
     pub artist: str = ""
+    pub song_id: str = ""
+    pub rate: f64 = 1.0
+    pub joining: bool = false
+    pub play_id: str = ""
+    pub index: u64 = 0
     pub playing: bool = false
     pub position: u64 = 0
     pub duration: u64 = 0
@@ -61,6 +72,14 @@ struct DeviceLink {
     heard: u64 = 0
     retry: u64 = 0
     latency: u64 = 90_000
+    sampled: u64 = 0
+    probe_after: u64 = 0
+    resume_at: u64 = 0
+    pausing: str = ""
+    calibrate_at: u64 = 0
+    lost_owner: bool = false
+    corrections: u64 = 0
+    seek_lead: u64 = 0
     offset: i64 = 0
     posted: u64 = 0
     revision: u64 = 0
@@ -73,7 +92,8 @@ struct DeviceLink {
     primed: str = ""
     started: str = ""
     sought: u64 = 0
-    pending: str = ""
+    pending: Vec<DeviceIntent> = []
+    detached: bool = false
     claim: str = ""
 }
 
@@ -106,6 +126,10 @@ priv fn DeviceLink.server_now(l: DeviceLink, ms: u64) -> u64 { std.num.max(0, ms
 
 fn DeviceLink.nap_ms(l: DeviceLink, ms: u64) -> u64 {
     let s = l.live
+    if l.resume_at != 0 {
+        return std.num.clamp<u64>(l.resume_at.saturating_sub(l.server_now(ms)), 1, 60)
+    }
+    if l.calibrate_at > ms { return std.num.min<u64>(l.calibrate_at - ms, 100) }
     if s.target == "" { return 250 }
     if s.target == s.me && l.started != s.transfer && s.start > 0 {
         return std.num.clamp<u64>(s.start.saturating_sub(l.server_now(ms)), 2, 50)
@@ -113,19 +137,30 @@ fn DeviceLink.nap_ms(l: DeviceLink, ms: u64) -> u64 {
     50
 }
 
-priv fn DeviceLink.position(l: DeviceLink, ms: u64) -> u64 {
+fn DeviceLink.position(l: DeviceLink, ms: u64, local_length: u64 = 0) -> u64 {
     let s = l.live
     let pos = s.position
-    if s.playing { pos += (l.server_now(ms).saturating_sub(s.at).to_f64() * std.num.clamp(s.rate, 0.25, 4.0)).to_u64() }
+    if s.playing { pos += (l.server_now(ms).saturating_sub(std.num.max(s.at, s.resume_at)).to_f64() * std.num.clamp(s.rate, 0.25, 4.0)).to_u64() }
+    // A skip can arrive before the new duration. Mind treats a seek at or
+    // beyond the local end as Next, including a seek with decoder lead time.
+    if local_length > 0 { pos = std.num.min(pos, local_length - 1) }
     if s.duration > 0 { std.num.min(pos, s.duration.saturating_sub(1)) } else { pos }
 }
 
 priv fn DeviceLink.view_of(l: DeviceLink, ms: u64) -> DeviceView {
     let s = l.live
+    let song_id = ""
+    let index: u64 = 0
+    for id in s.queue.split(",") {
+        if index == s.index { song_id = id.clone(); break }
+        index += 1
+    }
     DeviceView {
         enabled: l.enabled, notice: if l.notice != "" { l.notice.clone() } else { s.problem.clone() },
         me: s.me.clone(), owner: s.owner.clone(), target: s.target.clone(), title: s.title.clone(), artist: s.artist.clone(),
-        playing: s.playing, position: l.position(ms), duration: s.duration, measured: ms,
+        song_id: move song_id, rate: s.rate, joining: s.joining, play_id: s.play_id.clone(), index: s.index,
+        playing: s.playing, position: l.position(ms), duration: s.duration,
+        measured: ms + s.resume_at.saturating_sub(l.server_now(ms)),
         devices: s.devices.clone(), outputs: s.outputs.clone()
     }
 }
@@ -136,7 +171,7 @@ priv fn Core.device_send(c: Core, mut l: DeviceLink, op: str, extra: str) {
     let s = l.live
     let form = if op == "session" {
         let name = if std.os.target() is .Linux { "Linux" } else { "Mac" }
-        "name=Crinkle%20%28$name%29&app=Crinkle&key=${l.key}$extra"
+        "name=Crinkle%20%28$name%29&app=Crinkle&timed=1&key=${l.key}$extra"
     } else {
         "op=$op&key=${l.key}&epoch=${s.epoch}&seq=${s.seq}$extra"
     }
@@ -180,7 +215,7 @@ priv fn Core.device_publish(c: Core, mut r: Runner, now: Now) {
     let rows: Vec<u32> = []
     for e in q.list { rows.push(e.song) }
     let p = r.mind.player()
-    let body = c.device_queue(rows, q.at, p.position(now.ms), p.playing, p.repeat, r.mind.counted)
+    let body = c.device_queue(rows, q.at, device_position(r, p, now.ms), p.playing, p.repeat, r.mind.counted)
     if body == "" {
         r.link.notice = "Choose a queue from this server first."
         r.link.dirty = true
@@ -188,6 +223,7 @@ priv fn Core.device_publish(c: Core, mut r: Runner, now: Now) {
         return
     }
     if p.entry == r.link.entry && r.link.entry != 0 { body.push("&edit=1") }
+    body.push("&sampleAt=${r.link.server_now(now.ms)}")
     let op = if r.link.live.owner == "" { "share" } else { "publish" }
     r.link.revision = q.rev
     r.link.entry = p.entry
@@ -196,9 +232,18 @@ priv fn Core.device_publish(c: Core, mut r: Runner, now: Now) {
 }
 
 priv fn Mind.local_control(mut m: Mind, move cmd: Command, now: Now) {
-    m.obey(move cmd, now)
     // Only commands submitted by the UI count towards its acknowledgement.
-    m.obeyed -= 1
+    apply_control(mut m, move cmd, now, true)
+}
+
+priv fn pause_here(mut r: Runner, now: Now) {
+    let s = r.link.live
+    if s.owner == "" { return }
+    r.link.pausing = s.play_id.clone()
+    if !s.includes(s.me) { return }
+    r.link.resume_at = 0
+    r.link.calibrate_at = 0
+    if r.mind.playing { r.mind.local_control(.Pause, now) }
 }
 
 fn Core.device_command(c: Core, mut r: Runner, cmd: Command, now: Now) -> bool {
@@ -222,19 +267,27 @@ fn Core.device_command(c: Core, mut r: Runner, cmd: Command, now: Now) -> bool {
         r.link.notice = ""
         r.link.dirty = true
         if op == "share" {
+            if r.link.live.owner != "" { return true }
             r.link.blocked = false
             if !r.link.busy { c.device_publish(mut r, now) }
             return true
         }
         let extra = "&target=$target&move=${r.link.live.transfer}&volume=$value&position=$value"
         if op == "end" { r.link.blocked = true }
+        if op == "pause" { pause_here(mut r, now) }
         c.device_action(mut r.link, op, extra)
         return true
     }
     if cmd is .Play { .. } | .Toggle | .Resume | .Next | .Previous | .Jump(_) | .Shuffle { .. } | .Radio(_) { r.link.blocked = false }
-    if !r.link.silent() { return false }
+    if !r.link.silent() {
+        // Removing the other output does not cancel the shared countdown.
+        // Its survivor is locally paused until the alarm, even for Toggle.
+        if r.link.live.outputs.len() < 2 && r.link.resume_at == 0 && r.link.pausing == "" { return false }
+        if !(cmd is .Toggle | .Resume | .Pause | .SeekTo(_) | .SeekBy(_) | .Next | .Previous) { return false }
+    }
     let pos = r.link.position(now.ms)
     let playing = r.link.live.playing
+    if cmd is .Pause || cmd is .Toggle && playing { pause_here(mut r, now) }
     match cmd {
         .Toggle => c.device_action(mut r.link, if playing { "pause" } else { "play" }, "")
         .Pause => c.device_action(mut r.link, "pause", "")
@@ -268,10 +321,43 @@ fn Core.device_command(c: Core, mut r: Runner, cmd: Command, now: Now) -> bool {
     true
 }
 
-/// Retain the latest intent while a preceding request (usually progress) is in flight.
+/// Preserve a pause followed immediately by a membership edit or a volume
+/// change. Only adjacent seeks on the same track supersede one another.
 priv fn Core.device_action(c: Core, mut l: DeviceLink, op: str, extra: str) {
-    if l.busy { l.pending = "$op$extra" }
-    else { c.device_send(mut l, op, extra) }
+    if !l.busy && l.pending.is_empty() { c.device_send(mut l, op, extra); return }
+    let n = l.pending.len()
+    if op == "seek" && n > 0 && l.pending[n-1].op == op && l.pending[n-1].play_id == l.live.play_id {
+        l.pending[n-1].extra = extra.clone()
+        return
+    }
+    if n >= 16 {
+        if op == "pause" || op == "cancel" { l.pending.clear() }
+        else { l.notice = "Still applying the previous changes."; l.dirty = true; return }
+    }
+    l.pending.push(DeviceIntent { op: op.clone(), extra: extra.clone(), play_id: l.live.play_id.clone() })
+}
+
+/// A disconnected headphone must not cause an automatic speaker restart.
+fn Core.device_detach(c: Core, mut r: Runner) {
+    let s = r.link.live
+    if !r.link.enabled || s.me == "" { return }
+    let target = s.me.clone()
+    let ticket = s.transfer.clone()
+    let incoming = s.target == s.me
+    let grouped = s.includes(s.me) && s.outputs.len() > 1
+    if !incoming && !grouped && !(s.includes(s.me) && r.link.resume_at != 0) { return }
+    r.link.detached = true
+    r.link.resume_at = 0
+    r.link.calibrate_at = 0
+    r.link.pausing = ""
+    r.link.pending.clear()
+    if incoming { c.device_action(mut r.link, "fail", "&move=$ticket") }
+    else if grouped { c.device_action(mut r.link, "leave", "&target=$target") }
+    else {
+        // The final output cannot leave. Cancel its pending start by pausing.
+        r.link.pausing = r.link.live.play_id.clone()
+        c.device_action(mut r.link, "pause", "")
+    }
 }
 
 fn Core.device_reply(c: Core, mut r: Runner, generation: u64, op: str, sent: u64, move data: nav.Playback, now: Now) {
@@ -282,8 +368,9 @@ fn Core.device_reply(c: Core, mut r: Runner, generation: u64, op: str, sent: u64
             let saved = r.link.saved.clone()
             let account = r.link.account.clone()
             let serial = r.link.serial
+            let former = r.link.lost_owner || r.link.live.me != "" && r.link.live.me == r.link.live.owner
             c.device_off(mut r, now)
-            r.link = DeviceLink { enabled: true, generation: r.link.generation, saved, account, serial }
+            r.link = DeviceLink { enabled: true, generation: r.link.generation, saved, account, serial, lost_owner: former }
         }
         r.link.retry = now.ms + (if op == "session" { 30_000 } else { 2500 })
         r.link.notice = data.error.clone()
@@ -293,14 +380,32 @@ fn Core.device_reply(c: Core, mut r: Runner, generation: u64, op: str, sent: u64
     if op == "session" {
         r.link.key = std.mem.replace(mut data.key, "")
         r.link.verified = now.ms
-        r.link.latency = 90_000
+        if data.me != r.link.live.me {
+            // Login includes discovery and authentication. Replace this provisional
+            // estimate with an immediate request before the next transport.
+            r.link.offset = data.at.to_i64() - (sent + now.ms.saturating_sub(sent) / 2).to_i64()
+            r.link.latency = 90_000
+            r.link.probe_after = 0
+            r.link.level_seq = 0
+        }
     }
     if r.link.live.me != "" && data.me != r.link.live.me && op != "session" { return }
+    // A superseded reply can release its worker, but its clock sample and
+    // errors belong to the old state as well.
+    if data.me == r.link.live.me && (data.rev < r.link.live.rev || data.rev == r.link.live.rev && data.at < r.link.live.at) { return }
     r.link.heard = now.ms
     r.link.retry = 0
     let elapsed = now.ms.saturating_sub(sent)
-    if op != "watch" && elapsed <= r.link.latency {
+    // The local clock can stop in sleep. A just-received server timestamp
+    // already ahead of our estimate is a lower bound on the new offset.
+    if data.at > r.link.server_now(now.ms) + 25 {
+        r.link.offset = data.at.to_i64() - now.ms.to_i64()
+        r.link.latency = 90_000
+        r.link.probe_after = 0
+    }
+    if op != "watch" && op != "session" && elapsed < 1500 && (elapsed <= r.link.latency || now.ms >= r.link.sampled + 45_000) {
         r.link.latency = elapsed
+        r.link.sampled = now.ms
         r.link.offset = data.at.to_i64() - (sent + elapsed / 2).to_i64()
     }
     if data.error != "" {
@@ -309,14 +414,21 @@ fn Core.device_reply(c: Core, mut r: Runner, generation: u64, op: str, sent: u64
         if op != "progress" && op != "confirm" && op != "claim" { r.link.notice = data.error.clone() }
         r.link.dirty = true
     } else if op == "session" || op == "confirm" || op == "move" || op == "join" { r.link.notice = "" }
-    if data.rev < r.link.live.rev && data.me == r.link.live.me { return }
     let was = r.link.live
+    // Confirmation or promotion alone must not replay a previous seek.
+    let changed = data.seq != was.seq || data.me != was.me
     let old_output = was.me != "" && (was.includes(was.me) || was.target == was.me && was.transfer != "" && was.transfer == r.link.loaded)
     let output = data.includes(data.me)
     let receiver = data.target == data.me
-    if !output && !receiver && old_output && !(was.me == was.owner && was.me != "" && data.action == "end") {
+    if !output && !receiver && (old_output || r.link.lost_owner && data.owner != "") && !(was.me == was.owner && was.me != "" && data.action == "end") {
         r.mind.local_control(.Pause, now)
     }
+    r.link.lost_owner = false
+    if data.me != was.me || data.play_id != r.link.pausing || !data.playing { r.link.pausing = "" }
+    if changed || !output || !data.playing || r.link.pausing != "" { r.link.resume_at = 0; r.link.calibrate_at = 0 }
+    if changed || !output { r.link.seek_lead = 0 }
+    if !output && !receiver { r.link.detached = false }
+    if old_output && !output { r.link.synced = 0; r.link.sought = 0 }
     if data.transfer != was.transfer {
         r.link.ready = ""
         r.link.primed = ""
@@ -324,20 +436,36 @@ fn Core.device_reply(c: Core, mut r: Runner, generation: u64, op: str, sent: u64
         if data.transfer != "" && data.owner == data.me { r.link.posted = 0 }
         r.link.started = ""
         r.link.loaded = ""
+        r.link.corrections = 0
     }
     if data.epoch != was.epoch || data.me != was.me {
-        r.link.pending = ""
+        // Membership controls and seeks refer to the old group. A waiting
+        // pause still belongs to the same occurrence after leader promotion.
+        r.link.pending.clear()
         r.link.posted = 0
         if data.owner == data.me && was.owner != data.me {
-            r.link.revision = r.mind.queue.rev
-            r.link.entry = r.mind.player().entry
+            // Promotion may race the native transition. Binding the next key
+            // to the previous play would mark a duplicate as a queue edit.
+            let aligned = output && r.mind.queue.at == data.index
+            r.link.revision = if aligned { r.mind.queue.rev } else { 0 }
+            r.link.entry = if aligned { r.mind.player().entry } else { 0 }
         }
     }
-    let changed = data.seq != was.seq || data.epoch != was.epoch
     let from_remote = data.action == "replace" || data.action == "skip" || data.action == "previous" || data.action == "next"
     let control = data.action == "play" || data.action == "pause" || data.action == "seek"
+    // A single watch can include the former leader's final publish as well
+    // as our promotion. Apply that sequence before becoming the authority.
+    let promoted = old_output && was.owner != was.me && data.owner == data.me
+    let same = old_output && data.queue == was.queue && data.index == was.index && data.play_id == was.play_id
+    // A native transition and the leader's update can cross. Adopt a matching
+    // advance, but restore the previous entry if a control still addresses it.
+    // Adjacent entries can name the same song.
+    let here = r.mind.queue.at == data.index && r.mind.song() != NO_SONG
+    let follow = output && (changed && (control || from_remote || data.me != data.owner || promoted) ||
+        promoted && !here && (!data.playing || data.resume_at != 0))
+    let adopted = here && old_output && data.action == "publish" && was.queue == data.queue && data.index != was.index
     let reload = receiver && data.transfer != was.transfer ||
-        output && changed && (data.me != data.owner || from_remote) && (data.queue != was.queue || data.index != was.index || data.play_id != was.play_id || !old_output)
+        follow && !adopted && (!same || !here && (control || !data.playing))
     r.link.live = move data
     r.link.dirty = true
     if reload {
@@ -347,21 +475,29 @@ fn Core.device_reply(c: Core, mut r: Runner, generation: u64, op: str, sent: u64
             r.link.notice = "Pause local playback before moving music here."
             return
         }
-        if !c.device_load(mut r, now) {
+        if !c.device_load(mut r, now, same && !receiver) {
             if receiver { c.device_action(mut r.link, "fail", "&move=${r.link.live.transfer}") }
             else { r.mind.local_control(.Pause, now) }
             r.link.notice = "This queue or playback speed is unavailable here."
             return
         }
     }
-    if output && changed && (control || from_remote || r.link.silent()) {
-        let pos = r.link.position(now.ms)
-        if !reload && (r.link.live.action == "seek" || distance_ms(r.mind.position(), pos) > 300) {
+    if follow && (here || reload) && !r.link.detached && r.link.pausing == "" {
+        let pos = r.link.position(now.ms, r.mind.player().length_ms)
+        let hold = r.link.live.playing && r.link.live.resume_at > r.link.server_now(now.ms)
+        r.link.resume_at = if hold { r.link.live.resume_at } else { 0 }
+        if hold || !r.link.live.playing || reload { r.link.entry = r.mind.player().entry }
+        if (!r.link.live.playing || hold) && r.mind.playing { r.mind.local_control(.Pause, now) }
+        let tolerance: u64 = if !r.link.live.playing || hold { 8 } else { 90 }
+        // The audio device can consume a final buffered block after Pause.
+        // Flush it with the exact shared cursor even if Mind was within 8 ms.
+        if !reload && (!r.link.live.playing || r.link.live.action == "seek" || distance_ms(device_position(r, r.mind.player(), now.ms), pos) > tolerance) {
             r.mind.local_control(.SeekTo(pos), now)
+            r.link.sought = now.ms
         }
-        if r.mind.playing != r.link.live.playing {
-            if r.link.live.playing { r.mind.local_control(.Resume, now) } else { r.mind.local_control(.Pause, now) }
-        }
+        if !hold && r.link.live.playing && !r.mind.playing { r.mind.local_control(.Resume, now) }
+        if !hold && r.link.live.playing && r.link.live.outputs.len() > 1 { r.link.calibrate_at = now.ms + 220 }
+        r.link.synced = now.ms
         r.link.posted = now.ms
         if from_remote { r.link.revision = 0 }
     }
@@ -376,7 +512,7 @@ fn Core.device_reply(c: Core, mut r: Runner, generation: u64, op: str, sent: u64
 
 priv fn distance_ms(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
 
-priv fn Core.device_load(c: Core, mut r: Runner, now: Now) -> bool {
+priv fn Core.device_load(c: Core, mut r: Runner, now: Now, restore: bool) -> bool {
     let s = r.link.live
     if s.rate != 1.0 || s.queue == "" { return false }
     let songs: Vec<u32> = c.songs.with_mutex { mut held =>
@@ -390,23 +526,38 @@ priv fn Core.device_load(c: Core, mut r: Runner, now: Now) -> bool {
         }) } else { [] }
     }
     if songs.len() <= s.index { return false }
-    let pos = r.link.position(now.ms)
     let old = r.mind.position()
     soak(mut r.mind, now)
     forget_answers(mut r.mind)
-    r.mind.queue.replace(songs, s.index, "devices", false, old)
+    // Keep the original keys and undo history when returning to the held entry.
+    let reuse = restore && songs.len() == r.mind.queue.len()
+    if reuse {
+        for i in 0..songs.len() {
+            if songs[i] != r.mind.queue.list[i].song { reuse = false; break }
+        }
+    }
+    if reuse {
+        let key = r.mind.queue.list[s.index].key
+        let _ = r.mind.queue.jump(key)
+    } else { r.mind.queue.replace(songs, s.index, "devices", false, old) }
+    cue_device(mut r, now)
+    true
+}
+
+priv fn cue_device(mut r: Runner, now: Now) {
+    let s = r.link.live
+    let song = r.mind.song()
+    let pos = r.link.position(now.ms, length(r.mind, song))
     r.mind.playing = false
     r.mind.chosen = true
     r.mind.refused = NO_SONG
     r.mind.fails = 0
-    let song = r.mind.song()
     forgive(mut r.mind, song)
     start(mut r.mind, pos)
     r.mind.counted = s.counted
     r.mind.local_control(.Repeat(s.repeat == "one"), now)
     r.link.loaded = s.transfer.clone()
     r.link.sought = now.ms
-    true
 }
 
 fn Core.device_tick(c: Core, mut r: Runner, now: Now) needs { std.sys.Net } {
@@ -433,32 +584,89 @@ fn Core.device_tick(c: Core, mut r: Runner, now: Now) needs { std.sys.Net } {
 
 priv fn Core.device_pump(c: Core, mut r: Runner, now: Now) {
     let ms = now.ms
+    // A final Ended/Began from the old decoder can be delivered just after
+    // Pause. Restore the held key only while that exact entry is still there.
+    let live = r.link.live
+    let q = r.mind.queue
+    if !r.link.detached && !r.mind.playing && (r.link.resume_at != 0 || !live.playing && live.outputs.len() > 1) &&
+        live.includes(live.me) && q.at != live.index && live.index < q.len() && q.list[live.index].key == r.link.entry {
+        soak(mut r.mind, now)
+        forget_answers(mut r.mind)
+        let _ = r.mind.queue.jump(r.link.entry)
+        cue_device(mut r, now)
+    }
+    // A long poll, a volume command, or an unrelated request must never
+    // delay the local alarm. A newer pause/removal clears it in device_reply.
+    let server = r.link.server_now(ms)
+    if r.link.resume_at != 0 && server >= r.link.resume_at {
+        r.link.resume_at = 0
+        if !r.link.detached && r.link.pausing == "" && r.link.live.playing && r.link.live.includes(r.link.live.me) &&
+            r.mind.queue.at == r.link.live.index && r.mind.player().entry == r.link.entry {
+            let target = r.link.position(ms, r.mind.player().length_ms)
+            if distance_ms(r.mind.player().position(ms), target) > 45 {
+                r.mind.local_control(.SeekTo(target), now)
+                r.link.sought = ms
+            }
+            if !r.mind.playing { r.mind.local_control(.Resume, now) }
+            r.link.calibrate_at = ms + 220
+            r.link.synced = ms
+            r.link.posted = ms
+        }
+    }
     let p = r.mind.player()
     let volume = percent(p)
     if ms < r.link.retry { return }
-    if r.link.key == "" || ms > r.link.verified + 220_000 {
-        if !r.link.busy { c.device_send(mut r.link, "session", "&volume=$volume") }
-        return
-    }
-    if !r.link.watching {
+    // Keep the watch armed even while a start or another request is pending.
+    // It is how a pause or removal reaches us before the alarm goes off.
+    if r.link.key != "" && !r.link.watching {
         let since = r.link.live.rev
         c.device_send(mut r.link, "watch", "&since=$since")
     }
     if r.link.busy { return }
-    if r.link.pending != "" {
-        let pending = std.mem.replace(mut r.link.pending, "")
-        let cut = pending.find("&") ?? pending.len()
-        c.device_send(mut r.link, pending[..cut], pending[cut..])
+    if r.link.key == "" || ms > r.link.verified + 220_000 {
+        c.device_send(mut r.link, "session", "&volume=$volume")
+        return
+    }
+    while !r.link.pending.is_empty() {
+        let op = r.link.pending[0].op.clone()
+        let extra = r.link.pending[0].extra.clone()
+        let stale = (op == "seek" || op == "pause" || op == "play") && r.link.pending[0].play_id != r.link.live.play_id
+        r.link.pending.drop_front(1)
+        if stale { continue }
+        c.device_send(mut r.link, op, extra)
         return
     }
     let s = r.link.live
+    if r.link.pausing != "" {
+        if s.play_id == r.link.pausing && s.playing && s.owner != "" {
+            c.device_send(mut r.link, "pause", "")
+            return
+        }
+        r.link.pausing = ""
+    }
+    if r.link.detached {
+        if s.outputs.len() > 1 && s.includes(s.me) {
+            let fields = "&target=${s.me}"
+            c.device_send(mut r.link, "leave", fields)
+            return
+        }
+        if s.target == s.me { return }
+        r.link.detached = false
+    }
+    // Membership changes and queued controls must still go through above.
+    if r.link.resume_at != 0 { return }
     let playing = if p.playing { "1" } else { "0" }
-    let pos = p.position(ms)
-    let want = r.link.position(ms)
+    let pos = device_position(r, p, ms)
+    let want = r.link.position(ms, p.length_ms)
     let distance = distance_ms(pos, want)
+    if r.link.probe_after == 0 || ms >= r.link.probe_after && s.outputs.len() > 1 && s.target == "" {
+        r.link.probe_after = ms + 30_000
+        c.device_send(mut r.link, "read", "")
+        return
+    }
     if s.target == s.me && s.me != "" {
         let ticket = "&move=${s.transfer}"
-        if p.no_output || p.refused != NO_SONG || r.link.loaded != s.transfer {
+        if p.no_output || p.refused != NO_SONG || r.link.loaded != s.transfer || r.mind.queue.at != s.index {
             c.device_send(mut r.link, "fail", ticket)
             return
         }
@@ -469,28 +677,35 @@ priv fn Core.device_pump(c: Core, mut r: Runner, now: Now) {
             }
             return
         }
-        let server = r.link.server_now(ms)
         if server < s.start {
             // Seek while paused so the decoder can fill ahead of the scheduled start.
             if r.link.primed != s.transfer {
                 r.link.primed = s.transfer.clone()
-                let cue = r.link.position(ms + s.start - server)
-                if distance_ms(pos, cue) > 35 { r.mind.local_control(.SeekTo(cue), now) }
+                let cue = r.link.position(ms + s.start - server, p.length_ms)
+                if distance_ms(pos, cue) > 8 { r.mind.local_control(.SeekTo(cue), now) }
             }
             return
         }
         if r.link.started != s.transfer {
             r.link.started = s.transfer.clone()
-            if distance > 100 { r.mind.local_control(.SeekTo(want), now) }
+            if distance > 32 { r.mind.local_control(.SeekTo(want), now) }
             if s.playing { r.mind.local_control(.Resume, now) }
             r.link.sought = ms
             return
         }
-        if distance > 450 && ms > r.link.sought + 550 {
-            r.mind.local_control(.SeekTo(want), now)
-            r.link.sought = ms
-        } else if distance < 600 && p.playing == s.playing && (!s.playing || p.moving) && ms > r.link.sought + 90 {
-            c.device_send(mut r.link, "confirm", "$ticket&position=$pos&playing=$playing")
+        if p.playing == s.playing && (!s.playing || p.moving) && ms > r.link.sought + 90 {
+            let tolerance: u64 = if s.playing && r.link.corrections >= 2 { 55 } else { 30 }
+            if distance <= tolerance {
+                c.device_send(mut r.link, "confirm", "$ticket&position=$pos&playing=$playing&sampleAt=$server")
+            } else if r.link.corrections < 2 {
+                let lead = if s.playing && r.link.corrections > 0 { std.num.min<u64>(500, want.saturating_sub(pos)) } else { 0 }
+                r.mind.local_control(.SeekTo(r.link.position(ms + lead, p.length_ms)), now)
+                r.link.corrections += 1
+                r.link.sought = ms
+            } else {
+                r.mind.local_control(.Pause, now)
+                c.device_send(mut r.link, "fail", ticket)
+            }
         }
         return
     }
@@ -508,24 +723,56 @@ priv fn Core.device_pump(c: Core, mut r: Runner, now: Now) {
         if p.playing && !r.link.blocked { c.device_publish(mut r, now) }
         return
     }
+    // The decoder can reach the next queued entry before the leader's
+    // update. Seeking that new entry to the old track's end skips a song.
+    if s.owner != s.me && s.includes(s.me) && (r.mind.queue.at != s.index ||
+        (s.playing && s.duration > 0 && want + 900 >= s.duration && (!p.playing || s.repeat == "one" && pos < 1500))) {
+        return
+    }
+    if r.link.calibrate_at > 0 && ms >= r.link.calibrate_at && p.moving {
+        r.link.calibrate_at = 0
+        if s.playing && s.outputs.len() > 1 && s.includes(s.me) && r.mind.queue.at == s.index && distance > 30 &&
+            !p.no_output && (s.duration == 0 || want + 900 < s.duration) {
+            r.mind.local_control(.SeekTo(want), now)
+            r.link.sought = ms
+            r.link.synced = ms
+            return
+        }
+    }
     if s.owner != s.me {
-        if s.includes(s.me) && ms > r.link.synced + 2000 {
+        if s.includes(s.me) && ms > r.link.synced + 620 {
             r.link.synced = ms
             if p.playing != s.playing {
                 if s.playing { r.mind.local_control(.Resume, now) } else { r.mind.local_control(.Pause, now) }
             }
-            if distance > 185 && !p.no_output { r.mind.local_control(.SeekTo(want), now) }
+            let tolerance: u64 = if s.playing { 35 } else { 18 }
+            if distance > tolerance && !p.no_output && (!s.playing || p.moving) {
+                // Estimate any decoder delay from the first sample after
+                // a seek. Never restart the decoder on every drift check.
+                if s.playing && ms < r.link.sought + 1400 {
+                    r.link.seek_lead = std.num.min<u64>(500, want.saturating_sub(pos))
+                } else if !s.playing || ms >= r.link.sought + 3200 {
+                    let lead = if s.playing { r.link.seek_lead } else { 0 }
+                    r.mind.local_control(.SeekTo(r.link.position(ms + lead, p.length_ms)), now)
+                    r.link.sought = ms
+                    r.link.seek_lead = 0
+                }
+            } else { r.link.seek_lead = 0 }
         }
         return
     }
-    if p.song == NO_SONG || r.link.blocked { return }
-    if r.link.revision != r.mind.queue.rev || r.link.entry != p.entry || (s.title == "" && ms > r.link.posted + 3000) || (s.repeat == "one") != p.repeat {
+    if !s.includes(s.me) || p.song == NO_SONG || r.link.blocked { return }
+    // Play and seek leave the cursor frozen until the decoder advances.
+    // Neither a progress sample nor a queue refresh may rewind the group.
+    if s.playing && p.playing && (!p.moving || r.link.calibrate_at != 0) { return }
+    if r.mind.queue.at != s.index || r.link.revision != r.mind.queue.rev || r.link.entry != p.entry || (s.title == "" && ms > r.link.posted + 3000) || (s.repeat == "one") != p.repeat {
         c.device_publish(mut r, now)
     } else if r.link.claim != "" {
         let id = std.mem.replace(mut r.link.claim, "")
         if s.play_id == id && !s.counted { c.device_send(mut r.link, "claim", "&playId=$id") }
-    } else if p.playing != s.playing || distance > 550 || p.playing && (r.link.posted == 0 || ms > r.link.posted + 2000) {
+    } else if p.playing != s.playing || distance > 550 || !p.playing && distance > 18 ||
+        p.playing && (r.link.posted == 0 || ms > r.link.posted + 2000) {
         r.link.posted = ms
-        c.device_send(mut r.link, "progress", "&position=$pos&playing=$playing")
+        c.device_send(mut r.link, "progress", "&position=$pos&playing=$playing&sampleAt=$server")
     }
 }

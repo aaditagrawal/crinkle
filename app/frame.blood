@@ -60,6 +60,10 @@ fn keys(mut v: ui.View<Msg>, s: State, g: Grid) {
     v.key(char_key(","), cmd, .Wardrobe)
     v.key(char_key("f"), cmd, .Find)
     if !(s.dialog is .None) {
+        if s.dialog is .Devices {
+            v.key(.Left, plain, .DevicePage(false))
+            v.key(.Right, plain, .DevicePage(true))
+        }
         if s.dialog is .Lyrics {
             if s.typing { v.key(.Enter, plain, .SearchLyrics); return }
             v.key(.Left, plain, .MatchingPage(false))

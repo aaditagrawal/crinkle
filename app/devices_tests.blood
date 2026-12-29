@@ -1,0 +1,210 @@
+/// The same controls follow a session whether or not this computer has a local queue.
+namespace app
+
+priv fn shared_state() -> State {
+    let s = State { w: 960.0, h: 600.0, page: .Home, now_ns: 5_000_000_000 }
+    s.receive_devices(core.DeviceView {
+        enabled: true, me: "here", owner: "other", outputs: ["other"], song_id: "remote-song", play_id: "play-1",
+        artist: "The Tall Ferns", title: "Slow Weather", measured: 5_000, position: 15_000, duration: 200_000
+    })
+    s
+}
+
+test "shared playback keeps the normal transport and a clickable paused destination with no local queue" {
+    let r = Rig.new(shared_state())
+    let deck = body_id().child("player").child("in")
+    assert r.s.player.song == NONE && r.s.queue.is_empty()
+    assert r.s.playback_song() is .Some(song) && song.title == "Slow Weather" && song.artist == "The Tall Ferns"
+    assert r.w.rect_of(deck.child("star")) is .None && r.w.rect_of(deck.child("radio")) is .None
+    let .Some(bars_) = r.w.rect_of(deck.child("bars")) else { assert false; return }
+    let .Some(read) = r.w.rect_of(deck.child("read")) else { assert false; return }
+    assert bars_.w > 136.0 && bars_.x + bars_.w + 16.0 == read.x && read.x + read.w == r.s.w - BRINK
+    let route = deck.child("read").child("devices").child("act")
+    assert r.w.a11y.speak(route).starts_with("Paused on ")
+    r.click_on(deck.child("previous").child("act"))
+    r.click_on(deck.child("play").child("act"))
+    r.click_on(deck.child("next").child("act"))
+    assert asked(mut r.s) == [Ask.Previous, .Resume, .Next]
+    r.click_on(route)
+    assert r.s.dialog is .Devices
+    r.key(.Escape)
+    assert r.s.dialog is .None && r.s.asks.is_empty()
+    r.click_on(deck.child("cover").child("act"))
+    assert r.s.page is .Playing && r.s.stands_alone()
+    r.key(.Right)
+    assert asked(mut r.s) == [Ask.Seek { ms: 20_000 }]
+}
+
+test "shared playback previews a dragged playhead and sends one seek at release" {
+    let r = Rig.new(shared_state())
+    let seek = body_id().child("player").child("in").child("bars")
+    let .Some(box_) = r.w.rect_of(seek) else { assert false; return }
+    let x = box_.x + box_.w * 0.75
+    let y = box_.y + box_.h * 0.5
+    r.pull(seek, x, y)
+    assert r.s.shown_ms() == 150_000 && r.s.asks.is_empty()
+    r.put_down(x, y)
+    assert asked(mut r.s) == [Ask.Seek { ms: 150_000 }]
+    assert r.s.player.at_ms == 0 && r.s.seeking is .None
+    r.say(.Seek { to: 0.35, held: true })
+    r.say(.SeekCancel)
+    assert r.s.shown_ms() == 15_000 && r.s.asks.is_empty()
+}
+
+test "shared playback holds a scheduled start and ticks to the next visible change without local audio" {
+    let s = shared_state()
+    assert s.next_beat() is .None
+    s.devices.playing = true
+    s.devices.measured = 5_800
+    s.devices.rate = 1.25
+    assert s.playback_position() == 15_000 && s.next_beat() == Option<u64>.Some(5_800_000_000)
+    s.now_ns = 6_000_000_000
+    assert s.playback_position() == 15_250 && s.next_beat() is .Some(t) && t > s.now_ns && t <= 6_600_000_000
+    s.now_ns = 500_000_000_000
+    assert s.playback_position() == s.devices.duration && s.next_beat() is .None
+}
+
+test "shared playback uses the session state for a grouped lead during a scheduled resume" {
+    let s = shared_state()
+    s.devices.owner = "here"
+    s.devices.outputs.push("here")
+    s.devices.playing = true
+    s.devices.measured = 5_800
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Toggle, mut cmds)
+    on(mut s, .Previous, mut cmds)
+    on(mut s, .Next, mut cmds)
+    on(mut s, .SeekBy { ms: -5_000 }, mut cmds)
+    assert asked(mut s) == [Ask.Pause, .Previous, .Next, .Seek { ms: 10_000 }]
+    assert !s.player.playing && s.player.at_ms == 0
+}
+
+test "shared playback matches cover and star by server id and leaves the previous local song alone" {
+    let s = shared_state()
+    s.lib = fixture_library(120)
+    s.player.song = 5
+    s.lib.songs[12].id = "remote-song"
+    s.lib.songs[12].starred = false
+    s.match_device_track()
+    assert s.playback_row() == 12 && s.playback_song() is .Some(song) && song.cover == s.lib.songs[12].cover
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Star, mut cmds)
+    assert asked(mut s) == [Ask.Star { song: 12, on: true }]
+    assert s.player.song == 5 && s.spectating()
+    on(mut s, .Seek { to: 0.4, held: true }, mut cmds)
+    s.receive_devices(core.DeviceView { enabled: true, me: "here", owner: "other", outputs: ["other"], song_id: "different", title: "Another" })
+    assert s.seeking is .None && s.playback_row() == NONE
+    on(mut s, .Star, mut cmds)
+    assert s.asks.is_empty()
+}
+
+test "shared playback only cancels the transfer that was visible" {
+    let s = shared_state()
+    let cmds = ui.Cmds.new<Msg>()
+    s.devices.target = "pending"
+    on(mut s, .DeviceAction { op: "cancel", target: "earlier", value: 0 }, mut cmds)
+    on(mut s, .DeviceAction { op: "join", target: "here", value: 0 }, mut cmds)
+    assert s.asks.is_empty()
+    on(mut s, .DeviceAction { op: "cancel", target: "pending", value: 0 }, mut cmds)
+    assert asked(mut s) == [Ask.Device { op: "cancel", target: "pending", value: 0 }]
+}
+
+test "shared playback desktop media keys and panel use the remote track and wall clock" {
+    let s = shared_state()
+    let h = Host {}
+    s.player.playing = false
+    s.devices.playing = true
+    assert key_pressed(s, .Play) is .None && key_pressed(s, .Pause) is .Some(.Toggle)
+    h.fill_panel(s, 9_000_000_000)
+    assert h.panel.status is .Playing && h.panel.id == "remote-song" && h.panel.title == "Slow Weather"
+    assert h.panel.artist == "The Tall Ferns" && h.panel.position_ms == 19_000
+    assert h.panel.can_seek && h.panel.can_play && h.panel.can_next && h.panel.controller
+    s.devices.outputs.push("here")
+    h.fill_panel(s, 9_000_000_000)
+    assert !h.panel.controller && h.panel.status is .Playing
+    s.devices.outputs = ["other"]
+    h.fill_panel(s, 9_000_000_000)
+    assert h.panel.controller && h.panel.status is .Playing
+    s.devices.playing = false
+    s.player.playing = true
+    assert key_pressed(s, .Play) is .Some(.Toggle) && key_pressed(s, .Pause) is .None
+    h.fill_panel(s, 15_000_000_000)
+    assert h.panel.status is .Paused && h.panel.position_ms == 15_000
+    forget_listener(mut s)
+    assert !s.devices.enabled && s.devices.owner == "" && s.device_track.artist == ""
+}
+
+priv fn with_speakers() -> State {
+    let s = shared_state()
+    s.devices.devices = [
+        nav.OutputDevice { id: "other", name: "Kitchen", volume: 62, app: "Mix Bild" },
+        nav.OutputDevice { id: "here", name: "Desktop", volume: 40, app: "Crinkle" },
+        nav.OutputDevice { id: "third", name: "An extremely long device name with spaces and very long words", volume: 10 },
+    ]
+    s
+}
+
+test "shared playback keeps moving and adding separate and gives each device its own gain" {
+    let s = with_speakers()
+    s.dialog = .Devices
+    let r = Rig.new(move s)
+    let peer = dialog_tile().child("output-here")
+    let other = dialog_tile().child("output-other")
+    assert r.w.rect_of(other.child("remove")) is .None && r.w.rect_of(other.child("solo")) is .None
+    assert r.w.a11y.speak(peer.child("add").child("act")).starts_with("Add This computer to playback")
+    r.click_on(peer.child("add").child("act"))
+    assert asked(mut r.s) == [Ask.Device { op: "join", target: "here", value: 0 }]
+    r.click_on(peer.child("move").child("act"))
+    assert asked(mut r.s) == [Ask.Device { op: "move", target: "here", value: 0 }]
+    r.s.devices.outputs.push("here")
+    r.w.invalidate()
+    r.frame()
+    assert r.w.rect_of(peer.child("move")) is .None && r.w.rect_of(peer.child("add")) is .None
+    let slider = peer.child("info").child("gain").child("volume-here")
+    let .Some(box_) = r.w.rect_of(slider) else { assert false; return }
+    let x = box_.x + box_.w * 0.75
+    let y = box_.y + box_.h * 0.5
+    r.pull(slider, x, y)
+    assert r.s.device_drag == "here" && r.s.device_level == 75 && r.s.asks.is_empty()
+    r.put_down(x, y)
+    assert asked(mut r.s) == [Ask.Device { op: "volume", target: "here", value: 75 }]
+    assert r.s.devices.devices[0].volume == 62 && r.s.devices.devices[1].volume == 75
+    r.click_on(peer.child("remove").child("act"))
+    assert asked(mut r.s) == [Ask.Device { op: "leave", target: "here", value: 0 }]
+    r.s.devices.outputs.push("third")
+    r.w.invalidate()
+    r.frame()
+    r.click_on(peer.child("solo").child("act"))
+    assert asked(mut r.s) == [Ask.Device { op: "move", target: "here", value: 0 }]
+}
+
+test "shared playback discards a cancelled volume drag and a release after removal" {
+    let s = with_speakers()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .DeviceVolume { id: "other", to: 0.35, held: true }, mut cmds)
+    on(mut s, .DeviceVolumeCancel, mut cmds)
+    on(mut s, .DeviceVolume { id: "other", to: 0.25, held: false }, mut cmds)
+    assert s.asks.is_empty() && s.devices.devices[0].volume == 62
+    on(mut s, .DeviceVolume { id: "other", to: 0.10, held: true }, mut cmds)
+    s.devices.outputs = ["here"]
+    on(mut s, .DeviceVolume { id: "other", to: 0.60, held: false }, mut cmds)
+    assert s.asks.is_empty() && s.device_drag == ""
+}
+
+test "shared playback drops a pointer capture when the session moves to the next song" {
+    let r = Rig.new(shared_state())
+    let seek = body_id().child("player").child("in").child("bars")
+    let .Some(box_) = r.w.rect_of(seek) else { assert false; return }
+    let x = box_.x + box_.w * 0.5
+    let y = box_.y + box_.h * 0.5
+    r.pull(seek, x, y)
+    assert r.s.seeking is .Some(_)
+    r.s.receive_devices(core.DeviceView {
+        enabled: true, me: "here", owner: "other", outputs: ["other"], song_id: "remote-song", play_id: "play-2",
+        index: 1, artist: "The Tall Ferns", title: "Slow Weather", duration: 200_000
+    })
+    r.w.invalidate()
+    r.frame()
+    r.put_down(x, y)
+    assert r.s.seeking is .None && r.s.asks.is_empty()
+}

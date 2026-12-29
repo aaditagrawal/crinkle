@@ -42,6 +42,8 @@ pub struct NowPlaying {
     /// Where the song is at the moment of the `publish` call.
     pub position_ms: u64 = 0
     pub status: Status = .Stopped
+    /// The panel controls another player while this computer has no audio output in the group.
+    pub controller: bool = false
     /// 0 to 1.
     pub volume: f64 = 1.0
     pub shuffle: bool = false
@@ -108,7 +110,7 @@ pub fn diff(a: NowPlaying, b: NowPlaying) -> u32 {
         || a.track != b.track || a.disc != b.disc || a.genres != b.genres || a.composers != b.composers
         || a.year != b.year || a.bpm != b.bpm || a.rating != b.rating || a.plays != b.plays || a.played != b.played
         || a.lyrics != b.lyrics { bits |= META }
-    if a.status != b.status { bits |= STATUS }
+    if a.status != b.status || a.controller != b.controller { bits |= STATUS }
     if a.volume != b.volume { bits |= VOLUME }
     if a.shuffle != b.shuffle { bits |= SHUFFLE }
     if a.repeat != b.repeat { bits |= REPEAT }
@@ -152,6 +154,7 @@ pub fn copy_over(mut to: NowPlaying, from: NowPlaying, bits: u32) {
     to.queued = from.queued
     to.position_ms = from.position_ms
     to.status = from.status
+    to.controller = from.controller
     to.volume = from.volume
     to.shuffle = from.shuffle
     to.repeat = from.repeat
@@ -160,6 +163,9 @@ pub fn copy_over(mut to: NowPlaying, from: NowPlaying, bits: u32) {
     to.can_previous = from.can_previous
     to.can_seek = from.can_seek
 }
+
+/// The media panel follows the session. Only an actual output keeps the computer awake.
+fn NowPlaying.keeps_awake(n: NowPlaying) -> bool { !n.controller && n.status is .Playing }
 
 /// Where a song stands `later_ns` after it was at `n.position_ms`.
 pub fn position_after(n: NowPlaying, later_ns: u64) -> u64 {

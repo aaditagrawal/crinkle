@@ -20,7 +20,7 @@ pub fn ink_on(fill: ui.Color) -> ui.Color { if contrast(fill, PAPER) >= 4.6 { CH
 
 /// The fill of the one tile that takes its colour from what plays. Until the cover is here it is the colour before.
 pub fn State.accent(s: State) -> ui.Color {
-    let .Some(song) = s.song() else { return PANEL }
+    let .Some(song) = s.playback_song() else { return PANEL }
     let p = s.worn()
     if p.tint.colour() is .Some(c) { return c }
     if p.tint is .Mono { return p.role(.PaleTile) }

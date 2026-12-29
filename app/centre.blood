@@ -241,7 +241,7 @@ fn number_pt(n: u64) -> f32 { if n < 10_000 { 13.0 } else if n < 100_000 { 10.5 
 fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
     let i = s.song_at(from, at.ix)
     let song = s.lib.songs[i.to_u64()]
-    let playing = i == s.player.song
+    let playing = i == s.playback_row()
     let cursor = has_cursor(s, at, 0)
     let picked = s.is_picked(from, at.ix)
     let t = if picked && !cursor { Tones { under: .Dark, ..row_tones(true, playing) } } else { row_tones(cursor, playing) }
@@ -277,11 +277,11 @@ fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
             if start_disc {
                 v.col("disc", ui.Box { w: .Fixed { pt: INDEX_W }, h: .Fixed { pt: 38.0 } }) { mut v =>
                     line_in(mut v, "label", "Disc ${song.disc}", 11.0, MEDIUM, t.soft, INDEX_W, 18.0, .Left)
-                    if faulty || playing { row_mark(mut v, if faulty { .Muted } else if s.player.playing { .Speaker } else { .Pause }, t.text) }
+                    if faulty || playing { row_mark(mut v, if faulty { .Muted } else if s.playback_running() { .Speaker } else { .Pause }, t.text) }
                     else { line_in(mut v, "track", if song.track > 0 { "${song.track}" } else { "–" }, 13.0, REGULAR, t.mute, INDEX_W, 20.0, .Left) }
                 }
             } else if faulty { row_mark(mut v, .Muted, t.mute) } else if playing {
-                row_mark(mut v, if s.player.playing { .Speaker } else { .Pause }, t.text)
+                row_mark(mut v, if s.playback_running() { .Speaker } else { .Pause }, t.text)
             } else {
                 let n: str = ""
                 if numbered && !(s.sort is .None) { n.push_u64(song.disc.to_u64()); n.push("·") }
@@ -305,7 +305,7 @@ fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
         }
         act_round(mut v, song.spoken, s.quiet(t.under), ROW_R, .Play { from, at: at.ix.to_u32() })
         // What the sign at the front of the row says to the eye.
-        let said = if faulty { song.fault.line() } else if !playing { "" } else if s.player.playing { "playing" } else { "paused" }
+        let said = if faulty { song.fault.line() } else if !playing { "" } else if s.playback_running() { "playing" } else { "paused" }
         if picked || !said.is_empty() { v.describe(if picked { ui.SELECTABLE | ui.SELECTED } else { 0 }, said) }
         takes(mut v, load, tap)
         row_input(mut v, s, from, at.ix)

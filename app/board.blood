@@ -537,7 +537,7 @@ pub fn State.show_board(s: State) -> bool {
 }
 
 fn State.has_board(s: State) -> bool {
-    if s.player.song == NONE { return false }
+    if s.spectating() || s.player.song == NONE { return false }
     if s.page is .Playing { s.board.up || s.show_board() } else { !s.lyrics_folded && s.show_board() }
 }
 

@@ -20,7 +20,9 @@ The Mac app is ad hoc signed and has no Apple notarisation. For Linux, unpack th
 
 Open **Devices** beside volume and choose **Enable devices** on each player using the same Navidrome account. On a server with the optional Devices service, playing a track shares your queue. Use **Share queue** to share a paused queue. The player bar controls the current output even when the sound comes from another device.
 
-Choose **Move** or **Play here** to transfer playback. The source keeps playing until the destination confirms that it has started. Choose **Add** for experimental group playback, **Only here** to return to one output, or **Remove** to leave the group. Each output streams directly from Navidrome. Buffering and speaker latency can cause audible differences.
+Select a row marked **Move here** to transfer playback. The source keeps playing until the destination confirms that it has started. **Add** plays the same queue on another output. **Remove** stops that output while the rest of the group continues. With three or more outputs, **Play only here** keeps just the selected one.
+
+You can pause, change the group, then press Play once. Updated players prepare the same point in the song and use a shared start time. Each player streams directly from Navidrome. Bluetooth, network buffering and speaker latency can still cause audible differences.
 
 Crinkle can receive queues from its own library at normal speed. Keep the receiving app open. **Disable devices** ends participation on this computer. This feature is off by default and requires a compatible service at `/__connect/v1/capabilities` on the same HTTPS server. Ordinary Navidrome servers need no changes for local playback.
 
