@@ -86,6 +86,34 @@ priv fn countdown(c: Core, mut r: Runner) {
     assert r.link.resume_at == 1260 && !r.mind.playing
 }
 
+test "devices wait for the current decoder even when the full file is on disk" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live } {
+        with_group({ c, mut r =>
+            let s = r.link.live.clone()
+            s.rev += 1
+            s.outputs = ["phone"]
+            s.target = "desk"
+            s.transfer = "add-back"
+            s.position = 2101
+            c.device_reply(mut r, 1, "watch", 1000, move s, Now { ms: 1000 })
+            assert r.link.loaded == "add-back" && r.link.cue_ms == 2101
+            r.mind.work.clear()
+            let token = if r.mind.cur is .Some(d) { d.token } else { 0 }
+            assert token != 0
+            r.mind.hear(.Buffered { token, ms: 61_000, whole: true }, Now { ms: 1010 })
+            assert r.mind.player().buffered_ms > r.link.cue_ms
+            r.link.watching = true
+            pump_at(c, mut r, 1020)
+            assert r.link.ready == "" && !r.mind.playing && c.device_jobs.try_recv() is .Err(_)
+            r.mind.record_load(token, 10)
+            r.mind.record_load(token, 11)
+            assert r.mind.cur is .Some(current) && current.generation == 11
+            pump_at(c, mut r, 1030)
+            assert r.link.ready == "" && c.device_jobs.try_recv() is .Err(_)
+        })?
+    }
+}
+
 test "devices rearm the watch during countdown and honor pause or removal before the alarm" {
     provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live } {
         for remove in [false, true] {

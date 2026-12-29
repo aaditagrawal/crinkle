@@ -1,7 +1,7 @@
 /// The window: state, messages, views and the image pipeline.
 Package {
     name: "app"
-    version: "0.3.1"
+    version: "0.3.2"
     entry: "app.main"
     ffi: Ffi { symbols: [
         "@indirect", "setenv", "unsetenv", "putenv", "getenv", "dlopen", "dlsym", "mallopt", "malloc_trim", "strdup", "strnlen", "atoi", "strtoull", "pthread_self", "memset",

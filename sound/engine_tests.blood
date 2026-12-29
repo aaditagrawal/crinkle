@@ -68,6 +68,29 @@ priv fn off(got: Vec<i32>, at: u64, from: u64, count: u64, rate: u32 = 44100, bi
     bad
 }
 
+test "only the paused load with decoded frames at the requested cue is ready" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(memory(100000), { d =>
+            assert !d.cued(1, 1, 0)
+            let old = d.swap(tone(1, 0, 96_000, 48_000), false)
+            assert settle(d, { _ => d.cued(1, old, 0) })
+            assert !d.cued(2, old, 0) && !d.cued(1, old, 500)
+            let fresh = d.swap(tone(1, 0, 96_000, 48_000), false)
+            assert fresh != old
+            assert settle(d, { _ => d.cued(1, fresh, 0) })
+            assert !d.cued(1, old, 0)
+            d.seek(1950)
+            assert settle(d, { _ => d.cued(1, fresh, 1950) })
+            assert !d.cued(1, fresh, 0)
+            d.seek(1999)
+            assert settle(d, { _ => d.cued(1, fresh, 1999) })
+            assert d.captured().is_empty()
+            d.play()
+            assert !d.cued(1, fresh, 1999)
+        })
+    }
+}
+
 test "a tone cut into two files joins without a missing or an added sample" {
     provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
         assert with_engine(memory(100000), { d =>

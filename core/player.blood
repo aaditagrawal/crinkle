@@ -443,7 +443,8 @@ priv fn Core.do_work(c: Core, mut r: Runner, move w: Work) needs { std.sys.Clock
         .Follow { token, song } => {
             c.come_near(mut r, song)
             if move c.track(mut r, token, song, 0) is .Some(track) {
-                let _ = r.deck.enqueue(move track)
+                let generation = r.deck.enqueue(move track)
+                r.mind.record_load(token, generation)
             } else { c.hear(.Failed { token, why: .Unavailable }) }
         }
         .Unfollow => {
@@ -669,7 +670,8 @@ priv fn Core.load(c: Core, mut r: Runner, token: u64, song: u32, from_ms: u64, p
     }
     c.come_near(mut r, song)
     if move c.track(mut r, token, song, from_ms) is .Some(track) {
-        let _ = r.deck.swap(move track, play)
+        let generation = r.deck.swap(move track, play)
+        r.mind.record_load(token, generation)
         r.clock.aim(token, from_ms, clock_ms())
     } else {
         if !play { r.deck.pause() }
@@ -705,6 +707,13 @@ fn device_position(r: Runner, p: Player, ms: u64) -> u64 {
         return raw.position_ms
     }
     p.position(ms)
+}
+
+fn device_cued(r: Runner, p: Player, ms: u64) -> bool {
+    if p.playing || !r.mind.work.is_empty() { return false }
+    let .Some(current) = r.mind.cur else { return false }
+    if current.key != p.entry || current.song != p.song { return false }
+    r.deck.cued(current.token, current.generation, ms)
 }
 
 priv fn Runner.song_of(r: Runner, token: u64) -> u32 {

@@ -89,6 +89,7 @@ struct DeviceLink {
     synced: u64 = 0
     loaded: str = ""
     ready: str = ""
+    cue_ms: u64 = 0
     primed: str = ""
     started: str = ""
     sought: u64 = 0
@@ -557,6 +558,7 @@ priv fn cue_device(mut r: Runner, now: Now) {
     r.mind.counted = s.counted
     r.mind.local_control(.Repeat(s.repeat == "one"), now)
     r.link.loaded = s.transfer.clone()
+    r.link.cue_ms = pos
     r.link.sought = now.ms
 }
 
@@ -671,7 +673,9 @@ priv fn Core.device_pump(c: Core, mut r: Runner, now: Now) {
             return
         }
         if s.start == 0 {
-            if r.link.ready != s.transfer && p.buffered_ms > pos {
+            // The UI reports buffered progress in steps which, on long
+            // tracks, can exceed everything a paused decoder can hold.
+            if r.link.ready != s.transfer && device_cued(r, p, r.link.cue_ms) {
                 r.link.ready = s.transfer.clone()
                 c.device_send(mut r.link, "ready", ticket)
             }

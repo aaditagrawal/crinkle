@@ -26,6 +26,8 @@ priv struct Deck {
     key: u64
     song: u32
     token: u64
+    /// A retry can reload the same token. Only its latest decoder may answer.
+    generation: u64 = 0
     /// It has made a sound.
     began: bool = false
     whole: bool = false
@@ -200,6 +202,12 @@ pub fn Mind.take(mut m: Mind) -> Vec<Work> { std.mem.take(mut m.work) }
 
 pub fn Mind.is_quitting(m: Mind) -> bool { m.quit_at != 0 }
 pub fn Mind.song(m: Mind) -> u32 { if m.queue.now() is .Some(e) { e.song } else { NO_SONG } }
+
+fn Mind.record_load(mut m: Mind, token: u64, generation: u64) {
+    if m.cur is .Some(d) && d.token == token { m.cur = .Some(Deck { generation, ..d }) }
+    if m.next is .Some(d) && d.token == token { m.next = .Some(Deck { generation, ..d }) }
+}
+
 /// The song that will follow, if it is known.
 pub fn Mind.next_song(m: Mind) -> u32 { if after(m) is .Some(e) { e.song } else { NO_SONG } }
 
@@ -1177,7 +1185,7 @@ pub fn Mind.hear(mut m: Mind, move n: News, now: Now) {
         .Failed { token, why } => fail_song(mut m, token, why)
         .SeekRefused { token, ms } => if m.cur is .Some(d) && d.token == token {
             let fresh = turn(mut m)
-            m.cur = .Some(Deck { token: fresh, whole: false, buffered_ms: 0, ..d })
+            m.cur = .Some(Deck { token: fresh, generation: 0, whole: false, buffered_ms: 0, ..d })
             m.next = .None
             m.at_ms = ms
             m.since = m.now.ms

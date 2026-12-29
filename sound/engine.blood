@@ -266,6 +266,29 @@ pub fn Deck.bars(d: Deck, key: u64, mut out: Vec<Bar>) -> bool {
 
 pub fn Deck.status(d: Deck) -> Status { d.core.with({ c => c.status(std.perf.now_ns()) }) }
 
+/// A paused handoff needs decoded frames for this load at this cue. A file
+/// can be entirely cached before the decoder has produced its first frame.
+pub fn Deck.cued(d: Deck, key: u64, generation: u64, ms: u64) -> bool {
+    if key == 0 || generation == 0 { return false }
+    d.core.with({ c => c.cued(key, generation, ms) })
+}
+
+priv fn Core.cued(c: Core, key: u64, generation: u64, ms: u64) -> bool {
+    // As in Tap, ignore the possible spacer before a skip and any frames
+    // of the following row. On a concurrent edit the next tick tries again.
+    let seq = c.rows_seq.load(.Acquire)
+    if (seq & 1) != 0 { return false }
+    let head = c.head.value.load(.Acquire)
+    if c.last.load(.Acquire) != head { head = head.saturating_sub(1) }
+    let s = c.scene(std.perf.now_ns())
+    if s.torn || !(s.phase is .Paused) || s.rate() == 0 || s.row.key != key || s.row.generation != generation { return false }
+    let at = s.position() * 1000 / s.rate().to_u64()
+    if at.saturating_sub(ms) > 2 || ms.saturating_sub(at) > 2 { return false }
+    let end = std.num.min(head, c.next_start(s.row.start))
+    std.sync.fence(.Acquire)
+    s.heard < end && c.rows_seq.load(.Relaxed) == seq
+}
+
 /// Which song is where at a moment.
 @derive(Copy)
 struct Scene {
