@@ -45,9 +45,10 @@ pub struct Promises {
     pub edits: Vec<Edit> = []
     /// A song and its rating from 1 to 5, or 0 to take it away.
     pub rates: Vec<(str, u8)> = []
+    pub collections: Vec<CollectionStar> = []
 }
 
-pub fn Promises.is_empty(p: Promises) -> bool { p.stars.is_empty() && p.edits.is_empty() && p.rates.is_empty() }
+pub fn Promises.is_empty(p: Promises) -> bool { p.stars.is_empty() && p.edits.is_empty() && p.rates.is_empty() && p.collections.is_empty() }
 
 /// None that can be read are none.
 pub fn load_promises(a: Account) -> Promises needs { std.sys.Fs } {
@@ -88,6 +89,15 @@ priv fn parse_promises(file: [u8], whole: bool) -> Promises fails { Damaged } {
         let song = get_text(mut r)?
         p.rates.push((song, r.u8() ?? fail Damaged {}))
     }
+    // Earlier readers stop after ratings. Old files have no collection section.
+    if !r.is_empty() {
+        for _ in 0..get_count(mut r, 6)? {
+            let id = get_text(mut r)?
+            if id.is_empty() { fail Damaged {} }
+            p.collections.push(CollectionStar { id, artist: r.bool() ?? fail Damaged {}, on: r.bool() ?? fail Damaged {} })
+        }
+    }
+    if !r.is_empty() { fail Damaged {} }
     p
 }
 
@@ -115,6 +125,14 @@ pub fn save_promises(a: Account, p: Promises) needs { std.sys.Fs } fails { std.s
     for (song, n) in p.rates {
         put_text(mut b, song)
         b.push_byte(n)
+    }
+    if !p.collections.is_empty() {
+        b.push_u32_le(p.collections.len().to_u32())
+        for x in p.collections {
+            put_text(mut b, x.id)
+            b.push_byte(if x.artist { 1 } else { 0 })
+            b.push_byte(if x.on { 1 } else { 0 })
+        }
     }
     write_frame(std.path.join(a.state, "promises"), mut b, .Promises, PROMISES_VERSION)?
 }

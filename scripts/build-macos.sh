@@ -3,7 +3,7 @@
 # Needs macOS 15 or newer, Apple's Command Line Tools and Blood 0.0.22 (~/.blood/bin or PATH). See docs/BUILD.md.
 #   ENTRY=app.main        what to build, for example app.demo.main for the window on invented songs
 #   VERSION=1.2.3         default: `version` in app/package.blood, else 0.1.0
-#   BUILD=42              default: 306 for 0.4.0, otherwise the number of commits, else 1
+#   BUILD=42              default: 309 for 0.5.0, otherwise the number of commits, else 1
 #   DB=DIR                Blood's store (default .blood-macos)
 #   ZIP=1                 also writes OUTDIR/Crinkle-VERSION-macos-arm64.zip
 set -euo pipefail
@@ -20,7 +20,7 @@ VERSION=${VERSION:-$(sed -nE 's/^ *version: *"([0-9.]+)".*/\1/p' app/package.blo
 VERSION=${VERSION:-0.1.0}
 grep -qF "VERSION: str = \"$(sed -nE 's/^ *version: *"([0-9.]+)".*/\1/p' app/package.blood | head -1)\"" app/launch.blood ||
   { echo "build-macos: app/launch.blood and app/package.blood name different versions" >&2; exit 1; }
-if [ "$VERSION" = 0.4.0 ]; then BUILD=${BUILD:-306}; fi
+if [ "$VERSION" = 0.5.0 ]; then BUILD=${BUILD:-309}; fi
 BUILD=${BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}
 
 # Everything happens beside the old bundle, which is replaced only by a finished one.

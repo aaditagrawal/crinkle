@@ -157,6 +157,7 @@ pub fn Host.obey(mut h: Host, mut s: State, mut out: Vec<core.Command>) {
                 if out.len() > before && out[out.len() - 1] is .Volume(_) { out.truncate(out.len() - 1) }
                 out.push(if s.player.muted { .Mute(true) } else { .Volume(level) })
             }
+            .StarCollection(change) => out.push(.StarCollection(move change))
             .Star { song, on } => {
                 move_ring(mut s, song)
                 out.push(.Star { song, on })
@@ -200,7 +201,18 @@ pub fn Host.obey(mut h: Host, mut s: State, mut out: Vec<core.Command>) {
                 h.put([one], to)
                 out.push(.Move { key, to })
             }
+            .Batch { places, edit } => if same_songs(h.list, s.queue) {
+                let keys: Vec<u64> = []
+                for i in places { if h.key_at(i) is .Some(key) { keys.push(key) } }
+                if edit is .Before(place) {
+                    if h.key_at(place) is .Some(key) { edit = .Before(key) }
+                    else if place == h.list.len() { edit = .Before(0) } else { continue }
+                }
+                if !keys.is_empty() { out.push(.Batch { keys, edit }) }
+            }
+            .ShuffleRest => out.push(.SetShuffle(true))
             .Undo => out.push(.Undo)
+            .RepeatAll { on } => out.push(.RepeatAll(on))
             .Repeat { on } => out.push(.Repeat(on))
             .NewList { name, songs } => out.push(.NewPlaylist { name: move name, songs: move songs })
             .AddTo { list, songs } => {
@@ -328,13 +340,13 @@ priv fn Library.source_row(l: Library, id: str) -> u32 {
 
 /// The player's library as the window draws it. Texts and lists are moved, never copied; run it on a worker.
 pub fn library_of(move from: core.Library) -> Library {
-    let core.Library { songs, albums, artists, playlists, rings, recent, newest, order, joined, heard, genres } = move from
-    let l = Library { songs: Vec.with_capacity(songs.len()), albums: Vec.with_capacity(albums.len()), artists: Vec.with_capacity(artists.len()) }
+    let core.Library { as_of, songs, albums, artists, playlists, rings, recent, newest, order, joined, heard, genres } = move from
+    let l = Library { as_of, songs: Vec.with_capacity(songs.len()), albums: Vec.with_capacity(albums.len()), artists: Vec.with_capacity(artists.len()) }
     for one in move songs {
-        let core.Song { id, title, artist, album, album_ix, artist_ix, cover, disc, track, ms, plays, starred, gone, rating, .. } = move one
+        let core.Song { id, title, artist, album, album_ix, artist_ix, cover, disc, track, ms, plays, year, played, starred, gone, rating, .. } = move one
         l.songs.push(Song {
             id: move id, title: move title, artist: move artist, album: move album
-            album_ix, artist_ix, cover, disc, track, seconds: ms / 1000, plays, starred, fault: if gone { .Unavailable } else { .Fine }, rating
+            album_ix, artist_ix, cover, disc, track, seconds: ms / 1000, plays, year, played, starred, fault: if gone { .Unavailable } else { .Fine }, rating
         })
     }
     for one in move albums {
@@ -347,8 +359,8 @@ pub fn library_of(move from: core.Library) -> Library {
     }
     for one in move playlists { l.playlists.push(playlist_of(move one)) }
     for one in move genres {
-        let core.Genre { name, albums } = move one
-        l.genres.push(Genre { name: move name, albums: move albums })
+        let core.Genre { name, albums, songs } = move one
+        l.genres.push(Genre { name: move name, albums: move albums, songs: move songs })
     }
     l.rings = move rings
     l.recent = move recent
@@ -375,6 +387,7 @@ priv fn Host.take_lists(mut h: Host, mut s: State, move lists: Vec<core.Playlist
         to.insert(one.id.clone(), i.to_u32())
         if !one.was.is_empty() {
             to.insert(one.was.clone(), i.to_u32())
+            for id in mut s.destinations.chosen { if id == one.was { id = one.id.clone() } }
             if one.was == h.source { h.source = one.id.clone() }
         }
     }
@@ -401,6 +414,7 @@ priv fn Host.take_lists(mut h: Host, mut s: State, move lists: Vec<core.Playlist
     s.lib.playlists.clear()
     for one in move lists { s.lib.playlists.push(playlist_of(move one)) }
     s.group_lists()
+    find_destinations(mut s)
     s.refresh_rules()
     // A refresh can reorder the rows under a held song. Never silently change its destination.
     let after = s.goal(s.grid())
@@ -535,6 +549,8 @@ pub fn Host.shelve(mut h: Host, mut s: State, move lib: Library) -> Errand {
         h.stale = false
     } else {
         let was = std.mem.replace(mut s.lib, move lib)
+        index_favourites(mut s)
+        find_destinations(mut s)
         s.match_device_track()
         s.group_lists()
         s.field.turn += 1
@@ -625,6 +641,8 @@ priv fn Host.accept(mut h: Host, mut s: State, move e: core.Event) -> bool {
             true
         }
         .Queue { list, at, source, shuffled, .. } => {
+            let keep = selected_entries(s, h.list)
+            if s.page is .Queue && s.press is .Some(_) && list != h.list { s.press = .None }
             s.queue.clear()
             for one in list { s.queue.push(one.song) }
             s.at = at
@@ -634,6 +652,7 @@ priv fn Host.accept(mut h: Host, mut s: State, move e: core.Event) -> bool {
             s.auto = 0
             while s.auto < h.list.len() && h.list[h.list.len() - 1 - s.auto].auto { s.auto += 1 }
             h.shuffled = shuffled
+            if s.page is .Queue { follow_entries(mut s, h.list, keep) }
             true
         }
         .Place { at, .. } => {
@@ -641,6 +660,7 @@ priv fn Host.accept(mut h: Host, mut s: State, move e: core.Event) -> bool {
             s.at = at
             true
         }
+        .Favourites(f) => take_favourites(mut s, move f)
         .Star { song, on } => {
             let i = song.to_u64()
             if i >= s.lib.songs.len() || s.lib.songs[i].starred == on { return false }
@@ -648,10 +668,13 @@ priv fn Host.accept(mut h: Host, mut s: State, move e: core.Event) -> bool {
             move_ring(mut s, song)
             true
         }
-        .Plays { song, plays } => {
+        .Plays { song, plays, at } => {
             let i = song.to_u64()
             if i >= s.lib.songs.len() || s.lib.songs[i].plays == plays { return false }
             s.lib.songs[i].plays = plays
+            s.lib.songs[i].played = at
+            s.lib.as_of = std.num.max(s.lib.as_of, at)
+            if s.page is .Songs && s.filters.uses_plays() { s.refresh() }
             s.lib.heard.retain { x => x != song }
             s.lib.heard.insert(0, song) ?? ()
             move_ring(mut s, song)
@@ -757,6 +780,7 @@ priv fn Host.accept(mut h: Host, mut s: State, move e: core.Event) -> bool {
             let i = song.to_u64()
             if i >= s.lib.songs.len() || s.lib.songs[i].rating == stars { return false }
             s.lib.songs[i].rating = stars
+            check_rating(mut s)
             true
         }
     }
@@ -782,6 +806,7 @@ priv fn move_ring(mut s: State, song: u32) {
         if r == to || (r == 2 && to == 3) { return }
         s.lib.rings[r].retain { x => x != song }
         s.lib.rings[to].push(song)
+        if s.page is .Ring { ring } && (ring.at() == r || ring.at() == to) { s.refresh() }
     }
 }
 
@@ -797,7 +822,7 @@ priv fn show_music(mut s: State, now: core.Player) -> bool {
     let codec = now.format.codec.name()
     let same = p.song == song && p.playing == now.playing && p.at_ms == now.at_ms && p.since_ns == since
         && p.length_ms == now.length_ms && p.buffered == buffered && p.bits == now.format.bits && p.rate == now.format.rate
-        && p.volume == now.volume && p.muted == now.muted && p.no_output == now.no_output && p.repeat == now.repeat && p.nap == now.doze && p.nap_ns == now.doze_until_ms * 1_000_000
+        && p.volume == now.volume && p.muted == now.muted && p.no_output == now.no_output && p.repeat == now.repeat && p.repeat_all == now.repeat_all && p.nap == now.doze && p.nap_ns == now.doze_until_ms * 1_000_000
     if same { return false }
     if p.song != song {
         s.player.peaks.clear()
@@ -820,6 +845,7 @@ priv fn show_music(mut s: State, now: core.Player) -> bool {
     s.player.muted = now.muted
     s.player.no_output = now.no_output
     s.player.repeat = now.repeat
+    s.player.repeat_all = now.repeat_all
     s.player.nap = now.doze
     s.player.nap_ns = now.doze_until_ms * 1_000_000
     true

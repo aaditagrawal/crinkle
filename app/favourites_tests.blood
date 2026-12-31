@@ -1,0 +1,30 @@
+namespace app
+
+test "collection stars use stable ids, the song ring stays independent and all three tabs open" {
+    for w in [960.0f32, 1280.0] {
+        let r = mix_fixture(.Album { ix: 1 }, w)
+        let before = r.s.lib.rings[0].clone()
+        r.click_on(block("favourite").child("act"))
+        assert asked(mut r.s) == [Ask.StarCollection(store.CollectionStar { id: "album-one", artist: false, on: true })]
+        r.say(.Open(.Artist { ix: 1 }))
+        let _ = asked(mut r.s)
+        r.shift("f")
+        assert asked(mut r.s) == [Ask.StarCollection(store.CollectionStar { id: "artist-one", artist: true, on: true })]
+        assert r.s.favourites.albums == [1] && r.s.favourites.artists == [1] && before == r.s.lib.rings[0]
+        r.say(.Open(.Ring { ring: .Starred }))
+        assert r.s.rows == before
+        let tabs = row_id(0).child("favourites").child("tabs")
+        r.click_on(tabs.child("albums").child("act"))
+        assert r.s.rows.is_empty() && r.s.album_at(.Favourites, 0) == 1
+        r.click_on(tabs.child("artists").child("act"))
+        assert r.s.artist_at(.Favourites, 0) == 1
+        r.click_on(tabs.child("songs").child("act"))
+        assert r.s.rows == before
+        r.s.lib.rings[0].clear()
+        r.say(.Open(.Home))
+        r.say(.Open(.Ring { ring: .Starred }))
+        assert r.s.favourites.tab is .Albums
+        r.cmd("q")
+        assert r.s.quitting
+    }
+}

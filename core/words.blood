@@ -44,6 +44,7 @@ pub enum Command {
     Jump(u64)
     Remove(u64)
     Move { key: u64, to: u64 }
+    Batch { keys: Vec<u64>, edit: QueueEdit }
     /// Takes back the last edit of the queue.
     Undo
     Toggle
@@ -61,6 +62,8 @@ pub enum Command {
     Insert { songs: Vec<u32>, to: u64 }
     /// Plays the current song again and again, without a gap. It ends by itself when another song is started.
     Repeat(bool)
+    RepeatAll(bool)
+    StarCollection(store.CollectionStar)
     Star { song: u32, on: bool }
     /// Makes a playlist of these songs. It is in `Event.Playlists` at once, under a made-up id until the server names it.
     NewPlaylist { name: str, songs: Vec<u32> }
@@ -134,6 +137,7 @@ pub struct Player {
     pub muted: bool = false
     /// This song plays again when it is over.
     pub repeat: bool = false
+    pub repeat_all: bool = false
     /// `No audio output`, in place of the format.
     pub no_output: bool = false
     /// The song asked for that could not play, until the next one starts.
@@ -265,6 +269,7 @@ pub enum Work {
     Report { song: u32, stand: Stand, ms: u64 }
     KeepPlay { ticket: u64, song: u32, at: i64 }
     SendPlay { ticket: u64 }
+    StarCollection { ticket: u64, change: store.CollectionStar }
     Star { song: u32, on: bool }
     /// `list` is the server's id, or a made-up one for `Edit.New`. The answer is `News.Listed` with this ticket.
     /// `before`: an earlier run may have sent it already, when the list held these.
@@ -298,7 +303,7 @@ pub enum News {
     /// ones come at the end.
     Library { turn: u64, facts: Vec<Fact>, lists: Vec<Playlist> }
     /// The queue as the disk had it.
-    Queue { songs: Vec<u32>, at: u64, ms: u64, source: str, shuffled: bool, repeat: bool, automatic: u32, persist: bool }
+    Queue { songs: Vec<u32>, at: u64, ms: u64, source: str, shuffled: bool, repeat: bool, repeat_all: bool, automatic: u32, persist: bool }
     Synced { turn: u64, ok: bool }
     /// A request could not reach the server. Any answer at all is `Reached`.
     Lost(Trouble)
@@ -327,6 +332,9 @@ pub enum News {
     PlayKept(u64)
     PlaySent { ticket: u64, answer: Answer }
     Starred { song: u32, on: bool, answer: Answer }
+    Favourites { turn: u64, stars: store.Favourites }
+    CollectionSet { ticket: u64, on: bool, answer: Answer }
+    PromisedCollections(Vec<store.CollectionStar>)
     /// The edit of a playlist, and the list as the server has it now.
     Listed { ticket: u64, answer: Answer, list: Option<Playlist> }
     /// What the last run could not tell the server any more: stars, and edits of playlists. Comes after the library.

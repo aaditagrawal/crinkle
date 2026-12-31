@@ -3,7 +3,8 @@
 /// `paper+sea+tint+round`. It is how the look is checked, and it opens no window.
 namespace app.shots
 
-const PAGES: [str; 150] = [
+const PAGES: [str; 156] = [
+    "starred-albums", "starred-artists", "pick-lists", "queue", "filters", "filtered",
     "offline-save", "offline-progress", "offline-list", "shortcuts", "discs", "folders", "smart", "rules", "radio", "lyrics-picker", "lyrics-results",
     "lyrics-online", "lyrics-off", "away",
     "lyrics-missing", "lyrics-waiting", "visualiser",
@@ -152,6 +153,36 @@ fn posed(name: str, w: f32, h: f32) -> app.State {
         if name.starts_with("offline-") { app.on(mut s, .Downloads, mut cmds) }
     }
     match name {
+        "starred-albums" | "starred-artists" => {
+            s.favourites.albums = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+            s.favourites.artists = [0, 1, 2, 3, 4]
+            app.on(mut s, .Open(.Ring { ring: .Starred }), mut cmds)
+            app.on(mut s, .FavouriteTab(if name == "starred-albums" { .Albums } else { .Artists }), mut cmds)
+        }
+        "pick-lists" => {
+            for i in 0..s.lib.playlists.len() { s.lib.playlists[i].id = "list-$i" }
+            app.on(mut s, .Open(.Songs), mut cmds)
+            app.on(mut s, .Pick { row: 1, reach: false }, mut cmds)
+            app.on(mut s, .Pick { row: 3, reach: true }, mut cmds)
+            app.on(mut s, .AddToLists(app.NONE), mut cmds)
+            app.on(mut s, .ChooseList("list-0"), mut cmds)
+            app.on(mut s, .ChooseList("list-3"), mut cmds)
+        }
+        "queue" => {
+            app.on(mut s, .Open(.Queue), mut cmds)
+            app.on(mut s, .Pick { row: 2, reach: false }, mut cmds)
+            app.on(mut s, .Pick { row: 4, reach: true }, mut cmds)
+            app.on(mut s, .RepeatAll, mut cmds)
+        }
+        "filters" | "filtered" => {
+            app.on(mut s, .Open(.Songs), mut cmds)
+            app.on(mut s, .Filters, mut cmds)
+            app.on(mut s, .FilterRating(3), mut cmds)
+            app.on(mut s, .FilterTime(.Older), mut cmds)
+            app.on(mut s, .LocalText { field: .FirstYear, text: "1985" }, mut cmds)
+            app.on(mut s, .LocalText { field: .LastYear, text: "2005" }, mut cmds)
+            if name == "filtered" { app.on(mut s, .ApplyFilters, mut cmds) }
+        }
         "shortcuts" => app.on(mut s, .Shortcuts, mut cmds)
         "discs" => {
             for i in 0..s.rows.len() {

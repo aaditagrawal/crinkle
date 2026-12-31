@@ -32,7 +32,7 @@ pub fn Host.fill_panel(mut h: Host, s: State, now_ns: u64) {
     let remote = s.devices.remote()
     n.controller = remote && !s.devices.active(s.devices.me)
     n.shuffle = !remote && h.shuffled
-    n.repeat = if !remote && p.repeat { .Track } else { .Off }
+    n.repeat = if !remote && p.repeat { .Track } else if !remote && p.repeat_all { .Queue } else { .Off }
     n.can_play = remote || !s.lib.songs.is_empty()
     n.can_next = remote || h.can_next
     n.can_previous = remote || h.can_previous
@@ -97,8 +97,13 @@ pub fn key_pressed(s: State, e: desk.Event) -> Option<Msg> {
         .SeekTo { ms } => .Some(.SeekTo { ms })
         .SeekBy { ms } => .Some(.SeekBy { ms })
         .SetVolume { level } => .Some(.Volume(level.to_f32()))
-        // Going round the queue has no meaning here: the music never ends.
-        .SetRepeat { mode } => if (mode is .Track) != s.player.repeat { .Some(.Repeat) } else { .None }
+        .SetRepeat { mode } => match mode {
+            .Track if !s.player.repeat => .Some(.Repeat)
+            .Queue if !s.player.repeat_all => .Some(.RepeatAll)
+            .Off if s.player.repeat => .Some(.Repeat)
+            .Off if s.player.repeat_all => .Some(.RepeatAll)
+            _ => .None
+        }
         .SetStar { on } => if s.playback_row() != NONE && s.playback_song() is .Some(song) && song.starred != on { .Some(.Star) } else { .None }
         .Quit => .Some(.Quit)
         _ => .None

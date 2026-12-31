@@ -12,6 +12,7 @@ enum DiskJob {
     Settings { volume: f32, muted: bool, look: Option<Look> }
     Keep { ticket: u64, song: str, at: i64 }
     Promises(store.Promises)
+    Favourites(store.Favourites)
     /// The peaks that were kept for a song, or making them.
     Peaks { song: u32 }
     /// Which songs can play without a server.
@@ -25,6 +26,7 @@ enum TalkJob {
     Report { song: str, stand: Stand, ms: u64 }
     Play { ticket: u64, song: str, at: i64 }
     Star { song: u32, id: str, on: bool }
+    StarCollection { ticket: u64, change: store.CollectionStar }
     List { ticket: u64, list: str, edit: ListEdit, before: Option<Vec<str>> }
     Push { songs: Vec<str>, at: u64, ms: u64 }
     Rate { song: u32, id: str, stars: u8 }
@@ -92,6 +94,7 @@ fn Core.write_down(c: Core) needs { std.sys.Fs } {
                 let _ = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { (try v[0].outbox.add(song, at)).is_ok() } else { false } })
                 c.note(.Wrote(.PlayKept(ticket)))
             }
+            .Favourites(f) => c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].account.cache_favourites(f) } else { () } })
             .Promises(p) => {
                 let ok = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { (try store.save_promises(v[0].account, p)).is_ok() } else { false } })
                 c.note(.Wrote(.PromisesSaved(ok)))
@@ -172,6 +175,11 @@ fn Core.talk(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Random, std.
                 let _ = c.ask({ s => try nav.report(s, song, stand_of(stand), ms) })
             }
             .Play { ticket, song, at } => c.hear(.PlaySent { ticket, answer: c.send_play(song, at) })
+            .StarCollection { ticket, change } => {
+                let kind = if change.artist { nav.Kind.Artist } else { nav.Kind.Album }
+                let got = c.ask({ s => try nav.set_star(s, [change.id.clone()], change.on, kind) })
+                c.hear(.CollectionSet { ticket, on: change.on, answer: answer_of(got) })
+            }
             .Star { song, id, on } => {
                 let got = c.ask({ s => try nav.set_star(s, [id.clone()], on) })
                 c.hear(.Starred { song, on, answer: answer_of(got) })

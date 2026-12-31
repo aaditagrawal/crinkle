@@ -1,0 +1,49 @@
+/// Bulk edits use entry keys. The current entry keeps its key and position in the recording.
+namespace core
+
+@derive(Copy, Eq, Show)
+pub enum QueueEdit { Up, Down, Next, Last, Remove, Before(u64) }
+
+/// Up and Down move each run one step on its own side of the playhead. Next and Last can
+/// bring played entries forward. Like Append, Last leaves automatic recommendations at the end.
+pub fn Queue.batch(mut q: Queue, keys: [u64], edit: QueueEdit, ms: u64) {
+    let .Some(current) = q.now() else { return }
+    let chosen: Set<u64> = []
+    for key in keys { if key != current.key { let _ = chosen.insert(key) } }
+    if chosen.is_empty() { return }
+    let out: Vec<Entry> = Vec.with_capacity(q.len())
+    if edit is .Up | .Down {
+        out.append_copy(q.list)
+        let up = edit is .Up
+        for step in 1..q.len() {
+            let i = if up { step } else { q.len() - step - 1 }
+            let j = if up { i - 1 } else { i + 1 }
+            if j == q.at || !chosen.contains(out[i].key) || chosen.contains(out[j].key) { continue }
+            let moving = out[i]
+            out[i] = out[j]
+            out[j] = Entry { auto: false, ..moving }
+        }
+    } else {
+        let moved: Vec<Entry> = []
+        if !(edit is .Remove) {
+            for e in q.list { if chosen.contains(e.key) { moved.push(Entry { auto: false, ..e }) } }
+        }
+        // A drag names its anchor entry. A disappeared anchor cancels the move.
+        let insert = match edit {
+            .Next => q.at + 1
+            .Before(0) => q.len()
+            .Before(key) => match q.find(key) { .Some(index) => index, .None => return }
+            _ => q.len() - q.automatic().to_u64()
+        }
+        for i in 0..q.len() {
+            if i == insert { out.append_copy(moved) }
+            if !chosen.contains(q.list[i].key) { out.push(q.list[i]) }
+        }
+        if insert == q.len() { out.append_copy(moved) }
+    }
+    if out == q.list { return }
+    remember(mut q, ms)
+    q.list = move out
+    q.at = q.find(current.key) ?? 0
+    q.rev += 1
+}

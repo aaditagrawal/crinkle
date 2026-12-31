@@ -1,0 +1,45 @@
+/// Collection ids are stable across library scans. Artist and album ids occupy different namespaces.
+namespace store
+
+@derive(Eq, Show)
+pub struct CollectionStar {
+    pub id: str
+    pub artist: bool
+    pub on: bool
+}
+
+@derive(Eq)
+pub struct Favourites {
+    pub albums: Vec<str> = []
+    pub artists: Vec<str> = []
+}
+
+pub fn Favourites.has(f: Favourites, artist: bool, id: str) -> bool {
+    if artist { f.artists.contains(id) } else { f.albums.contains(id) }
+}
+
+pub fn Favourites.set(mut f: Favourites, artist: bool, id: str, on: bool) {
+    if id.is_empty() || f.has(artist, id) == on { return }
+    if artist {
+        if on { f.artists.push(id.clone()) } else { f.artists.retain { x => x != id } }
+    } else {
+        if on { f.albums.push(id.clone()) } else { f.albums.retain { x => x != id } }
+    }
+}
+
+/// The last visible selection can be reconstructed from the server. Pending writes live in promises.
+pub fn Account.cache_favourites(a: Account, f: Favourites) needs { std.sys.Fs } {
+    let b = start_frame(512)
+    put_ids(mut b, f.albums)
+    put_ids(mut b, f.artists)
+    let _ = try write_frame_lazy(std.path.join(a.cache, "favourites"), mut b, .Favourites, 1)
+}
+
+pub fn Account.favourites(a: Account) -> Favourites needs { std.sys.Fs } {
+    let .Some(b) = read_frame(std.path.join(a.cache, "favourites"), .Favourites, 1, SMALL_FILE) else { return Favourites {} }
+    let r = std.bytes.Reader.new(b.view_range(HEADER, b.len()))
+    let albums = get_ids(mut r) ?? return Favourites {}
+    let artists = get_ids(mut r) ?? return Favourites {}
+    if !r.is_empty() { return Favourites {} }
+    Favourites { albums, artists }
+}

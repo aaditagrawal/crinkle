@@ -368,7 +368,7 @@ test "a star moves its song to the ring it belongs in" {
     assert s.lib.rings == [[3], [0, 1], [2], [4, 5]]
     assert h.learns(mut s, .Star { song: 3, on: false })
     assert s.lib.rings == [[], [0, 1], [2], [4, 5, 3]]
-    assert h.learns(mut s, .Plays { song: 2, plays: 1 })
+    assert h.learns(mut s, .Plays { song: 2, plays: 1, at: 123 })
     assert s.lib.rings == [[], [0, 1, 2], [], [4, 5, 3]]
     assert s.lib.songs[2].plays == 1
 }
@@ -787,4 +787,26 @@ test "a restored picker and player agree on the provider mask before accepting a
     assert h.learns(mut s, .Lyrics { song: s.player.song, lyrics: core.Lyrics { source: 1, checked: 1, lines: [core.Line { text: "Manual" }] } })
     assert !h.learns(mut s, .Lyrics { song: s.player.song, lyrics: core.Lyrics { source: 2, checked: 3, lines: [core.Line { text: "Stale" }] } })
     assert s.lyrics.lines[0].text == "Manual"
+}
+
+test "full queue host translates search positions to stable keys and follows a moved duplicate" {
+    let h = Host {}
+    let s = a_state()
+    assert h.learns(mut s, .Queue { obeyed: 0, list: entries([2, 3, 2, 5, 2], 11), at: 2, source: "p1", shuffled: false })
+    let out = told(mut h, mut s, [.Open(.Queue), .Query("Song 2"), .Pick { row: 0, reach: false }, .EditQueue { row: NONE, edit: .Next }])
+    assert out.len() == 1 && out[0] is .Batch { keys, edit: .Next } && keys == [11]
+    let moved = entries([3, 2, 2, 5, 2], 11)
+    moved[0].key = 12
+    moved[1].key = 13
+    moved[2].key = 11
+    assert h.learns(mut s, .Queue { obeyed: 1, list: move moved, at: 1, source: "p1", shuffled: false })
+    assert s.picks.rows == [1] && s.queue_view.places == [1, 2, 4]
+    let jump = told(mut h, mut s, [.Play { from: .Page, at: 1 }])
+    assert jump.len() == 1 && jump[0] is .Jump(11)
+    let play = told(mut h, mut s, [.RepeatAll])
+    assert play.len() == 1 && play[0] is .RepeatAll(true)
+    h.fill_panel(s, s.now_ns)
+    assert h.panel.repeat is .Queue && key_pressed(s, .SetRepeat { mode: .Queue }) is .None
+    assert key_pressed(s, .SetRepeat { mode: .Off }) is .Some(.RepeatAll)
+    assert key_pressed(s, .SetRepeat { mode: .Track }) is .Some(.Repeat)
 }

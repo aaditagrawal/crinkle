@@ -1,0 +1,97 @@
+namespace app
+
+priv fn queue_rig(w: f32) -> Rig {
+    let s = fixture_state(100)
+    s.w = w
+    s.h = 600.0
+    s.player.playing = false
+    s.queue = [2, 3, 2, 4, 5, 2, 7, 6, 1]
+    s.auto = 0
+    s.at = 2
+    s.player.song = 2
+    s.lib.songs[2].title = "Mañana"
+    s.lib.songs[2].artist = "Low Tide"
+    s.lib.songs[2].album = "Stone"
+    Rig.new(move s)
+}
+
+test "full queue search preserves positions, moves duplicates by occurrence and quits from the field" {
+    for width in [960.0f32, 1100.0, 1440.0] {
+        let r = queue_rig(width)
+        r.click_on(body_id().child("top").child("in").child("queue").child("act"))
+        assert r.s.page is .Queue && r.s.rows == r.s.queue
+        r.cmd("f")
+        r.type_in("tide manana stone")
+        assert r.s.rows == [2, 2, 2] && r.s.queue_view.places == [0, 2, 5] && r.s.asks.is_empty()
+        r.key(.Escape)
+        r.cmd("a")
+        assert r.s.picks.rows == [0, 1, 2]
+        let head = row_id(0).child("queue")
+        r.click_on(head.child("actions").child("next").child("act"))
+        assert asked(mut r.s) == [Ask.Batch { places: [0, 5], edit: .Next }]
+        r.shift("n")
+        assert asked(mut r.s) == [Ask.Batch { places: [0, 5], edit: .Last }]
+        r.key(.Delete)
+        assert asked(mut r.s) == [Ask.Batch { places: [0, 5], edit: .Remove }]
+        r.click_on(head.child("title").child("clear").child("act"))
+        assert r.s.rows == r.s.queue && r.s.picks.is_empty()
+        r.cmd("f")
+        r.type_in("nothing here")
+        r.cmd("q")
+        assert r.s.quitting && asked(mut r.s) == [Ask.Quit]
+    }
+}
+
+test "full queue reports repeat all, wraps at either end and keeps shortcuts separate" {
+    let r = queue_rig(960.0)
+    r.key(char_key("q"))
+    assert r.s.page is .Queue && !r.s.quitting
+    r.click_on(row_id(0).child("queue").child("title").child("repeat").child("act"))
+    assert r.s.player.repeat_all && !r.s.player.repeat && asked(mut r.s) == [Ask.RepeatAll { on: true }]
+    r.say(.Jump(r.s.queue.len() - 1))
+    r.say(.Next)
+    assert r.s.at == 0 && r.s.player.repeat_all
+    r.say(.Previous)
+    assert r.s.at == r.s.queue.len() - 1 && r.s.player.repeat_all
+    r.key(char_key("o"))
+    assert r.s.player.repeat && !r.s.player.repeat_all
+    r.shift("o")
+    assert !r.s.player.repeat && r.s.player.repeat_all
+    r.say(.Query("stone"))
+    r.say(.Play { from: .Page, at: 2 })
+    assert r.s.at == 5 && r.s.queue.len() == 9 && r.s.player.song == 2
+    r.say(.JumpToSong)
+    assert r.s.cursor == .Some(3)
+    r.say(.Query("not here"))
+    r.say(.JumpToSong)
+    assert r.s.page is .Queue && r.s.cursor == .Some(6) && r.s.queue_view.query.is_empty()
+}
+
+test "full queue pinned actions stay available deep inside a long queue" {
+    let r = queue_rig(960.0)
+    for i in 0u64..1000 { r.s.queue.push((i % 90).to_u32()) }
+    r.key(char_key("q"))
+    r.key(.End)
+    assert r.s.scroll > 10000.0 && r.s.cursor == .Some(1009)
+    r.say(.Pick { row: 1008, reach: false })
+    r.click_on(row_id(0).child("queue").child("actions").child("up").child("act"))
+    assert asked(mut r.s) == [Ask.Batch { places: [1008], edit: .Up }]
+}
+
+test "full queue drag sends one move for selected entries without inserting extra copies" {
+    let r = queue_rig(960.0)
+    r.say(.Open(.Queue))
+    r.say(.Pick { row: 3, reach: false })
+    r.say(.Pick { row: 4, reach: true })
+    let g = r.s.grid()
+    let x = g.centre_x() + 82.0
+    let y = TOP_H + QUEUE_HEAD + 3.5 * ROW_H
+    r.say(.Grab { load: .Picks, tap: .Play { from: .Page, at: 3 }, x, y })
+    r.say(.Beat(r.s.now_ns + 500_000_000))
+    r.say(.Release { x, y: TOP_H + QUEUE_HEAD + 6.0 * ROW_H })
+    assert asked(mut r.s) == [Ask.Batch { places: [3, 4], edit: .Before(6) }]
+    r.say(.Grab { load: .Song(2), tap: .Play { from: .Page, at: 0 }, x, y: TOP_H + QUEUE_HEAD + 0.5 * ROW_H })
+    r.say(.Beat(r.s.now_ns + 500_000_000))
+    r.say(.Release { x: g.side_x() + 50.0, y: TOP_H + SIDE_HEAD_H })
+    assert asked(mut r.s) == [Ask.Batch { places: [0], edit: .Before(3) }] && r.s.queue.len() == 9
+}

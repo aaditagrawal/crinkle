@@ -1,0 +1,33 @@
+/// The same spelling rules as library search, with no ranking or result limit. Each word can match
+/// anywhere in the entry. Reuse scratch space when searching a long list of names.
+namespace core
+
+pub struct LocalSearch {
+    priv query: Vec<u16>
+    priv entry: Vec<u16> = []
+}
+
+pub fn LocalSearch.new(text: str) -> LocalSearch { LocalSearch { query: taste.folded(text) } }
+
+pub fn LocalSearch.matches(mut q: LocalSearch, first: str, second: str = "", third: str = "") -> bool {
+    if q.query.is_empty() { return true }
+    q.entry.clear()
+    taste.fold_into(mut q.entry, first)
+    if !second.is_empty() { q.entry.push(taste.SPACE); taste.fold_into(mut q.entry, second) }
+    if !third.is_empty() { q.entry.push(taste.SPACE); taste.fold_into(mut q.entry, third) }
+    let start = 0u64
+    for i in 0..q.query.len() + 1 {
+        if i < q.query.len() && q.query[i] != taste.SPACE { continue }
+        if i > start && !includes_word(q.entry, q.query.view_of()[start..i]) { return false }
+        start = i + 1
+    }
+    true
+}
+
+priv fn includes_word(text: [u16], word: [u16]) -> bool {
+    if word.len() > text.len() { return false }
+    for i in 0..text.len() - word.len() + 1 {
+        if text[i] == word[0] && text[i..i + word.len()] == word { return true }
+    }
+    false
+}

@@ -111,6 +111,7 @@ fn band_row(mut v: ui.View<Msg>, s: State, g: Grid, sh: Sheet, at: Spot, run: Ru
                 label(mut v, text.text(), g, run.h - below)
             } } else { label(mut v, text.text(), g, run.h - below) }
         }
+        .FilterBar => filter_bar(mut v, s, g)
         .TableHead => table_head(mut v, s, g)
         .Songs { from } => song_row(mut v, s, g, from, at)
         .Albums { from } => album_row(mut v, s, g, from, at)
@@ -121,10 +122,11 @@ fn band_row(mut v: ui.View<Msg>, s: State, g: Grid, sh: Sheet, at: Spot, run: Ru
             name_row(mut v, s, g, at, p.name, p.cover, .Open(.Playlist { ix: i }))
         }
         .Space => {}
+        .Favourites => favourites_header(mut v, s, g)
         .Pick => pick_row(mut v, s, g, at.ix)
         .Note => {
             gap(mut v, "in", g.margin())
-            line(mut v, "text", if s.trouble is .NoLibrary { s.trouble.line() } else { "No results" }, 28.0, LIGHT, TEXT, run.h)
+            line(mut v, "text", if s.trouble is .NoLibrary { s.trouble.line() } else if s.page is .Queue && s.queue.is_empty() { "Queue is empty" } else { "No results" }, 28.0, LIGHT, TEXT, run.h)
         }
     }
 }
@@ -179,13 +181,18 @@ fn columns(g: Grid, own: bool) -> Columns {
 fn row_box() -> ui.Box { ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: INSET, top: 0.0, right: INSET, bottom: 0.0 } } }
 
 fn table_head(mut v: ui.View<Msg>, s: State, g: Grid) {
+    if s.page is .Queue { queue_head(mut v, s, g); return }
     let c = columns(g, s.page is .Album { .. })
     let by = s.sorted_by()
     v.stack("head", ui.Box.fill()) { mut v =>
         // The rows go by under it, and none of their round blocks may look out beside it.
         v.rect("shut", ui.Box { style: tone(mut v, PANEL), h: .Fill })
         v.row("cells", row_box()) { mut v =>
-            gap(mut v, "in", c.left)
+            if s.page is .Songs {
+                gap(mut v, "in", g.margin() - INSET)
+                small_choice(mut v, "filters", "Filters", 80.0, s.filters.active(), .Filters)
+                gap(mut v, "out", INDEX_W + ROW_ART + 14.0 - 80.0)
+            } else { gap(mut v, "in", c.left) }
             head_cell(mut v, "Song", c.title + 16.0, .Song, by, false)
             if c.album > 0.0 { head_cell(mut v, "Album", c.album, .Album, by, false) }
             head_cell(mut v, "Plays", PLAYS_W, .Plays, by, true)
@@ -241,7 +248,7 @@ fn number_pt(n: u64) -> f32 { if n < 10_000 { 13.0 } else if n < 100_000 { 10.5 
 fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
     let i = s.song_at(from, at.ix)
     let song = s.lib.songs[i.to_u64()]
-    let playing = i == s.playback_row()
+    let playing = i == s.playback_row() && (!(s.page is .Queue) || s.queue_view.places[at.ix] == s.at)
     let cursor = has_cursor(s, at, 0)
     let picked = s.is_picked(from, at.ix)
     let t = if picked && !cursor { Tones { under: .Dark, ..row_tones(true, playing) } } else { row_tones(cursor, playing) }
@@ -286,7 +293,7 @@ fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
                 let n: str = ""
                 if numbered && !(s.sort is .None) { n.push_u64(song.disc.to_u64()); n.push("·") }
                 n.push_u64(if own_album && song.track > 0 { song.track.to_u64() } else if from is .Page { s.place_of(from, at.ix) + 1 } else { at.ix + 1 })
-                line_in(mut v, "n", n, number_pt(s.song_count(from)), REGULAR, t.mute, INDEX_W, ROW_H, .Left)
+                line_in(mut v, "n", n, number_pt(if s.page is .Queue { s.queue.len() } else { s.song_count(from) }), REGULAR, t.mute, INDEX_W, ROW_H, .Left)
             }
             if !own_album {
                 v.stack("art", ui.Box { style: if song.away && !playing { v.style(ui.Style { opacity: AWAY }) } else { ui.StyleId.none() }, ..fixed(ROW_ART, ROW_ART) }) { mut v =>
@@ -316,7 +323,7 @@ fn song_row(mut v: ui.View<Msg>, s: State, g: Grid, from: Source, at: Spot) {
         }
         if c.album > 0.0 && !wide_title && !song.album.is_empty() {
             // A long name goes on up to the number of plays, or to the signs that take its place.
-            let taken = if cross { ACTION_W * 2.0 } else if over { ACTION_W } else { std.f32.ceil(s.worn().face.figures(plays.len(), 13.0)) }
+            let taken = if cross { ACTION_W * 3.0 } else if over { ACTION_W * 2.0 } else { std.f32.ceil(s.worn().face.figures(plays.len(), 13.0)) }
             let most = c.album + PLAYS_W - 16.0 - std.num.min<f32>(taken, PLAYS_W + c.album * 0.5)
             let look = Link { x: c.left + c.title + 16.0, most, h: ROW_H, ink: t.soft, bright, focus: s.focus }
             if song.album_ix == NONE {
@@ -376,14 +383,15 @@ fn actions(mut v: ui.View<Msg>, s: State, g: Grid, i: u32, row: u64, cross: bool
     v.row("do", ui.Box.fill()) { mut v =>
         // The arrow's own edge stands where the numbers end.
         let right = columns_right(g, s.page is .Album { .. }) + (ACTION_W - 16.0) * 0.5
-        gap(mut v, "to", right - ACTION_W * (if cross { 2.0 } else { 1.0 }))
+        gap(mut v, "to", right - ACTION_W * (if cross { 3.0 } else { 2.0 }))
+        icon_button(mut v, "playlist", "Add to playlist", ACTION_W, ROW_H, Sign { icon: .Plus, side: 16.0, ink: t.text }, .AddToLists(if picked { NONE } else { i }))
         if cross {
             let name = "Remove "
             name.push(song.title)
             icon_button(mut v, "cross", name, ACTION_W, ROW_H, Sign { icon: .Close, side: 16.0, ink: t.text }, if picked { .PicksOut } else { .TakeOut(row) })
         }
         let name = "Play ${song.title} next"
-        icon_button(mut v, "next", name, ACTION_W, ROW_H, Sign { icon: .Queue, side: 16.0, ink: t.text }, if picked { .PicksNext { last: false } } else { .PlayNext { song: i } })
+        icon_button(mut v, "next", name, ACTION_W, ROW_H, Sign { icon: .Queue, side: 16.0, ink: t.text }, if s.page is .Queue { .EditQueue { edit: .Next, row: if picked { NONE } else { row.to_u32() } } } else if picked { .PicksNext { last: false } } else { .PlayNext { song: i } })
     }
 }
 

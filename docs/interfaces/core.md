@@ -37,7 +37,7 @@ clock_ms() -> u64  needs { Clock }                                        // the
 ## Commands (`core/words.blood`)
 
 Songs are rows of `Library.songs`, queue entries are `Entry.key`.
-`SignIn SignOut Play Shuffle SetShuffle Radio PlayNext Append Insert Jump Remove Move Undo Toggle Resume Pause Next Previous SeekTo SeekBy Volume Mute Repeat Star
+`SignIn SignOut Play Shuffle SetShuffle Radio PlayNext Append Insert Jump Remove Move Batch Undo Toggle Resume Pause Next Previous SeekTo SeekBy Volume Mute Repeat RepeatAll Star StarCollection
 NewPlaylist AddToPlaylist RemoveFromPlaylist Covers Search Remember Refresh Sleep Wake Quit
 ClearNext RenamePlaylist DeletePlaylist RestorePlaylist MoveInPlaylist RadioPreview LyricEdit SaveAlbum`
 
@@ -48,6 +48,9 @@ ClearNext RenamePlaylist DeletePlaylist RestorePlaylist MoveInPlaylist RadioPrev
   They wait for their own listener: through a sign out, a session that ends by itself, and somebody else at the same machine.
 - `Repeat(bool)`: the current song again and again, without a gap; `Player.repeat` says so. It ends by itself when another song is started by
   hand (Next, a click, Radio) and survives a restart.
+- `RepeatAll(bool)` wraps at the end of the queue, skips unavailable rows, suspends automatic picks and respects the sleep timer. Only one repeat mode can be active.
+- `Batch { keys, edit }` applies `Up`, `Down`, `Next`, `Last`, `Before` or `Remove` by stable entry keys. For a drop, `Before(0)` means the end. A single undo reverses the edit. The current entry keeps playing.
+- `StarCollection` sends the album or artist id and desired state. `Favourites` carries the two sets of ids after a sync, a change or a rejection.
 - `NewPlaylist { name, songs }`, `AddToPlaylist { list, songs }`, `RemoveFromPlaylist { list, at, song }`: `list` is `Playlist.id`, `at` and `song` as the
   window shows them. `Event.Playlists` answers each at once with all playlists, and again if the server refuses: then the edit is gone from it.
   Edits of a `fixed` playlist are ignored. A new playlist has a made-up `id` until the server names it; after that `was` holds the made-up one, and
@@ -80,7 +83,7 @@ ClearNext RenamePlaylist DeletePlaylist RestorePlaylist MoveInPlaylist RadioPrev
 | `Library(Library)` | From the disk at once, and after a sync that changed something. A first start asks for songs and playlists together; if the playlists are late the songs come first, without them. |
 | `Music { obeyed, now: Player }` | Something in the player bar would look different. Not for a clock that agrees with `Player.position(clock_ms())`. |
 | `Queue { obeyed, list, at, source, shuffled }` | The list, the place or the source changed. |
-| `Star { song, on }`, `Rate { song, stars }`, `Marked { song, fault }`, `Plays { song, plays }` | One song changed. `Star` also takes back a star the server refused. |
+| `Star { song, on }`, `Rate { song, stars }`, `Marked { song, fault }`, `Plays { song, plays, at }` | One song changed. `Star` also takes back a star the server refused. |
 | `Playlists(list)` | All playlists by name, after an edit of ours. Takes the place of `Library.playlists`; rows move. |
 | `Unsaved { queue, settings }` | `Can't save changes`: the disk refuses the queue (beside Up next) or the settings (beside the volume). All false when it is over. |
 | `Lyrics { song, lyrics }` | `pending` while checking sites. `source` is zero for Navidrome or the matching site's single bit. `checked` is the active mask for online requests. `failed` distinguishes an unavailable source from a completed search with no match. |

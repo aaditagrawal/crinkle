@@ -142,3 +142,19 @@ test "a queue remembers the number of automatic songs across restarts" {
         assert queue_now(a)? is .Some(found) && found == q
     }
 }
+
+test "repeat all saves beside the optional automatic count and reads older queue files" {
+    provide { std.sys.MemFs } {
+        let a = mem_account()?
+        let f = QueueFile.open(a)?
+        defer QueueFile.close(move f)
+        for auto in [0u32, 1] {
+            let q = Queue { songs: ["a", "b", "c"], automatic: auto, repeat_all: true }
+            f.save(q)?
+            assert queue_now(a)? is .Some(now) && now == q
+            q.repeat_all = false
+            f.save(q)?
+            assert queue_now(a)? is .Some(now) && now == q
+        }
+    }
+}

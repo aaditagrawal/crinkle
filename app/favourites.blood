@@ -1,0 +1,94 @@
+/// The home ring counts tracks. Albums and artists can be starred without changing any track.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub enum FavouriteTab { Songs, Albums, Artists }
+
+pub struct Starred {
+    pub tab: FavouriteTab = .Songs
+    pub ids: store.Favourites = store.Favourites {}
+    pub albums: Vec<u32> = []
+    pub artists: Vec<u32> = []
+}
+
+fn take_favourites(mut s: State, move f: store.Favourites) -> bool {
+    s.favourites.ids = move f
+    index_favourites(mut s)
+    if s.page is .Ring { ring: .Starred } { s.refresh() }
+    true
+}
+
+/// Use the library's own alphabetical order and ignore ids outside the current library.
+fn index_favourites(mut s: State) {
+    s.favourites.albums.clear()
+    s.favourites.artists.clear()
+    if !s.favourites.ids.albums.is_empty() {
+        let albums: Set<str> = []
+        for id in s.favourites.ids.albums { let _ = albums.insert(id.clone()) }
+        for i in 0..s.lib.albums.len() {
+            if albums.contains(s.lib.albums[i].id) { s.favourites.albums.push(i.to_u32()) }
+        }
+    }
+    if !s.favourites.ids.artists.is_empty() {
+        let artists: Set<str> = []
+        for id in s.favourites.ids.artists { let _ = artists.insert(id.clone()) }
+        for i in 0..s.lib.artists.len() {
+            if artists.contains(s.lib.artists[i].id) { s.favourites.artists.push(i.to_u32()) }
+        }
+    }
+}
+
+priv fn State.collection_id(s: State) -> view str {
+    match s.page {
+        .Album { ix } if ix < s.lib.albums.len() => s.lib.albums[ix.to_u64()].id
+        .Artist { ix } if ix < s.lib.artists.len() => s.lib.artists[ix.to_u64()].id
+        _ => ""
+    }
+}
+
+fn star_collection(mut s: State) {
+    let id = s.collection_id().to_owned()
+    if id.is_empty() { return }
+    let artist = s.page is .Artist { .. }
+    let on = !s.favourites.ids.has(artist, id)
+    s.favourites.ids.set(artist, id, on)
+    index_favourites(mut s)
+    s.asks.push(.StarCollection(store.CollectionStar { id: move id, artist, on }))
+}
+
+fn collection_button(mut v: ui.View<Msg>, s: State) {
+    let id = s.collection_id()
+    if id.is_empty() { return }
+    let artist = s.page is .Artist { .. }
+    let on = s.favourites.ids.has(artist, id.to_owned())
+    let label = if artist { if on { "Unstar artist" } else { "Star artist" } } else { if on { "Unstar album" } else { "Star album" } }
+    round_button(mut v, "favourite", label, ROUND, Sign { icon: if on { .StarLit } else { .Star }, side: 19.0, ink: PAPER, rest: PAPER_SHEER }, .StarCollection)
+}
+
+/// A small labelled choice, with the selected state available to the desktop too.
+fn choice(mut v: ui.View<Msg>, key: str, text: str, w: f32, on: bool, move msg: Msg) {
+    v.stack(key, fixed(w, 34.0)) { mut v =>
+        bed_round(mut v, if on { PAPER } else { RAISED }, 17.0)
+        line_in(mut v, "label", text, 14.0, MEDIUM, if on { INK } else { TEXT }, w, 34.0, .Center)
+        act_round(mut v, text, if on { .Paper } else { .Dark }, 17.0, move msg)
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    }
+}
+
+fn favourites_header(mut v: ui.View<Msg>, s: State, g: Grid) {
+    let f = s.favourites
+    v.col("favourites", ui.Box { pad: ui.Insets.xy(g.margin(), 12.0), ..ui.Box.fill() }) { mut v =>
+        v.row("title", ui.Box { align: .Center, ..tall(60.0) }) { mut v =>
+            line(mut v, "name", "Starred", 32.0, LIGHT, PAPER, 48.0)
+            if f.tab is .Songs && !s.rows.is_empty() { blocks(mut v, s, "Starred", g.centre - 2.0 * g.margin()) }
+        }
+        drop(mut v, "gap", 6.0)
+        v.row("tabs", ui.Box { gap: 8.0, ..tall(34.0) }) { mut v =>
+            choice(mut v, "songs", "Songs", 80.0, f.tab is .Songs, .FavouriteTab(.Songs))
+            choice(mut v, "albums", "Albums", 88.0, f.tab is .Albums, .FavouriteTab(.Albums))
+            choice(mut v, "artists", "Artists", 80.0, f.tab is .Artists, .FavouriteTab(.Artists))
+            let n = match f.tab { .Songs => s.rows.len(), .Albums => f.albums.len(), .Artists => f.artists.len() }
+            line(mut v, "count", grouped(n), 14.0, REGULAR, SOFT, 34.0)
+        }
+    }
+}

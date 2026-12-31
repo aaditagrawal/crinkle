@@ -1,0 +1,82 @@
+namespace core
+
+priv fn keys_of(q: Queue) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for e in q.list { out.push(e.key) }
+    out
+}
+
+test "bulk queue edits keep duplicates distinct and undo as one operation" {
+    let q = Queue {}
+    q.replace([11, 13, 11, 13, 14, 15, 16], 2, "test", false, 0)
+    q.go_on([40, 41])
+    let original = q.list.clone()
+    q.batch([1, 6], .Before(5), 12)
+    assert keys_of(q) == [2, 3, 4, 1, 6, 5, 7, 8, 9] && q.at == 1
+    q.batch([1, 6], .Before(1000), 18)
+    assert q.undo() == .Some(12) && q.list == original
+    q.batch([4, 5, 7], .Down, 340)
+    assert keys_of(q) == [1, 2, 3, 6, 4, 5, 8, 7, 9] && q.at == 2
+    q.batch([4, 5, 7], .Up, 400)
+    assert q.list == original
+    q.batch([1, 3, 5, 5, 9, 99], .Next, 500)
+    assert keys_of(q) == [2, 3, 1, 5, 9, 4, 6, 7, 8] && q.at == 1 && q.automatic() == 1
+    assert q.undo() == .Some(500) && q.list == original && q.at == 2
+    q.batch([4, 6], .Last, 700)
+    assert keys_of(q) == [1, 2, 3, 5, 7, 4, 6, 8, 9]
+    q.batch([2, 3, 8], .Remove, 800)
+    assert keys_of(q) == [1, 3, 5, 7, 4, 6, 9] && q.at == 1 && q.now() is .Some(e) && e.song == 11
+    let rev = q.rev
+    q.batch([3, 999], .Remove, 800)
+    q.batch([5], .Up, 800)
+    assert q.rev == rev
+    assert q.undo() == .Some(800) && q.undo() == .Some(700) && q.list == original
+}
+
+test "repeat all joins a short queue without gaps or late recommendations" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    say(mut s, mut t, .Play { songs: [1, 2], at: 1, source: "" })
+    say(mut s, mut t, .RepeatAll(true))
+    pass(mut s, mut t, 1000)
+    assert s.m.player().repeat_all && !s.m.player().repeat && s.m.player().can_next && s.m.next_song() == 1
+    pass(mut s, mut t, 180_000 * 3)
+    assert s.m.player().song == 1 && s.m.player().moving && s.loads == 1 && s.played == [2, 1, 2]
+    assert s.m.queue.len() == 2 && s.m.fault().is_empty()
+    say(mut s, mut t, .Previous)
+    assert s.m.player().song == 2
+    say(mut s, mut t, .Next)
+    assert s.m.player().song == 1
+    say(mut s, mut t, .Repeat(true))
+    assert !s.m.player().repeat_all && s.m.player().repeat
+}
+
+test "repeat all survives restore, skips missing files and respects end of song sleep" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    s.m.hear(.Queue { songs: [0, 1, 2], at: 2, ms: 0, source: "", shuffled: false, automatic: 0, repeat_all: true, repeat: false, persist: false }, s.now)
+    s.m.facts[0].gone = true
+    assert s.m.player().repeat_all && s.m.next_song() == 1
+    s.m.facts[1].gone = true
+    assert s.m.next_song() == 2
+    say(mut s, mut t, .Resume)
+    say(mut s, mut t, .Doze(TO_SONG_END))
+    pass(mut s, mut t, 185_000)
+    assert !s.m.playing && s.played == [2]
+    s.m.facts[2].gone = true
+    assert s.m.next_song() == NO_SONG
+}
+
+test "bulk queue edits leave a playing duplicate alone and undo without a reload" {
+    let t = std.tape.zeros()
+    let s = ready_sim(60, calm(), mut t)
+    say(mut s, mut t, .Remember(Look { ending: .Stop }))
+    say(mut s, mut t, .Play { songs: [0, 1, 0, 2, 3], at: 2, source: "" })
+    pass(mut s, mut t, 5000)
+    let playing = s.m.player().entry
+    let keys: Vec<u64> = [s.m.queue.list[0].key, s.m.queue.list[2].key, s.m.queue.list[3].key]
+    say(mut s, mut t, .Batch { keys, edit: .Remove })
+    assert s.m.queue.len() == 3 && s.m.player().entry == playing && s.m.next_song() == 3
+    say(mut s, mut t, .Undo)
+    assert s.m.queue.len() == 5 && s.m.player().entry == playing && s.m.next_song() == 2 && s.loads == 1
+}

@@ -19,7 +19,7 @@ priv const SORT_MOST: u64 = 1 << 20
 fn State.own_songs(s: State, from: Source) -> [u32] {
     match from {
         .Found => s.found.songs.view_of()
-        .Library => s.lib.order.view_of()
+        .Library => if s.page is .Songs && s.filters.active() { s.filtered.view_of() } else { s.lib.order.view_of() }
         .Tops => s.tops.view_of()
         _ => s.rows.view_of()
     }
@@ -40,7 +40,7 @@ pub fn State.sorted_by(s: State) -> Option<Sort> {
 }
 
 /// The place the song in row `i` has in the list's own order.
-pub fn State.place_of(s: State, from: Source, i: u64) -> u64 { if s.places.is_empty() || from != table_of(s.page) { i } else { s.places[i].to_u64() } }
+pub fn State.place_of(s: State, from: Source, i: u64) -> u64 { if s.page is .Queue && from is .Page { s.queue_view.places[i] } else if s.places.is_empty() || from != table_of(s.page) { i } else { s.places[i].to_u64() } }
 
 /// Sorts by `by`, or turns the table round when it already is. Plays start with the most.
 fn sort_by_column(mut s: State, by: Column) {

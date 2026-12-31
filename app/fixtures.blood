@@ -63,6 +63,7 @@ pub fn fixture_library(n: u64) -> Library {
         lib.artists[who].albums.push(a.to_u32())
         if lib.artists[who].cover == 0 { lib.artists[who].cover = cover }
     }
+    lib.as_of = 1_780_000_000_000
     for r in 0u64..4 { lib.rings.push([]) }
     for i in 0..n {
         let a = i / 10
@@ -72,6 +73,7 @@ pub fn fixture_library(n: u64) -> Library {
         let title = if i % 37 == 4 { "The Unreasonable Length of Certain Titles, Which Continue Well Past the Edge (Live)" } else { invented(i * 7 + 1) }
         lib.songs.push(Song {
             id: "", title: move title, artist: BANDS[who].clone(), album: lib.albums[a].title.clone(), album_ix: a.to_u32(), artist_ix: who.to_u32()
+            year: lib.albums[a].year, played: if plays > 0 { lib.as_of - pick(i, 180).to_i64() * 86_400_000 } else { 0 }
             cover: lib.albums[a].cover, track: (i % 10 + 1).to_u32(), seconds: (95 + pick(i + 1, 320)).to_u32(), plays: plays.to_u32(), starred
             fault: if i % 53 == 16 { .Unavailable } else { .Fine }, rating: if pick(i + 21, 5) < 2 { (1 + pick(i + 40, 5)).to_u8() } else { 0 }
         })
@@ -103,6 +105,7 @@ pub fn fixture_library(n: u64) -> Library {
         lib.genres[one].albums.push(a.to_u32())
         if a % 3 == 0 && two != one { lib.genres[two].albums.push(a.to_u32()) }
     }
+    for g in mut lib.genres { for a in g.albums { g.songs.append_copy(lib.albums[a.to_u64()].songs) } }
     lib.genres.retain { one => !one.albums.is_empty() }
     lib.genres.sort_by { x, y => y.albums.len().cmp(x.albums.len()).then(x.name.cmp(y.name)) }
     lib.seal()

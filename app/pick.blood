@@ -6,6 +6,7 @@ namespace app
 pub struct Genre {
     pub name: str = ""
     pub albums: Vec<u32> = []
+    pub songs: Vec<u32> = []
 }
 
 @derive(Copy, Eq, Show)

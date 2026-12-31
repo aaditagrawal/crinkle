@@ -68,7 +68,7 @@ fn moved(s: State, before: Grid, g: Grid, old: Sheet, new: Sheet, at: Spot, cell
 
 fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if msg is .Server(_) | .User(_) | .Password(_) { s.crew.over = true } else if msg is .SignIn { s.crew.over = false }
-    if s.devices.remote() && msg is .Radio | .Repeat | .Nap { return }
+    if s.devices.remote() && msg is .Radio | .Repeat | .RepeatAll | .EditQueue { .. } | .Nap { return }
     if s.spectating() && msg is .NextBoard | .PickLyrics | .RetryLyrics | .ShowLyrics | .ShowVisualiser | .FoldLyrics { return }
     match move msg {
         .Wake => {}
@@ -125,7 +125,7 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             // The first Escape only gives the keys back to the player.
             s.typing = false
             cmds.focus(ui.Id.none())
-        } else if !s.picks.is_empty() { s.picks.clear() } else { go_back(mut s) }
+        } else if !s.picks.is_empty() { s.picks.clear() } else if s.page is .Queue && !s.queue_view.query.is_empty() { search_queue(mut s, "") } else { go_back(mut s) }
         .Scroll(dy) => {
             // What is held must not slide away from the row it came from.
             if s.carried() is .Some(_) { return }
@@ -163,7 +163,7 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Skip { ahead } => if !s.spectating() { play_at(mut s, s.at + ahead.to_u64()) }
         .Jump(place) => if !s.spectating() { play_at(mut s, place) }
         .PlayPage => if !s.rows.is_empty() { play_from(mut s, .Page, 0) }
-        .ShufflePage => if s.rows.is_empty() { shuffle_all(mut s) } else {
+        .ShufflePage => if s.page is .Queue { if s.ahead() > 1 { s.asks.push(.ShuffleRest) } } else if s.rows.is_empty() { shuffle_all(mut s) } else {
             s.source = source_of(s.page)
             s.asks.push(.Shuffle { songs: s.rows.clone() })
         }
@@ -173,11 +173,19 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Next => if s.shared_transport() { s.asks.push(.Next) } else {
             let at = s.at + 1
             while at < s.queue.len() && !s.can_play(at) { at += 1 }
+            if at == s.queue.len() && s.player.repeat_all {
+                at = 0
+                while at < s.queue.len() && !s.can_play(at) { at += 1 }
+            }
             play_at(mut s, at)
         }
         .Previous => if s.shared_transport() { s.asks.push(.Previous) } else {
             let at = s.at
             while at > 0 && (at == s.at || !s.can_play(at)) { at -= 1 }
+            if s.player.repeat_all && (at == s.at || !s.can_play(at)) {
+                at = s.queue.len()
+                while at > 0 && (at == s.queue.len() || !s.can_play(at)) { at -= 1 }
+            }
             // Nothing before it plays: the song starts over.
             if s.player.position(s.now_ns) > RESTART_AFTER_MS || at == s.at || !s.can_play(at) { seek(mut s, 0) } else { play_at(mut s, at) }
         }
@@ -208,6 +216,16 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Mute => if s.shared_transport() { s.output_key(0.0, true) } else {
             s.player.muted = !s.player.muted
             s.asks.push(.Volume { level: if s.player.muted { 0.0 } else { s.player.volume } })
+        }
+        .StarCollection => star_collection(mut s)
+        .FavouriteTab(tab) => if s.page is .Ring { ring: .Starred } {
+            s.favourites.tab = tab
+            s.sort = .None
+            s.picks.clear()
+            s.scroll = 0.0
+            s.cursor = .None
+            s.jump += 1
+            fill_rows(mut s)
         }
         .Star => {
             let i = s.playback_row().to_u64()
@@ -275,11 +293,11 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.board.vast = false
             if s.dressing { open_wardrobe(mut s, false, mut cmds) }
             if s.page is .Playing { go_back(mut s) }
-            s.mark_query = !s.query.is_empty()
+            s.mark_query = if s.page is .Queue { !s.queue_view.query.is_empty() } else { !s.query.is_empty() }
             focus_on(mut s, search_id(), hidden, mut cmds)
         }
         .Typing(on) => s.typing = on
-        .Query(text) => set_query(mut s, move text)
+        .Query(text) => if s.page is .Queue { search_queue(mut s, move text) } else { set_query(mut s, move text) }
         .Peek(ix) => s.peek = ix
         .Folder(ix) => toggle_folder(mut s, ix)
         .Server(text) => {
@@ -324,10 +342,54 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .LyricBlur(i) => if s.lyric_focus == Option<u64>.Some(i) { s.lyric_focus = .None }
         .Undo => take_back(mut s)
         .Repeat => if s.player.song != NONE {
+            s.player.repeat_all = false
             s.player.repeat = !s.player.repeat
             s.asks.push(.Repeat { on: s.player.repeat })
         }
-        .SortBy(by) => sort_by_column(mut s, by)
+        .RepeatAll => if s.player.song != NONE {
+            s.player.repeat = false
+            s.player.repeat_all = !s.player.repeat_all
+            s.asks.push(.RepeatAll { on: s.player.repeat_all })
+        }
+        .EditQueue { edit, row } => edit_queue(mut s, edit, row)
+        .QueueSelection => if s.page is .Queue { if s.picks.is_empty() { pick_all(mut s) } else { s.picks.clear() } }
+        .ClearQueueSearch => if s.page is .Queue { search_queue(mut s, "") }
+        .SortBy(by) => if !(s.page is .Queue) { sort_by_column(mut s, by) }
+        .Filters => if s.page is .Songs && s.dialog is .None {
+            s.draft = s.filters.clone()
+            s.dialog = .Filters
+            focus_on(mut s, dialog_tile().child("names").child("genre"), true, mut cmds)
+        }
+        .FilterRating(n) => if s.dialog is .Filters { s.draft.stars = n }
+        .FilterTime(last) => if s.dialog is .Filters { s.draft.last = last }
+        .ClearFilters => if s.dialog is .Filters { s.draft = Filters {} } else { set_filters(mut s, Filters {}) }
+        .ApplyFilters => if s.dialog is .Filters && s.draft.valid() {
+            let f = std.mem.replace(mut s.draft, Filters {})
+            close_dialog(mut s, mut cmds)
+            set_filters(mut s, move f)
+        }
+        .AddToLists(song) => open_destinations(mut s, song, mut cmds)
+        .LocalText { field, text } => match field {
+            _ if s.dialog is .Filters => s.draft.set(field, move text)
+            .Playlist if s.dialog is .AddSongs => {
+                s.destinations.query = move text
+                s.destinations.page = 0
+                find_destinations(mut s)
+            }
+            _ => {}
+        }
+        .ChooseList(id) => choose_list(mut s, id)
+        .ListPage(next) => if s.dialog is .AddSongs {
+            let d = s.destinations.page
+            s.destinations.page = if next { std.num.min(d + 1, s.destinations.matches.len().saturating_sub(1) / DEST_ROWS) } else { d.saturating_sub(1) }
+        }
+        .CreateHere => if s.dialog is .AddSongs {
+            let name = s.destinations.query.trim()
+            if !s.destinations.create.is_empty() { s.destinations.create = "" }
+            else if !name.is_empty() && !s.destinations.exact { s.destinations.create = name }
+        }
+        .SkipDuplicates => if s.dialog is .AddSongs { s.destinations.skip = !s.destinations.skip }
+        .AddChosen => add_chosen(mut s, mut cmds)
         .NewList => begin_list(mut s, [], mut cmds)
         .NameList(text) => if std.mem.take(mut s.naming) is .Some(n) { s.naming = .Some(Naming { name: move text, songs: n.songs.clone() }) }
         .MakeList => make_list(mut s, mut cmds)
@@ -358,13 +420,13 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .GazeOff => s.crew.led = false
         .CrewLine { line, on } => crew_line(mut s, line, on)
         .CrewTick(at) => crew_tick(mut s, at)
-        .Rate { song, stars } => rate(mut s, song, stars)
+        .Rate { song, stars } => { rate(mut s, song, stars); check_rating(mut s) }
         .Pick { row, reach } => choose_row(mut s, row, reach)
         .PickAll => pick_all(mut s)
         .PickStep { down } => pick_step(mut s, down, mut cmds)
         .PicksNext { last } => if last { append_songs(mut s, s.picked()) } else { insert_songs(mut s, s.picked(), s.next_place()) }
         .PicksStar => star_picks(mut s)
-        .PicksRate(stars) => for song in s.picked() { rate(mut s, song, stars) }
+        .PicksRate(stars) => { for song in s.picked() { rate(mut s, song, stars) }; check_rating(mut s) }
         .PicksOut => take_picks_out(mut s)
         .Nap => step_nap(mut s)
     }
@@ -386,6 +448,10 @@ fn open(mut s: State, page: Page) {
     }
     if s.back.len() >= MAX_BACK && (try s.back.remove(0)) is .Err(_) { return }
     s.back.push(Visit { page: s.page, scroll: s.scroll, row: s.cursor, cell: s.cell, sort: s.sort })
+    if page is .Ring { ring: .Starred } {
+        s.favourites.tab = if s.lib.ring_count(.Starred) > 0 { .Songs }
+            else if !s.favourites.albums.is_empty() { .Albums } else if !s.favourites.artists.is_empty() { .Artists } else { .Songs }
+    }
     show(mut s, Visit { page })
 }
 
@@ -434,6 +500,12 @@ fn forget_listener(mut s: State) {
     s.mix = Mix {}
     s.downloads = Downloads {}
     s.lib = Library {}
+    s.favourites = Starred {}
+    s.destinations = Destinations {}
+    s.filters = Filters {}
+    s.draft = Filters {}
+    s.filtered.clear()
+    s.queue_view = QueueView {}
     s.player = Player { volume: s.player.volume, muted: s.player.muted }
     s.lyrics = Lyrics {}
     s.board.wordless = false
@@ -467,9 +539,12 @@ pub fn State.refresh(mut s: State) {
 fn fill_rows(mut s: State) {
     s.rows.clear()
     match s.page {
+        .Songs => filter_songs(mut s)
+        .Queue => queue_rows(mut s)
         .Album { ix } => if ix.to_u64() < s.lib.albums.len() { s.rows.append_copy(s.lib.albums[ix.to_u64()].songs) }
         .Artist { ix } => if ix.to_u64() < s.lib.artists.len() { s.rows.append_copy(s.lib.artists[ix.to_u64()].songs) }
         .Playlist { ix } => if ix.to_u64() < s.lib.playlists.len() { s.rows.append_copy(s.lib.playlists[ix.to_u64()].songs) }
+        .Ring { ring: .Starred } if !(s.favourites.tab is .Songs) => {}
         .Ring { ring } => if ring.at() < s.lib.rings.len() { s.rows.append_copy(s.lib.rings[ring.at()]) }
         _ => {}
     }
@@ -519,7 +594,7 @@ fn step_cursor(mut s: State, rows: i64, cells: i64, mut cmds: ui.Cmds<Msg>) {
     let row = s.cursor.unwrap_or(0)
     if s.cursor is .None {
         // The first press lands on the first row in view, not on the top of a page scrolled far down.
-        let first = sh.seek(s.scroll + HEAD_H)
+        let first = sh.seek(s.scroll + (if s.page is .Queue { QUEUE_HEAD } else { HEAD_H }))
         move_cursor(mut s, first.row, true, mut cmds)
         return
     }
@@ -572,7 +647,7 @@ fn move_cursor(mut s: State, row: u64, down: bool, mut cmds: ui.Cmds<Msg>) {
     s.cell = std.num.min<u64>(s.cell, std.num.max<u64>(n, 1) - 1)
     s.cursor = .Some(at.row)
     s.keys = true
-    let head: f32 = if run.band is .Songs { .. } { HEAD_H } else { 0.0 }
+    let head: f32 = if s.page is .Queue { QUEUE_HEAD } else if run.band is .Songs { .. } { HEAD_H } else { 0.0 }
     let before = s.scroll
     // The first row of a group shows the heading over it, so the top of a page is never cut off.
     let lead: f32 = if at.ix == 0 { above(sh, at.run, g.body - run.h) } else { head }
@@ -607,6 +682,7 @@ fn above(sh: Sheet, run: u64, most: f32) -> f32 {
 }
 
 fn submit(mut s: State) {
+    if s.page is .Queue { play_from(mut s, .Page, 0); return }
     if !(s.page is .Search) { return }
     let sh = sheet_of(s, s.grid())
     for i in 0..sh.len {
@@ -649,6 +725,10 @@ fn source_of(page: Page) -> u32 {
 fn play_from(mut s: State, from: Source, at: u64) {
     let n = s.song_count(from)
     if at >= n { return }
+    if s.page is .Queue && from is .Page {
+        if !s.spectating() { play_at(mut s, s.queue_view.places[at]) }
+        return
+    }
     s.queue.clear()
     for i in 0..n {
         let song = s.songs_of(from)[i]
@@ -701,7 +781,8 @@ fn start(mut s: State, at: u64) {
 
 fn toggle(mut s: State) {
     if s.player.song == NONE {
-        if s.rows.is_empty() { shuffle_all(mut s) } else { play_from(mut s, .Page, 0) }
+        if s.page is .Songs && s.filters.active() { play_from(mut s, .Library, 0) }
+        else if s.rows.is_empty() { shuffle_all(mut s) } else { play_from(mut s, .Page, 0) }
         return
     }
     s.player.at_ms = s.player.position(s.now_ns)
@@ -728,10 +809,10 @@ fn set_volume(mut s: State, level: f32) {
 }
 
 fn shuffle_all(mut s: State) {
-    if s.lib.order.is_empty() { return }
+    if s.song_count(.Library) == 0 { return }
     s.source = NONE
     s.field.waves += 1
-    s.asks.push(.Shuffle { songs: s.lib.order.clone() })
+    s.asks.push(.Shuffle { songs: s.songs_of(.Library).to_vec() })
 }
 
 /// When the display next changes by itself, by the host's clock: a second, a tick of the bars or a lyric line,

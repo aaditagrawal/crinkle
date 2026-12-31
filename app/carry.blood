@@ -243,8 +243,10 @@ fn hand_keys(mut v: ui.View<Msg>, s: State, g: Grid) {
     if named < s.lib.songs.len() && s.lib.songs[named.to_u64()].album_ix != NONE {
         same_place(mut v, 'a', plain) { .Open(.Album { ix: s.lib.songs[named.to_u64()].album_ix }) }
     }
+    if named < s.lib.songs.len() { same_place(mut v, 'p', plain) { .AddToLists(named) } }
     if named < s.lib.songs.len() { rate_keys(mut v) { n => .Rate { song: named, stars: n } } }
     if song == NONE { return }
+    if s.page is .Queue && subject is .Row { ix, .. } { queue_keys(mut v, ix.to_u32()); return }
     same_place(mut v, 'n', plain) { .PlayNext { song } }
     same_place(mut v, 'n', shift) { .PlayLast { song } }
 }
@@ -300,6 +302,15 @@ fn let_go(mut s: State, mut cmds: ui.Cmds<Msg>) {
     }
     // The queue may have moved on while the entry was in the air.
     if p.load is .Next(own) && (own >= s.queue.len() || s.queue[own] != p.song) { return }
+    if s.page is .Queue && p.row < s.queue_view.places.len() && (p.load is .Song(_) | .Picks) {
+        let row = if p.load is .Picks { NONE } else { p.row.to_u32() }
+        if goal is .Next { place } { edit_queue(mut s, .Before(place), row); return }
+        if goal is .Row { place } {
+            let before = if place < s.queue_view.places.len() { s.queue_view.places[place] } else { s.queue_view.places[place - 1] + 1 }
+            edit_queue(mut s, .Before(before), row)
+            return
+        }
+    }
     match goal {
         .None => {}
         .Next { place } => match p.load {
@@ -320,9 +331,10 @@ fn edge_pull(s: State) -> f32 {
     if !over_body(g, p) { return 0.0 }
     let (top, room, y, tall) = if p.x < g.centre_x() { (TOP_H + RAIL_TOP, rail_room(g), s.rail_scroll, s.rail_rows(g).to_f32() * RAIL_ROW_H) } else if p.x >= g.side_x() {
         (TOP_H + SIDE_HEAD_H, s.next_room(g), s.next_y(g), s.ahead().to_f32() * NEXT_ROW_H)
-    } else if p.row != NO_ROW && s.can_order() {
+    } else if p.row != NO_ROW && (s.can_order() || s.page is .Queue) {
         // Its head stays at the top.
-        (TOP_H + HEAD_H, g.body - HEAD_H, s.scroll, sheet_of(s, g).height() - HEAD_H)
+        let head = if s.page is .Queue { QUEUE_HEAD } else { HEAD_H }
+        (TOP_H + head, g.body - head, s.scroll, sheet_of(s, g).height() - head)
     } else { return 0.0 }
     let most = std.num.max<f32>(tall - room, 0.0)
     let (up, down) = (top + EDGE - p.y, p.y - (top + room - EDGE))

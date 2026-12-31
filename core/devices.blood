@@ -326,7 +326,7 @@ fn Core.device_command(c: Core, mut r: Runner, cmd: Command, now: Now) -> bool {
                 if form != "" { c.device_action(mut r.link, "replace", form) }
             }
         }
-        .Shuffle { .. } | .Radio(_) | .PlayNext(_) | .Append(_) | .Insert { .. } | .Move { .. } | .Remove(_) | .ClearNext | .SetShuffle(_) | .Undo | .Repeat(_) => {
+        .Shuffle { .. } | .Radio(_) | .PlayNext(_) | .Append(_) | .Insert { .. } | .Move { .. } | .Batch { .. } | .RepeatAll(_) | .Remove(_) | .ClearNext | .SetShuffle(_) | .Undo | .Repeat(_) => {
             r.link.notice = "Move playback here to edit the queue."
             r.link.dirty = true
         }

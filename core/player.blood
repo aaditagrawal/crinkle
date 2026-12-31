@@ -412,6 +412,11 @@ fn copy_lyrics(l: Lyrics) -> Lyrics {
 fn Core.hand_out(c: Core, mut r: Runner) needs { std.sys.Clock, std.sys.Net } {
     let work = r.mind.take()
     for w in move work { c.do_work(mut r, move w) }
+    if r.mind.favourites_changed {
+        r.mind.favourites_changed = false
+        if r.mind.door is .Open { let _ = c.disk_jobs.try_send(.Favourites(r.mind.favourites.clone())) }
+        c.post.tell(.Favourites(r.mind.favourites.clone()))
+    }
     for song in std.mem.take(mut r.mind.marks) {
         let i = song.to_u64()
         if i >= r.mind.stars.len() { continue }
@@ -505,12 +510,13 @@ priv fn Core.do_work(c: Core, mut r: Runner, move w: Work) needs { std.sys.Clock
             let _ = c.disk_jobs.try_send(.Keep { ticket, song: id, at })
             let n = (r.counts.lookup(song) ?? (c.songs.with_mutex({ mut held => if held is .Some(all) { all.with({ s => if song.to_u64() < s.len() { s.list[song.to_u64()].plays } else { 0 } }) } else { 0 } }))) + 1
             r.counts.insert(song, n)
-            c.post.tell(.Plays { song, plays: n })
+            c.post.tell(.Plays { song, plays: n, at })
         }
         .SendPlay { ticket } => match r.plays.get_view(ticket) {
             .Some(p) => { let _ = c.talk_jobs.try_send(.Play { ticket, song: p.song.clone(), at: p.played_ms }) }
             .None => c.hear(.PlaySent { ticket, answer: .Never })
         }
+        .StarCollection { ticket, change } => { let _ = c.talk_jobs.try_send(.StarCollection { ticket, change }) }
         .Star { song, on } => { let _ = c.talk_jobs.try_send(.Star { song, id: c.id_of(song), on }) }
         .EditList { ticket, list, edit, before, known } => {
             let held: Option<Vec<str>> = match before {
@@ -522,7 +528,9 @@ priv fn Core.do_work(c: Core, mut r: Runner, move w: Work) needs { std.sys.Clock
         .Rate { song, stars } => { let _ = c.talk_jobs.try_send(.Rate { song, id: c.id_of(song), stars }) }
         .SavePromises => {
             let (stars, edits) = r.mind.promises()
-            let _ = c.disk_jobs.try_send(.Promises(c.written(stars, r.mind.promised_rates(), edits)))
+            let p = c.written(stars, r.mind.promised_rates(), edits)
+            p.collections = r.mind.promised_collections()
+            let _ = c.disk_jobs.try_send(.Promises(move p))
         }
 
         .SaveQueue => {
@@ -531,7 +539,7 @@ priv fn Core.do_work(c: Core, mut r: Runner, move w: Work) needs { std.sys.Clock
             let _ = c.songs.with_mutex({ mut held => if held is .Some(all) { all.with({ s => for e in q.list { songs.push(s.id(e.song.to_u64()).to_owned()) } }) } else { () } })
             let _ = c.disk_jobs.try_send(.Queue(store.Queue {
                 songs, index: q.at.to_u32(), position_ms: r.mind.position(), source: q.source.clone(), shuffled: q.shuffled
-                repeat: r.mind.repeat != 0, automatic: q.automatic()
+                repeat: r.mind.repeat != 0, repeat_all: r.mind.repeat_all, automatic: q.automatic()
             }))
         }
         .SavePlace { index, ms } => { let _ = c.disk_jobs.try_send(.Place { index, ms }) }

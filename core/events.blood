@@ -67,8 +67,9 @@ pub enum Event {
     /// The queue is as it was and stands at another place.
     Place { obeyed: u64, at: u64 }
     Star { song: u32, on: bool }
+    Favourites(store.Favourites)
     /// A play was counted: how many it has now.
-    Plays { song: u32, plays: u32 }
+    Plays { song: u32, plays: u32, at: i64 }
     Marked { song: u32, fault: Fault }
     /// All playlists anew, after an edit or when the server refused one. Rows move: keep the `id`.
     Playlists(Vec<Playlist>)

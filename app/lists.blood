@@ -181,9 +181,18 @@ fn take_back(mut s: State) {
 /// Counts the edits of the queue among what was asked since there were `had`, so that they are taken back in turn.
 fn note_edits(mut s: State, had: u64) {
     if !(s.page is .Playlist { .. }) { s.renaming = .None }
+    if s.page is .Queue {
+        for i in had..s.asks.len() {
+            if s.asks[i] is .Insert { .. } | .Remove { .. } | .Move { .. } | .ClearNext {
+                s.picks.clear()
+                s.refresh()
+                break
+            }
+        }
+    }
     if s.gone.is_empty() { return }
     for i in had..s.asks.len() {
-        if s.asks[i] is .Insert { .. } | .Remove { .. } | .Move { .. } | .ClearNext { for g in mut s.gone { g.after += 1 } }
+        if s.asks[i] is .Insert { .. } | .Remove { .. } | .Move { .. } | .Batch { .. } | .ClearNext { for g in mut s.gone { g.after += 1 } }
     }
 }
 
@@ -224,7 +233,8 @@ fn first_song_y(sh: Sheet) -> f32 { sh.spot(first_song_row(sh)).top }
 /// The row of the open playlist that a press at `y` took hold of, when it can be moved.
 fn row_taken(s: State, load: Load, tap: Tap, x: f32, y: f32) -> u64 {
     let g = s.grid()
-    if !(load is .Song(_)) || !s.can_order() || x < g.centre_x() { return NO_ROW }
+    let queue = s.page is .Queue && !s.devices.remote() && !s.spectating() && load is .Song(_) | .Picks
+    if !queue && (!(load is .Song(_)) || !s.can_order()) || x < g.centre_x() || x >= g.side_x() { return NO_ROW }
     if tap is .Play { from: .Page, at } { return at.to_u64() }
     let sh = sheet_of(s, g)
     let at = (s.scroll + y - TOP_H - first_song_y(sh)) / ROW_H
@@ -235,10 +245,10 @@ pub const NO_ROW: u64 = 1 << 40
 
 /// Before which row what is held would come to stand, if it came from this table.
 fn row_goal(s: State, p: Press) -> Goal {
-    if p.row == NO_ROW || !s.can_order() { return .None }
+    if p.row == NO_ROW || !(s.page is .Queue) && !s.can_order() { return .None }
     let y = s.scroll + p.y - TOP_H - first_song_y(sheet_of(s, s.grid()))
     let place = std.num.min<u64>(std.f32.round(std.num.max<f32>(y, 0.0) / ROW_H).to_u64(), s.rows.len())
-    if place == p.row || place == p.row + 1 { .None } else { .Row { place } }
+    if !(p.load is .Picks) && (place == p.row || place == p.row + 1) { .None } else { .Row { place } }
 }
 
 /// The row in the hand when it is not among `first..end`. It stays declared, or the toolkit lets go of it.
@@ -257,6 +267,9 @@ fn next_head(mut v: ui.View<Msg>, s: State, g: Grid) {
     let shows = (over || s.focus == save_next_id() || s.focus == clear_next_id()) && s.ahead() > 0
     v.stack("head", tall(SIDE_HEAD_H)) { mut v =>
         heading(mut v, "words", "Up next", if s.unsaved_queue && !shows { UNSAVED } else { "" }, g.side)
+        if s.carried() is .None {
+            v.stack("queue", fixed(112.0, SIDE_HEAD_H)) { mut v => act_round(mut v, "Open queue", .Dark, ROW_R, .Open(.Queue)) }
+        }
         if s.ahead() > 0 && s.carried() is .None {
             let ink = if shows { TEXT } else { ui.Color.clear() }
             let rest = if shows { RAISED } else { ui.Color.clear() }

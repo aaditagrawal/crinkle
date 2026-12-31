@@ -1,0 +1,126 @@
+/// The complete queue shares the virtual song table. Searching only changes what is visible.
+namespace app
+
+const QUEUE_HEAD: f32 = 106.0
+
+pub struct QueueView {
+    query: str = ""
+    /// An index in the original queue for each visible entry, including earlier occurrences.
+    places: Vec<u64> = []
+}
+
+fn queue_rows(mut s: State) {
+    s.queue_view.places.clear()
+    let search = core.LocalSearch.new(s.queue_view.query)
+    for i in 0..s.queue.len() {
+        let row = s.queue[i]
+        if row >= s.lib.songs.len() { continue }
+        let song = s.lib.songs[row.to_u64()]
+        if !search.matches(song.title, song.artist, song.album) { continue }
+        s.queue_view.places.push(i)
+        s.rows.push(row)
+    }
+}
+
+fn search_queue(mut s: State, move text: str) {
+    s.queue_view.query = move text
+    s.cursor = .None
+    s.picks.clear()
+    s.scroll = 0.0
+    s.jump += 1
+    s.refresh()
+}
+
+/// Reattach a selection to its original entries, even across duplicate songs and external edits.
+fn selected_entries(s: State, entries: [core.Entry]) -> Set<u64> {
+    let keep: Set<u64> = []
+    if s.page is .Queue {
+        for row in s.picks.rows {
+            if row >= s.queue_view.places.len() { continue }
+            let place = s.queue_view.places[row.to_u64()]
+            if place < entries.len() && entries[place].key != 0 { let _ = keep.insert(entries[place].key) }
+        }
+    }
+    keep
+}
+
+fn follow_entries(mut s: State, entries: [core.Entry], keep: Set<u64>) {
+    s.picks.clear()
+    s.refresh()
+    if keep.is_empty() { return }
+    for i in 0..s.queue_view.places.len() {
+        let place = s.queue_view.places[i]
+        if keep.contains(entries[place].key) {
+            s.picks.rows.push(i.to_u32())
+            s.picks.songs.push(s.rows[i])
+        }
+    }
+    if !s.picks.is_empty() {
+        s.picks.from = .Some(s.picks.rows[0])
+        s.cursor = row_of_table(s, s.picks.rows[0])
+    }
+}
+
+fn edit_queue(mut s: State, edit: core.QueueEdit, row: u32) {
+    if !(s.page is .Queue) || s.spectating() || s.devices.remote() { return }
+    let places: Vec<u64> = []
+    if row != NONE {
+        if row >= s.queue_view.places.len() { return }
+        let i = s.queue_view.places[row.to_u64()]
+        if i == s.at { return }
+        places.push(i)
+        if edit is .Up | .Down { s.picks.clear(); choose_row(mut s, row, false) }
+    } else {
+        for r in s.picks.rows {
+            if r >= s.queue_view.places.len() { continue }
+            let i = s.queue_view.places[r.to_u64()]
+            if i != s.at { places.push(i) }
+        }
+    }
+    if !places.is_empty() { s.asks.push(.Batch { places, edit }) }
+}
+
+fn queue_keys(mut v: ui.View<Msg>, row: u32) {
+    same_place(mut v, 'n', ui.Mods {}) { .EditQueue { edit: .Next, row } }
+    same_place(mut v, 'n', ui.Mods { shift: true }) { .EditQueue { edit: .Last, row } }
+    v.key(.Delete, ui.Mods {}, .EditQueue { edit: .Remove, row })
+    v.key(.Up, ui.Mods { opt: true }, .EditQueue { edit: .Up, row })
+    v.key(.Down, ui.Mods { opt: true }, .EditQueue { edit: .Down, row })
+}
+
+fn queue_head(mut v: ui.View<Msg>, s: State, g: Grid) {
+    let margin = g.margin()
+    let empty = s.picks.is_empty()
+    let local = !s.devices.remote() && !s.spectating()
+    let filtered = !s.queue_view.query.is_empty()
+    v.col("queue", ui.Box { style: tone(mut v, PANEL), pad: ui.Insets.xy(margin, 0.0), ..ui.Box.fill() }) { mut v =>
+        v.row("title", ui.Box { align: .Center, gap: 10.0, ..tall(60.0) }) { mut v =>
+            line_in(mut v, "name", "Queue", 23.0, MEDIUM, PAPER, 82.0, 44.0, .Left)
+            let info = if empty { count_words(s.rows.len()) } else { grouped(s.picks.rows.len()) }
+            if !empty { info.push(" selected") }
+            line(mut v, "count", info, 14.0, REGULAR, SOFT, 36.0)
+            if filtered { small_choice(mut v, "clear", "Clear search", 106.0, false, .ClearQueueSearch) }
+            if local && s.player.song != NONE {
+                choice(mut v, "repeat", "Repeat all", 102.0, s.player.repeat_all, .RepeatAll)
+            }
+        }
+        v.row("actions", ui.Box { gap: 6.0, align: .Center, ..tall(34.0) }) { mut v =>
+            if !s.rows.is_empty() { small_choice(mut v, "select", if empty { "Select all" } else { "Deselect" }, 80.0, false, .QueueSelection) }
+            if empty {
+                if s.player.song != NONE { small_choice(mut v, "here", "Jump to playing song", 160.0, false, .JumpToSong) }
+                if local && s.ahead() > 1 { small_choice(mut v, "shuffle", "Shuffle Up next", 130.0, false, .ShufflePage) }
+            } else {
+                if local {
+                    small_choice(mut v, "up", "Up", 44.0, false, .EditQueue { edit: .Up, row: NONE })
+                    small_choice(mut v, "down", "Down", 58.0, false, .EditQueue { edit: .Down, row: NONE })
+                    small_choice(mut v, "next", "Play next", 78.0, false, .EditQueue { edit: .Next, row: NONE })
+                    small_choice(mut v, "last", "Last", 52.0, false, .EditQueue { edit: .Last, row: NONE })
+                    small_choice(mut v, "remove", "Remove", 72.0, false, .EditQueue { edit: .Remove, row: NONE })
+                }
+                if !local || g.centre - 2.0 * margin >= 552.0 {
+                    small_choice(mut v, "add", "Add to playlist", 120.0, false, .AddToLists(NONE))
+                }
+            }
+        }
+    }
+}

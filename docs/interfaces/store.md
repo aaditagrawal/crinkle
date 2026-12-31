@@ -55,7 +55,7 @@ the songs for each album. The song cache tracks completed audio and partially do
 `automatic` counts the trailing recommendations. Older queues default to zero so switching to Stop preserves user choices.
 
 ```blood
-pub struct Queue { pub songs: Vec<str> = [], pub index: u32 = 0, pub position_ms: u64 = 0, pub source: str = "", pub shuffled = false, pub repeat = false, pub automatic: u32 = 0 }
+pub struct Queue { pub songs: Vec<str> = [], pub index: u32 = 0, pub position_ms: u64 = 0, pub source: str = "", pub shuffled = false, pub repeat = false, pub repeat_all = false, pub automatic: u32 = 0 }
 QueueFile.open(a: Account) -> QueueFile  fails           // linear
 QueueFile.load(mut q) -> Option<Queue>
 QueueFile.save(mut q, queue: Queue)  fails               // flushes; when the list changes
@@ -80,7 +80,11 @@ A play is named by song and start time. The last 256 finished ones are remembere
 **Trap:** a play with `tried == true` may have reached the server although the answer got lost, and the store can't know.
 Ask for the song's last play time first; if it is `played_ms` or later, call `done` without sending.
 
+Queue files that predate repeat all open with it off. The optional flag follows the automatic count.
+
 ## Stars and playlist edits not sent yet
+
+`Account.favourites()` reads the last cached album and artist ids for one listener. `Promises.collections` keeps outstanding changes by kind and id, independently of the cache. The optional trailing section is absent in older files.
 
 `load_promises(a: Account) -> Promises` (none when missing or damaged) and `save_promises(a, p)  fails`: `stars: [(song, on)]` and `edits: [Edit]`, oldest
 first, in one small file written whole. `Edit.sent` with `before` says that it may have arrived, and what the playlist held before it.

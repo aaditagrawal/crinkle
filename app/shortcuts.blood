@@ -2,9 +2,9 @@
 namespace app
 
 fn shortcut(mut v: ui.View<Msg>, i: u64, label: str, key: str) {
-    v.row_ix(i, ui.Box { h: .Fixed { pt: 36.0 }, align: .Center }) { mut v =>
-        line(mut v, "action", label, 15.0, REGULAR, TEXT, 32.0)
-        line_in(mut v, "key", key, 14.0, MONO, PAPER, 100.0, 32.0, .Right)
+    v.row_ix(i, ui.Box { h: .Fixed { pt: 29.0 }, align: .Center }) { mut v =>
+        line(mut v, "action", label, 15.0, REGULAR, TEXT, 29.0)
+        line_in(mut v, "key", key, 14.0, MONO, PAPER, 100.0, 29.0, .Right)
     }
 }
 
@@ -25,6 +25,9 @@ fn shortcut_dialog(mut v: ui.View<Msg>) {
             shortcut(mut v, 7, "Lyrics and timing", "Shift + L")
             shortcut(mut v, 8, "Next visualiser", "V")
             shortcut(mut v, 9, "Fullscreen visualiser", "F")
+            shortcut(mut v, 10, "Queue", "Q")
+            shortcut(mut v, 11, "Repeat all", "Shift + O")
+            shortcut(mut v, 12, "Add to playlist", "P")
         }
         v.col("library", ui.Box.fill()) { mut v =>
             line(mut v, "head", "Library", 14.0, MEDIUM, SOFT, 32.0)
@@ -38,6 +41,9 @@ fn shortcut_dialog(mut v: ui.View<Msg>) {
             shortcut(mut v, 7, "Shuffle", "S")
             shortcut(mut v, 8, "Settings", if mac { "Cmd + ," } else { "Ctrl + ," })
             shortcut(mut v, 9, "Shortcuts", "?")
+            shortcut(mut v, 10, "Star song", "F")
+            shortcut(mut v, 11, "Star album or artist", "Shift + F")
+            shortcut(mut v, 12, "Filter songs", "Shift + S")
         }
     }
 }
@@ -55,6 +61,7 @@ fn State.playing_row(s: State) -> Option<u64> {
             let playlist = from is .Page && s.source != NONE && s.source == source_of(s.page)
             for j in 0..std.num.min<u64>(run.n, songs.len()) {
                 if songs[j] != s.playback_row() { continue }
+                if s.page is .Queue { if s.queue_view.places[j] == s.at { return .Some(first + j) }; continue }
                 if j == s.at || (playlist && s.place_of(from, j) == s.at) { return .Some(first + j) }
                 if fallback is .None { fallback = .Some(first + j) }
             }
@@ -68,9 +75,17 @@ fn State.playing_row(s: State) -> Option<u64> {
 fn jump_to_song(mut s: State, mut cmds: ui.Cmds<Msg>) {
     if s.playback_row().to_u64() >= s.lib.songs.len() || s.page is .SignIn || !s.lib.known || s.typing { return }
     let row = s.playing_row()
+    if row is .None && s.page is .Queue && !s.queue_view.query.is_empty() {
+        search_queue(mut s, "")
+        row = s.playing_row()
+    }
     if row is .None && !(s.page is .Songs) {
         if s.trouble is .NoLibrary { return }
         open(mut s, .Songs)
+        row = s.playing_row()
+    }
+    if row is .None && s.page is .Songs && s.filters.active() {
+        set_filters(mut s, Filters {})
         row = s.playing_row()
     }
     let .Some(to) = row else { return }

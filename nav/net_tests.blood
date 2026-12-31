@@ -167,6 +167,19 @@ test "a busy server is waited for when it asks for little, and reported when it 
     assert long.0 is .Some(.Busy(120000)) && long.1 == 1
 }
 
+test "collection stars address albums and artists separately and preserve server ids" {
+    let body = r#"{"subsonic-response":{"status":"ok","starred2":{"album":[{"id":"aa","name":"One"}],"artist":[{"id":"ar","name":"Two"}]}}}"#
+    provide { std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}), Script([text_reply(200, body), text_reply(200, OK), text_reply(200, OK)]) } {
+        let found = load_starred(guest())?
+        assert found.albums.len() == 1 && found.albums[0].id == "aa" && found.artists.len() == 1 && found.artists[0].id == "ar"
+        set_star(guest(), ["a b&c"], true, .Album)?
+        set_star(guest(), ["ar"], false, .Artist)?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent[1].url.ends_with("/star") && sent[1].body is .Text(a) && a.ends_with("&albumId=a+b%26c")
+        assert sent[2].url.ends_with("/unstar") && sent[2].body is .Text(b) && b.ends_with("&artistId=ar")
+    }
+}
+
 test "keys travel in the body of a change and an error holds none of them" {
     provide { std.tasks.Tasks.Deterministic, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig {}), Script([text_reply(200, OK)]) } {
         set_star(guest(), ["a b&c", "é"], true)?

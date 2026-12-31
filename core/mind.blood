@@ -45,12 +45,14 @@ priv struct Mail { ticket: u64, busy: bool, kept: bool }
 
 /// What a wish is about: the star, as 0 or 1, or the rating.
 @derive(Copy, Eq)
-priv enum Trait { Star, Rating }
+priv enum Trait { Star, Rating, Collection }
 
 @derive(Copy, Eq)
 priv struct Wish {
     of: Trait = .Star
+    /// Song row or, for a collection, the index of its stable id in targets.
     song: u32
+    ticket: u64 = 0
     want: u8
     server: u8
     busy: bool = false
@@ -92,6 +94,7 @@ pub struct Mind {
     pub unsaved: Unsaved = Unsaved {}
     /// The entry that plays again when it is over, 0 for none.
     pub repeat: u64 = 0
+    pub repeat_all: bool = false
     /// Counts what changed besides the player and the queue: stars and faults, in order.
     pub marks: Vec<u32> = []
     /// All done after `Quit`: stop calling.
@@ -149,6 +152,10 @@ pub struct Mind {
 
     priv mail: Vec<Mail> = []
     priv wishes: Vec<Wish> = []
+    priv targets: Vec<store.CollectionStar> = []
+    priv parting_collections: Vec<store.CollectionStar> = []
+    pub favourites: store.Favourites = store.Favourites {}
+    pub favourites_changed: bool = false
     priv pinned: Vec<u32> = []
     priv warmed: Vec<u32> = []
     priv on_disk: Vec<bool> = []
@@ -175,6 +182,7 @@ pub struct Mind {
     priv seen_rev: u64 = 0
     /// The disk was told that a song repeats.
     priv seen_repeat: bool = false
+    priv seen_all: bool = false
     priv quit_at: u64 = 0
     priv owed: Owed = Owed {}
     /// 0 to 5, by song. Shows what the listener did at once.
@@ -229,10 +237,11 @@ pub fn Mind.player(m: Mind) -> Player {
         volume: m.volume
         muted: m.muted
         repeat: m.repeat != 0
+        repeat_all: m.repeat_all
         no_output: m.no_output
         refused: m.refused
         can_undo: m.queue.can_undo()
-        can_next: m.queue.left() > 0
+        can_next: m.queue.left() > 0 || (m.repeat_all && m.queue.len() > 0)
         can_previous: m.queue.len() > 0
         doze: m.doze
         doze_until_ms: m.doze_until
@@ -272,7 +281,12 @@ priv fn beyond(m: Mind) -> Option<Entry> { first_from(m, m.queue.at + 1) }
 
 priv fn first_from(m: Mind, from: u64) -> Option<Entry> {
     let best: Option<Entry> = .None
-    for i in from..std.num.max(m.queue.len(), from) {
+    let n = m.queue.len()
+    if n == 0 || from > n { return .None }
+    // One lap at most, even if every file is missing. Prefer an offline copy across the wrap.
+    let end = if m.repeat_all { from + n } else { n }
+    for step in from..end {
+        let i = if step >= n { step - n } else { step }
         let e = m.queue.list[i]
         if !playable(m, e.song) { continue }
         if is_here(m, e.song) { return .Some(e) }
@@ -307,8 +321,10 @@ priv fn runs_low(m: Mind) -> bool {
 
 priv fn before(m: Mind) -> Option<Entry> {
     if m.queue.len() == 0 { return .None }
-    for i in 0..m.queue.at {
-        let e = m.queue.list[m.queue.at - 1 - i]
+    let n = if m.repeat_all { m.queue.len() } else { m.queue.at }
+    for i in 0..n {
+        let at = if i < m.queue.at { m.queue.at } else { m.queue.at + m.queue.len() }
+        let e = m.queue.list[at - 1 - i]
         if playable(m, e.song) { return .Some(e) }
     }
     .None
@@ -578,7 +594,7 @@ priv fn apply_control(mut m: Mind, move c: Command, now: Now, shared: bool) {
     stir(mut m, c)
     // A late recommendation or shuffle must never overwrite an edit made while it was running.
     match c {
-        .PlayNext(_) | .Insert { .. } | .Append(_) | .Move { .. } | .Remove(_) | .ClearNext | .SetShuffle(_) | .Undo => {
+        .PlayNext(_) | .Insert { .. } | .Append(_) | .Move { .. } | .Batch { .. } | .Remove(_) | .ClearNext | .SetShuffle(_) | .Undo => {
             m.more_turn = 0
             m.shuffle_turn = 0
             m.radio_seed = false
@@ -625,6 +641,7 @@ priv fn apply_control(mut m: Mind, move c: Command, now: Now, shared: bool) {
             if song.to_u64() >= m.facts.len() { return }
             forget_answers(mut m)
             let on = m.cur is .Some(d) && d.song == song
+            m.repeat_all = false
             m.radio_seed = true
             m.queue.replace([song], 0, "radio", false, ms)
             if on && m.queue.now() is .Some(e) {
@@ -653,8 +670,9 @@ priv fn apply_control(mut m: Mind, move c: Command, now: Now, shared: bool) {
         .Jump(key) => if m.queue.jump(key) { play_chosen(mut m) }
         .Remove(key) => if m.queue.remove(key, ms) { follow_edit(mut m, 0) }
         .Move { key, to } => m.queue.shift(key, to, ms)
+        .Batch { keys, edit } => m.queue.batch(keys, edit, ms)
         .Undo => if m.queue.undo() is .Some(at) {
-            if m.ending is .Stop { m.queue.drop_auto() }
+            if m.ending is .Stop || m.repeat_all { m.queue.drop_auto() }
             m.shuffle_turn = 0
             m.more_turn = 0
             follow_edit(mut m, at)
@@ -691,8 +709,21 @@ priv fn apply_control(mut m: Mind, move c: Command, now: Now, shared: bool) {
             m.muted = on
             loudness(mut m)
         }
+        .StarCollection(change) => collection_wish(mut m, change, false)
         .Star { song, on } => wish_for(mut m, .Star, song, if on { 1 } else { 0 })
-        .Repeat(on) => m.repeat = if on && m.queue.now() is .Some(e) { e.key } else { 0 }
+        .Repeat(on) => {
+            m.repeat_all = false
+            m.repeat = if on && m.queue.now() is .Some(e) { e.key } else { 0 }
+        }
+        .RepeatAll(on) => {
+            m.repeat = 0
+            m.repeat_all = on && m.queue.len() > 0
+            if m.repeat_all {
+                m.more_turn = 0
+                m.queue.drop_auto()
+                if m.hungry { advance(mut m) }
+            }
+        }
         .NewPlaylist { name, songs } => {
             let ticket = turn(mut m)
             if m.door is .Open && m.lists.create(ticket, name, songs, m.facts) { edited(mut m) }
@@ -776,6 +807,7 @@ priv fn sign_out(mut m: Mind) {
     // Those of this listener stay on the disk for their next sign in.
     if m.vows != m.vows_kept && (m.vows_there || owes_edits(m)) {
         m.parting_rates = m.promised_rates()
+        m.parting_collections = m.promised_collections()
         m.parting = .Some(m.promises())
         m.owed.promises += 1
         m.work.push(.SavePromises)
@@ -804,12 +836,17 @@ priv fn put_away(mut m: Mind) {
     m.doze_until = 0
     m.faults = []
     m.wishes = []
+    m.targets = []
+    m.favourites = store.Favourites {}
+    m.favourites_changed = true
     m.mail = []
     m.trouble = .None
     m.lists = Lists { rev: m.lists.rev + 1 }
     m.unsaved = Unsaved {}
     m.repeat = 0
     m.seen_repeat = false
+    m.seen_all = false
+    m.repeat_all = false
     m.list_at = 0
     m.vows_kept = m.vows
     m.vows_there = false
@@ -831,7 +868,7 @@ priv fn quit(mut m: Mind) {
     m.doze = 0
     pause(mut m)
     if m.cur is .Some(d) { m.work.push(.Report { song: d.song, stand: .Stopped, ms: m.at_ms }) }
-    let changed = m.queue.rev != m.seen_rev || (m.repeat != 0) != m.seen_repeat || m.save_at != 0
+    let changed = m.queue.rev != m.seen_rev || (m.repeat != 0) != m.seen_repeat || m.repeat_all != m.seen_all || m.save_at != 0
     unload(mut m)
     m.quit_at = m.now.ms + QUIT_MS
     m.place_at = 0
@@ -849,12 +886,23 @@ priv fn quit(mut m: Mind) {
 /// What the window shows of a song. `.None`: no such song.
 priv fn shown_of(m: Mind, of: Trait, song: u32) -> Option<u8> {
     let i = song.to_u64()
+    if of is .Collection {
+        if i >= m.targets.len() { return .None }
+        let x = m.targets[i]
+        return .Some(if m.favourites.has(x.artist, x.id) { 1 } else { 0 })
+    }
     if i >= m.stars.len() || i >= m.rates.len() { return .None }
     .Some(if of is .Rating { m.rates[i] } else if m.stars[i] { 1 } else { 0 })
 }
 
 priv fn show_of(mut m: Mind, of: Trait, song: u32, to: u8) {
     if shown_of(m, of, song) is .None { return }
+    if of is .Collection {
+        let x = m.targets[song.to_u64()]
+        m.favourites.set(x.artist, x.id, to != 0)
+        m.favourites_changed = true
+        return
+    }
     if of is .Rating { m.rates[song.to_u64()] = to } else { m.stars[song.to_u64()] = to != 0 }
 }
 
@@ -862,7 +910,7 @@ priv fn wish_for(mut m: Mind, of: Trait, song: u32, want: u8) {
     let .Some(was) = shown_of(m, of, song) else { return }
     if was == want { return }
     show_of(mut m, of, song, want)
-    m.marks.push(song)
+    if !(of is .Collection) { m.marks.push(song) }
     m.vows += 1
     for w in mut m.wishes {
         if w.song == song && w.of == of {
@@ -877,6 +925,43 @@ priv fn wish_for(mut m: Mind, of: Trait, song: u32, want: u8) {
     m.star_at = m.now.ms
 }
 
+/// Only touched ids need a slot. They stay stable until this listener signs out.
+priv fn collection_wish(mut m: Mind, change: store.CollectionStar, again: bool) {
+    if !(m.door is .Open) || change.id.is_empty() { return }
+    let at = m.targets.len()
+    for i in 0..at {
+        if m.targets[i].artist == change.artist && m.targets[i].id == change.id { at = i; break }
+    }
+    if at == m.targets.len() { m.targets.push(change.clone()) }
+    let want: u8 = if change.on { 1 } else { 0 }
+    if again { wish_again(mut m, .Collection, at.to_u32(), want) } else { wish_for(mut m, .Collection, at.to_u32(), want) }
+}
+
+priv fn refresh_favourites(mut m: Mind, asked: u64, move stars: store.Favourites) {
+    m.wishes.retain { w => !(w.of is .Collection) || w.settled == 0 || w.settled > asked }
+    for w in m.wishes {
+        if !(w.of is .Collection) { continue }
+        let x = m.targets[w.song.to_u64()]
+        stars.set(x.artist, x.id, w.want != 0)
+    }
+    if m.favourites != stars {
+        m.favourites = move stars
+        m.favourites_changed = true
+    }
+}
+
+pub fn Mind.promised_collections(m: Mind) -> Vec<store.CollectionStar> {
+    if m.parting is .Some(_) { return m.parting_collections.clone() }
+    let out: Vec<store.CollectionStar> = []
+    for w in m.wishes {
+        if !(w.of is .Collection) || !w.is_open() { continue }
+        let x = m.targets[w.song.to_u64()].clone()
+        x.on = w.want != 0
+        out.push(move x)
+    }
+    out
+}
+
 /// Sends what the listener wants and the server doesn't have. One request a song at a time, so the last wish wins.
 priv fn send_stars(mut m: Mind) {
     m.star_at = 0
@@ -885,7 +970,13 @@ priv fn send_stars(mut m: Mind) {
         if w.busy { continue }
         if w.is_open() {
             w.busy = true
-            m.work.push(if w.of is .Rating { .Rate { song: w.song, stars: w.want } } else { .Star { song: w.song, on: w.want != 0 } })
+            if w.of is .Collection {
+                m.serial += 1
+                w.ticket = m.serial
+                let x = m.targets[w.song.to_u64()].clone()
+                x.on = w.want != 0
+                m.work.push(.StarCollection { ticket: w.ticket, change: move x })
+            } else { m.work.push(if w.of is .Rating { .Rate { song: w.song, stars: w.want } } else { .Star { song: w.song, on: w.want != 0 } }) }
         } else if w.settled == 0 {
             // Set and taken back before anything was sent.
             w.settled = settled
@@ -908,7 +999,7 @@ priv fn wish_again(mut m: Mind, of: Trait, song: u32, want: u8) {
     m.wishes.push(Wish { of, song, want, server: was, sure: false })
     if was != want {
         show_of(mut m, of, song, want)
-        m.marks.push(song)
+        if !(of is .Collection) { m.marks.push(song) }
     }
 }
 
@@ -938,7 +1029,11 @@ priv fn wish_answer(mut m: Mind, of: Trait, song: u32, sent: u8, answer: Answer)
                 w.want = w.server
                 w.sure = true
             }
-            if undo && song.to_u64() < m.stars.len() {
+            if undo && of is .Collection {
+                let x = m.targets[song.to_u64()]
+                m.favourites.set(x.artist, x.id, w.server != 0)
+                m.favourites_changed = true
+            } else if undo && song.to_u64() < m.stars.len() {
                 if of is .Rating { m.rates[song.to_u64()] = w.server } else { m.stars[song.to_u64()] = w.server != 0 }
                 m.marks.push(song)
             }
@@ -1128,13 +1223,15 @@ pub fn Mind.hear(mut m: Mind, move n: News, now: Now) {
             library(mut m, turn, facts)
             m.lists.renew(lists, turn, m.facts)
         }
-        .Queue { songs, at, ms, source, shuffled, repeat, automatic, persist } => if m.queue.len() == 0 && !songs.is_empty() && !m.playing {
+        .Queue { songs, at, ms, source, shuffled, repeat, repeat_all, automatic, persist } => if m.queue.len() == 0 && !songs.is_empty() && !m.playing {
             m.queue.replace(songs, at, source, shuffled, 0)
             for i in m.queue.len().saturating_sub(automatic.to_u64())..m.queue.len() { m.queue.list[i].auto = i > m.queue.at }
             m.seen_rev = m.queue.rev
-            if m.ending is .Stop { m.queue.drop_auto() }
+            m.repeat_all = repeat_all && !repeat
+            if m.ending is .Stop || m.repeat_all { m.queue.drop_auto() }
             m.repeat = if repeat && m.queue.now() is .Some(e) { e.key } else { 0 }
             m.seen_repeat = m.repeat != 0
+            m.seen_all = m.repeat_all
             // A queue from the server or with missing rows has no matching local file yet.
             if persist { m.save_at = m.now.ms }
             m.at_ms = ms
@@ -1242,6 +1339,18 @@ pub fn Mind.hear(mut m: Mind, move n: News, now: Now) {
                 m.mail_at = m.now.ms
             }
         }
+        .Favourites { turn, stars } => if m.door is .Open && (turn == 0 || turn == m.sync_turn) {
+            refresh_favourites(mut m, turn, move stars)
+        }
+        .PromisedCollections(changes) => if m.door is .Open {
+            for x in changes { collection_wish(mut m, x, true) }
+            m.vows_there = true
+        }
+        .CollectionSet { ticket, on, answer } => {
+            let at = NO_SONG
+            for w in m.wishes { if w.of is .Collection && w.busy && w.ticket == ticket { at = w.song; break } }
+            if at != NO_SONG { wish_answer(mut m, .Collection, at, if on { 1 } else { 0 }, answer) }
+        }
         .Starred { song, on, answer } => wish_answer(mut m, .Star, song, if on { 1 } else { 0 }, answer)
         .Listed { ticket, answer, list } => {
             let stamp = turn(mut m)
@@ -1336,9 +1445,9 @@ priv fn library(mut m: Mind, asked: u64, move facts: Vec<Fact>) {
         m.rates.push(f.rating)
     }
     // What the listener did since it was asked for is newer than what it says.
-    m.wishes.retain { w => w.settled == 0 || w.settled > asked }
+    m.wishes.retain { w => w.of is .Collection || w.settled == 0 || w.settled > asked }
     for w in m.wishes {
-        if w.song.to_u64() >= m.stars.len() { continue }
+        if w.of is .Collection || w.song.to_u64() >= m.stars.len() { continue }
         if w.of is .Rating { m.rates[w.song.to_u64()] = w.want } else { m.stars[w.song.to_u64()] = w.want != 0 }
     }
     if m.trouble is .NoLibrary { recover(mut m) }
@@ -1378,7 +1487,8 @@ priv fn settle(mut m: Mind) {
     drift(mut m)
     if m.repeat != 0 && !(m.queue.now() is .Some(e) && e.key == m.repeat) { m.repeat = 0 }
     // More songs before the last one ends.
-    let continue_music = m.doze != TO_SONG_END && m.hush > 0.0 && !is_fading(m) && (m.radio_seed || !(m.ending is .Stop))
+    if m.queue.len() == 0 { m.repeat_all = false }
+    let continue_music = !m.repeat_all && m.doze != TO_SONG_END && m.hush > 0.0 && !is_fading(m) && (m.radio_seed || !(m.ending is .Stop))
     if continue_music && m.door is .Open && m.more_turn == 0 && m.queue.len() > 0 && runs_low(m) && (m.playing || m.cur is .Some(_)) {
         let last = m.queue.list[m.queue.len() - 1]
         if m.barren != last.key {
@@ -1397,7 +1507,8 @@ priv fn settle(mut m: Mind) {
         m.push_at = soon(m, m.push_at, 3000)
         m.unpushed = 0
     }
-    if (m.repeat != 0) != m.seen_repeat {
+    if (m.repeat != 0) != m.seen_repeat || m.repeat_all != m.seen_all {
+        m.seen_all = m.repeat_all
         m.seen_repeat = m.repeat != 0
         m.save_at = soon(m, m.save_at, 300)
     }

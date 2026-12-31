@@ -14,7 +14,7 @@ blood build app.demo.main             ./demo                               the i
 
 `shots` pages: home lit albums artists songs album artist playlist ring search nothing playing sign-in paused keys trouble
 bare scrolled, `board-0` to `board-5` vast vast-tide slot beside beside-up, and with a pointer in them: over-row over-next to-next to-list to-new
-sorting-next naming sorted leaving repeat list-name list-bin list-order next-tools; with nothing played yet: fresh to-fresh; an empty playlist: empty-list; the keyboard on a tab: focus.
+sorting-next naming sorted leaving repeat queue filters filtered pick-lists starred-albums starred-artists list-name list-bin list-order next-tools; with nothing played yet: fresh to-fresh; an empty playlist: empty-list; the keyboard on a tab: focus.
 Now playing: two-lines three-lines three-beside (long titles) hour hour-playing (a song of a day) plain plain-side (words without
 times) rest opening (pauses) line-focus folded-playing long-playing unsynced.
 States: rail-bottom no-lib offline folded ended bottom short-list typing-search world-search, huge huge-playing huge-songs (the longest
@@ -62,7 +62,7 @@ Take `s.asks` (`std.mem.take`) and carry them out:
 
 `Start` (play `queue[at]` from 0), `Pause`, `Resume`, `Seek { ms }`, `Volume { level }`, `Star { song, on }`,
 `Shuffle { songs }`, `Radio { song }`, `Search` (`s.query`), `SignIn` (`s.server`, `s.user`, `s.password.value`), `Quit`,
-`Insert { songs, to }`, `Remove { place }`, `Move { from, to }`, `Undo` (the queue, by place), `Repeat { on }`,
+`Insert { songs, to }`, `Remove { place }`, `Move { from, to }`, `Batch { places, edit }`, `ShuffleRest`, `Undo` (the queue, by place), `Repeat { on }`, `RepeatAll { on }`, `StarCollection`,
 `NewList { name, songs }`, `AddTo { list, songs }`, `TakeOut { list, at, song }` (`at` in the list's own order), `SignOut`,
 `Kin { artist, name }` (`State.learn_kin` takes the answer, whenever it comes).
 
@@ -84,6 +84,11 @@ pub fn State.next_beat(s: State) -> Option<u64>                 // when the pict
 
 Set `s.now_ns` before each turn. `next_beat` is a second, a tick or a lyric line, whichever is first, and `None` when
 nothing plays: then there is no timer and no frame. Without the font files the system sans stands in.
+
+## Library and queue views
+
+`State.filtered` holds the applied local filter results in library order. `Songs` sorts that slice and uses the same display order for playback. `Queue` uses `rows` for matching songs and `queue_view.places` for their original positions. The host resolves positions to entry keys before sending a batch.
+The playlist picker tracks destination ids across refreshes. Album and artist stars use separate id sets and leave song ratings and stars unchanged.
 
 ## Songs under the hand (`carry.blood`, `order.blood`)
 

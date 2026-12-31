@@ -2,13 +2,14 @@
 namespace app
 
 @derive(Copy, Eq)
-pub enum Dialog { None, Devices, Radio, Rules, Lyrics, Shortcuts { settings: bool }, Downloads { settings: bool } }
+pub enum Dialog { None, AddSongs, Filters, Devices, Radio, Rules, Lyrics, Shortcuts { settings: bool }, Downloads { settings: bool } }
 
 fn dialog_tile() -> ui.Id { root_id().child("dialog").child("at").child("edge").child("content") }
 
 fn close_dialog(mut s: State, mut cmds: ui.Cmds<Msg>) {
     if s.dialog is .Lyrics { cancel_picker(mut s); forget_picker(mut s) }
     if s.dialog is .Devices { s.device_drag = "" }
+    if s.dialog is .AddSongs { s.destinations = Destinations {} }
     s.dialog = .None
     s.mix = Mix {}
     s.rules = RuleSheet {}
@@ -19,6 +20,8 @@ fn close_dialog(mut s: State, mut cmds: ui.Cmds<Msg>) {
 
 fn dialog(mut v: ui.View<Msg>, s: State, g: Grid) {
     let (w, h) = match s.dialog {
+        .Filters => (560.0f32, 484.0f32)
+        .AddSongs => (536.0f32, 504.0f32)
         .Devices => (560.0f32, 224.0f32 + s.device_slots().to_f32() * DEVICE_ROW_H)
         .Radio => (480.0f32, 388.0f32)
         .Rules => (576.0f32, s.rules_height())
@@ -41,6 +44,8 @@ fn dialog(mut v: ui.View<Msg>, s: State, g: Grid) {
                 v.describe_dialog()
                 v.col("content", ui.Box { h: .Fill, pad: ui.Insets.xy(24.0, 24.0) }) { mut v =>
                     match s.dialog {
+                        .Filters => filters_dialog(mut v, s)
+                        .AddSongs => destinations_dialog(mut v, s)
                         .Devices => devices_dialog(mut v, s)
                         .Radio => radio_dialog(mut v, s)
                         .Rules => rules_dialog(mut v, s)

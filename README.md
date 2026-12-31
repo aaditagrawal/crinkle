@@ -64,13 +64,16 @@ Crinkle that runs. What else it keeps to is in [docs/STANDARDS.md](docs/STANDARD
 | Esc | back |
 | `/` | search |
 | Enter | play the row |
-| N, Shift+N | play next, play last |
+| P | add the selected songs to playlists |
+| Q | open the full queue |
+| N, Shift+N | play next, play last. In Queue, move the selected entries |
 | Alt+Up, Alt+Down | move in Up next or in your playlist |
 | Delete | remove from Up next or from your playlist |
 | F2 | rename your playlist |
 | Ctrl+Z | take the last queue edit back, or bring a deleted playlist back |
 | F | star, or toggle fullscreen in the selected visualiser |
-| O | repeat this song |
+| Shift+F | star or unstar the open album or artist |
+| O, Shift+O | repeat this song, repeat the queue |
 | Shift+1 to Shift+5, Shift+0 | rate the song, take the rating away |
 | Z | sleep timer: 15, 30, 45, 60 minutes, end of the song, off |
 | Ctrl+click, Shift+click, Shift+Up, Shift+Down | choose several songs |
@@ -78,7 +81,8 @@ Crinkle that runs. What else it keeps to is in [docs/STANDARDS.md](docs/STANDARD
 | R | radio from this song |
 | Shift+R | preview radio on an album, artist or playlist page |
 | J | jump to the playing song |
-| S | shuffle |
+| S | shuffle the page, or the upcoming entries in Queue |
+| Shift+S | filter Songs |
 | L | show Lyrics, or fold them when already open in the sidebar |
 | Shift+L | choose lyrics or adjust timing |
 | ? | keyboard shortcuts |
@@ -94,6 +98,12 @@ Choose **Lyrics** or **Visualiser** below Up next or beside the cover in Now Pla
 The four corners beside Visualiser open it fullscreen. Use **Esc** to return to the same page.
 
 ## Your library
+
+- Open **Home → Starred** to browse songs, albums and artists separately. The number on Home counts songs. Use the star on an album or artist page to sync that favourite with Navidrome.
+- On **Songs**, open **Filters**. Combine genre, artist, year, plays, minimum rating and last played. The filters run locally and last for this session. Play and shuffle use the results. **Clear filters** brings back the full list.
+- Select rows with Ctrl-click or Shift-click. Press **P** or click the plus on a song to search writable playlists. Select several, or type a name and choose **Create** to include a new one. **Skip duplicates** checks each destination separately. Confirm with the Add button or Ctrl+Enter.
+- Open **Queue** with **Q** or click **Up next**. The search field now looks through the entire queue, including songs already played. Selecting a result jumps to that occurrence. Drag a selection, move it with Alt+Up or Alt+Down, or choose **Play next**, **Last** or **Remove**. The playing entry stays put. Ctrl+Z undoes the whole edit.
+- **Repeat all** loops the queue and suspends automatic additions. It removes unplayed automatic suggestions and keeps tracks you chose. The setting survives a restart. Starting song radio turns it off.
 
 - Open an album, artist or playlist and choose **Radio**. Preview the selection, then play it now, play it next or add it to the queue.
 - In **Settings → End of queue**, choose **For you**, **Library shuffle** or **Stop**. Press **Z** to set a sleep timer, including the end of this song.

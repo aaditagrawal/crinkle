@@ -1,0 +1,9 @@
+/// Stars for collections are separate from song stars. Neither a scan nor a sort preserves collection rows.
+namespace core
+
+fn collection_ids(found: nav.Found) -> store.Favourites {
+    let out = store.Favourites {}
+    for a in found.albums { if !a.id.is_empty() { out.albums.push(a.id.clone()) } }
+    for a in found.artists { if !a.id.is_empty() { out.artists.push(a.id.clone()) } }
+    out
+}

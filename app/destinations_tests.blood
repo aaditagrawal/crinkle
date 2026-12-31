@@ -1,0 +1,73 @@
+namespace app
+
+priv fn list_rig() -> Rig {
+    let s = fixture_state(120)
+    s.w = 960.0
+    s.h = 600.0
+    s.player.playing = false
+    for i in 0..s.lib.playlists.len() { s.lib.playlists[i].id = "p$i" }
+    s.lib.playlists[0].name = "Run/Mañana"
+    s.lib.playlists[0].songs = [1, 3]
+    s.lib.playlists[1].name = "Run/Night"
+    s.lib.playlists[1].songs = [0]
+    s.lib.playlists[2].name = "Run/Shared"
+    s.lib.playlists[2].fixed = true
+    s.lib.playlists[3].name = "Run/Rules"
+    s.lib.playlists[3].smart = true
+    open(mut s, .Songs)
+    choose_row(mut s, 0, false)
+    choose_row(mut s, 2, true)
+    Rig.new(move s)
+}
+
+test "playlist picker searches folder names, skips duplicates per destination and creates inline" {
+    let r = list_rig()
+    r.key(char_key("p"))
+    let tile = dialog_tile()
+    assert r.s.dialog is .AddSongs && r.s.destinations.songs == [0, 1, 2]
+    r.click_on(tile.child("search").child("query"))
+    r.type_in("manana run")
+    assert r.s.destinations.matches == [0] && !r.s.player.playing && r.s.asks.is_empty()
+    r.key(.Enter)
+    assert r.s.destinations.chosen == ["p0"]
+    r.cmd("a")
+    r.type_in("run")
+    assert r.s.destinations.matches == [0, 1]
+    r.click_on(tile.child("lists").index(1).child("act"))
+    assert r.s.destinations.chosen == ["p0", "p1"]
+    r.click_on(tile.child("search").child("query"))
+    r.cmd("a")
+    r.type_in("  late hours  ")
+    r.click_on(tile.child("search").child("new").child("act"))
+    assert r.s.destinations.create == "late hours" && r.s.asks.is_empty()
+    r.click_on(tile.child("footer").child("add").child("act"))
+    assert r.s.dialog is .None && r.s.lib.playlists[0].songs == [1, 3, 0, 2] && r.s.lib.playlists[1].songs == [0, 1, 2]
+    assert asked(mut r.s) == [Ask.AddTo { list: 0, songs: [0, 2] }, .AddTo { list: 1, songs: [1, 2] }, .NewList { name: "late hours", songs: [0, 1, 2] }]
+}
+
+test "playlist picker allows duplicates, keeps destinations by id across refresh, and cancels cleanly" {
+    let r = list_rig()
+    assert additions([3, 1, 3, 0, 1], [0], true) == [3, 1]
+    assert additions([3, 1, 3, 0, 1], [0], false) == [3, 1, 3, 0, 1]
+    r.say(.AddToLists(1))
+    r.say(.ChooseList("p0"))
+    r.say(.ChooseList("p1"))
+    r.say(.ChooseList("p2"))
+    r.say(.ChooseList("p3"))
+    assert r.s.destinations.chosen == ["p0", "p1"]
+    r.s.lib.playlists[0].fixed = true
+    let _ = r.s.lib.playlists.try_remove(0)
+    r.say(.SkipDuplicates)
+    r.say(.AddChosen)
+    assert asked(mut r.s) == [Ask.AddTo { list: 0, songs: [1] }]
+    r.say(.AddToLists(2))
+    r.say(.ListPage(true))
+    assert r.s.destinations.page == 1
+    r.key(.Escape)
+    assert r.s.dialog is .None && r.s.asks.is_empty()
+    r.say(.AddToLists(2))
+    r.click_on(dialog_tile().child("search").child("query"))
+    r.type_in("words")
+    r.cmd("q")
+    assert r.s.quitting && asked(mut r.s) == [Ask.Quit]
+}

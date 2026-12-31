@@ -1,0 +1,147 @@
+/// The songs stay fixed while the listener searches for destinations. Keep playlist ids, never rail rows.
+namespace app
+
+pub const DEST_ROWS: u64 = 5
+
+@derive(Copy, Eq)
+pub enum LocalField { Playlist, Genre, Artist, FirstYear, LastYear, MinPlays, MaxPlays }
+
+pub struct Destinations {
+    songs: Vec<u32> = []
+    query: str = ""
+    matches: Vec<u32> = []
+    chosen: Vec<str> = []
+    page: u64 = 0
+    skip: bool = true
+    create: str = ""
+    exact: bool = false
+}
+
+fn open_destinations(mut s: State, song: u32, mut cmds: ui.Cmds<Msg>) {
+    if !(s.dialog is .None) || s.dressing || s.page is .SignIn || s.carried() is .Some(_) { return }
+    let songs: Vec<u32> = if song == NONE { s.picked() } else if song < s.lib.songs.len() { [song] } else { [] }
+    if songs.is_empty() { return }
+    s.destinations = Destinations { songs: move songs }
+    s.dialog = .AddSongs
+    s.typing = false
+    find_destinations(mut s)
+    focus_on(mut s, dialog_tile().child("search").child("query"), true, mut cmds)
+}
+
+/// Recheck permissions on refresh. A smart list is never a destination.
+fn find_destinations(mut s: State) {
+    if !(s.dialog is .AddSongs) { return }
+    let text = s.destinations.query.trim()
+    let search = core.LocalSearch.new(text)
+    let allowed: Set<str> = []
+    s.destinations.matches.clear()
+    s.destinations.exact = false
+    for i in 0..s.lib.playlists.len() {
+        let p = s.lib.playlists[i]
+        if p.fixed || p.smart || p.id.is_empty() { continue }
+        if p.name == text { s.destinations.exact = true }
+        if p.name == s.destinations.create { s.destinations.create = "" }
+        if search.matches(p.name) { s.destinations.matches.push(i.to_u32()) }
+        if !s.destinations.chosen.is_empty() { let _ = allowed.insert(p.id.clone()) }
+    }
+    s.destinations.chosen.retain { id => allowed.contains(id) }
+    s.destinations.page = std.num.min(s.destinations.page, s.destinations.matches.len().saturating_sub(1) / DEST_ROWS)
+}
+
+fn choose_list(mut s: State, id: str) {
+    if !(s.dialog is .AddSongs) || id.is_empty() { return }
+    if s.destinations.chosen.contains(id) {
+        s.destinations.chosen.retain { x => x != id }
+    } else {
+        for p in s.lib.playlists {
+            if p.id == id && !p.fixed && !p.smart { s.destinations.chosen.push(id.clone()); return }
+        }
+    }
+}
+
+/// Keep the first copy in the selected order. Every destination has its own set of existing songs.
+fn additions(songs: [u32], existing: [u32], skip: bool) -> Vec<u32> {
+    if !skip { return songs.to_vec() }
+    let seen: Set<u32> = []
+    for i in existing { let _ = seen.insert(i) }
+    let keep: Vec<u32> = []
+    for i in songs { if seen.insert(i) { keep.push(i) } }
+    keep
+}
+
+fn add_chosen(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if !(s.dialog is .AddSongs) { return }
+    find_destinations(mut s)
+    if s.destinations.chosen.is_empty() && s.destinations.create.is_empty() { return }
+    let d = std.mem.replace(mut s.destinations, Destinations {})
+    close_dialog(mut s, mut cmds)
+    for i in 0..s.lib.playlists.len() {
+        let p = s.lib.playlists[i]
+        if p.fixed || p.smart || !d.chosen.contains(p.id) { continue }
+        let add = additions(d.songs, p.songs, d.skip)
+        add_to_list(mut s, i.to_u32(), move add)
+    }
+    if !d.create.is_empty() {
+        s.made = d.create.clone()
+        s.asks.push(.NewList { name: d.create.clone(), songs: additions(d.songs, [], d.skip) })
+    }
+}
+
+fn local_field(mut v: ui.View<Msg>, key: str, label: str, value: str, w: f32, field: LocalField) {
+    let st = v.style(ui.Style {
+        font: font(v, 15.0, field_face(value, REGULAR, typeface(v))), color: .Some(if value.is_empty() { SOFT } else { PAPER }), caret_ink: .Some(PAPER)
+        bg: .Some(RAISED), hover_bg: .Some(LINE), pressed_bg: .Some(RAISED), pad: ui.Insets.xy(14.0, 10.0), radius: ROW_R
+    })
+    v.field(key, label, value, ui.FieldSpec { w: .Fixed { pt: w }, h: .Fixed { pt: 44.0 }, style: st }) { move text => .LocalText { field, text: move text } }
+    v.on_input() { move e => typing(e.kind) }
+}
+
+fn destinations_dialog(mut v: ui.View<Msg>, s: State) {
+    let d = s.destinations
+    dialog_title(mut v, "Add to playlist")
+    drop(mut v, "gap", 12.0)
+    v.row("search", ui.Box { gap: 8.0, ..tall(44.0) }) { mut v =>
+        local_field(mut v, "query", "Find or name a playlist", d.query, 376.0, .Playlist)
+        if !d.create.is_empty() { action_button(mut v, "new", "Cancel new", 104.0, false, .CreateHere) }
+        else if !d.query.trim().is_empty() && !d.exact { action_button(mut v, "new", "Create", 104.0, false, .CreateHere) }
+    }
+    let pages = (d.matches.len() + DEST_ROWS - 1) / DEST_ROWS
+    v.row("pages", ui.Box { h: .Fixed { pt: 52.0 }, align: .Center, gap: 4.0 }) { mut v =>
+        let info = if !d.create.is_empty() { "New  ·  " } else { "" }
+        if !d.create.is_empty() { info.push(d.create) } else { info.push(count_words(d.songs.len())) }
+        line(mut v, "summary", info, 14.0, MEDIUM, SOFT, 40.0)
+        if pages > 1 {
+            if d.page > 0 { round_button(mut v, "prev", "Previous page", 36.0, Sign { icon: .Previous, side: 16.0, ink: TEXT, rest: RAISED }, .ListPage(false)) }
+            line_in(mut v, "number", "${d.page + 1} / $pages", 13.0, MONO, TEXT, 84.0, 40.0, .Center)
+            if d.page + 1 < pages { round_button(mut v, "next", "Next page", 36.0, Sign { icon: .Next, side: 16.0, ink: TEXT, rest: RAISED }, .ListPage(true)) }
+        }
+    }
+    v.col("lists", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+        let first = d.page * DEST_ROWS
+        for k in first..std.num.min(first + DEST_ROWS, d.matches.len()) {
+            let ix = d.matches[k].to_u64()
+            let p = s.lib.playlists[ix]
+            let chosen = d.chosen.contains(p.id)
+            v.stack_ix(ix, tall(44.0)) { mut v =>
+                if chosen { bed_round(mut v, RAISED, ROW_R) }
+                v.row("row", ui.Box { align: .Center, gap: 12.0, pad: ui.Insets.xy(8.0, 0.0), ..ui.Box.fill() }) { mut v =>
+                    v.decorative()
+                    cover(mut v, s, "cover", p.cover, 36.0, false)
+                    line(mut v, "name", p.name, 15.0, MEDIUM, if chosen { PAPER } else { TEXT }, 44.0)
+                    line_in(mut v, "count", grouped(p.songs.len()), 13.0, REGULAR, SOFT, 70.0, 44.0, .Right)
+                    sign(mut v, if chosen { .Check } else { .Plus }, 16.0, if chosen { PAPER } else { SOFT }, 32.0, 44.0)
+                }
+                act_round(mut v, p.name, .Dark, ROW_R, .ChooseList(p.id.clone()))
+                v.describe(if chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+            }
+        }
+        if d.matches.is_empty() && d.create.is_empty() { line(mut v, "empty", "No results", 16.0, REGULAR, SOFT, 44.0) }
+    }
+    v.row("footer", ui.Box { align: .Center, gap: 8.0, ..tall(44.0) }) { mut v =>
+        choice(mut v, "skip", "Skip duplicates", 148.0, d.skip, .SkipDuplicates)
+        v.spacer("air", .Fill, .Fill)
+        let n = d.chosen.len() + (if d.create.is_empty() { 0 } else { 1 })
+        if n > 0 { action_button(mut v, "add", "Add to $n", 116.0, true, .AddChosen) }
+        else { line_in(mut v, "none", "Add", 14.0, MEDIUM, MUTE, 116.0, 44.0, .Center) }
+    }
+}

@@ -7,6 +7,8 @@
 /// `shot:NAME`, `storm:SEED` does 400 things at random, `sum` tells queue, stars and playlists as numbers, `quit`. After a storm
 /// and a start anew the sums are the same, or the window showed something the player did not have.
 /// Collection checks: `mix until:mix mixnext`, `smart rules`, `back`, `stop-after`, `for-you`, `library-shuffle`.
+/// Browse checks: `favourite`, `queue`, `repeat-all`, `queue-next:N`, `list-picker:N`, `choose-list:N`,
+/// `create-list:NAME`, `add-chosen`, `filters`, `minimum-plays:N`, `apply-filters`, `selection`.
 /// Offline checks: `downloads save-album until:offline`, `release-album until:released`, `until:partial`.
 /// Lyrics checks: `server-only`, `picker`, `later`, `earlier`, `reset-words`, `offset:N` (non-negative milliseconds).
 namespace app.drive
@@ -139,6 +141,24 @@ fn step(mut g: Stage, word: str, rest: str, folder: str, c: core.Core, d: desk.D
         "albums" => .Some(.Open(.Albums))
         "artists" => .Some(.Open(.Artists))
         "songs" => .Some(.Open(.Songs))
+        "favourite" => .Some(.StarCollection)
+        "queue" => .Some(.Open(.Queue))
+        "repeat-all" => .Some(.RepeatAll)
+        "queue-next" => .Some(.EditQueue { edit: .Next, row: number(rest).to_u32() })
+        "list-picker" => .Some(.AddToLists(number(rest).to_u32()))
+        "choose-list" => {
+            let i = number(rest)
+            if i >= g.s.lib.playlists.len() || g.s.lib.playlists[i].fixed || g.s.lib.playlists[i].smart { return false }
+            .Some(.ChooseList(g.s.lib.playlists[i].id.clone()))
+        }
+        "create-list" => {
+            let _ = g.r.send(mut g.s, .Main, .LocalText { field: .Playlist, text: rest.clone() }, app.on)
+            .Some(.CreateHere)
+        }
+        "add-chosen" => .Some(.AddChosen)
+        "filters" => .Some(.Filters)
+        "minimum-plays" => .Some(.LocalText { field: .MinPlays, text: rest.clone() })
+        "apply-filters" => .Some(.ApplyFilters)
         "album" => .Some(.Open(.Album { ix: number(rest).to_u32() }))
         "artist" => .Some(.Open(.Artist { ix: number(rest).to_u32() }))
         "playlist" => .Some(.Open(.Playlist { ix: number(rest).to_u32() }))
@@ -261,6 +281,10 @@ fn step(mut g: Stage, word: str, rest: str, folder: str, c: core.Core, d: desk.D
                 return false
             }
             return unsound(g.s) is .None
+        }
+        "selection" => {
+            say("selection: albums ${g.s.favourites.albums.len()}, artists ${g.s.favourites.artists.len()}, filtered ${g.s.filtered.len()}, repeat all ${g.s.player.repeat_all}")
+            return true
         }
         "sum" => {
             let queue = sum_of(g.s.queue)

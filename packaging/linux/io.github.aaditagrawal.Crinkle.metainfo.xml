@@ -31,6 +31,11 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.5.0" date="2027-01-01">
+      <description>
+        <p>Star albums and artists, add songs to several playlists at once and combine filters on Songs. Search the whole queue, move selected entries together or repeat the queue.</p>
+      </description>
+    </release>
     <release version="0.4.0" date="2026-12-31">
       <description><p>Choose Spatial stereo in Settings to widen stereo playback on this computer. Try Auto, Speakers or Headphones. The effect is off by default.</p></description>
     </release>

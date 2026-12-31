@@ -1,6 +1,6 @@
 # Features inspired by Feishin
 
-Compared against [Feishin 1.17.0](https://github.com/jeffvli/feishin/tree/v1.17.0). These features ship in Crinkle 0.2.0.
+Compared against [Feishin 1.17.0](https://github.com/jeffvli/feishin/tree/v1.17.0). The first group shipped in Crinkle 0.2.0. See also [the library and queue changes in 0.5](#library-and-queue-changes-in-05).
 
 ## How the lyrics get here
 
@@ -72,3 +72,10 @@ If a chosen source fails, Crinkle can still display available Navidrome lyrics. 
    Crinkle shows a [read-only summary](../app/rules.blood) of [Navidrome rules](https://www.navidrome.org/docs/usage/features/smart-playlists/)
    and previews up to three results in server order. It keeps unfamiliar clauses in the original JSON and leaves
    rule evaluation and editing to Navidrome.
+
+## Library and queue changes in 0.5
+
+- [Starred](../app/favourites.blood) groups albums, artists and songs in separate tabs. Album and artist edits use Navidrome ids and retry after a disconnect.
+- The [playlist picker](../app/destinations.blood) lets one selection go to multiple writable playlists, including one created in the picker. Duplicate checks are per destination.
+- [Queue](../app/queue_view.blood) searches the whole list. [Bulk edits](../core/queue_edits.blood) retain entry identity through duplicates. Repeat all suspends automatic picks and respects the sleep timer.
+- [Song filters](../app/filters.blood) combine local genre, artist, year, play count, rating and last-play metadata. Applying a filter leaves the queue alone until the listener starts a new selection.

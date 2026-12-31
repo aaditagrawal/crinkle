@@ -1,0 +1,93 @@
+namespace app
+
+priv fn filter_rig() -> Rig {
+    let s = fixture_state(60)
+    s.w = 960.0
+    s.h = 600.0
+    s.player.playing = false
+    s.lib.genres = [Genre { name: "Café Jazz", albums: [0], songs: [0, 1, 2, 4, 5, 6, 7] }]
+    for i in 0..8 {
+        s.lib.songs[i].artist = if i == 1 { "No One" } else { "Zoë Blue" }
+        s.lib.songs[i].year = if i == 2 { 0 } else { 2000 }
+        s.lib.songs[i].rating = if i == 4 { 3 } else { 4 }
+        s.lib.songs[i].plays = if i == 5 { 0 } else { i.to_u32() + 2 }
+        s.lib.songs[i].played = if i == 5 { 0 } else { s.lib.as_of - (if i == 6 { 8 } else { 7 }) * DAY }
+    }
+    open(mut s, .Songs)
+    Rig.new(move s)
+}
+
+test "song filters combine six local fields, include boundaries and play in displayed order" {
+    let r = filter_rig()
+    r.click_on(row_id(0).child("head").child("cells").child("filters").child("act"))
+    assert r.s.dialog is .Filters
+    let t = dialog_tile()
+    r.click_on(t.child("names").child("genre"))
+    r.type_in("cafe jazz")
+    r.click_on(t.child("names").child("artist"))
+    r.type_in("zoe")
+    r.click_on(t.child("years").child("from"))
+    r.type_in("2000")
+    r.click_on(t.child("plays").child("min"))
+    r.type_in("2")
+    r.click_on(t.child("rating").child("4+").child("act"))
+    r.click_on(t.child("last").child("Last 7 days").child("act"))
+    r.click_on(t.child("footer").child("apply").child("act"))
+    assert r.s.dialog is .None && r.s.filtered == [0, 7] && r.s.asks.is_empty()
+    r.say(.SortBy(.Plays))
+    assert r.s.song_at(.Library, 0) == 7 && r.s.song_at(.Library, 1) == 0
+    r.key(char_key("s"))
+    assert asked(mut r.s) == [Ask.Shuffle { songs: [7, 0] }]
+    r.say(.Play { from: .Library, at: 1 })
+    assert r.s.queue == [7, 0] && r.s.at == 1
+    r.say(.Rate { song: 0, stars: 1 })
+    assert r.s.filtered == [7] && r.s.queue == [7, 0]
+    r.say(.JumpToSong)
+    assert !r.s.filters.active() && r.s.song_count(.Library) == 60
+}
+
+test "song filters remember the applied view, validate ranges and let a zero-result table recover" {
+    let r = filter_rig()
+    r.shift("s")
+    r.say(.LocalText { field: .MinPlays, text: "10" })
+    r.say(.LocalText { field: .MaxPlays, text: "0" })
+    r.say(.ApplyFilters)
+    assert r.s.dialog is .Filters && !r.s.draft.valid() && !r.s.filters.active()
+    r.say(.ClearFilters)
+    r.say(.LocalText { field: .MaxPlays, text: "0" })
+    r.say(.LocalText { field: .Genre, text: "jazz" })
+    r.say(.FilterTime(.Never))
+    r.say(.ApplyFilters)
+    assert r.s.filtered == [5]
+    r.shift("s")
+    r.say(.ClearFilters)
+    r.key(.Escape)
+    assert r.s.filtered == [5] && r.s.filters.last is .Never
+    r.shift("s")
+    r.say(.LocalText { field: .Artist, text: "unknown artist" })
+    r.say(.ApplyFilters)
+    r.key(char_key("s"))
+    assert r.s.song_count(.Library) == 0 && r.s.asks.is_empty()
+    r.click_on(row_id(0).child("filterBar").child("clear").child("act"))
+    assert r.s.song_count(.Library) == 60
+    r.shift("s")
+    r.click_on(dialog_tile().child("years").child("to"))
+    r.type_in("1999")
+    r.cmd("q")
+    assert r.s.quitting && asked(mut r.s) == [Ask.Quit]
+}
+
+test "song filters include guest credits, ignore missing dates and distinguish older plays" {
+    let r = filter_rig()
+    r.s.lib.artists[0].name = "Guest"
+    r.s.lib.artists[0].songs = [1, 3, 6]
+    r.s.lib.songs[3].played = r.s.lib.as_of - 30 * DAY - 1
+    r.s.lib.songs[6].played = 0
+    set_filters(mut r.s, Filters { artist: "Guest", last: .Older })
+    assert r.s.filtered == [3]
+    set_filters(mut r.s, Filters { artist: "Guest", last: .Month })
+    assert r.s.filtered == [1]
+    set_filters(mut r.s, Filters { last_year: "2000" })
+    assert !r.s.filtered.contains(2)
+    assert !(Filters { most: "-1" }).valid() && !(Filters { first: "0" }).valid()
+}

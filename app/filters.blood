@@ -1,0 +1,203 @@
+/// A local view of Songs. The draft stays separate until Apply, and sorting works on the matching rows.
+namespace app
+
+@derive(Copy, Eq)
+pub enum LastPlay { Any, Never, Week, Month, Older }
+
+pub struct Filters {
+    genre: str = ""
+    artist: str = ""
+    first: str = ""
+    last_year: str = ""
+    least: str = ""
+    most: str = ""
+    stars: u8 = 0
+    last: LastPlay = .Any
+}
+
+fn Filters.uses_plays(f: Filters) -> bool {
+    !(f.last is .Any) || !f.least.is_empty() || !f.most.is_empty()
+}
+
+fn Filters.active(f: Filters) -> bool {
+    f.stars > 0 || f.uses_plays() || !f.genre.is_empty() || !f.artist.is_empty() || !f.first.is_empty() || !f.last_year.is_empty()
+}
+
+fn Filters.set(mut f: Filters, field: LocalField, move text: str) {
+    match field {
+        .Genre => f.genre = move text
+        .Artist => f.artist = move text
+        .FirstYear => f.first = move text
+        .LastYear => f.last_year = move text
+        .MinPlays => f.least = move text
+        .MaxPlays => f.most = move text
+        _ => {}
+    }
+}
+
+priv const MAX_PLAYS: u64 = 4_294_967_295
+priv const DAY: i64 = 86_400_000
+
+priv fn bound(text: str, empty: u64) -> u64 {
+    let t = text.trim()
+    if t.is_empty() { return empty }
+    for i in 0..t.len() { if t.byte(i) < 48 || t.byte(i) > 57 { return MAX_PLAYS + 1 } }
+    t.parse_u64() ?? (MAX_PLAYS + 1)
+}
+
+fn Filters.valid(f: Filters) -> bool {
+    let a = bound(f.first, 1)
+    let b = bound(f.last_year, 9999)
+    let n = bound(f.most, MAX_PLAYS)
+    a > 0 && a <= b && b <= 9999 && n <= MAX_PLAYS && bound(f.least, 0) <= n
+}
+
+priv fn LastPlay.matches(last: LastPlay, song: Song, now: i64) -> bool {
+    match last {
+        .Any => true
+        .Never => song.played == 0 && song.plays == 0
+        .Week => song.played > 0 && song.played >= now - 7 * DAY
+        .Month => song.played > 0 && song.played >= now - 30 * DAY
+        .Older => song.played > 0 && song.played < now - 30 * DAY
+    }
+}
+
+fn set_filters(mut s: State, move f: Filters) {
+    if !(s.page is .Songs) || !f.valid() { return }
+    f.genre = f.genre.trim().clone()
+    f.artist = f.artist.trim().clone()
+    f.first = f.first.trim().clone()
+    f.last_year = f.last_year.trim().clone()
+    f.least = f.least.trim().clone()
+    f.most = f.most.trim().clone()
+    s.filters = move f
+    s.picks.clear()
+    s.cursor = .None
+    s.scroll = 0.0
+    s.jump += 1
+    s.refresh()
+}
+
+fn check_rating(mut s: State) {
+    if s.page is .Songs && s.filters.stars > 0 { s.refresh() }
+}
+
+/// Group names are folded once. Genre membership belongs to a song, even on a mixed album.
+fn filter_songs(mut s: State) {
+    let f = s.filters
+    s.filtered.clear()
+    if !f.active() { return }
+    let start = bound(f.first, if f.last_year.is_empty() { 0 } else { 1 })
+    let end = bound(f.last_year, 9999)
+    let least = bound(f.least, 0)
+    let most = bound(f.most, MAX_PLAYS)
+    let tags: Vec<bool> = []
+    if !f.genre.is_empty() {
+        let genre = core.LocalSearch.new(f.genre)
+        tags = Vec.filled(s.lib.songs.len(), false)
+        for g in s.lib.genres {
+            if genre.matches(g.name) { for i in g.songs { tags[i.to_u64()] = true } }
+        }
+    }
+    let artist = core.LocalSearch.new(f.artist)
+    let people: Vec<bool> = []
+    if !f.artist.is_empty() {
+        people = Vec.filled(s.lib.songs.len(), false)
+        for a in s.lib.artists {
+            if artist.matches(a.name) { for i in a.songs { people[i.to_u64()] = true } }
+        }
+    }
+    for row in s.lib.order {
+        let i = row.to_u64()
+        let song = s.lib.songs[i]
+        if song.rating < f.stars || song.year < start || song.year > end || song.plays < least || song.plays > most { continue }
+        if !f.last.matches(song, s.lib.as_of) || (!tags.is_empty() && !tags[i]) { continue }
+        if !people.is_empty() && !people[i] && !artist.matches(song.artist) { continue }
+        s.filtered.push(row)
+    }
+}
+
+fn small_choice(mut v: ui.View<Msg>, key: str, text: str, w: f32, on: bool, move msg: Msg) {
+    v.stack(key, fixed(w, 28.0)) { mut v =>
+        bed_round(mut v, if on { PAPER } else { RAISED }, 14.0)
+        line_in(mut v, "label", text, 13.0, MEDIUM, if on { INK } else { TEXT }, w, 28.0, .Center)
+        act_round(mut v, text, if on { .Paper } else { .Dark }, 14.0, move msg)
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    }
+}
+
+priv fn LastPlay.name(last: LastPlay) -> str {
+    match last {
+        .Any => "Any"
+        .Never => "Never"
+        .Week => "Last 7 days"
+        .Month => "Last 30 days"
+        .Older => "Over 30 days ago"
+    }
+}
+
+priv fn show_range(mut text: str, label: str, low: str, high: str) {
+    if low.is_empty() && high.is_empty() { return }
+    text.push("  ·  ")
+    text.push(label)
+    if low == high { text.push(low) }
+    else if high.is_empty() { text.push(low); text.push("+") }
+    else if low.is_empty() { text.push("≤ "); text.push(high) }
+    else { text.push(low); text.push("–"); text.push(high) }
+}
+
+fn filter_bar(mut v: ui.View<Msg>, s: State, g: Grid) {
+    let f = s.filters
+    let text = count_words(s.filtered.len())
+    if !f.genre.is_empty() { text.push("  ·  "); text.push(f.genre) }
+    if !f.artist.is_empty() { text.push("  ·  "); text.push(f.artist) }
+    show_range(mut text, "", f.first, f.last_year)
+    show_range(mut text, "Plays ", f.least, f.most)
+    if f.stars > 0 { text.push("  ·  Rating"); text.push(" "); text.push_u64(f.stars.to_u64()); text.push("+") }
+    if !(f.last is .Any) { text.push("  ·  "); text.push(f.last.name()) }
+    v.row("filterBar", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(g.margin(), 0.0), ..ui.Box.fill() }) { mut v =>
+        line(mut v, "summary", text, 14.0, MEDIUM, PAPER, 36.0)
+        small_choice(mut v, "clear", "Clear filters", 106.0, false, .ClearFilters)
+    }
+}
+
+fn filters_dialog(mut v: ui.View<Msg>, s: State) {
+    let f = s.draft
+    dialog_title(mut v, "Filter songs")
+    drop(mut v, "space", 16.0)
+    v.row("names", ui.Box { gap: 12.0, ..tall(44.0) }) { mut v =>
+        local_field(mut v, "genre", "Genre", f.genre, 250.0, .Genre)
+        local_field(mut v, "artist", "Artist", f.artist, 250.0, .Artist)
+    }
+    drop(mut v, "gap", 12.0)
+    v.row("years", ui.Box { gap: 12.0, align: .Center, ..tall(56.0) }) { mut v =>
+        line(mut v, "year", "Year", 15.0, MEDIUM, TEXT, 44.0)
+        local_field(mut v, "from", "From year", f.first, 184.0, .FirstYear)
+        local_field(mut v, "to", "To year", f.last_year, 184.0, .LastYear)
+    }
+    v.row("plays", ui.Box { gap: 12.0, align: .Center, ..tall(56.0) }) { mut v =>
+        line(mut v, "plays", "Plays", 15.0, MEDIUM, TEXT, 44.0)
+        local_field(mut v, "min", "Minimum plays", f.least, 184.0, .MinPlays)
+        local_field(mut v, "max", "Maximum plays", f.most, 184.0, .MaxPlays)
+    }
+    v.row("rating", ui.Box { gap: 8.0, align: .Center, ..tall(58.0) }) { mut v =>
+        line(mut v, "label", "Rating", 15.0, MEDIUM, TEXT, 44.0)
+        for i in 0u64..6 {
+            let text = if i == 0 { "Any" } else if i == 5 { "5" } else { "$i+" }
+            choice(mut v, text, text, if i == 0 { 70.0 } else { 54.0 }, f.stars == i.to_u8(), .FilterRating(i.to_u8()))
+        }
+    }
+    line(mut v, "played", "Last played", 15.0, MEDIUM, TEXT, 36.0)
+    v.row("last", ui.Box { gap: 8.0, ..tall(34.0) }) { mut v =>
+        for last in [LastPlay.Any, .Never, .Week, .Month, .Older] {
+            let w: f32 = match last { .Any => 60.0, .Never => 72.0, .Week => 96.0, .Month => 108.0, .Older => 144.0 }
+            choice(mut v, last.name(), last.name(), w, f.last == last, .FilterTime(last))
+        }
+    }
+    v.spacer("air", .Fill, .Fill)
+    v.row("footer", ui.Box { gap: 12.0, align: .Center, ..tall(44.0) }) { mut v =>
+        action_button(mut v, "clear", "Reset", 94.0, false, .ClearFilters)
+        if !f.valid() { line(mut v, "invalid", "Check the year and play ranges", 14.0, MEDIUM, TEXT, 44.0) }
+        else { v.spacer("air", .Fill, .Fill); action_button(mut v, "apply", "Apply", 112.0, true, .ApplyFilters) }
+    }
+}

@@ -350,6 +350,7 @@ priv const SHUFFLE_OFF: i64 = 0
 priv const SHUFFLE_SONGS: i64 = 1
 priv const REPEAT_OFF: i64 = 0
 priv const REPEAT_ONE: i64 = 1
+priv const REPEAT_ALL: i64 = 2
 /// `kCTFontManagerScopeProcess`.
 priv const THIS_PROCESS: u32 = 1
 
@@ -391,11 +392,11 @@ priv fn mac_start(fd: i32) -> Watch needs { MediaSys, objc.BlockRuntime, objc.Au
         }
         let _ = MediaSys.add_target(MediaSys.shuffle_command(c), shuffle)
         objc.block_release(move shuffle)
-        // Between off and this song a panel may want all songs, which is not there: that step is left out.
+        // Honor explicit modes and keep the fallback for panels that send a toggle.
         let again = MediaSys.command_handler() { event =>
             let kind = MediaSys.repeat_type(event)
             let now = MediaSys.repeat_now(MediaSys.repeat_command(MediaSys.shared_commands(MediaSys.command_centers())))
-            mac_press(fd, KIND_REPEAT, if kind == REPEAT_ONE || (kind > REPEAT_ONE && now == REPEAT_OFF) { 1 } else { 0 })
+            mac_press(fd, KIND_REPEAT, if kind == REPEAT_ALL { 2 } else if kind == REPEAT_ONE || (kind > REPEAT_ALL && now == REPEAT_OFF) { 1 } else { 0 })
         }
         let _ = MediaSys.add_target(MediaSys.repeat_command(c), again)
         objc.block_release(move again)
@@ -553,7 +554,7 @@ priv fn mac_publish(n: NowPlaying, bits: u32) needs { MediaSys, objc.BlockRuntim
         let c = MediaSys.shared_commands(MediaSys.command_centers())
         if bits & (META | CAN_PLAY | CAN_NEXT | CAN_PREVIOUS | CAN_SEEK) != 0 { mac_allow(n) }
         if bits & SHUFFLE != 0 { MediaSys.set_shuffle(MediaSys.shuffle_command(c), if n.shuffle { SHUFFLE_SONGS } else { SHUFFLE_OFF }) }
-        if bits & REPEAT != 0 { MediaSys.set_repeat(MediaSys.repeat_command(c), if n.repeat is .Track { REPEAT_ONE } else { REPEAT_OFF }) }
+        if bits & REPEAT != 0 { MediaSys.set_repeat(MediaSys.repeat_command(c), match n.repeat { .Track => REPEAT_ONE, .Queue => REPEAT_ALL, .Off => REPEAT_OFF }) }
         if bits & (META | STAR) != 0 { MediaSys.set_active(MediaSys.like_command(c), n.starred) }
         if bits & (META | STATUS | CAN_PLAY | CAN_NEXT | CAN_PREVIOUS) != 0 { mac_show_dock(n) }
         // The panel runs its own clock; the volume has no place in it.

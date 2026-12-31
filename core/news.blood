@@ -20,6 +20,7 @@ struct Fetched {
     /// None: nothing is different.
     songs: Option<Catalog>
     known: Seen
+    collections: Option<store.Favourites> = .None
     session: nav.Session
 }
 
@@ -27,6 +28,7 @@ struct Fetched {
 priv struct Gazette {
     session: nav.Session
     base: Shared<Catalog>
+    collections: Option<store.Favourites> = .None
     /// None: still the one of `base`.
     songs: Option<Catalog> = .None
 }
@@ -53,7 +55,7 @@ fn fetch_songs(from: nav.Session, base: Option<Shared<Catalog>>, old: Seen, now:
     // Without the server's own API plays and ratings are read with the songs only, once a day.
     if !whole && !(l.read_marks()?) { whole = store.age_ms(old.whole_ms, now) > DAY_MS }
     if whole { return whole_library(l.session, base, known.mark, now)? }
-    Fetched { songs: std.mem.replace(mut l.songs, .None), known, session: l.session.clone() }
+    Fetched { songs: std.mem.replace(mut l.songs, .None), known, collections: std.mem.take(mut l.collections), session: l.session.clone() }
 }
 
 priv fn whole_library(from: nav.Session, base: Option<Shared<Catalog>>, mark: nav.Mark, now: i64) -> Fetched
@@ -104,6 +106,7 @@ priv fn Gazette.read_marks(mut l: Gazette) -> bool needs { http.Client, std.task
     }
     if !same {
         let starred = nav.load_starred(l.session)?
+        l.collections = .Some(collection_ids(starred))
         let laid = l.see({ c => c.star_up(starred.songs) })
         l.take(move laid)
     }

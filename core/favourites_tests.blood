@@ -1,0 +1,45 @@
+namespace core
+
+test "collection stars ignore stale sync and retry a change made during a request" {
+    let t = std.tape.zeros()
+    let s = ready_sim(20, calm(), mut t)
+    let x = store.CollectionStar { artist: false, id: "r", on: true }
+    s.m.obey(.StarCollection(x.clone()), s.now)
+    assert s.m.favourites.albums == ["r"] && s.m.promised_collections() == [x.clone()]
+    let ticket = 0u64
+    for w in s.m.take() { if w is .StarCollection { ticket: n, .. } { ticket = n } }
+    assert ticket != 0
+    s.m.obey(.StarCollection(store.CollectionStar { artist: false, id: "r", on: false }), s.now)
+    assert s.m.favourites.albums.is_empty()
+    s.m.hear(.CollectionSet { ticket, on: true, answer: .Done }, s.now)
+    let again = 0u64
+    for w in s.m.take() { if w is .StarCollection { ticket: n, change } { again = n; assert !change.on } }
+    assert again > ticket
+    s.m.hear(.CollectionSet { ticket: again, on: false, answer: .Done }, s.now)
+    s.m.hear(.Favourites { turn: 0, stars: store.Favourites { albums: ["r"], artists: ["r"] } }, s.now)
+    assert s.m.favourites.albums.is_empty() && s.m.favourites.artists == ["r"]
+    assert s.m.promised_collections().is_empty() && s.m.marks.is_empty()
+    s.m.obey(.StarCollection(x.clone()), s.now)
+    let third = 0u64
+    for w in s.m.take() { if w is .StarCollection { ticket: n, .. } { third = n } }
+    s.m.hear(.CollectionSet { ticket: third, on: true, answer: .Never }, s.now)
+    assert s.m.favourites.albums.is_empty() && s.m.favourites.artists == ["r"] && s.m.promised_collections().is_empty()
+}
+
+test "offline artist stars are replayed by id even when the cache already shows them" {
+    let t = std.tape.zeros()
+    let s = ready_sim(20, calm(), mut t)
+    let x = store.CollectionStar { artist: true, id: "ar", on: true }
+    s.m.hear(.Lost(.Offline), s.now)
+    s.m.obey(.StarCollection(x.clone()), s.now)
+    assert s.m.favourites.artists == ["ar"] && s.m.promised_collections() == [x.clone()]
+    s.m.obey(.SignOut, s.now)
+    assert s.m.favourites.artists.is_empty() && s.m.promised_collections() == [x.clone()]
+    let fresh = ready_sim(20, calm(), mut t)
+    fresh.m.hear(.Favourites { turn: 0, stars: store.Favourites { artists: ["ar"] } }, fresh.now)
+    fresh.m.hear(.PromisedCollections([x.clone()]), fresh.now)
+    assert fresh.m.promised_collections() == [x.clone()]
+    let asked = false
+    for w in fresh.m.take() { if w is .StarCollection { change, .. } && change == x { asked = true } }
+    assert asked
+}

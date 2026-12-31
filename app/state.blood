@@ -8,6 +8,7 @@ pub enum Page {
     Albums
     Artists
     Songs
+    Queue
     Album { ix: u32 }
     Artist { ix: u32 }
     Playlist { ix: u32 }
@@ -92,6 +93,8 @@ pub enum Msg {
     VolumeBy(f32)
     Mute
     Star
+    StarCollection
+    FavouriteTab(FavouriteTab)
     Radio
     Rules(bool)
     RulePage(bool)
@@ -153,9 +156,25 @@ pub enum Msg {
     LyricBlur(u64)
     Undo
     Repeat
+    RepeatAll
+    EditQueue { edit: core.QueueEdit, row: u32 }
+    QueueSelection
+    ClearQueueSearch
     SortBy(Column)
     /// A new playlist with nothing in it yet; its name is typed in place.
     NewList
+    AddToLists(u32)
+    Filters
+    FilterRating(u8)
+    FilterTime(LastPlay)
+    ClearFilters
+    ApplyFilters
+    LocalText { field: LocalField, text: str }
+    ChooseList(str)
+    ListPage(bool)
+    CreateHere
+    SkipDuplicates
+    AddChosen
     NameList(str)
     /// Enter, or the caret left the name.
     MakeList
@@ -221,6 +240,7 @@ pub enum Ask {
     Seek { ms: u64 }
     Volume { level: f32 }
     Star { song: u32, on: bool }
+    StarCollection(store.CollectionStar)
     /// Shuffle these songs into the queue and start.
     Shuffle { songs: Vec<u32> }
     Radio { song: u32 }
@@ -241,6 +261,9 @@ pub enum Ask {
     /// Take the last edit of the queue back.
     Undo
     Repeat { on: bool }
+    RepeatAll { on: bool }
+    Batch { places: Vec<u64>, edit: core.QueueEdit }
+    ShuffleRest
     NewList { name: str, songs: Vec<u32> }
     /// Put these songs at the end of a playlist.
     AddTo { list: u32, songs: Vec<u32> }
@@ -281,6 +304,12 @@ pub struct Naming {
 
 pub struct State {
     pub dialog: Dialog = .None
+    pub favourites: Starred = Starred {}
+    pub destinations: Destinations = Destinations {}
+    pub filters: Filters = Filters {}
+    pub draft: Filters = Filters {}
+    pub filtered: Vec<u32> = []
+    pub queue_view: QueueView = QueueView {}
     pub devices: core.DeviceView = core.DeviceView {}
     pub device_page: u64 = 0
     pub device_row: u32 = NONE
@@ -440,6 +469,7 @@ pub fn State.songs_of(s: State, from: Source) -> [u32] {
 
 pub fn State.albums_of(s: State, from: Source) -> [u32] {
     match from {
+        .Favourites => s.favourites.albums.view_of()
         .Recent => s.lib.recent.view_of()
         .Newest => s.lib.newest.view_of()
         .Found => s.found.albums.view_of()
@@ -462,6 +492,7 @@ pub fn State.album_at(s: State, from: Source, i: u64) -> u32 {
 
 pub fn State.artist_count(s: State, from: Source) -> u64 {
     match from {
+        .Favourites => s.favourites.artists.len()
         .Found => s.found.artists.len()
         .Similar => s.like.len()
         _ => s.lib.artists.len()
@@ -470,6 +501,7 @@ pub fn State.artist_count(s: State, from: Source) -> u64 {
 
 pub fn State.artist_at(s: State, from: Source, i: u64) -> u32 {
     match from {
+        .Favourites => s.favourites.artists[i]
         .Found => s.found.artists[i]
         .Similar => s.like[i]
         _ => i.to_u32()
@@ -552,10 +584,29 @@ priv fn fill_sheet(s: State, g: Grid, mut out: Sheet) {
             card_air(g, mut out)
             out.add(.Artists { from: .Library }, face_row_height(grid), grid.rows(s.lib.artists.len()))
         }
+        .Queue => {
+            out.add(.TableHead, QUEUE_HEAD, 1)
+            if !s.rows.is_empty() { out.add(.Songs { from: .Page }, ROW_H, s.rows.len()) }
+            else { out.add(.Note, 96.0, 1) }
+            out.foot = INSET
+        }
         .Songs => {
             // The words of the header keep clear of the round corners.
             out.head = INSET
-            add_songs(mut out, .Library, s.lib.order.len())
+            let n = s.song_count(.Library)
+            if s.filters.active() {
+                out.add(.FilterBar, 48.0, 1)
+                if n == 0 { out.add(.TableHead, HEAD_H, 1); out.add(.Note, 96.0, 1) }
+            }
+            add_songs(mut out, .Library, n)
+        }
+        .Ring { ring: .Starred } => {
+            out.add(.Favourites, 128.0, 1)
+            match s.favourites.tab {
+                .Songs => add_songs(mut out, .Page, s.rows.len())
+                .Albums => out.add(.Albums { from: .Favourites }, card_row_height(grid), grid.rows(s.favourites.albums.len()))
+                .Artists => out.add(.Artists { from: .Favourites }, face_row_height(grid), grid.rows(s.favourites.artists.len()))
+            }
         }
         .Album { .. } | .Playlist { .. } | .Ring { .. } => {
             out.add(.Hero, hero_height(g), 1)

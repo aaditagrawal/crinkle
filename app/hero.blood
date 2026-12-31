@@ -206,6 +206,7 @@ fn blocks(mut v: ui.View<Msg>, s: State, name: str, w: f32) {
     play.push(name)
     v.row("buttons", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 12.0 }) { mut v =>
         if s.smart_list() is .Some(_) { rules_button(mut v) }
+        collection_button(mut v, s)
         if !any {
             for (key, sign_, said, d, side) in [("shuffle", Icon.Shuffle, mix, ROUND, 20.0f32), ("play", Icon.Play, play, ROUND_PLAY, 24.0)] {
                 v.stack(key, fixed(d, d)) { mut v =>
@@ -218,7 +219,7 @@ fn blocks(mut v: ui.View<Msg>, s: State, name: str, w: f32) {
             return
         }
         if s.page is .Album { .. } | .Artist { .. } | .Playlist { .. } {
-            radio_button(mut v, name, w >= (if s.smart_list() is .Some(_) { 542.0 } else { 450.0 }))
+            radio_button(mut v, name, w >= (if s.smart_list() is .Some(_) { 542.0 } else if s.page is .Album { .. } | .Artist { .. } { 506.0 } else { 450.0 }))
         }
         round_button(mut v, "shuffle", mix, ROUND, Sign { icon: .Shuffle, side: 20.0, ink: TEXT, rest: PAPER_SHEER }, .ShufflePage)
         round_button(mut v, "play", play, ROUND_PLAY, Sign { icon: .Play, side: 24.0, ink: INK, rest: PAPER }, .PlayPage)
@@ -292,7 +293,7 @@ pub fn rings(mut v: ui.View<Msg>, s: State, g: Grid, h: f32) {
         let edge: f32 = if !g.compact && w < 200.0 { 20.0 } else if g.compact { 16.0 } else { m }
         let side: f32 = if roomy { h - edge * 2.0 } else if w < 150.0 { 36.0 } else if w < 200.0 { 44.0 } else { 56.0 }
         let thick: f32 = if roomy { 12.0 } else if w < 200.0 { 6.0 } else { 8.0 }
-        let on = n > 0
+        let on = n > 0 || (ring is .Starred && (!s.favourites.albums.is_empty() || !s.favourites.artists.is_empty()))
         let pale = k == 0 && on
         let (ink, soft, track) = if pale { (INK, MUTE_ON_PAPER, INK.with_alpha(0.16)) } else { (if on { PAPER } else { MUTE }, if on { SOFT } else { MUTE }, LINE) }
         if k > 0 { gap(mut v, "gut${k}", GUT) }

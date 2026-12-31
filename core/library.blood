@@ -22,6 +22,8 @@ pub struct Song {
     pub track: u32 = 0
     pub ms: u32 = 0
     pub plays: u32 = 0
+    pub year: u32 = 0
+    pub played: i64 = 0
     pub starred: bool = false
     /// It left the server. The row stays so that others keep theirs; no list below names it, only playlists may.
     pub gone: bool = false
@@ -66,6 +68,8 @@ pub struct Playlist {
 }
 
 pub struct Library {
+    /// Wall time of the snapshot, in Unix milliseconds.
+    pub as_of: i64 = 0
     pub songs: Vec<Song> = []
     /// Songs that are there, by title.
     pub order: Vec<u32> = []
@@ -194,7 +198,7 @@ priv fn put_in_order<T: std.Storable>(move rows: Vec<T>, order: [u32]) -> Vec<T>
 /// Makes the window's library. About 10 ms for 3400 songs: do it on a worker. `now` is Unix ms.
 pub fn build_library(songs: Catalog, lists: [PlaylistFile], mut covers: CoverNames, now: i64) -> Library {
     let n = songs.len()
-    let l = Library { songs: Vec.with_capacity(n) }
+    let l = Library { as_of: now, songs: Vec.with_capacity(n) }
     let album_of: Map<u32, u32> = Map.new()
     let artist_of: Map<u32, u32> = Map.new()
     let added: Vec<i64> = []
@@ -206,7 +210,7 @@ pub fn build_library(songs: Catalog, lists: [PlaylistFile], mut covers: CoverNam
         let cover = covers.row(songs.cover(i).to_owned(), s.updated)
         let one = Song {
             id: songs.id(i).to_owned(), title: songs.title(i).to_owned(), artist: songs.artist(i).to_owned(), album: songs.album(i).to_owned()
-            cover, disc: s.disc.to_u32(), track: s.track.to_u32(), ms: s.duration_ms, plays: s.plays
+            cover, disc: s.disc.to_u32(), track: s.track.to_u32(), ms: s.duration_ms, plays: s.plays, year: s.year.to_u32(), played: s.played
             starred: s.starred > 0, gone: s.missing, rating: std.num.min<u8>(s.rating, 5)
         }
         if !s.missing {

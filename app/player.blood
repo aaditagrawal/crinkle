@@ -65,8 +65,8 @@ fn deck_button(mut v: ui.View<Msg>, key: str, name: str, w: f32, disc: f32, look
 
 /// While a song repeats its mark stands inverted, as everything chosen does.
 fn repeat_button(mut v: ui.View<Msg>, s: State, w: f32, ink: ui.Color) {
-    let on = s.player.repeat && s.player.song != NONE
-    deck_button(mut v, "repeat", if on { "Stop repeating" } else { "Repeat this song" }, w, SMALL_DISC, Sign { icon: .Repeat, ink: if on { INK } else { ink }, rest: if on { PAPER } else { ui.Color.clear() } }, .Repeat)
+    let on = (s.player.repeat || s.player.repeat_all) && s.player.song != NONE
+    deck_button(mut v, "repeat", if on { "Stop repeating" } else { "Repeat this song" }, w, SMALL_DISC, Sign { icon: .Repeat, ink: if on { INK } else { ink }, rest: if on { PAPER } else { ui.Color.clear() } }, if s.player.repeat_all { .RepeatAll } else { .Repeat })
 }
 
 fn player_cover(mut v: ui.View<Msg>, s: State, d: Deck) {

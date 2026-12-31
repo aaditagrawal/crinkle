@@ -12,6 +12,7 @@ enum LibraryJob {
 
 priv struct Shelves {
     known: Seen = Seen {}
+    collections: Option<store.Favourites> = .None
     lists: Vec<PlaylistFile> = []
     /// The library file is not what is in memory.
     dirty: bool = false
@@ -51,6 +52,12 @@ fn Core.keep_library(c: Core) needs { http.Client, std.tasks.Tasks, std.sys.Rand
             .Sync { turn } => {
                 c.mend_vault(mut sh)
                 let ok = c.sync(mut sh, turn)
+                // A change to an album or artist need not change a single song.
+                if move std.mem.take(mut sh.collections) is .Some(stars) {
+                    c.hear(.Favourites { turn, stars })
+                } else if ok && move c.ask({ s => try nav.load_starred(s) }) is .Ok(found) {
+                    c.hear(.Favourites { turn, stars: collection_ids(found) })
+                }
                 c.hear(.Synced { turn, ok })
             }
         }
@@ -185,6 +192,8 @@ priv fn Core.open_saved(c: Core, mut sh: Shelves) needs { std.sys.Fs, std.sys.Ra
 /// Library and queue from the disk.
 priv fn Core.show_saved(c: Core, mut sh: Shelves) needs { std.sys.Fs, std.sys.Clock } {
     sh.rest = true
+    let stars = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].account.favourites() } else { store.Favourites {} } })
+    c.hear(.Favourites { turn: 0, stars })
     let path = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].library.clone() } else { "" } })
     if path.is_empty() { return }
     if move load_library(path) is .Some(got) {
@@ -205,16 +214,17 @@ priv fn Core.show_rest(c: Core, mut sh: Shelves) needs { std.sys.Fs } {
     if !owed.is_empty() {
         c.hear(c.read_promises(owed))
         c.hear(c.read_rates(owed))
+        if !owed.collections.is_empty() { c.hear(.PromisedCollections(owed.collections.clone())) }
     }
     let kept = c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].queue.load() } else { Option.None } })
     if kept is .Some(q) {
         c.vault.with_mutex({ mut v => if v.len_linear() > 0 { v[0].songs.line_up(q.songs) } else { () } })
-        c.show_queue(q.songs, q.index.to_u64(), q.position_ms, q.source, q.shuffled, q.repeat, q.automatic)
+        c.show_queue(q.songs, q.index.to_u64(), q.position_ms, q.source, q.shuffled, q.repeat, q.automatic, false, q.repeat_all)
     }
 }
 
 /// A saved queue as rows. Songs that are gone from the library fall out, and the place moves with the rest.
-fn Core.show_queue(c: Core, ids: [str], at: u64, ms: u64, source: str, shuffled: bool, repeat: bool, automatic: u32 = 0, imported: bool = false) {
+fn Core.show_queue(c: Core, ids: [str], at: u64, ms: u64, source: str, shuffled: bool, repeat: bool, automatic: u32 = 0, imported: bool = false, repeat_all: bool = false) {
     let rows: Vec<u32> = []
     let place: u64 = 0
     let same = false
@@ -231,7 +241,7 @@ fn Core.show_queue(c: Core, ids: [str], at: u64, ms: u64, source: str, shuffled:
     }) } else { () } })
     if rows.is_empty() { return }
     let persist = imported || rows.len() != ids.len()
-    c.hear(.Queue { at: std.num.min(place, rows.len() - 1), ms: if same { ms } else { 0 }, songs: rows, source: source.clone(), shuffled, repeat: repeat && same, automatic: tail, persist })
+    c.hear(.Queue { at: std.num.min(place, rows.len() - 1), ms: if same { ms } else { 0 }, songs: rows, source: source.clone(), shuffled, repeat: repeat && same, repeat_all, automatic: tail, persist })
 }
 
 /// A new sign in: everything of the one before is put away first.
@@ -298,7 +308,8 @@ priv fn Core.sync(c: Core, mut sh: Shelves, turn: u64) -> bool needs { http.Clie
     let got = c.ask({ session => try fetch_songs(session, base, old, now) })
     if move base is .Some(b) { Shared.release(move b) }
     let Ok(f) = move got else { return false }
-    let Fetched { songs, known, session } = move f
+    let Fetched { songs, known, session, collections } = move f
+    sh.collections = move collections
     if known != old { sh.dirty = true }
     sh.known = known
     let news = songs is .Some(_)

@@ -12,7 +12,7 @@ No other headings, hints, captions, tooltips, banners, confirmations or status m
 | Top bar | `Home`, `Albums`, `Artists`, `Songs`, then a gear with `Settings` where room permits. Search field shows a magnifier and `Search` until typed into. |
 | Rail | Playlist cover, name and song count. Crinkle mark for Settings and plus for new playlist at the foot. Below 1100 pt, cover only until hover or focus reveals the name. |
 | Top of a page | An album's artist over its title, any other collection its name alone. Under it one line: year when applicable, song count, total duration, with a middle dot between, as in `2016 · 10 songs · 35 min`. An empty collection has no duration. Icon only for play and shuffle. |
-| Table header | Nothing over index or cover. `Song`, `Album`, `Plays`, then a star icon for the rating and a clock icon for duration. |
+| Table header | On Songs place `Filters` above the index and cover. `Song`, `Album`, `Plays`, then a star icon for the rating and a clock icon for duration. |
 | Song row | Index, cover, title over artist, album, play count, rating as five small stars while hovered or rated, duration. On an album omit cover and album, and the artist where it is the album's. Replace the index with a speaker while playing or pause bars while paused. |
 | Next | `Up next`, then covers and titles over artists in play order. Hide the whole section when empty. |
 | Lyrics | `Lyrics` and `Visualiser` tabs with a disclosure arrow. A pause of 5 s or more is a row of dots. Keep both tabs available while looking up lyrics and when no lyrics are available. |
@@ -36,6 +36,16 @@ No other headings, hints, captions, tooltips, banners, confirmations or status m
 | Song that can't play | Slashed speaker icon only in the index slot or over the cover in Up next. One playback error in place of the artist. |
 | Window title | `Crinkle` in every state. |
 
+### Browsing and queue controls
+
+| Surface | Allowed content |
+| --- | --- |
+| Starred | `Songs`, `Albums`, `Artists` and the current count |
+| Playlist picker | `Add to playlist`, `Find or name a playlist`, `Create`, `Cancel new`, `New`, `Skip duplicates`, `Add`, `Add to {count}`, `No results`, playlist names, song and page counts |
+| Full queue | `Queue`, `Search queue`, `Clear search`, `Repeat all`, `Select all`, `Deselect`, `{count} selected`, `Jump to playing song`, `Shuffle Up next`, `Up`, `Down`, `Play next`, `Last`, `Remove`, `Add to playlist`, `Queue is empty`, `No results` |
+| Filters | `Filter songs`, `Genre`, `Artist`, `Year`, `From year`, `To year`, `Plays`, `Minimum plays`, `Maximum plays`, `Rating`, `Any`, `1+`, `2+`, `3+`, `4+`, `5`, `Last played`, `Never`, `Last 7 days`, `Last 30 days`, `Over 30 days ago`, `Reset`, `Apply`, `Check the year and play ranges`, `Clear filters` and a summary of active fields |
+| Keyboard shortcuts | `Queue`, `Repeat all`, `Add to playlist`, `Star song`, `Star album or artist`, `Filter songs` and their keys |
+
 ## Accessible names
 
 These strings are spoken only. Braces indicate runtime values. Use the visible label for a named control.
@@ -43,7 +53,9 @@ Expose selection, disabled state, keyboard shortcuts and slider values through a
 
 | Control or indicator | Accessible name |
 | --- | --- |
-| Search field | `Search` even when filled. The magnifier is decorative. |
+| Search field | `Search queue` in Queue and `Search` elsewhere, even when filled. The magnifier is decorative. |
+| Collection star | `Star album`, `Unstar album`, `Star artist`, `Unstar artist` |
+| Queue and picker controls | `Open queue`, `Previous page`, `Next page`, `Add to playlist` |
 | Playlist cover in collapsed rail | `Open playlist {name}` |
 | Triangle at the top of a page | `Play {name}` |
 | Crossed arrows there | `Shuffle {name}` |

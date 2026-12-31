@@ -7,7 +7,7 @@ window nobody saw, on a message bus and a sound server of its own.
 
 | Standard | What Crinkle does | How checked | Left out, and why |
 | --- | --- | --- | --- |
-| MPRIS 2.2, root and `Player` | Every property and method. `PropertiesChanged` names only what changed, `Seeked` only a jump. Volume, shuffle, repeat of one song, and every `Can…` as it is at that moment. Next and Previous leave a paused song paused; the buttons in the window play | Tests in `desk`; by hand with playerctl, busctl, gdbus and the panel of GNOME Shell 51 | `TrackList` (`HasTrackList` is false): GNOME's panel, playerctl and media keys never ask for it, and a queue of thousands would go over the bus at every change. `LoopStatus` `Playlist` turns repeat off: there is no such repeat. `OpenUri`: no schemes, no types |
+| MPRIS 2.2, root and `Player` | Every property and method. `PropertiesChanged` names only what changed, `Seeked` only a jump. Volume, shuffle, repeat of one song or the queue, and every `Can…` as it is at that moment. Next and Previous leave a paused song paused; the buttons in the window play | Tests in `desk`; by hand with playerctl, busctl, gdbus and the panel of GNOME Shell 51 | `TrackList` (`HasTrackList` is false): GNOME's panel, playerctl and media keys never ask for it, and a queue of thousands would go over the bus at every change. `OpenUri`: no schemes, no types |
 | Its metadata, `mpris:` and `xesam:` | Track id, length, cover, title, artist, album, album artist, numbers, genre, composer, year, tempo, rating, plays, last played, words. The cover is a local file; the four newest stay | The same | `xesam:url`: it would tell every program the server's address |
 | D-Bus | Spoken in Blood without a library. A lost bus is dialled again | Tests with a bus that lies, cuts and hangs | |
 | Desktop entry 1.5 | Categories, keywords, `StartupWMClass`, `StartupNotify`, three actions | `desktop-file-validate` | `MimeType`: Crinkle opens no files. `DBusActivatable`: a second launch does the same without a service file |
@@ -27,7 +27,7 @@ window nobody saw, on a message bus and a sound server of its own.
 | Standard | What Crinkle does | How checked | Left out, and why |
 | --- | --- | --- | --- |
 | `MPNowPlayingInfoCenter` | Title, artist, album, cover, length, place in the song, rate, state, media type, place in the queue | Test in `desk`, on a Mac, which reads it back | |
-| `MPRemoteCommandCenter` | Play, pause, stop, next and previous (a paused song stays paused), seek, shuffle, repeat of one song, star. What can not work is switched off | The same test presses each | Rating: the star is there, and a panel shows one of the two |
+| `MPRemoteCommandCenter` | Play, pause, stop, next and previous (a paused song stays paused), seek, shuffle, repeat of one song or the queue, star. What can not work is switched off | The same test presses each | Rating: the star is there, and a panel shows one of the two |
 | Menus | Cmd+Q, Cmd+H, Cmd+M, Cmd+W; the Dock's menu plays, pauses and skips | Test in `desk` for the Dock's menu and About; the shortcuts are the toolkit's, read in its source | |
 | Info.plist | Music, macOS 15, high resolution, a word about the local network | `plutil -lint`, `codesign --verify --strict` | `NSAppTransportSecurity`: it governs Apple's own loaders, and Crinkle has its own. Servers without https work |
 | Accessibility display options | Less motion, more contrast, live. A light Mac makes the first start a light one | Test in `desk` for motion and contrast; the light start only by reading | |

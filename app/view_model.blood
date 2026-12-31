@@ -35,6 +35,8 @@ pub struct Song {
     pub track: u32 = 0
     pub seconds: u32 = 0
     pub plays: u32 = 0
+    pub year: u32 = 0
+    pub played: i64 = 0
     pub starred: bool = false
     pub fault: Fault = .Fine
     /// The server can't be reached and the song is not on the disk, so it can't play now.
@@ -103,6 +105,8 @@ pub fn Ring.at(r: Ring) -> u64 {
 
 /// Everything the library pages show, held by index: a page is a list of `u32`.
 pub struct Library {
+    /// Wall time of the snapshot, in Unix milliseconds.
+    pub as_of: i64 = 0
     /// It has been filled. Until then nobody knows how many songs there are, and no number says 0.
     pub known: bool = false
     pub songs: Vec<Song> = []
@@ -279,6 +283,7 @@ pub struct Player {
     pub muted: bool = false
     /// This song starts again when it is over.
     pub repeat: bool = false
+    pub repeat_all: bool = false
     /// `No audio output`, in place of the format.
     pub no_output: bool = false
     /// The sleep timer as it was set: minutes, `NAP_SONG` or 0 for none; and when the minutes are over, by the host's clock.

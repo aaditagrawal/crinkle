@@ -9,10 +9,12 @@ pub enum Band {
     /// The Home hero: shuffle everything.
     ShuffleAll
     Rings
+    Favourites
     /// A word over the group that follows.
     Label { text: Word }
     /// The song table's header, which stays at the top while its rows scroll.
     TableHead
+    FilterBar
     Songs { from: Source }
     /// Rows of album covers.
     Albums { from: Source }
@@ -27,7 +29,7 @@ pub enum Band {
 
 /// Which list of the state a band's rows come from.
 @derive(Copy, Eq, Show)
-pub enum Source { Page, Library, Recent, Newest, Found, OfArtist, Tops, Similar }
+pub enum Source { Page, Library, Recent, Newest, Found, OfArtist, Tops, Similar, Favourites }
 
 @derive(Copy, Eq, Show)
 pub enum Word { RecentlyPlayed, RecentlyAdded, Artists, Albums, Songs, Playlists, TopSongs, Similar }

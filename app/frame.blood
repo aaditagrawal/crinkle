@@ -60,6 +60,23 @@ fn keys(mut v: ui.View<Msg>, s: State, g: Grid) {
     v.key(char_key(","), cmd, .Wardrobe)
     v.key(char_key("f"), cmd, .Find)
     if !(s.dialog is .None) {
+        if s.dialog is .Filters {
+            if s.typing { v.key(.Enter, plain, .ApplyFilters) }
+            v.key(.Enter, cmd, .ApplyFilters)
+            return
+        }
+        if s.dialog is .AddSongs {
+            v.key(.PageUp, plain, .ListPage(false))
+            v.key(.PageDown, plain, .ListPage(true))
+            v.key(.Enter, cmd, .AddChosen)
+            if s.typing {
+                if !s.destinations.matches.is_empty() {
+                    let ix = s.destinations.matches[s.destinations.page * DEST_ROWS]
+                    v.key(.Enter, plain, .ChooseList(s.lib.playlists[ix.to_u64()].id.clone()))
+                } else { v.key(.Enter, plain, .CreateHere) }
+            }
+            return
+        }
         if s.dialog is .Devices {
             v.key(.Left, plain, .DevicePage(false))
             v.key(.Right, plain, .DevicePage(true))
@@ -137,6 +154,8 @@ fn keys(mut v: ui.View<Msg>, s: State, g: Grid) {
     same_place(mut v, 'j', plain) { .JumpToSong }
     same_place(mut v, 'l', plain) { if s.show_board() || s.lyrics_folded || s.page is .Playing { .ShowLyrics } else { .FoldLyrics } }
     same_place(mut v, 'l', ui.Mods { shift: true }) { .PickLyrics }
+    same_place(mut v, 'f', ui.Mods { shift: true }) { .StarCollection }
+    if s.page is .Songs { same_place(mut v, 's', ui.Mods { shift: true }) { .Filters } }
     same_place(mut v, 's', plain) { .ShufflePage }
     same_place(mut v, 'r', plain) { .Radio }
     same_place(mut v, 'r', ui.Mods { shift: true }) { .CollectionRadio }
@@ -145,6 +164,8 @@ fn keys(mut v: ui.View<Msg>, s: State, g: Grid) {
     if s.page is .Playing || s.slot_height(s.grid()) > 0.0 { same_place(mut v, 'v', plain) { .NextBoard } }
     same_place(mut v, 'm', plain) { .Mute }
     same_place(mut v, 'o', plain) { .Repeat }
+    same_place(mut v, 'o', ui.Mods { shift: true }) { .RepeatAll }
+    same_place(mut v, 'q', plain) { .Open(.Queue) }
     same_place(mut v, 't', plain) { .Wardrobe }
     same_place(mut v, 'z', plain) { .Nap }
     hand_keys(mut v, s, g)
@@ -193,6 +214,11 @@ fn top_bar(mut v: ui.View<Msg>, s: State, g: Grid) {
                 header_notice(mut v, why, .Right)
                 gap(mut v, "far", 16.0)
             } else { v.spacer("space", .Fill, .Fill) }
+            if !s.queue.is_empty() && !crowded {
+                let on = s.page is .Queue
+                round_button(mut v, "queue", "Queue", BAR_PILL, Sign { icon: .Queue, side: 19.0, ink: if on { INK } else { TEXT }, rest: if on { PAPER } else { PANEL } }, .Open(.Queue))
+                gap(mut v, "beforeSettings", GUT)
+            }
             wardrobe_button(mut v, s, crowded)
             gap(mut v, "by", GUT)
             find(mut v, s, g)
@@ -249,17 +275,19 @@ fn tabs(mut v: ui.View<Msg>, s: State, g: Grid) {
 
 /// The search field, over the side column.
 fn find(mut v: ui.View<Msg>, s: State, g: Grid) {
-    let here = s.typing && s.naming is .None && s.renaming is .None
+    let in_queue = s.page is .Queue
+    let query = if in_queue { s.queue_view.query } else { s.query }
+    let here = s.typing && s.dialog is .None && s.naming is .None && s.renaming is .None
     let look = ui.Style { bg: .Some(if here { RAISED } else { PANEL }), ..panel_look(PANEL, BAR_PILL * 0.5) }
     v.stack("find", ui.Box { w: .Fixed { pt: g.side }, h: .Fixed { pt: BAR_PILL }, style: v.style(look) }) { mut v =>
         v.row("in", ui.Box.fill()) { mut v =>
             sign(mut v, .Search, 18.0, if here { PAPER } else { SOFT }, 48.0, BAR_PILL)
             let clear = ui.Color.clear()
             let st = v.style(ui.Style {
-                font: font(v, 14.0, field_face(s.query, REGULAR, s.worn().face)), color: .Some(if s.query.is_empty() { SOFT } else { PAPER }), caret_ink: .Some(PAPER)
+                font: font(v, 14.0, field_face(query, REGULAR, s.worn().face)), color: .Some(if query.is_empty() { SOFT } else { PAPER }), caret_ink: .Some(PAPER)
                 bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets { left: 0.0, top: 12.0, right: BAR_PILL * 0.5, bottom: 12.0 }
             })
-            v.field("query", "Search", s.query, ui.FieldSpec { h: .Fixed { pt: BAR_PILL }, style: st }) { move text => .Query(move text) }
+            v.field("query", if in_queue { "Search queue" } else { "Search" }, query, ui.FieldSpec { h: .Fixed { pt: BAR_PILL }, style: st }) { move text => .Query(move text) }
             v.on_input() { move e => typing(e.kind) }
         }
     }

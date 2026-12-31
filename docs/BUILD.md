@@ -19,7 +19,7 @@ ZIP=1 scripts/build-macos.sh      # and build/Crinkle-VERSION-macos-arm64.zip
 ```
 
 Runs on a Mac with Apple silicon and the Command Line Tools (`xcode-select --install`). Xcode is not needed. The
-result runs on macOS 15 and newer. The 0.4.0 bundle defaults to build 306. Other versions use the number of
+result runs on macOS 15 and newer. The 0.5.0 bundle defaults to build 309. Other versions use the number of
 commits. Set `BUILD` to override either default.
 
 The signature is ad hoc. The app opens on the Mac that built it. On another Mac a downloaded copy is stopped by

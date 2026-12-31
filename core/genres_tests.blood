@@ -13,6 +13,7 @@ test "genres name their albums once, the largest first, whatever their capitals"
     let l = build_library((Catalog {}).renew(sent(all)?), [], mut covers, 1_748_736_000_000)
     // High, Low, Mid.
     assert l.genres.len() == 2 && l.genres[0].name.len() == 4 && l.genres[0].albums == [0, 1] && l.genres[1].name == "Dub" && l.genres[1].albums == [0]
+    assert l.genres[0].songs == [0, 1, 2] && l.genres[1].songs == [2]
     // An album joined with its last song.
     assert l.albums[1].title == "Low" && l.albums[1].added > l.albums[0].added && l.albums[0].added > 0
     // A genre goes with its last song.

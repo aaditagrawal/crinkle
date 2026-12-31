@@ -19,6 +19,7 @@ pub struct Queue {
     pub shuffled: bool = false
     /// The current song plays again and again.
     pub repeat: bool = false
+    pub repeat_all: bool = false
     /// Trailing recommendations. A change to Stop can remove them even after a restart.
     pub automatic: u32 = 0
 }
@@ -114,6 +115,8 @@ priv fn parse_queue(file: [u8]) -> (Queue, u64) fails { Damaged } {
     q.repeat = r.bool() ?? false
     if !r.is_empty() { q.automatic = get_u32(mut r)? }
     if q.automatic > n { fail Damaged {} }
+    if !r.is_empty() { q.repeat_all = r.bool() ?? fail Damaged {} }
+    if q.repeat && q.repeat_all { fail Damaged {} }
     (q, rev)
 }
 
@@ -130,7 +133,8 @@ pub fn QueueFile.save(mut q: QueueFile, queue: Queue) needs { std.sys.Fs } fails
     b.push_u32_le(n.to_u32())
     for id in queue.songs { put_text(mut b, id) }
     b.push_byte(if queue.repeat { 1 } else { 0 })
-    if queue.automatic != 0 { b.push_u32_le(queue.automatic) }
+    if queue.automatic != 0 || queue.repeat_all { b.push_u32_le(queue.automatic) }
+    if queue.repeat_all { b.push_byte(1) }
     // Taken even if the write fails: the new list may have landed before the error.
     q.top += 1
     q.rev = q.top

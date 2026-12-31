@@ -1,0 +1,23 @@
+namespace store
+
+test "collection stars remember separate kinds and only unsent changes outlive sign out" {
+    provide { std.sys.MemFs } {
+        let h = mem_home()?
+        let a = h.account("https://west.example", "one")?
+        let f = Favourites {}
+        f.set(true, "same", true)
+        f.set(false, "same", true)
+        f.set(false, "same", false)
+        f.set(true, "same", true)
+        f.set(false, "another", true)
+        a.cache_favourites(f)
+        assert a.favourites() == f && f.artists == ["same"] && f.albums == ["another"]
+        let p = Promises { collections: [CollectionStar { id: "same", artist: true, on: false }], rates: [("song", 3)] }
+        save_promises(a, p)?
+        assert load_promises(a) == p
+        assert h.account("https://west.example", "two")?.favourites() == Favourites {}
+        a.sign_out()
+        let back = h.account("https://west.example", "one")?
+        assert back.favourites() == Favourites {} && load_promises(back) == p
+    }
+}

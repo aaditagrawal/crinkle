@@ -247,6 +247,7 @@ priv fn work_all(mut s: Sim, mut t: std.Tape) {
                 s.sent.push(ticket)
                 post(mut s, lag(mut t, s), .PlaySent { ticket, answer: .Done })
             }
+            .StarCollection { ticket, change } => post(mut s, lag(mut t, s), .CollectionSet { ticket, on: change.on, answer: .Done })
             .Star { song, on } => {
                 let r = t.pick(100)
                 if r < s.weather.lose_request {
@@ -410,7 +411,8 @@ fn Mind.fault(m: Mind) -> str {
     if m.next is .Some(n) {
         if m.cur is .None { return "a next song without a current one" }
         let .Some(i) = m.queue.find(n.key) else { return "the next song is not in the queue" }
-        if i < m.queue.at || (i == m.queue.at && m.repeat != n.key) { return "the next song is behind" }
+        if !m.repeat_all && (i < m.queue.at || (i == m.queue.at && m.repeat != n.key)) { return "the next song is behind" }
+        if m.repeat_all && !(after(m) is .Some(e) && e.key == n.key) { return "wrong song around the queue" }
     }
     if m.moving && !m.playing { return "the place moves while paused" }
     if m.moving && m.cur is .None { return "the place moves without a song" }
