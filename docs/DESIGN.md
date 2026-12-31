@@ -78,11 +78,13 @@ as it is sung, and otherwise the line lights as a whole. A song without words ha
 
 **Sign in** has the crew on a pale tile: a tall fry, a crinkle cut one, a fat chilli and a small loudspeaker, flat shapes
 with faces of a few strokes (`app/crew.blood`). Their eyes follow the pointer, or the line that has just got the caret, and
-each leans to that line on a spring of its own. For the password the fry looks away and whistles, the crinkle cut one shuts
-its eyes, the chilli pulls its cap down, and now and then lifts it. While the server is asked they nod to a beat; when it
-says no, or can't be reached, they shake their heads once and droop until something is typed. When it says yes the library opens
-at once and they hop off over it. At rest one of them blinks every four to nine seconds and nothing else is drawn; with
-reduced motion they change their pose without moving and never blink. The four keep their colours in every theme.
+each leans to that line on a spring of its own. Typing makes them bob. On the password line they duck in turn. The fry
+turns away and whistles, the crinkle cut one squeezes its eyes shut and the speaker sinks behind the edge. The chilli pulls
+its cap down. Only after a pause does it lift a corner, and the next key brings the cap back down. The crew sees no text.
+They nod to a beat while waiting for the server. If it says no or can't be reached, they shake their heads and droop until
+something is typed. When it says yes the library opens at once. They crouch and spring off over it one after another.
+At rest one of them blinks every four to nine seconds. With reduced motion they change pose without moving, blinking or
+peeking. The four keep their colours in every theme.
 
 **The field** behind Shuffle all is the whole library on an old display: one lamp for a song, in the order they joined, the
 oldest at the left, column by column. Unplayed is an unlit lamp, new a pilot light, played a glow, starred a large one, and the

@@ -67,7 +67,7 @@ fn moved(s: State, before: Grid, g: Grid, old: Sheet, new: Sheet, at: Spot, cell
 }
 
 fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
-    if msg is .Server(_) | .User(_) | .Password(_) { s.crew.over = true } else if msg is .SignIn { s.crew.over = false }
+    if msg is .Server(_) | .User(_) | .Password(_) { crew_typed(mut s) }
     if s.devices.remote() && msg is .Radio | .Repeat | .RepeatAll | .EditQueue { .. } | .Nap { return }
     if s.spectating() && msg is .NextBoard | .PickLyrics | .RetryLyrics | .ShowLyrics | .ShowVisualiser | .FoldLyrics { return }
     match move msg {
@@ -307,6 +307,10 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .User(text) => s.user = move text
         .Password(change) => s.password.apply(change)
         .SignIn => if !s.signing_in {
+            s.crew.over = false
+            s.crew.peek = false
+            s.crew.beat_ns = 0
+            s.crew.due_ns = 0
             s.signing_in = true
             s.sign_in_fault = .None
             s.asks.push(.SignIn)

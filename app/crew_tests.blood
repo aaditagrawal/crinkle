@@ -112,3 +112,66 @@ test "the crew droops when the server says no, until something is typed" {
     r.type_in("c")
     assert !r.s.crew_sad() && r.s.sign_in_fault is .Rejected && r.s.password.value == "abc"
 }
+
+test "the crew waits for quiet before a peek and ducks again as soon as a password changes" {
+    let r = at_the_door()
+    r.click_on(form_id(.Password))
+    let .Some(idle) = r.s.crew_wake() else { assert false; return }
+    assert idle >= r.s.now_ns + 3_000_000_000
+    r.s.now_ns = idle - 50_000_000
+    r.type_in("a")
+    let .Some(later) = r.s.crew_wake() else { assert false; return }
+    assert later > idle && r.s.crew.taps == 1
+    r.say(.CrewTick(idle))
+    assert !r.s.crew.peek && r.s.crew_wake() == Option<u64>.Some(later)
+    r.say(.CrewTick(later))
+    assert r.s.crew.peek
+    let end = r.s.crew_wake() ?? 0
+    r.type_in("b")
+    assert !r.s.crew.peek && r.s.crew.taps == 2
+    r.say(.CrewTick(end))
+    assert !r.s.crew.peek
+    r.cmd("q")
+    assert r.s.quitting && r.s.crew_wake() is .None && r.s.password.value == "ab"
+}
+
+test "the crew answers a burst of typing once and retires the old timer while signing in" {
+    let r = at_the_door()
+    r.click_on(form_id(.User))
+    r.say(.Gaze { x: 10.0, y: 20.0 })
+    r.type_in("abc")
+    assert r.s.crew.taps == 1 && !r.s.crew.led
+    r.s.now_ns += 140_000_000
+    r.type_in("d")
+    assert r.s.crew.taps == 2
+    r.click_on(form_id(.Password))
+    r.say(.CrewTick(r.s.crew_wake() ?? 0))
+    assert r.s.crew.peek
+    let was = r.s.crew_wake() ?? 0
+    r.key(.Enter)
+    assert !r.s.crew.peek && r.s.signing_in
+    r.say(.CrewTick(was))
+    assert r.s.crew.beats == 0
+    r.say(.CrewTick(r.s.crew_wake() ?? 0))
+    assert r.s.crew.beats == 1
+    r.s.signing_in = false
+    r.s.sign_in_fault = .Rejected
+    for _ in 0u64..3 { r.say(.CrewTick(r.s.crew_wake() ?? 0)) }
+    assert r.s.crew_sad() && !r.s.crew.peek
+    r.s.board.calm = true
+    r.type_in("a")
+    assert !r.s.crew_sad() && r.s.crew.taps == 2 && r.s.crew_wake() is .None
+}
+
+test "the crew crouches in turn, springs clear of the ground and leaves the whole library in view" {
+    for i in 0u64..4 {
+        let (at_rest, ground, still) = send_off(i, 0.0)
+        assert at_rest == 0.0 && ground == 0.0 && still == 0.0
+        let (crouch, _, _) = send_off(i, 0.11 + 0.082 * i.to_f32())
+        assert crouch > 0.98
+        let (_, high, cheer) = send_off(i, 0.42 + 0.052 * i.to_f32())
+        assert high > 65.0 && cheer > 0.65
+        let (_, gone, _) = send_off(i, 0.985)
+        assert gone < -300.0
+    }
+}

@@ -136,6 +136,7 @@ fn Core.draw_waves(c: Core) needs { std.sys.Fs, std.sys.Clock } {
             .Err(_) => return
         }
         // Only what plays now or next is worth it: old wishes give way.
+        if c.is_closing() { return }
         if c.wave_jobs.len() > 2 { continue }
         let .Some(p) = c.plan(song, 0) else { continue }
         let key = "${p.id} ${p.tag}"
@@ -144,7 +145,10 @@ fn Core.draw_waves(c: Core) needs { std.sys.Fs, std.sys.Clock } {
         let .Some(f) = move file else { continue }
         let size = f.len() ?? 0
         let bars = if size == 0 { [] } else {
-            (move try sound.waveform(size, { from, len, mut b => let _ = try f.read_at(from, len, mut b) })).ok() ?? []
+            // A partial waveform is disposable. Stop on the next read so it cannot delay a quit.
+            (move try sound.waveform(size, { from, len, mut b =>
+                if !c.is_closing() { let _ = try f.read_at(from, len, mut b) }
+            })).ok() ?? []
         }
         f.close()
         if bars.is_empty() { continue }

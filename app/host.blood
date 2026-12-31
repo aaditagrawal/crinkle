@@ -857,6 +857,7 @@ priv fn show_door(mut s: State, door: core.Door, fault: core.SignInFault) {
     s.sign_in_fault = sign_in_fault_of(fault)
     match door {
         .Shut => if !(s.page is .SignIn) {
+            s.crew = Crew {}
             s.page = .SignIn
             s.back.clear()
             s.typing = false
