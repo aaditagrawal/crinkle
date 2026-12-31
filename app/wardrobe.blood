@@ -6,14 +6,14 @@ const SWATCH: f32 = 44.0
 const DISC: f32 = 34.0
 const SWATCH_GAP: f32 = 4.0
 const WARDROBE_PAD: f32 = 24.0
-const ROW_AIR: f32 = 8.0
+const ROW_AIR: f32 = 6.0
 const WARDROBE_LABEL: f32 = 128.0
 const SAMPLE_PT: f32 = 17.0
 const WARDROBE_W: f32 = WARDROBE_LABEL + SWATCH * 7.0 + SWATCH_GAP * 7.0 + WARDROBE_PAD * 2.0
 /// Base, tint, glow and typeface.
 const PARTS: u64 = 4
 const LYRIC_NOTE_H: f32 = 24.0
-const WARDROBE_H: f32 = SWATCH * 9.0 + ROW_AIR * 9.0 + WARDROBE_PAD * 2.0 + LYRIC_NOTE_H + 1.0
+const WARDROBE_H: f32 = SWATCH * 10.0 + ROW_AIR * 10.0 + WARDROBE_PAD * 2.0 + LYRIC_NOTE_H + 1.0
 const SETTING_NAMES: [str; 4] = ["Theme", "Accent", "Glow", "Font"]
 
 /// The row of swatches `row`, from the top: how many it has.
@@ -127,6 +127,7 @@ pub fn wardrobe(mut v: ui.View<Msg>, s: State, g: Grid) {
                         }
                     }
                     zoom_row(mut v, s)
+                    spatial_row(mut v, s)
                     ending_row(mut v, s)
                     source_row(mut v, s)
                     v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: tone(mut v, LINE) })
@@ -180,21 +181,36 @@ fn zoom_row(mut v: ui.View<Msg>, s: State) {
     }
 }
 
+priv fn setting_choice(mut v: ui.View<Msg>, i: u64, name: str, w: f32, on: bool, move msg: Msg) {
+    v.stack_ix(i, fixed(w, SWATCH)) { mut v =>
+        bed_round(mut v, if on { PAPER } else { RAISED }, SWATCH * 0.5)
+        line_in(mut v, "label", name, 13.0, MEDIUM, if on { INK } else { TEXT }, w, SWATCH, .Center)
+        act_round(mut v, name, if on { .Paper } else { .Dark }, SWATCH * 0.5, move msg, .Some(on))
+    }
+}
+
+/// This computer's output, even while the transport controls another player.
+fn spatial_row(mut v: ui.View<Msg>, s: State) {
+    v.row("spatial", ui.Box { h: .Fixed { pt: SWATCH }, gap: SWATCH_GAP }) { mut v =>
+        line_in(mut v, "name", "Spatial stereo", 14.0, MEDIUM, PAPER, WARDROBE_LABEL, SWATCH, .Left)
+        for i in 0u64..4 {
+            let mode = [sound.Spatial.Off, .Auto, .Speakers, .Headphones][i]
+            let name = ["Off", "Auto", "Speakers", "Headphones"][i]
+            let w = [52.0f32, 62.0, 90.0, 116.0][i]
+            setting_choice(mut v, i, name, w, s.spatial == mode, .Spatial(mode))
+        }
+    }
+}
+
 /// A change affects only the upcoming automatic tail, never songs the listener chose.
 fn ending_row(mut v: ui.View<Msg>, s: State) {
     v.row("ending", ui.Box { h: .Fixed { pt: SWATCH }, gap: SWATCH_GAP }) { mut v =>
         line_in(mut v, "name", "End of queue", 14.0, MEDIUM, PAPER, WARDROBE_LABEL, SWATCH, .Left)
         for i in 0u64..3 {
             let mode = [store.Ending.Personal, .Shuffle, .Stop][i]
-            let on = s.ending == mode
             let name = ["For you", "Library shuffle", "Stop"][i]
             let w = [97.0f32, 152.0, 73.0][i]
-            v.stack_ix(i, fixed(w, SWATCH)) { mut v =>
-                bed_round(mut v, if on { PAPER } else { RAISED }, SWATCH * 0.5)
-                line_in(mut v, "label", name, 13.0, MEDIUM, if on { INK } else { TEXT }, w, SWATCH, .Center)
-                act_round(mut v, name, if on { .Paper } else { .Dark }, SWATCH * 0.5, .Ending(mode))
-                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
-            }
+            setting_choice(mut v, i, name, w, s.ending == mode, .Ending(mode))
         }
     }
 }
@@ -212,8 +228,7 @@ fn source_row(mut v: ui.View<Msg>, s: State) {
                 v.stack_ix(i, fixed(w, SWATCH)) { mut v =>
                     bed_round(mut v, if selected { PAPER } else { RAISED }, SWATCH * 0.5)
                     line_in(mut v, "site", name, 13.0, MEDIUM, if selected { INK } else { TEXT }, w, SWATCH, .Center)
-                    act_round(mut v, name, if selected { .Paper } else { .Dark }, SWATCH * 0.5, .LyricSite(bit))
-                    v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                    act_round(mut v, name, if selected { .Paper } else { .Dark }, SWATCH * 0.5, .LyricSite(bit), .Some(selected))
                 }
             }
         }
@@ -237,8 +252,7 @@ fn swatch(mut v: ui.View<Msg>, s: State, row: u64, cell: u64) {
         if on {
             v.stack("ring", ui.Box { h: .Fill, style: v.style(ui.Style { radius: SWATCH * 0.5, border_w: 2.0, border: .Some(PAPER) }) }) { mut v => v.decorative() }
         }
-        act_round(mut v, SPOKEN[row][cell], .Cursor, SWATCH * 0.5, .Wear(to))
-        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        act_round(mut v, SPOKEN[row][cell], .Cursor, SWATCH * 0.5, .Wear(to), .Some(on))
     }
 }
 

@@ -22,6 +22,8 @@ pub struct TrackOptions {
     /// Where in the song to start playing. Unlike `load` and then `seek`, not even the first
     /// milliseconds of the song's beginning can be heard.
     pub from_ms: u64 = 0
+    /// Known channel count before a server conversion, zero if unknown.
+    pub original_channels: u8 = 0
 }
 
 /// No song is longer than this. Later places count as this one, so frames and milliseconds of any place fit.
@@ -99,6 +101,7 @@ priv linear struct Song {
     source: Source
     reader: Reader
     gain: f64
+    original_channels: u8
     begin_ms: u64
     /// Where it starts to play when it follows another song.
     from_ms: u64
@@ -134,7 +137,7 @@ priv fn Song.new(move t: Track, generation: u64) -> Song {
     let Track { key, source, options } = move t
     Song {
         key, generation, source, reader: Reader.new(), gain: gain_of(options.gain_db, options.peak)
-        begin_ms: options.begin_ms, from_ms: options.from_ms
+        begin_ms: options.begin_ms, from_ms: options.from_ms, original_channels: options.original_channels
         sought: if options.from_ms > options.begin_ms { .Some(options.from_ms) } else { .None }
     }
 }
@@ -254,7 +257,10 @@ priv fn Worker.cut(mut w: Worker, c: Core, soft: bool) {
     let head = c.head.value.load(.Relaxed)
     // One silent slot, so that even an empty ring has something to skip.
     let ring = c.ring.view_of()
-    if c.space() > 0 { ring[head & c.mask].store(0, .Relaxed) }
+    if c.space() > 0 {
+        ring[head & c.mask].store(0, .Relaxed)
+        c.mark_stereo(head, 1, false)
+    }
     c.last.store(NEVER, .Release)
     c.turn.store(0, .Release)
     c.head.value.store(head + 1, .Release)
@@ -452,6 +458,8 @@ priv fn Worker.write(mut w: Worker, c: Core) -> Wrote {
 
 priv fn Song.deal(mut s: Song, c: Core, first: u64, at: u64, n: u64) {
     let sketch = s.sketch
+    let stereo = s.reader.shape().channels == 2 && (s.original_channels == 0 || s.original_channels == 2)
+    c.mark_stereo(c.head.value.load(.Relaxed), n, stereo)
     deal(c, s.reader, mut sketch, s.gain, s.begin() + first, at, n)
     s.sketch = sketch
     s.at = at + n

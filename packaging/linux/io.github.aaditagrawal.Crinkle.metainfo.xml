@@ -31,6 +31,9 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.4.0" date="2026-12-31">
+      <description><p>Choose Spatial stereo in Settings to widen stereo playback on this computer. Try Auto, Speakers or Headphones. The effect is off by default.</p></description>
+    </release>
     <release version="0.3.2" date="2026-12-30">
       <description><p>Fix a connection that could stall when adding Crinkle near the beginning of a long track or after seeking while paused.</p></description>
     </release>

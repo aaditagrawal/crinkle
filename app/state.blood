@@ -103,6 +103,7 @@ pub enum Msg {
     ShowVisualiser
     LyricSite(u32)
     Ending(store.Ending)
+    Spatial(sound.Spatial)
     PickLyrics
     LyricQuery { artist: bool, text: str }
     SearchLyrics
@@ -297,6 +298,7 @@ pub struct State {
     pub lyrics: Lyrics = Lyrics {}
     pub lyric_sources: u32 = store.DEFAULT_LYRIC_SOURCES
     pub ending: store.Ending = .Personal
+    pub spatial: sound.Spatial = .Off
     /// Song indexes in play order, and which of them plays. Changed only by the host and by skipping.
     pub queue: Vec<u32> = []
     pub at: u64 = 0

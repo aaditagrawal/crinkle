@@ -117,7 +117,7 @@ priv fn has_frames(v: ui.View<Msg>) -> bool { v.decl.kind.len() > 1 && v.decl.ki
 pub fn act(mut v: ui.View<Msg>, name: str, under: Under, move msg: Msg) { act_round(mut v, name, under, 0.0, move msg) }
 
 /// `act` whose tint and frame have round corners.
-pub fn act_round(mut v: ui.View<Msg>, name: str, under: Under, r: f32, move msg: Msg) {
+pub fn act_round(mut v: ui.View<Msg>, name: str, under: Under, r: f32, move msg: Msg, selected: Option<bool> = .None) {
     let framed = has_frames(v)
     let clear = ui.Color.clear()
     let tint = match under {
@@ -136,6 +136,8 @@ pub fn act_round(mut v: ui.View<Msg>, name: str, under: Under, r: f32, move msg:
         border_w: if !framed { 0.0 } else if under is .Paper { RIM + FRAME_W } else { FRAME_W }, border: .Some(clear), hover_border: .Some(clear), pressed_border: .Some(frame)
     })
     v.button_box("act", name, .Fill, .Fill, st, move msg)
+    // Describe the button before the decorative keyboard rim becomes the last node.
+    if selected is .Some(on) { v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "") }
     if framed && under is .Paper { rim_round(mut v, r, if v.is_hovered(v.scope_id().child("act")) { PAPER_TINTED } else { PAPER }) }
 }
 

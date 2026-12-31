@@ -1,9 +1,9 @@
 /// The playback engine as the app sees it: `Engine.new` makes an engine and a `Deck` to control it;
 /// one task of the app's gives itself to `Engine.run` until `Deck.quit`.
 ///
-/// Two threads work inside `run`. The decoder thread reads the songs' sources and fills a ring; the
-/// output thread copies from the ring to the device. Commands go to the decoder thread through a
-/// channel; play, pause, volume and everything in `Status` are plain atomics.
+/// Two threads work inside `run`. The decoder reads the songs' sources and fills a ring.
+/// The output thread applies spatial stereo and gain as it reads from the ring. Commands
+/// use a channel. Play, pause, volume, spatial mode and everything in `Status` use atomics.
 namespace sound
 
 /// The system services `Engine.run` needs: the program's `main` provides them.
@@ -79,8 +79,9 @@ pub struct Status {
     pub bars_version: u32
 }
 
-fn run_worker(c: Core, mut w: Worker, inbox: std.sync.Channel<Command>) {
+fn run_worker(c: Core, mut w: Worker, inbox: std.sync.Channel<Command>, mac_output: bool) needs { QueueSys } {
     let nap: u64 = NEVER
+    let route_at: u64 = 0
     loop {
         let got: Result<Command, std.sync.RecvTimeoutError> = if nap == NEVER {
             try { .Ok(inbox.recv()?) } catch { std.sync.ChannelClosed => .Err(.Closed) }
@@ -95,6 +96,22 @@ fn run_worker(c: Core, mut w: Worker, inbox: std.sync.Channel<Command>) {
         if c.quit.load(.Acquire) != 0 { break }
         nap = w.step(c)
         while nap == 0 && inbox.len() == 0 && c.quit.load(.Relaxed) == 0 { nap = w.step(c) }
+        // Query CoreAudio off the output thread, only when Auto is in use.
+        if mac_output {
+            let following = Spatial.from_code(c.spatial.load(.Relaxed)) is .Auto && c.play.load(.Relaxed) != 0
+                && w.songs.len_linear() != 0 && c.tail.value.load(.Relaxed) < c.last.load(.Relaxed)
+            if following {
+                let now = std.perf.now_ns()
+                if now >= route_at {
+                    c.route.store(output_type().code(), .Relaxed)
+                    route_at = now + 500_000_000
+                }
+                nap = std.num.min(nap, route_at - now)
+            } else if route_at != 0 {
+                c.route.store(0, .Relaxed)
+                route_at = 0
+            }
+        }
     }
 }
 
@@ -122,8 +139,9 @@ pub fn Engine.run(move e: Engine) needs { std.tasks.Tasks, AlsaSys, QueueSys } {
     let Engine { core, worker, events, inbox, bell, poke, output, buffer_ms } = move e
     core.with({ c =>
         scope {
+            let mac_output = std.os.target() is .MacOs && output is .System { .. }
             let sounding = fork { run_output(c, output, buffer_ms, bell, poke) }
-            run_worker(c, mut worker, inbox)
+            run_worker(c, mut worker, inbox, mac_output)
             let _ = bell.try_send(1)
             sounding.join_ok()
         }

@@ -211,12 +211,25 @@ priv fn Core.device_queue(c: Core, songs: [u32], at: u64, pos: u64, playing: boo
     }
 }
 
+// A paused group seeks through the server. A trailing decoder sample can
+// still describe the position before that seek, especially after Skip.
+// Never echo it as progress or as part of a metadata refresh. A different
+// queue entry and local, ungrouped scrubbing keep their own cursor.
+priv fn reported_position(r: Runner, p: Player, ms: u64) -> u64 {
+    let s = r.link.live
+    if !p.playing && !s.playing && s.owner == s.me && s.outputs.len() > 1 &&
+        s.index == r.mind.queue.at && p.entry != 0 && p.entry == r.link.entry {
+        return s.position
+    }
+    device_position(r, p, ms)
+}
+
 priv fn Core.device_publish(c: Core, mut r: Runner, now: Now) {
     let q = r.mind.queue
     let rows: Vec<u32> = []
     for e in q.list { rows.push(e.song) }
     let p = r.mind.player()
-    let body = c.device_queue(rows, q.at, device_position(r, p, now.ms), p.playing, p.repeat, r.mind.counted)
+    let body = c.device_queue(rows, q.at, reported_position(r, p, now.ms), p.playing, p.repeat, r.mind.counted)
     if body == "" {
         r.link.notice = "Choose a queue from this server first."
         r.link.dirty = true
@@ -404,10 +417,20 @@ fn Core.device_reply(c: Core, mut r: Runner, generation: u64, op: str, sent: u64
         r.link.latency = 90_000
         r.link.probe_after = 0
     }
-    if op != "watch" && op != "session" && elapsed < 1500 && (elapsed <= r.link.latency || now.ms >= r.link.sampled + 45_000) {
-        r.link.latency = elapsed
-        r.link.sampled = now.ms
-        r.link.offset = data.at.to_i64() - (sent + elapsed / 2).to_i64()
+    if op != "watch" && op != "session" && elapsed < 1500 {
+        let middle = sent + elapsed / 2
+        let expired = now.ms >= r.link.sampled + 45_000
+        // A single delayed Wi-Fi packet can shift a midpoint estimate by
+        // half the round trip. Expiry alone must not replace a good clock
+        // with a much slower measurement that also disagrees with it.
+        let close = distance_ms(r.link.server_now(middle), data.at) <= 10
+        if elapsed <= r.link.latency || expired && (elapsed <= 35 || close) {
+            r.link.latency = elapsed
+            r.link.sampled = now.ms
+            r.link.offset = data.at.to_i64() - middle.to_i64()
+        } else if expired && op == "read" {
+            r.link.probe_after = now.ms + 5000
+        }
     }
     if data.error != "" {
         if op == "ready" { r.link.ready = "" }
@@ -435,6 +458,12 @@ fn Core.device_reply(c: Core, mut r: Runner, generation: u64, op: str, sent: u64
         r.link.primed = ""
         // Give the receiver a fresh anchor even just after a transport change.
         if data.transfer != "" && data.owner == data.me { r.link.posted = 0 }
+        // An asymmetric first round trip can put this output ahead of the
+        // group. If half the shortest round trip exceeds the 35 ms drift
+        // tolerance, sample again while cueing, once per moving transfer.
+        if receiver && data.transfer != "" && data.playing && data.start == 0 && r.link.latency > 70 {
+            r.link.probe_after = 0
+        }
         r.link.started = ""
         r.link.loaded = ""
         r.link.corrections = 0
@@ -489,15 +518,19 @@ fn Core.device_reply(c: Core, mut r: Runner, generation: u64, op: str, sent: u64
         r.link.resume_at = if hold { r.link.live.resume_at } else { 0 }
         if hold || !r.link.live.playing || reload { r.link.entry = r.mind.player().entry }
         if (!r.link.live.playing || hold) && r.mind.playing { r.mind.local_control(.Pause, now) }
-        let tolerance: u64 = if !r.link.live.playing || hold { 8 } else { 90 }
+        let late = !r.mind.playing && r.link.late_resume(now.ms)
+        let tolerance: u64 = if !r.link.live.playing || hold { 8 } else if late { LATE_PLAY_MS } else { 90 }
         // The audio device can consume a final buffered block after Pause.
         // Flush it with the exact shared cursor even if Mind was within 8 ms.
         if !reload && (!r.link.live.playing || r.link.live.action == "seek" || distance_ms(device_position(r, r.mind.player(), now.ms), pos) > tolerance) {
-            r.mind.local_control(.SeekTo(pos), now)
+            let target = if late { r.link.position(now.ms + RESUME_REFILL_MS, r.mind.player().length_ms) } else { pos }
+            r.mind.local_control(.SeekTo(target), now)
             r.link.sought = now.ms
         }
         if !hold && r.link.live.playing && !r.mind.playing { r.mind.local_control(.Resume, now) }
-        if !hold && r.link.live.playing && r.link.live.outputs.len() > 1 { r.link.calibrate_at = now.ms + 220 }
+        if !hold && r.link.live.playing && r.link.live.outputs.len() > 1 {
+            r.link.calibrate_at = now.ms + (if late { LATE_CHECK_MS } else { 220 })
+        }
         r.link.synced = now.ms
         r.link.posted = now.ms
         if from_remote { r.link.revision = 0 }
@@ -509,6 +542,20 @@ fn Core.device_reply(c: Core, mut r: Runner, generation: u64, op: str, sent: u64
             r.mind.local_control(.Volume(d.volume.to_f32() / 100.0), now)
         }
     }
+}
+
+// A missed group play alarm leaves the paused buffer behind the shared cursor.
+// Use a small lead for the refill, then measure again once the deck moves.
+priv const LATE_PLAY_MS: u64 = 25
+// A late seek may reuse buffered frames or wait for the next decoder
+// refill. Split the observed 3–39 ms range between the two paths.
+priv const RESUME_REFILL_MS: u64 = 21
+priv const LATE_CHECK_MS: u64 = 80
+
+fn DeviceLink.late_resume(l: DeviceLink, ms: u64) -> bool {
+    let s = l.live
+    s.action == "play" && s.playing && s.outputs.len() > 1 && s.resume_at != 0 &&
+        l.server_now(ms).saturating_sub(s.resume_at) > LATE_PLAY_MS
 }
 
 priv fn distance_ms(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
@@ -605,12 +652,15 @@ priv fn Core.device_pump(c: Core, mut r: Runner, now: Now) {
         if !r.link.detached && r.link.pausing == "" && r.link.live.playing && r.link.live.includes(r.link.live.me) &&
             r.mind.queue.at == r.link.live.index && r.mind.player().entry == r.link.entry {
             let target = r.link.position(ms, r.mind.player().length_ms)
-            if distance_ms(r.mind.player().position(ms), target) > 45 {
-                r.mind.local_control(.SeekTo(target), now)
+            let late = !r.mind.playing && r.link.late_resume(ms)
+            let tolerance: u64 = if late { LATE_PLAY_MS } else { 45 }
+            if distance_ms(r.mind.player().position(ms), target) > tolerance {
+                let cue = if late { r.link.position(ms + RESUME_REFILL_MS, r.mind.player().length_ms) } else { target }
+                r.mind.local_control(.SeekTo(cue), now)
                 r.link.sought = ms
             }
             if !r.mind.playing { r.mind.local_control(.Resume, now) }
-            r.link.calibrate_at = ms + 220
+            r.link.calibrate_at = ms + (if late { LATE_CHECK_MS } else { 220 })
             r.link.synced = ms
             r.link.posted = ms
         }
@@ -658,7 +708,7 @@ priv fn Core.device_pump(c: Core, mut r: Runner, now: Now) {
     // Membership changes and queued controls must still go through above.
     if r.link.resume_at != 0 { return }
     let playing = if p.playing { "1" } else { "0" }
-    let pos = device_position(r, p, ms)
+    let pos = reported_position(r, p, ms)
     let want = r.link.position(ms, p.length_ms)
     let distance = distance_ms(pos, want)
     if r.link.probe_after == 0 || ms >= r.link.probe_after && s.outputs.len() > 1 && s.target == "" {

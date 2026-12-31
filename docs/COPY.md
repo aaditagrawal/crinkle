@@ -18,6 +18,7 @@ No other headings, hints, captions, tooltips, banners, confirmations or status m
 | Lyrics | `Lyrics` and `Visualiser` tabs with a disclosure arrow. A pause of 5 s or more is a row of dots. Keep both tabs available while looking up lyrics and when no lyrics are available. |
 | Lyrics status | Name the online source beside the tabs. `Looking for lyrics…`, `No lyrics on Navidrome`, `No matching lyrics` or `Couldn’t load lyrics`. Offer `Find online`, `Lyrics settings` or `Try again` as appropriate. |
 | Settings | `Theme`, `Accent`, `Glow`, `Font`, `Interface size`, `Online lyrics`. Independent `LRCLIB`, `NetEase`, `SimpMusic` and `Genius` buttons. `Shares title and artist when Navidrome has no lyrics.` or `Server only`. |
+| Spatial stereo in Settings | `Spatial stereo` with `Off` (default), `Auto`, `Speakers` and `Headphones`. |
 | Player bar | Cover, title over artist, elapsed time, duration, stream format. Icon only for star, previous, play or pause, next, repeat, radio, sleep timer and mute. Below 1100 pt leave out repeat; its key still works. Waveform and volume slider have no text. |
 | Home | `Shuffle all` over the count of all songs, with crossed arrows in a round button. The four sets, then `Recently played` and `Recently added` over album covers with titles and artists. Omit empty shelves. |
 | The four sets | `Starred`, `Played`, `New`, `Unplayed`, each over its number. The number stands alone, without `songs`. Nothing above them. |

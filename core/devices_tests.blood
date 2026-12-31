@@ -86,6 +86,87 @@ priv fn countdown(c: Core, mut r: Runner) {
     assert r.link.resume_at == 1260 && !r.mind.playing
 }
 
+test "spatial stereo stays local through a group countdown and saves alongside device enrollment" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live } {
+        with_group({ c, mut r =>
+            countdown(c, mut r)
+            let rev = r.mind.queue.rev
+            let here = r.mind.position()
+            let volume = r.mind.volume
+            provide { std.sys.Clock.Fixed } {
+                c.take_in(mut r, .Do(.Remember(Look { spatial: .Headphones, ending: .Stop, lyric_sources: 0 })))
+            }
+            assert r.look is .Some(look) && look.spatial is .Headphones
+            assert r.mind.queue.rev == rev && r.mind.position() == here && r.mind.volume == volume
+            assert r.link.resume_at == 1260 && !r.mind.playing && r.link.pending.is_empty() && c.device_jobs.try_recv() is .Err(_)
+            pump_at(c, mut r, 1260)
+            assert r.mind.playing && r.link.resume_at == 0
+            let _ = c.disk_jobs.try_send(.DevicesFor("example"))
+            // Quit before the usual settings delay elapses. The runner must
+            // dispatch the pending write before it can announce the end.
+            provide { std.sys.Clock.Fixed } {
+                c.take_in(mut r, .Do(.Quit))
+                assert r.mind.is_quitting() && !r.mind.over
+                c.hand_out(mut r)
+                assert r.look is .None
+            }
+            std.sync.Channel.close(c.disk_jobs)
+            c.write_down()
+            let saved = c.home.load_settings()
+            assert saved.spatial == sound.Spatial.Headphones.code() && saved.devices_for == "example"
+            assert saved.volume == volume && saved.ending is .Stop && saved.lyric_sources == 0
+        })?
+    }
+}
+
+test "devices take one fresh clock reading for a running transfer with an uncertain offset" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live } {
+        with_group({ c, mut r =>
+            r.link.latency = 144
+            r.link.offset = 72
+            r.link.sampled = 1000
+            let s = r.link.live.clone()
+            s.rev += 1
+            s.outputs = ["phone"]
+            s.target = "desk"
+            s.transfer = "arrival"
+            s.playing = true
+            c.device_reply(mut r, 1, "watch", 1000, move s, Now { ms: 1000 })
+            r.link.watching = true
+            pump_at(c, mut r, 1010)
+            assert c.device_jobs.try_recv() is .Ok(j) && j.op == "read"
+            let read = r.link.live.clone()
+            read.at = 1014
+            c.device_reply(mut r, 1, "read", 1010, move read, Now { ms: 1018 })
+            assert r.link.offset == 0 && r.link.latency == 8 && r.link.probe_after == 31_010
+            // A second watch of the same ticket cannot re-arm the read.
+            r.link.latency = 144
+            let same = r.link.live.clone()
+            c.device_reply(mut r, 1, "watch", 1010, move same, Now { ms: 1020 })
+            assert r.link.probe_after == 31_010 && !r.mind.playing
+        })?
+    }
+}
+
+test "devices keep the fast path for clear clocks, paused transfers and existing start times" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live } {
+        for kind in 0..3 {
+            with_group({ c, mut r =>
+                r.link.latency = if kind == 0 { 70 } else { 144 }
+                let s = r.link.live.clone()
+                s.rev += 1
+                s.outputs = ["phone"]
+                s.target = "desk"
+                s.transfer = "arrival"
+                s.playing = kind != 1
+                if kind == 2 { s.start = 1260 }
+                c.device_reply(mut r, 1, "watch", 1000, move s, Now { ms: 1000 })
+                assert r.link.probe_after == 50_000 && !r.mind.playing
+            })?
+        }
+    }
+}
+
 test "devices wait for the current decoder even when the full file is on disk" {
     provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live } {
         with_group({ c, mut r =>
@@ -169,6 +250,60 @@ test "devices send a queued leave during countdown and let the sole survivor can
             })?
         }
     }
+}
+
+test "a group play received after its alarm catches up before resuming" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live } {
+        with_group({ c, mut r =>
+            let s = r.link.live.clone()
+            s.action = "play"
+            s.playing = true
+            s.seq += 1
+            s.rev += 1
+            s.resume_at = 1260
+            let here = r.mind.player().entry
+            c.device_reply(mut r, 1, "watch", 900, move s, Now { ms: 1330 })
+            assert r.mind.playing && r.mind.player().entry == here && r.mind.position() == 4291
+            assert r.link.resume_at == 0 && r.link.sought == 1330 && r.link.calibrate_at == 1410
+            // A second answer for this sequence must not seek again.
+            let again = r.link.live.clone()
+            c.device_reply(mut r, 1, "watch", 900, move again, Now { ms: 1360 })
+            assert r.link.sought == 1330 && r.link.calibrate_at == 1410
+        })?
+    }
+}
+
+test "a late local play alarm uses the same catch-up and stays on the current entry" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live } {
+        for end in [false, true] {
+            with_group({ c, mut r =>
+                if end { r.link.live.position = 60_920; r.link.live.duration = 0 }
+                countdown(c, mut r)
+                let here = r.mind.player().entry
+                r.link.busy = true
+                r.link.retry = 1500
+                pump_at(c, mut r, 1330)
+                let target: u64 = if end { 60_999 } else { 4291 }
+                assert r.mind.playing && r.mind.player().entry == here && r.mind.position() == target
+                assert r.link.resume_at == 0 && r.link.sought == 1330 && r.link.calibrate_at == 1410
+            })?
+        }
+    }
+}
+
+test "group play compensation excludes ordinary starts and other actions" {
+    let l = DeviceLink { offset: 500, live: nav.Playback { me: "a", owner: "b", outputs: ["b", "a"],
+        action: "play", playing: true, at: 1500, position: 4200, resume_at: 1720 } }
+    assert !l.late_resume(1219) && !l.late_resume(1220) && !l.late_resume(1245)
+    assert l.late_resume(1290)
+    l.live.outputs = ["a"]
+    assert !l.late_resume(1290)
+    l.live.outputs = ["b", "a"]
+    l.live.action = "seek"
+    assert !l.late_resume(1290)
+    l.live.action = "play"
+    l.live.resume_at = 0
+    assert !l.late_resume(1290)
 }
 
 test "devices fire the alarm while busy and never publish a stalled leader's cursor" {
@@ -410,6 +545,95 @@ test "devices follow a publish coalesced with promotion and ignore stale respons
             pump_at(c, mut r, 1350)
             assert c.device_jobs.try_recv() is .Ok(w) && w.op == "watch"
             assert c.device_jobs.try_recv() is .Err(_)
+        })?
+    }
+}
+
+test "devices never publish the previous paused decoder cursor over a group seek" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live } {
+        for refresh in [true, false] {
+            with_group({ c, mut r =>
+                r.link.live.owner = "desk"
+                let seek = r.link.live.clone()
+                seek.action = "seek"
+                seek.seq += 1
+                seek.rev += 1
+                seek.at = 1100
+                seek.position = 37_120
+                c.device_reply(mut r, 1, "watch", 1000, move seek, Now { ms: 1100 })
+                r.link.watching = true
+                assert r.mind.position() == 37_120 && !r.mind.playing
+                // Simulate a trailing paused clock sample during a decoder reload.
+                r.mind.work.clear()
+                let .Some(d) = r.mind.cur else { assert false; return }
+                r.mind.hear(.Clock { token: d.token, ms: 0, moving: false }, Now { ms: 1100 })
+                assert r.mind.position() == 0
+                if refresh { r.link.revision = 0 }
+                pump_at(c, mut r, 1180)
+                if refresh {
+                    assert c.device_jobs.try_recv() is .Ok(j) && j.op == "publish" && j.form.contains("&position=37120&playing=0")
+                }
+                assert c.device_jobs.try_recv() is .Err(_)
+            })?
+        }
+    }
+}
+
+test "devices still publish solo scrubs and paused group queue changes" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live } {
+        for solo in [true, false] {
+            with_group({ c, mut r =>
+                r.link.live.owner = "desk"
+                r.link.live.action = "seek"
+                if solo { r.link.live.outputs = ["desk"] }
+                else { r.link.entry += 1 }
+                let .Some(d) = r.mind.cur else { assert false; return }
+                r.mind.hear(.Clock { token: d.token, ms: 1200, moving: false }, Now { ms: 1100 })
+                assert r.mind.position() == 1200
+                pump_at(c, mut r, 1100)
+                let expect = if solo { "progress" } else { "publish" }
+                assert c.device_jobs.try_recv() is .Ok(j) && j.op == expect && j.form.contains("&position=1200&playing=0")
+            })?
+        }
+    }
+}
+
+test "devices retain a good group clock through a slow one-way refresh" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live } {
+        for at in [61_003u64, 61_237] {
+            with_group({ c, mut r =>
+                r.link.latency = 8
+                r.link.sampled = 1000
+                r.link.probe_after = 91_000
+                let delayed = r.link.live.clone()
+                delayed.at = at
+                c.device_reply(mut r, 1, "read", 61_000, move delayed, Now { ms: 61_240 })
+                // A 240 ms round trip permits both the old offset and an
+                // estimate over 100 ms away from it. Wait for a better sample.
+                assert r.link.offset == 0 && r.link.sampled == 1000 && r.link.latency == 8
+                assert r.link.probe_after > 61_240 && r.link.probe_after <= 66_240
+                let fresh = r.link.live.clone()
+                fresh.at = 66_010
+                c.device_reply(mut r, 1, "read", 66_000, move fresh, Now { ms: 66_014 })
+                assert r.link.offset == 3 && r.link.latency == 14 && r.link.sampled == 66_014
+            })?
+        }
+    }
+}
+
+test "devices still resample a slow stable route and recover when the local clock stops" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live } {
+        with_group({ c, mut r =>
+            r.link.latency = 72
+            r.link.sampled = 1000
+            let remote = r.link.live.clone()
+            remote.at = 61_106
+            c.device_reply(mut r, 1, "read", 61_000, move remote, Now { ms: 61_200 })
+            assert r.link.offset == 6 && r.link.latency == 200 && r.link.sampled == 61_200
+            let wake = r.link.live.clone()
+            wake.at = 90_000
+            c.device_reply(mut r, 1, "watch", 61_250, move wake, Now { ms: 61_500 })
+            assert r.link.offset == 28_500 && r.link.probe_after == 0
         })?
     }
 }

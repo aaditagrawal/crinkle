@@ -11,6 +11,8 @@ struct Plan {
     size: u64
     ms: u64
     original: bool
+    /// The server may fold a surround recording into two channels.
+    original_channels: u8 = 0
     /// Where a converted song begins.
     from_ms: u64 = 0
     /// What the disk has of it is no good.

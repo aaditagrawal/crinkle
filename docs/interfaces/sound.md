@@ -21,7 +21,10 @@ Deck.swap(d, move track: Track, play: bool) -> u64                        // `lo
 Deck.enqueue(d, move track: Track) -> u64                                 // what follows, gapless; replaces the earlier one
 Deck.unqueue(d)              Deck.stop(d)              Deck.seek(d, ms: u64)
 Deck.play(d)                 Deck.pause(d)             Deck.is_playing(d) -> bool
-Deck.set_volume(d, level: f32)                                            // 0..1, amplitude is its cube; 1 is bit-exact
+Deck.set_volume(d, level: f32)                                            // 0..1, amplitude is its cube
+pub enum Spatial { Off, Auto, Speakers, Headphones }
+Deck.set_spatial(d, mode: Spatial)                                        // local output, default Off
+Spatial.code(mode) -> u32                Spatial.from_code(code: u32) -> Spatial
 Deck.status(d) -> Status                                                  // no lock, no allocation: every frame if you like
 Deck.next_event(d, ms: u64) -> Option<Event>                              // waits; None also when the engine is gone
 Deck.bars(d, key: u64, mut out: Vec<Bar>) -> bool                         // waveform so far of the last four songs
@@ -34,13 +37,42 @@ out with `try_recv()` inside the fork. Every thread that controls the engine get
 ```blood
 pub linear struct Track
 Track.new(key: u64, move source: Source, options: TrackOptions = TrackOptions {}) -> Track        Track.close(move t)
-pub struct TrackOptions { pub gain_db: Option<f32>, pub peak: Option<f32>, pub begin_ms: u64 = 0, pub from_ms: u64 = 0 }
+pub struct TrackOptions { pub gain_db: Option<f32>, pub peak: Option<f32>, pub begin_ms: u64 = 0, pub from_ms: u64 = 0,
+    pub original_channels: u8 = 0 }
 ```
 
 - `key` is yours and not 0. `gain_db`/`peak` are ReplayGain; a positive gain without a peak is not applied, and the peak never
   passes full scale. The gain is fixed when the song is loaded.
 - `begin_ms`: the source starts there (`timeOffset` of a transcode). Positions stay those of the whole song.
 - `from_ms`: start playing there. Prefer it to `load` followed by `seek`: nothing of the beginning can slip out.
+- `original_channels` is the source channel count if known. Zero leaves the decision to the decoder. A known mono or
+  multichannel source bypasses spatial processing even if it arrives as a stereo transcode.
+
+## Spatial stereo
+
+Off leaves the normal path bit-exact at full volume. Auto follows an explicit speaker or headphone terminal on
+the Mac's single output stream. The decoder thread checks the route during playback. ALSA and ambiguous or missing
+terminal information use the gentle Auto setting. Manual choices ignore the route.
+
+For stereo, the player separates the centre `M = (L + R) / 2` and side `S = (L - R) / 2`. It takes the high
+residual of two successive one-pole filters on S, each with `k = 1 - exp(-2π × 320 / rate)`. A first-order
+all-pass gives `y = prior + 0.60 × high`, then `prior = high - 0.60 × y`. The extra side is
+`width × high + phase × (y - high)`.
+
+| Output | Width | Phase |
+| --- | ---: | ---: |
+| Auto, type unknown | 0.21 | 0.20 |
+| Speakers | 0.32 | 0.16 |
+| Headphones | 0.16 | 0.36 |
+
+Both gains move linearly from their current values over 25 ms. A seek, rate change or non-stereo source clears
+the filter history. The new side is limited to the headroom around M on both sides of signed 32-bit PCM.
+Scaling the change once and adding it with opposite signs preserves the exact dry channel sum through volume
+changes and fades. No frames are delayed or inserted.
+
+The decoder publishes one bit per ring frame to distinguish stereo from the existing downmix. Devices that
+can rewind reserve one extra buffer at open for the side changes before volume. A skip can then fade the same
+samples even across a change of source or setting. The original ring, waveform and cached file stay unchanged.
 
 ## Status and events
 ```blood
@@ -122,7 +154,7 @@ pub enum Link { Follows, Jumped, Song }        Passage.start(p) -> f64    // tim
 ```
 
 - A passage holds what this tap was not given yet, up to 0.12 s in front of the listener, of one song at that song's rate, with
-  ReplayGain but without volume and fades. The frames between two songs come at the change: the new song from its first one.
+  ReplayGain but before spatial stereo, volume and fades. The frames between two songs come at the change: the new song from its first one.
 - `Follows`: joins the last one without a gap. `Jumped`: a seek, or a reader more than 0.25 s late lost some. `Song`: another song,
   or none (`key` 0). Pause, loading, starving and the end are `phase`; `frames` is often 0 then, and `rate` 0 while loading.
 - `core`, in `open`: put `deck.tap()` into a `Channel<sound.Tap>` of 1, as with the decks; `Core.tap(c) -> Option<sound.Tap>` takes it out.
@@ -148,7 +180,7 @@ if p.phase is .Playing { ear.look(p.now) } else { ear.rest(dt) }
 - The soak: `CRINKLE_SOAK=60 blood test sound/ -k "60 calls" --show-output`: 0 underruns, 0 allocations in any thread.
 ## Threads and costs
 - `run` makes its caller the decoder thread and forks the output thread, which takes one `PoolTasks` slot while music plays. It
-  copies from a lock-free ring: no locks, no allocation, no I/O. With 16 spinning pool jobs, a song still started after 113 ms.
+  reads from a lock-free ring and processes samples without locks, allocation or I/O. With 16 spinning pool jobs, a song still started after 113 ms.
 - A device change of rate (44.1 to 96 kHz) reopens the device between songs; equal rates join sample to sample.
 - Pause, seek and skip fade over 12 ms. A pause is heard after the device buffer, about 120 ms. A seek or skip takes back what the
   device has not played yet, all but a fifth of the buffer with the fade in it, so it is heard after about 30 ms; where the device can't take frames

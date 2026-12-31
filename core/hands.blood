@@ -83,6 +83,7 @@ fn Core.write_down(c: Core) needs { std.sys.Fs } {
                     set.theme = l.theme.clone()
                     set.lyric_sources = l.lyric_sources
                     set.ending = l.ending
+                    set.spatial = l.spatial.code()
                 }
                 let ok = (try c.home.save_settings(set)).is_ok()
                 c.note(.Wrote(.SettingsSaved(ok)))

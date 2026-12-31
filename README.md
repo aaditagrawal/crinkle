@@ -16,6 +16,17 @@ sudo dnf install crinkle
 [Download the latest release](https://github.com/aaditagrawal/crinkle/releases/latest) for Linux x86-64 or Apple silicon.
 The Mac app is ad hoc signed and has no Apple notarisation. For Linux, unpack the archive and run `bin/crinkle` inside the extracted directory.
 
+## Spatial stereo
+
+Open **Settings → Spatial stereo** to widen the stereo image. **Off** is the default and leaves the sound
+unchanged. Choose **Speakers** or **Headphones** for the output you use, or **Auto** to follow the output
+type when macOS identifies it. When the type is unknown, including on Linux through ALSA, **Auto** uses a
+gentle setting.
+
+The choice stays on this player. It works on streams and offline albums, leaves the centre and deep bass
+in place and skips known mono and multichannel recordings. Each player keeps its own choice when you move
+music between devices or listen in a group.
+
 ## Devices
 
 Open **Devices** beside volume and choose **Enable devices** on each player using the same Navidrome account. On a server with the optional Devices service, playing a track shares your queue. Use **Share queue** to share a paused queue. The player bar controls the current output even when the sound comes from another device.

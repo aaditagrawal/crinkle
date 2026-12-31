@@ -1,5 +1,5 @@
-/// The output thread: takes frames from the ring and hands them to a device. Between opening and
-/// closing the device it only copies, so nothing here allocates while music plays.
+/// The output thread takes frames from the ring and hands them to a device.
+/// The sample processing and the skip fade use only space reserved at open.
 namespace sound
 
 /// Where the sound goes.
@@ -91,6 +91,8 @@ struct Device {
     waits: u32 = 0
     /// Underruns when the device was opened.
     xruns: u64 = 0
+    /// One output period. On devices that can rewind, reserve another device
+    /// buffer here for the side changes before gain. The ring stays untouched.
     block: Vec<u8>
     /// The device a skip left behind, while the last of the old song and its fade play out there, and until when.
     parting: Line = .Shut
@@ -143,7 +145,9 @@ priv fn Device.open(mut d: Device, c: Core, output: Output, rate: u32) -> bool n
     d.period = grant.period
     d.settle_down()
     d.xruns = c.xruns.load(.Relaxed)
-    if d.block.len() != d.period * 8 { d.block = Vec.filled(d.period * 8, 0u8) }
+    let rewind = if d.line is .Alsa(_) || d.line is .Null { .. } { d.buffer } else { 0 }
+    let bytes = (d.period + rewind) * 8
+    if d.block.len() != bytes { d.block = Vec.filled(bytes, 0u8) }
     let _ = c.opens.fetch_add(1, .Relaxed)
     true
 }
@@ -218,6 +222,24 @@ priv fn Device.see_off(mut d: Device, now: bool = false) needs { AlsaSys, QueueS
     d.parting = .Shut
 }
 
+/// Reuse the actual side changes, even across a source or profile change.
+/// The same volume and fade apply to the original samples and the change.
+fn Device.rewind_fade(mut d: Device, c: Core, p: Player, back: u64, n: u64) {
+    d.sent -= back
+    let from = c.tail.value.load(.Relaxed) - back
+    let ring = c.ring.view_of()
+    for k in 0..n {
+        let by = p.fade * p.volume * (n - 1 - k).to_f64() / n.to_f64()
+        let at = from + k
+        let frame = ring[at & c.mask].load(.Relaxed)
+        let heard = if at >= p.side_from && at < p.side_to && back - k <= d.buffer {
+            let slot = d.period + at % d.buffer
+            add_side(frame, by, std.f64.from_bits(std.bytes.load_u64_le(d.block, slot * 8)))
+        } else { scale(frame, by) }
+        std.bytes.store_u64_le_slice(mut d.block, k * 8, heard)
+    }
+}
+
 /// After a skip nobody wants the rest of the old song: takes back what the device has not played yet and puts a short
 /// fade in its place. Where that can't be, all of it is heard first.
 priv fn Device.cut_short(mut d: Device, c: Core, mut p: Player, bell: std.sync.Channel<u8>) needs { AlsaSys, QueueSys } {
@@ -244,14 +266,8 @@ priv fn Device.cut_short(mut d: Device, c: Core, mut p: Player, bell: std.sync.C
         _ => 0
     }
     if back == 0 { return }
-    d.sent -= back
     let n = std.num.min(back, fade)
-    let from = c.tail.value.load(.Relaxed) - back
-    let ring = c.ring.view_of()
-    for k in 0..n {
-        let by = p.fade * p.volume * (n - 1 - k).to_f64() / n.to_f64()
-        std.bytes.store_u64_le_slice(mut d.block, k * 8, scale(ring[(from + k) & c.mask].load(.Relaxed), by))
-    }
+    d.rewind_fade(c, p, back, n)
     // A device that is gone says so again at the next write.
     let _ = d.write(c, bell, n)
     p.fade = 0.0
@@ -353,11 +369,19 @@ fn Device.grow(mut d: Device, c: Core, output: Output, rate: u32, bell: std.sync
     // The period grows too, and a block of another size begins empty.
     let last = d.block.clone()
     let run = std.num.min(d.run, frames)
+    let period = d.period
+    let buffer = d.buffer
     d.close()
     if !d.open(c, output, rate) { return false }
     let again = std.num.min(frames, d.period)
     if again == 0 { return true }
     d.block.copy_from_slice(0, last, 0, again * 8)
+    if last.len() > period * 8 && d.block.len() > d.period * 8 {
+        let tail = c.tail.value.load(.Relaxed)
+        for i in tail.saturating_sub(run)..tail {
+            d.block.copy_from_slice((d.period + i % d.buffer) * 8, last, (period + i % buffer) * 8, 8)
+        }
+    }
     if !d.write(c, bell, again) {
         d.close()
         return false
@@ -389,7 +413,7 @@ priv fn Device.is_running(d: Device) -> bool needs { AlsaSys, QueueSys } {
 /// music, so the last period is whole.
 priv fn Device.finish(mut d: Device, c: Core, bell: std.sync.Channel<u8>) -> bool needs { AlsaSys, QueueSys } {
     if d.hush_to != d.sent && !(d.line is .Memory) {
-        for b in mut d.block { b = 0 }
+        for i in 0..d.period * 8 { d.block[i] = 0 }
         if !d.write(c, bell, d.period) { return false }
         d.hush_from = d.sent - d.period
         d.hush_to = d.sent
@@ -554,7 +578,8 @@ fn run_output(c: Core, output: Output, buffer_ms: u64, bell: std.sync.Channel<u8
                 patience = MOST_PATIENCE
                 if d.is_full(bell) { continue }
                 let from = c.tail.value.load(.Relaxed)
-                let frames = p.pull(c, mut d.block, d.period)
+                let rewind = d.block.len() / 8 - d.period
+                let frames = p.pull(c, mut d.block, d.period, rewind)
                 if frames > 0 {
                     if !d.write(c, bell, frames) {
                         // Gone: open it again, or whatever is the system's output now.

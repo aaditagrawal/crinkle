@@ -20,6 +20,24 @@ priv const JUNE: i64 = 1_748_736_000_000
 
 priv fn first_catalog() -> Catalog fails { nav.Error } { (Catalog {}).renew(sent("$ASH,$BAY,$COVE,$DUNE")?) }
 
+test "spatial stereo knows the original channel count even for a converted or cached song" {
+    let songs = (Catalog {}).renew(sent(r#"{"id":"one","suffix":"flac","channelCount":1},{"id":"six","suffix":"aac","channels":6},{"id":"unspecified","suffix":"opus"}"#)?)
+    assert plan_of(songs, 0, 0) is .Some(p) && p.original && p.original_channels == 1
+    for from in [0u64, 1200] {
+        assert plan_of(songs, 1, from) is .Some(p) && !p.original && p.original_channels == 6 && p.from_ms == from
+        assert plan_of(songs, 2, from) is .Some(p) && !p.original && p.original_channels == 0
+    }
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cache")?
+        save_library("/cache/library", songs, Shelf {})?
+        let .Some((offline, _)) = load_library("/cache/library") else { assert false; return }
+        for i in 0u32..3 {
+            let .Some(live) = plan_of(songs, i, 0) else { assert false; return }
+            assert plan_of(offline, i, 0) is .Some(p) && p.original_channels == live.original_channels && p.tag == live.tag
+        }
+    }
+}
+
 fn same_words(a: Catalog, b: Catalog) -> bool {
     if a.len() != b.len() { return false }
     for i in 0..a.len() {

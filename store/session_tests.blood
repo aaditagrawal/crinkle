@@ -213,3 +213,28 @@ test "devices enrollment is opt in and can be forgotten without changing other s
         assert h.load_settings() == base && before == std.sys.Fs.read("/config/settings")?
     }
 }
+
+test "spatial stereo keeps both older settings layouts and leaves device enrollment independent" {
+    provide { std.sys.MemFs } {
+        let h = mem_home()?
+        for who in ["", "example"] {
+            let before = Settings { theme: "paper", volume: 0.35, muted: true, ending: .Shuffle, lyric_sources: 0, devices_for: who.clone() }
+            h.save_settings(before)?
+            let old = std.sys.Fs.read("/config/settings")?
+            assert h.load_settings() == before && h.load_settings().spatial == 0
+            for mode in [1u32, 2, 3] {
+                let chosen = Settings { spatial: mode, ..before.clone() }
+                h.save_settings(chosen)?
+                assert h.load_settings() == chosen
+                // An older reader stops after the optional device string.
+                let new = std.sys.Fs.read("/config/settings")?
+                let size: u64 = if who == "" { 8 } else { 4 }
+                assert new.len() == old.len() + size
+                assert std.bytes.load_u32_le(new, new.len() - 4) == mode
+                assert std.bytes.load_u32_le(new, new.len() - 8 - who.len()) == who.len().to_u32()
+            }
+            h.save_settings(Settings { spatial: 0, ..h.load_settings() })?
+            assert h.load_settings() == before && std.sys.Fs.read("/config/settings")? == old
+        }
+    }
+}

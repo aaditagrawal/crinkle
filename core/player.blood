@@ -24,6 +24,7 @@ pub struct Look {
     pub theme: str = ""
     pub lyric_sources: u32 = store.DEFAULT_LYRIC_SOURCES
     pub ending: store.Ending = .Personal
+    pub spatial: sound.Spatial = .Off
 }
 
 priv struct Near {
@@ -189,6 +190,7 @@ priv fn Core.run_mind(c: Core, move deck: sound.Deck) needs { std.sys.Clock, std
     let r = Runner { mind: Mind.new(now_is()), deck: move deck }
     r.link.saved = c.settings.devices_for.clone()
     r.mind.ending = c.settings.ending
+    r.deck.set_spatial(sound.Spatial.from_code(c.settings.spatial))
     r.words.sources = c.settings.lyric_sources & ALL_LYRIC_SITES
     c.hand_out(mut r)
     while !r.mind.over {
@@ -254,7 +256,7 @@ priv fn Core.ask_clock(c: Core, mut r: Runner) needs { std.sys.Clock, std.sys.Ne
     }
 }
 
-priv fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock, std.sys.Net } {
+fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock, std.sys.Net } {
     let now = now_is()
     match move n {
         .DeviceReply { generation, op, sent, data } => c.device_reply(mut r, generation, op, sent, move data, now)
@@ -274,7 +276,10 @@ priv fn Core.take_in(c: Core, mut r: Runner, move n: Note) needs { std.sys.Clock
                         r.words.dirty = true
                         for x in mut r.near { x.online = .None; x.chosen = .None }
                     }
-                    r.look = .Some(Look { width: look.width, height: look.height, maximized: look.maximized, page: look.page.clone(), scale: look.scale, theme: look.theme.clone(), lyric_sources: sources, ending: look.ending })
+                    r.deck.set_spatial(look.spatial)
+                    let saved = look.clone()
+                    saved.lyric_sources = sources
+                    r.look = .Some(move saved)
                 }
                 .RetryLyrics(song) => if song == r.mind.song() { c.retry_lyrics(mut r, song) }
                 .LyricEdit { song, edit } => c.edit_lyrics(mut r, song, edit)
@@ -404,7 +409,7 @@ fn copy_lyrics(l: Lyrics) -> Lyrics {
 // ---- work ----
 
 /// Hands out what the mind decided, until it is content.
-priv fn Core.hand_out(c: Core, mut r: Runner) needs { std.sys.Clock, std.sys.Net } {
+fn Core.hand_out(c: Core, mut r: Runner) needs { std.sys.Clock, std.sys.Net } {
     let work = r.mind.take()
     for w in move work { c.do_work(mut r, move w) }
     for song in std.mem.take(mut r.mind.marks) {
@@ -556,7 +561,7 @@ priv fn plan_of(songs: Catalog, song: u32, from_ms: u64) -> Option<Plan> {
     let original = s.is_original()
     .Some(Plan {
         song, id: songs.id(i).to_owned(), tag: if original { "${s.size}-${s.updated}" } else { "flac-${s.size}-${s.updated}" }
-        size: s.size, ms: s.duration_ms.to_u64(), original, from_ms: if original { 0 } else { from_ms }
+        size: s.size, ms: s.duration_ms.to_u64(), original, original_channels: s.channels, from_ms: if original { 0 } else { from_ms }
     })
 }
 
@@ -612,6 +617,7 @@ priv fn Core.track(c: Core, mut r: Runner, token: u64, song: u32, from_ms: u64) 
     let reads_on = here || !c.key.with_mutex({ mut k => if k.session is .Some(s) { s.offers().can_leap() } else { false } })
     if reads_on { plan.from_ms = 0 }
     let begin = plan.from_ms
+    let original_channels = plan.original_channels
     let options = sound.SourceOptions {
         total: if plan.original && plan.size != 0 { .Some(plan.size) } else { .None }, seekable: plan.original || reads_on
         window: window_of(plan, here)
@@ -627,7 +633,7 @@ priv fn Core.track(c: Core, mut r: Runner, token: u64, song: u32, from_ms: u64) 
     }
     r.forget_token(token)
     r.tokens.push(Loaded { token, song, here, stop: move stop })
-    .Some(sound.Track.new(token, move source, sound.TrackOptions { gain_db: gain, peak, begin_ms: begin, from_ms }))
+    .Some(sound.Track.new(token, move source, sound.TrackOptions { gain_db: gain, peak, begin_ms: begin, from_ms, original_channels }))
 }
 
 /// ReplayGain: the album's where the song stands among its album in the queue, else its own.

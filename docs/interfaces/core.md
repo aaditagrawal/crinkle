@@ -65,7 +65,8 @@ ClearNext RenamePlaylist DeletePlaylist RestorePlaylist MoveInPlaylist RadioPrev
 - `SaveAlbum { id, keep }` updates the offline set. Saving again retries missing tracks.
 - `Kin { artist, name }`: the best known songs of an artist (rows) and artists like that one (ids) come as `Event.Kin`. No event when the
   server can't be asked. It may take seconds and holds up nothing else. `Library.genres` and `Album.added` need no question.
-- `Remember(Look { width, height, maximized, page, scale, theme, lyric_sources, ending })` saves the settings, also at quit. Changing sources cancels outstanding online work and clears those results.
+- `Remember(Look { width, height, maximized, page, scale, theme, lyric_sources, ending, spatial })` saves the settings, also at quit. Changing sources cancels outstanding online work and clears those results.
+  `spatial` updates the local deck immediately. It stays with this player across device handovers and group playback.
 - `RetryLyrics(song)` checks Navidrome again for the current song. When empty, it can start an online lookup even while paused.
 - `Rate { song, stars }`: 1 to 5, 0 for none. Kept over an outage and a restart like a star, and taken back when the server refuses.
 - `Doze(minutes)`: the sleep timer, 0 for none, `TO_SONG_END` for the end of the song. It fades for 8 s, pauses, and is in every `Player` as `doze` and `doze_until_ms`.

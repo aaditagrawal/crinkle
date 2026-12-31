@@ -237,6 +237,7 @@ fn hear(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.lyrics_folded = false
         }
         .Ending(choice) => { s.leaving = false; s.ending = choice }
+        .Spatial(choice) => { s.leaving = false; s.spatial = choice }
         .LyricSite(site) => {
             s.leaving = false
             s.lyric_sources = s.lyric_sources ^ (site & core.ALL_LYRIC_SITES)

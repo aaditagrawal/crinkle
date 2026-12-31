@@ -23,6 +23,11 @@ struct Player {
     /// How far the sound is faded in, 0 to 1.
     fade: f64 = 0.0
     volume: f64 = 1.0
+    spatial: SpatialFilter = SpatialFilter {}
+    /// Range of side adjustments retained behind the device's current period.
+    /// These are ring positions, so the usual rewound fade can use them too.
+    side_from: u64 = NEVER
+    side_to: u64 = 0
     /// Enough was buffered to start.
     primed: bool = false
     /// At a song's first sample, which starts at full level however long the pause before it was.
@@ -52,6 +57,9 @@ fn Player.next(mut p: Player, c: Core) -> Next {
         p.fade = 0.0
         p.fresh = (skip & 1) == 0
         p.skipped = true
+        p.spatial = SpatialFilter {}
+        p.side_from = NEVER
+        p.side_to = 0
         p.volume = std.f32.from_bits(c.volume.load(.Relaxed)).to_f64()
     }
     let turn = c.turn.load(.Acquire)
@@ -98,12 +106,12 @@ priv fn scale(frame: u64, by: f64) -> u64 {
 
 /// Fills `out` (8 bytes per frame) with up to `frames` frames; answers how many it wrote. Fewer
 /// means the music pauses, ran dry, ended, or changes its rate.
-fn Player.pull(mut p: Player, c: Core, mut out: [u8], frames: u64) -> u64 {
+fn Player.pull(mut p: Player, c: Core, mut out: [u8], frames: u64, rewind: u64 = 0) -> u64 {
     // SeqCst: `take_back` must see either this odd count or the tail it leaves behind.
     let _ = c.pulls.fetch_add(1, .SeqCst)
     let done: u64 = 0
     while done < frames && p.next(c) == .Flow {
-        let n = p.stretch(c, mut out, done, frames - done)
+        let n = p.stretch(c, mut out, done, frames - done, rewind)
         if n == 0 { break }
         done += n
     }
@@ -112,7 +120,7 @@ fn Player.pull(mut p: Player, c: Core, mut out: [u8], frames: u64) -> u64 {
 }
 
 /// One stretch of frames that share a goal.
-priv fn Player.stretch(mut p: Player, c: Core, mut out: [u8], at: u64, most: u64) -> u64 {
+priv fn Player.stretch(mut p: Player, c: Core, mut out: [u8], at: u64, most: u64, rewind: u64) -> u64 {
     let tail = c.tail.value.load(.Relaxed)
     let end = std.num.min(c.head.value.load(.Acquire), c.limit.load(.SeqCst))
     let skip = c.skip.load(.Acquire) >> 1
@@ -141,25 +149,57 @@ priv fn Player.stretch(mut p: Player, c: Core, mut out: [u8], at: u64, most: u64
     if p.fade <= 0.0 { p.volume = volume }
     let glide = 1.0 / (p.rate.to_f64() * GLIDE_SECONDS)
     let n = std.num.min(have, most)
+    let mode = c.profile()
+    let past = out.len() / 8 - rewind
     let ring = c.ring.view_of()
     let i: u64 = 0
-    if p.fade == goal && p.volume == volume {
-        if volume == 1.0 {
-            for k in 0..n {
-                std.bytes.store_u64_le_slice(mut out, (at + k) * 8, ring[(tail + k) & c.mask].load(.Relaxed))
+    // Crossing from stereo to a downmix can change the filter, never the
+    // fade goal, priming decision or number of frames in this stretch.
+    while i < n {
+        let first = i
+        let stop = n
+        if !(mode is .Off) || p.spatial.active() {
+            let (stereo, run) = c.stereo_run(tail + i, n - i)
+            stop = i + run
+            if stereo { p.spatial.aim(p.rate, mode) } else { p.spatial = SpatialFilter {} }
+        }
+        let spatial = p.spatial.active()
+        if !spatial && p.fade == goal && p.volume == volume {
+            if volume == 1.0 {
+                for k in i..stop {
+                    std.bytes.store_u64_le_slice(mut out, (at + k) * 8, ring[(tail + k) & c.mask].load(.Relaxed))
+                }
+            } else {
+                for k in i..stop {
+                    std.bytes.store_u64_le_slice(mut out, (at + k) * 8, scale(ring[(tail + k) & c.mask].load(.Relaxed), volume))
+                }
             }
-        } else {
-            for k in 0..n {
-                std.bytes.store_u64_le_slice(mut out, (at + k) * 8, scale(ring[(tail + k) & c.mask].load(.Relaxed), volume))
+            i = stop
+        }
+        while i < stop {
+            if p.fade < goal { p.fade = std.num.min(p.fade + step, goal) } else if p.fade > goal { p.fade = std.num.max(p.fade - step, goal) }
+            if p.volume < volume { p.volume = std.num.min(p.volume + glide, volume) } else if p.volume > volume { p.volume = std.num.max(p.volume - glide, volume) }
+            let frame = ring[(tail + i) & c.mask].load(.Relaxed)
+            let level = p.fade * p.volume
+            let heard = if spatial {
+                let change = p.spatial.change(frame)
+                if rewind != 0 { std.bytes.store_u64_le_slice(mut out, (past + (tail + i) % rewind) * 8, std.f64.to_bits(change)) }
+                add_side(frame, level, change)
+            } else { scale(frame, level) }
+            std.bytes.store_u64_le_slice(mut out, (at + i) * 8, heard)
+            i += 1
+            if p.fade <= 0.0 { break }
+        }
+        if rewind != 0 {
+            if tail + first >= p.side_to + rewind { p.side_from = NEVER }
+            if spatial {
+                p.side_from = std.num.min(p.side_from, tail + first)
+                p.side_to = tail + i
+            } else if p.side_from != NEVER {
+                // A later stereo run may leave a dry stretch inside the rewound fade.
+                for k in first..i { std.bytes.store_u64_le_slice(mut out, (past + (tail + k) % rewind) * 8, 0) }
             }
         }
-        i = n
-    }
-    while i < n {
-        if p.fade < goal { p.fade = std.num.min(p.fade + step, goal) } else if p.fade > goal { p.fade = std.num.max(p.fade - step, goal) }
-        if p.volume < volume { p.volume = std.num.min(p.volume + glide, volume) } else if p.volume > volume { p.volume = std.num.max(p.volume - glide, volume) }
-        std.bytes.store_u64_le_slice(mut out, (at + i) * 8, scale(ring[(tail + i) & c.mask].load(.Relaxed), p.fade * p.volume))
-        i += 1
         if p.fade <= 0.0 { break }
     }
     // Every frame was read before it is given back.

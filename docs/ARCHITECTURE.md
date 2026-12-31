@@ -92,7 +92,8 @@ tight and never take the last of it. The one wish that is left, to leave nothing
 ## Threads
 UI thread draws and runs `on`, never blocks, never decodes, never touches the network. The painter makes the visualiser's pictures and shows
 them by itself while a `pane` is up (`docs/interfaces/pane.md`), else hands them to the window. Workers get jobs by channel and answer by
-channel plus a wake. Audio output thread only copies from a lock-free ring: no locks, no allocation, no I/O. Decoder thread fills it.
+channel plus a wake. The decoder fills a lock-free ring. The output thread reads it, applies optional spatial stereo,
+volume and fades, and sends frames to the device. Processing the samples takes no locks, allocations or I/O.
 
 ## Non-FLAC files
 `stream?format=raw` for FLAC and WAV. Anything else asks the server for `format=flac` (Navidrome transcodes; no byte ranges, seek

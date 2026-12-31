@@ -30,11 +30,16 @@ pub struct Session { pub server: str, pub user: str, pub user_id: str = "", pub 
 Home.save_session(h, s: Session)  fails        Home.load_session(h) -> Option<Session>        Home.forget_session(h)  fails
 pub struct Settings { pub volume: f32 = 1.0, pub muted = false, pub width: u32 = 1280, pub height: u32 = 800,
     pub maximized = false, pub page: str = "", pub scale: u32 = 0, pub theme: str = "", pub song_bytes: u64 = 4 GiB,
-    pub ending: Ending = .Personal, pub lyric_sources: u32 = 3 }  // 1 LRCLIB, 2 NetEase, 4 SimpMusic, 8 Genius. Zero keeps all requests on the music server.
+    pub ending: Ending = .Personal, pub lyric_sources: u32 = 3,   // 1 LRCLIB, 2 NetEase, 4 SimpMusic, 8 Genius. Zero keeps all requests on the music server.
+    pub devices_for: str = "", pub spatial: u32 = 0 }
 Home.save_settings(h, s: Settings)  fails      Home.load_settings(h) -> Settings              // defaults when absent
 ```
 
 Session: mode 0600, no password field, no `Show`, so it can't be interpolated into a log line.
+
+Spatial stereo follows the optional `devices_for` string. Values 0 through 3 mean Off, Auto, Speakers and
+Headphones in that order. The player treats a missing or unknown value as Off. Saving Off keeps the older
+layout. An enabled choice with no Devices account writes an empty string before the number.
 
 ## Per-account choices
 

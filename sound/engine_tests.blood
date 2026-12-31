@@ -624,6 +624,9 @@ test "after the first second neither thread allocates and the device never runs 
             d.play()
             assert settle(d, { s => s.position_ms > 1000 })
             let (work, out) = d.core.with({ c => (c.work_allocs.load(.Relaxed), c.out_allocs.load(.Relaxed)) })
+            d.set_spatial(.Headphones)
+            assert settle(d, { s => s.position_ms > 2500 })
+            d.set_spatial(.Off)
             assert settle(d, { s => s.position_ms > 4000 })
             let (work2, out2) = d.core.with({ c => (c.work_allocs.load(.Relaxed), c.out_allocs.load(.Relaxed)) })
             assert out2 == out && work2 == work
@@ -669,10 +672,19 @@ test "a device that gets a larger buffer is given the last frames again" {
         assert d.grow(c, .Null, 44100, bell, 0) && d.buffer_ms == 240 && d.sent == 0
         let frames = d.period
         for i in 0..frames * 8 { d.block[i] = (i % 251).to_u8() }
+        // Side adjustments behind the period wrap at the old device size.
+        let from = d.buffer - 337
+        c.tail.value.store(from + frames, .Relaxed)
+        for i in 0..frames {
+            std.bytes.store_u64_le_slice(mut d.block, (d.period + (from + i) % d.buffer) * 8, std.f64.to_bits(i.to_f64() + 0.25))
+        }
         d.run = frames
         assert d.grow(c, .Null, 44100, bell, frames) && d.buffer_ms == 480
         assert d.sent == frames && d.run == frames && d.block.len() > frames * 8
         for i in 0..frames * 8 { assert d.block[i] == (i % 251).to_u8() }
+        for i in 0..frames {
+            assert std.f64.from_bits(std.bytes.load_u64_le(d.block, (d.period + (from + i) % d.buffer) * 8)) == i.to_f64() + 0.25
+        }
         std.sync.Channel.release(move bell)
     }
 }

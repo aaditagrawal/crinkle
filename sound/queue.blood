@@ -179,6 +179,32 @@ priv fn figure_of(object: u32, selector: u32, scope: u32, bytes: u32) -> Option<
 /// The device the system plays on now, 0 when there is none or nobody knows.
 fn device_now() -> u32 needs { QueueSys } { (figure_of(1, 0x644F7574, 0x676C6F62, 4) ?? 0).to_u32() }
 
+/// Only an explicit CoreAudio terminal type identifies speakers or headphones.
+/// Line out, HDMI, Bluetooth transport and device names don't tell us.
+fn terminal_type(kind: u32) -> Spatial {
+    match kind {
+        // Drivers can return either CoreAudio's four-character codes or
+        // IOAudioTypes.h output terminals, including on built-in speakers.
+        0x73706B72 | 0x0301 | 0x0304 | 0x0305 => .Speakers
+        0x68647068 | 0x0302 => .Headphones
+        _ => .Auto
+    }
+}
+
+fn output_type() -> Spatial needs { QueueSys } {
+    if !(std.os.target() is .MacOs) { return .Auto }
+    let device = device_now()
+    if device == 0 { return .Auto }
+    // kAudioDevicePropertyStreams ('stm#'), output scope. Leave space for
+    // two IDs so a list with more than one stream is never mistaken for one.
+    let address = PropertyAddress { selector: 0x73746D23, scope: 0x6F757470, element: 0 }
+    let size: u32 = 8
+    let streams: u64 = 0
+    if QueueSys.property(device, address, 0, .None, mut size, mut streams) != 0 || size != 4 || streams == 0 { return .Auto }
+    // kAudioStreamPropertyTerminalType ('term'), global scope.
+    terminal_type((figure_of(streams.to_u32(), 0x7465726D, 0x676C6F62, 4) ?? 0).to_u32())
+}
+
 /// Whether a device is there no more: kAudioDevicePropertyDeviceIsAlive ('livn').
 fn is_gone(device: u32) -> bool needs { QueueSys } { (figure_of(device, 0x6C69766E, 0x676C6F62, 4) ?? 0) == 0 }
 

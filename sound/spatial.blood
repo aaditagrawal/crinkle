@@ -1,0 +1,152 @@
+/// Spatial stereo works on the difference between the two channels at the output.
+/// Nothing goes back into the ring, and the filter never holds a frame for later.
+namespace sound
+
+@derive(Copy, Eq, Show)
+pub enum Spatial { Off, Auto, Speakers, Headphones }
+
+/// Stable both on disk and in the single atomic read by the player.
+pub fn Spatial.code(mode: Spatial) -> u32 {
+    match mode { .Off => 0, .Auto => 1, .Speakers => 2, .Headphones => 3 }
+}
+
+pub fn Spatial.from_code(code: u32) -> Spatial {
+    match code { 1 => .Auto, 2 => .Speakers, 3 => .Headphones, _ => .Off }
+}
+
+/// The listener's choice stays Auto even as the system changes outputs.
+pub fn Deck.set_spatial(d: Deck, mode: Spatial) {
+    let old = d.core.with({ c => c.spatial.swap(mode.code(), .Relaxed) })
+    if old != mode.code() && std.os.target() is .MacOs && mode is .Auto && d.is_playing() { nudge(d.commands) }
+}
+
+fn Core.profile(c: Core) -> Spatial {
+    let mode = Spatial.from_code(c.spatial.load(.Relaxed))
+    if mode is .Auto {
+        match Spatial.from_code(c.route.load(.Relaxed)) {
+            .Speakers => return .Speakers
+            .Headphones => return .Headphones
+            _ => {}
+        }
+    }
+    mode
+}
+
+/// The decoder publishes these bits with the frames (the release store to
+/// head). Unlike the song table they survive a skip until its fade is over.
+/// Only the decoder writes, even when the reader shares the same word.
+fn Core.mark_stereo(c: Core, start: u64, count: u64, stereo: bool) {
+    let flags = c.stereo.view_of()
+    let at = start
+    let end = start + count
+    while at < end {
+        let word = (at & c.mask) >> 6
+        let bit = at & 63
+        let n = std.num.min(64 - bit, end - at)
+        let mask = (NEVER >> (64 - n)) << bit
+        let old = flags[word].load(.Relaxed)
+        let next = if stereo { old | mask } else { old & ~mask }
+        if old != next { flags[word].store(next, .Relaxed) }
+        at += n
+    }
+}
+
+/// An output period can straddle the start of a mono or multichannel song.
+/// Stop exactly there, without waiting for a consistent song table snapshot.
+fn Core.stereo_run(c: Core, start: u64, count: u64) -> (bool, u64) {
+    let flags = c.stereo.view_of()
+    let at = start
+    let end = start + count
+    let stereo = false
+    while at < end {
+        let word = flags[(at & c.mask) >> 6].load(.Relaxed)
+        let bit = at & 63
+        if at == start { stereo = ((word >> bit) & 1) != 0 }
+        let other = (if stereo { ~word } else { word }) >> bit
+        if other != 0 { return (stereo, std.num.min(count, at - start + other.trailing_zeros())) }
+        at += 64 - bit
+    }
+    (stereo, count)
+}
+
+/// All state belongs to the one reader. The two gains move together from their
+/// current values, even if another choice arrives in the middle of a ramp.
+@derive(Copy)
+struct SpatialFilter {
+    rate: u32 = 0
+    mode: Spatial = .Off
+    k: f64 = 0.0
+    low: f64 = 0.0
+    residual: f64 = 0.0
+    prior: f64 = 0.0
+    width: f64 = 0.0
+    phase: f64 = 0.0
+    width_step: f64 = 0.0
+    phase_step: f64 = 0.0
+    left: u32 = 0
+}
+
+priv fn gains(mode: Spatial) -> (f64, f64) {
+    match mode {
+        .Off => (0.0, 0.0)
+        .Auto => (0.21, 0.20)
+        .Speakers => (0.32, 0.16)
+        .Headphones => (0.16, 0.36)
+    }
+}
+
+fn SpatialFilter.active(f: SpatialFilter) -> bool { !(f.mode is .Off) || f.left != 0 }
+
+fn SpatialFilter.aim(mut f: SpatialFilter, rate: u32, mode: Spatial) {
+    if f.rate != rate {
+        f = SpatialFilter { rate, k: 1.0 - std.f64.exp(-6.283185307179586 * 320.0 / rate.to_f64()) }
+    }
+    if f.mode == mode { return }
+    f.mode = mode
+    let (width, phase) = gains(mode)
+    f.left = std.num.max(1u32, (rate + 20) / 40)
+    f.width_step = (width - f.width) / f.left.to_f64()
+    f.phase_step = (phase - f.phase) / f.left.to_f64()
+}
+
+@inline
+fn SpatialFilter.change(mut f: SpatialFilter, frame: u64) -> f64 {
+    if f.left != 0 {
+        f.left -= 1
+        if f.left == 0 {
+            let (width, phase) = gains(f.mode)
+            f.width = width
+            f.phase = phase
+            if f.mode is .Off { f = SpatialFilter {} }
+        } else {
+            f.width += f.width_step
+            f.phase += f.phase_step
+        }
+    }
+    if !f.active() { return 0.0 }
+    let l = frame.to_u32().to_i32().to_f64()
+    let r = (frame >> 32).to_u32().to_i32().to_f64()
+    let side = (l - r) * 0.5
+    f.low += f.k * (side - f.low)
+    let h = side - f.low
+    f.residual += f.k * (h - f.residual)
+    let high = h - f.residual
+    let y = f.prior + 0.60 * high
+    f.prior = high - 0.60 * y
+
+    // Stay in signed PCM units. This is 1 - abs(mid), accounting for the
+    // one extra negative value.
+    let mid = (l + r) * 0.5
+    let room = std.num.min(2147483647.0 - mid, mid + 2147483648.0)
+    std.num.clamp(high * f.width + (y - high) * f.phase, -room - side, room - side)
+}
+
+/// Round the change once and use opposite signs so even a volume glide or
+/// a rewound skip fade leaves exactly the same sum as the dry path.
+@inline
+fn add_side(frame: u64, level: f64, extra: f64) -> u64 {
+    let l = frame.to_u32().to_i32().to_f64()
+    let r = (frame >> 32).to_u32().to_i32().to_f64()
+    let delta = (extra * level).to_i64()
+    pair(((l * level).to_i64() + delta).to_i32(), ((r * level).to_i64() - delta).to_i32())
+}

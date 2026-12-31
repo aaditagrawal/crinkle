@@ -96,6 +96,8 @@ pub struct Settings {
     pub ending: Ending = .Personal
     /// Fingerprint of the server and account that opted into remote playback.
     pub devices_for: str = ""
+    /// This computer's Spatial stereo choice. Zero is Off.
+    pub spatial: u32 = 0
     /// How many bytes of songs to keep on this disk.
     pub song_bytes: u64 = 4_294_967_296
 }
@@ -119,7 +121,8 @@ pub fn Home.save_settings(h: Home, s: Settings) needs { std.sys.Fs } fails { std
     b.push_u32_le(s.lyric_sources)
     b.push_u32_le(s.ending.code())
     // Default files remain identical to those written by older versions.
-    if s.devices_for != "" { put_text(mut b, s.devices_for) }
+    if s.devices_for != "" || s.spatial != 0 { put_text(mut b, s.devices_for) }
+    if s.spatial != 0 { b.push_u32_le(s.spatial) }
     write_frame(settings_path(h), mut b, .Settings, SETTINGS_VERSION)?
 }
 
@@ -150,5 +153,6 @@ priv fn parse_settings(file: [u8]) -> Settings fails { Damaged } {
         lyric_sources: if r.is_empty() { DEFAULT_LYRIC_SOURCES } else { get_u32(mut r)? }
         ending: if r.is_empty() { .Personal } else { ending_from(get_u32(mut r)?) }
         devices_for: if r.is_empty() { "" } else { get_text(mut r)? }
+        spatial: if r.is_empty() { 0 } else { get_u32(mut r)? }
     }
 }

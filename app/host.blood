@@ -78,6 +78,7 @@ pub struct Host {
     priv kept_palette: Palette = Palette {}
     priv kept_lyric_sources: u32 = store.DEFAULT_LYRIC_SOURCES
     priv kept_ending: store.Ending = .Personal
+    priv kept_spatial: sound.Spatial = .Off
     /// The visualiser it was chosen last, as the player last heard it.
     priv noted: str = ""
     /// The cover media panels show, and the file it lies in once there is one.
@@ -104,7 +105,7 @@ pub struct Host {
 
 pub fn Host.new() -> Host { Host {} }
 
-/// The desktop and the headless driver must begin with the same provider mask as the player.
+/// The desktop and the headless driver begin with the player's saved choices.
 pub fn Host.restore_preferences(mut h: Host, mut s: State, kept: store.Settings) {
     s.player.volume = kept.volume
     s.player.muted = kept.muted
@@ -113,10 +114,12 @@ pub fn Host.restore_preferences(mut h: Host, mut s: State, kept: store.Settings)
     s.wear(Palette.parse(kept.theme))
     s.lyric_sources = kept.lyric_sources & core.ALL_LYRIC_SITES
     s.ending = kept.ending
+    s.spatial = sound.Spatial.from_code(kept.spatial)
     h.kept_palette = s.worn()
     h.kept_scale = s.chosen_scale
     h.kept_lyric_sources = s.lyric_sources
     h.kept_ending = s.ending
+    h.kept_spatial = s.spatial
 }
 
 /// The window's state before anything is known.
@@ -126,6 +129,11 @@ pub fn State.blank() -> State { State {} }
 
 /// Turns what the window asked for into commands, in order. Of a drag only the last place counts.
 pub fn Host.obey(mut h: Host, mut s: State, mut out: Vec<core.Command>) {
+    // A settings click and Quit can arrive in one turn. Send the new choices
+    // before Quit asks the player to flush pending writes.
+    if s.quitting {
+        if move h.new_look(s) is .Some(look) { out.push(.Remember(move look)) }
+    }
     let before = out.len()
     // A queue sent whole holds the edits of this turn already.
     let whole = false
@@ -1013,9 +1021,11 @@ fn Host.new_look(mut h: Host, s: State) -> Option<core.Look> {
     // The screen's size should never become the size of the next window.
     let (w, tall) = if s.is_vast() || s.board.native_full { (h.w, h.h) } else { (s.w.to_u32(), s.h.to_u32()) }
     let note = s.board.note()
-    if (w == h.w && tall == h.h && note == h.noted && s.chosen_scale == h.kept_scale && s.worn() == h.kept_palette && s.lyric_sources == h.kept_lyric_sources && s.ending == h.kept_ending) || w == 0 || tall == 0 { return .None }
-    // The first time it is only noted, unless the desktop has already chosen other colours than were kept.
-    let first = h.w == 0 && s.worn() == h.kept_palette
+    let same = s.chosen_scale == h.kept_scale && s.worn() == h.kept_palette && s.lyric_sources == h.kept_lyric_sources
+        && s.ending == h.kept_ending && s.spatial == h.kept_spatial
+    if (w == h.w && tall == h.h && note == h.noted && same) || w == 0 || tall == 0 { return .None }
+    // The first size is only noted, unless a preference has already changed.
+    let first = h.w == 0 && same
     h.w = w
     h.h = tall
     h.noted = note.clone()
@@ -1023,9 +1033,10 @@ fn Host.new_look(mut h: Host, s: State) -> Option<core.Look> {
     h.kept_palette = s.worn()
     h.kept_lyric_sources = s.lyric_sources
     h.kept_ending = s.ending
+    h.kept_spatial = s.spatial
     if first { return .None }
     h.sent += 1
-    .Some(core.Look { width: w, height: tall, page: note, scale: s.chosen_scale, theme: s.worn().text(), lyric_sources: s.lyric_sources, ending: s.ending })
+    .Some(core.Look { width: w, height: tall, page: note, scale: s.chosen_scale, theme: s.worn().text(), lyric_sources: s.lyric_sources, ending: s.ending, spatial: s.spatial })
 }
 
 /// Gives the window a size in points and tells its own view of it. On Linux nothing else does: on Wayland a program that

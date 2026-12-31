@@ -1,0 +1,335 @@
+namespace sound
+
+priv fn SpatialFilter.apply(mut f: SpatialFilter, frame: u64, level: f64) -> u64 {
+    add_side(frame, level, f.change(frame))
+}
+
+priv fn steady(mode: Spatial, rate: u32 = 48000) -> SpatialFilter {
+    let f = SpatialFilter {}
+    f.aim(rate, mode)
+    for _ in 0..(rate.to_u64() + 20) / 40 { let _ = f.apply(0, 1.0) }
+    f
+}
+
+test "spatial stereo matches the side impulse at 48 kHz in all three profiles" {
+    // A single difference pulse after silence. Both poles and the sign of the
+    // all-pass feedback matter for the following samples.
+    let expected: [[i32; 5]; 3] = [
+        [1119552863, 107904819, -89491212, 30473398, -40062010],
+        [1235427177, 74855141, -82355967, 14282838, -41514994],
+        [1014714198, 210677226, -145647779, 69331736, -58536263],
+    ]
+    for i in 0u64..3 {
+        let f = steady([Spatial.Auto, .Speakers, .Headphones][i])
+        for j in 0u64..5 {
+            let input = if j == 0 { pair(1000000000, -1000000000) } else { 0 }
+            let got = f.apply(input, 1.0)
+            let left = got.to_u32().to_i32()
+            assert std.f64.abs(left.to_f64() - expected[i][j].to_f64()) <= 1.0
+            assert (got >> 32).to_u32().to_i32() == -left
+        }
+    }
+}
+
+test "spatial stereo leaves centre content alone and keeps bass in place" {
+    for mode in [Spatial.Auto, .Speakers, .Headphones] {
+        let f = steady(mode)
+        for sample in [0i32, 1, -1, 2040000000, -2147483648, 2147483647] {
+            let mono = pair(sample, sample)
+            assert f.apply(mono, 1.0) == mono
+        }
+        // After the onset, the added side at 40 Hz stays below 0.6% of
+        // the original amplitude. The 4 kHz component changes audibly.
+        for hz in [40.0f64, 4000.0] {
+            let peak = 0.0f64
+            for i in 0u64..3000 {
+                let side = (std.f64.sin(6.283185307179586 * hz * i.to_f64() / 48000.0) * 1e9).to_i32()
+                let out = f.apply(pair(side, -side), 1.0)
+                if i >= 1200 { peak = std.num.max(peak, std.f64.abs(out.to_u32().to_i32().to_f64() - side.to_f64())) }
+            }
+            if hz == 40.0 { assert peak < 6e6 } else { assert peak > 1e8 }
+        }
+    }
+}
+
+test "spatial stereo spends only side headroom and keeps the exact dry sum at any level" {
+    let max = 2147483647i32
+    let min = -2147483648i32
+    let f = steady(.Speakers)
+    assert f.apply(pair(max - 10, 1000000000), 1.0) == pair(max, 999999990)
+    f = steady(.Speakers)
+    assert f.apply(pair(min + 11, -1000000000), 1.0) == pair(min, -999999989)
+    for gain in [1.0f64, 0.99, 0.5, 0.023, 0.0] {
+        for l in [min, min + 1, -1, 0, 1, max - 1, max] {
+            for r in [max, max - 1, 1, 0, -1, min + 1, min] {
+                let frame = pair(l, r)
+                let dry = scale(frame, gain)
+                let wet = f.apply(frame, gain)
+                let sum = wet.to_u32().to_i32().to_i64() + (wet >> 32).to_u32().to_i32().to_i64()
+                assert sum == dry.to_u32().to_i32().to_i64() + (dry >> 32).to_u32().to_i32().to_i64()
+                if gain == 0.0 || l == r && (l == max || l == min) { assert wet == dry }
+            }
+        }
+    }
+}
+
+test "spatial stereo ramps from the current gains for 25 ms and clears on rate changes" {
+    let f = SpatialFilter {}
+    f.aim(48000, .Speakers)
+    for _ in 0..600 { let _ = f.apply(0, 1.0) }
+    assert f.left == 600 && std.f64.abs(f.width - 0.16) < 1e-10 && std.f64.abs(f.phase - 0.08) < 1e-10
+    f.aim(48000, .Headphones)
+    for _ in 0..600 { let _ = f.apply(0, 1.0) }
+    assert f.left == 600 && std.f64.abs(f.width - 0.16) < 1e-10 && std.f64.abs(f.phase - 0.22) < 1e-10
+    for _ in 0..600 { let _ = f.apply(0, 1.0) }
+    assert f.left == 0 && f.width == 0.16 && f.phase == 0.36
+    let _ = f.apply(pair(123456789, -123456789), 1.0)
+    f.aim(96000, .Headphones)
+    assert f.left == 2400 && f.apply(0, 1.0) == 0
+    assert std.f64.abs(f.k - 0.0207261496721) < 1e-10
+    f.aim(96000, .Off)
+    for _ in 0..2399 { let _ = f.apply(pair(23579, -97531), 1.0) }
+    assert f.active()
+    let frame = pair(-2147483648, 2147483647)
+    assert f.apply(frame, 1.0) == frame && !f.active()
+    assert f.apply(0, 1.0) == 0 && f.apply(frame, 1.0) == frame
+}
+
+test "spatial stereo Auto uses only explicit output types and manual choices win" {
+    let c = Core.new(1024)
+    assert c.profile() is .Off && Spatial.from_code(99) is .Off
+    c.spatial.store(Spatial.Auto.code(), .Relaxed)
+    assert c.profile() is .Auto
+    for kind in [0u32, 0x6C696E65, 0x68646D69, 0x0300, 0x0303, 0x0306, 0x0307, 0xFFFFFFFF] {
+        assert terminal_type(kind) is .Auto
+    }
+    for kind in [0x68647068u32, 0x0302] {
+        c.route.store(terminal_type(kind).code(), .Relaxed)
+        assert c.profile() is .Headphones
+    }
+    for kind in [0x73706B72u32, 0x0301, 0x0304, 0x0305] {
+        c.route.store(terminal_type(kind).code(), .Relaxed)
+        assert c.profile() is .Speakers
+    }
+    c.spatial.store(Spatial.Headphones.code(), .Relaxed)
+    assert c.profile() is .Headphones
+    c.spatial.store(Spatial.Off.code(), .Relaxed)
+    assert c.profile() is .Off
+}
+
+test "spatial stereo source flags survive partial words and a wrap of the ring" {
+    let c = Core.new(1024)
+    c.mark_stereo(1011, 300, true)
+    assert c.stereo_run(1000, 500) == (false, 11)
+    assert c.stereo_run(1011, 500) == (true, 300)
+    c.mark_stereo(1025, 260, false)
+    assert c.stereo_run(1011, 500) == (true, 14)
+    assert c.stereo_run(1025, 500) == (false, 260)
+    assert c.stereo_run(1285, 500) == (true, 26)
+    assert c.stereo_run(1285, 12) == (true, 12)
+}
+
+test "spatial stereo keeps the original starvation fade when a channel boundary falls inside it" {
+    let (dry, a) = playing()
+    let (wet, b) = playing()
+    dry.again_at.store(2048, .Relaxed)
+    wet.again_at.store(2048, .Relaxed)
+    fill(dry, 1200)
+    fill(wet, 1200)
+    wet.mark_stereo(0, 500, true)
+    wet.spatial.store(Spatial.Auto.code(), .Relaxed)
+    let before = Vec.filled(1100 * 8, 0u8)
+    let after = Vec.filled(1100 * 8, 0u8)
+    let n = a.pull(dry, mut before, 1100)
+    assert n > 500 && n < 1100
+    assert b.pull(wet, mut after, 1100) == n
+    assert wet.tail.value.load(.Relaxed) == dry.tail.value.load(.Relaxed)
+    assert wet.starved.load(.Relaxed) == 1 && b.fade == a.fade && b.volume == a.volume
+    for i in 500..n { assert std.bytes.load_u64_le(before, i * 8) == std.bytes.load_u64_le(after, i * 8) }
+}
+
+test "spatial stereo never allocates in a pull and resets at the first frame after a seek" {
+    let (c, p) = playing()
+    let out = Vec.filled(512 * 8, 0u8)
+    fill(c, 10000)
+    c.mark_stereo(0, 10000, true)
+    c.spatial.store(Spatial.Speakers.code(), .Relaxed)
+    let before = std.perf.heap_allocs()
+    for _ in 0..4 { assert p.pull(c, mut out, 512) == 512 }
+    c.spatial.store(Spatial.Headphones.code(), .Relaxed)
+    c.volume.store(std.f32.to_bits(0.5), .Relaxed)
+    assert p.pull(c, mut out, 512) == 512 && p.spatial.left == 688
+    // A spacer, then a silent stretch at the new position. The last samples
+    // of the previous position must not ring out here.
+    c.head.value.store(14000, .Release)
+    c.last.store(14000, .Release)
+    c.mark_stereo(10001, 3999, true)
+    c.skip.store((10001 << 1) | 1, .Release)
+    assert p.pull(c, mut out, 512) == 512
+    assert p.pull(c, mut out, 512) == 512
+    let here = c.tail.value.load(.Relaxed) - 10001
+    assert here > 0 && here < 512 && p.spatial.left.to_u64() == 1200 - here
+    for i in 512 - here..512 { assert std.bytes.load_u64_le(out, i * 8) == 0 }
+    c.spatial.store(0, .Relaxed)
+    for _ in 0..3 { assert p.pull(c, mut out, 512) == 512 }
+    assert !p.spatial.active() && std.perf.heap_allocs() == before
+}
+
+test "spatial stereo rewinds the real side change across a wrap, a volume glide and a downmix" {
+    let (c, p) = playing()
+    let d = Device.new(120)
+    d.period = 211
+    d.buffer = 701
+    d.block = Vec.filled((d.period + d.buffer) * 8, 0u8)
+    let total = d.period * 9
+    let from: u64 = 1320
+    let ring = c.ring.view_of()
+    let extra = Vec.filled(total, 0.0f64)
+    let reference = SpatialFilter {}
+    for i in 0..total {
+        let frame = pair(if i % 2 == 0 { 820000000 } else { -450000000 }, i.to_i32() * 12345)
+        ring[i].store(frame, .Relaxed)
+        // The dry section crosses the end of the retained buffer. Old
+        // changes at the same offsets must never leak into these frames.
+        if i >= 1390 && i < 1420 {
+            reference = SpatialFilter {}
+        } else {
+            reference.aim(TEST_RATE, if i < 6 * d.period { .Speakers } else { .Headphones })
+            extra[i] = reference.change(frame)
+        }
+    }
+    c.mark_stereo(0, total, true)
+    c.mark_stereo(1390, 30, false)
+    c.last.store(total, .Release)
+    c.head.value.store(total, .Release)
+    c.spatial.store(Spatial.Speakers.code(), .Relaxed)
+    let before = std.perf.heap_allocs()
+    for period in 0..9 {
+        if period == 6 {
+            c.spatial.store(Spatial.Headphones.code(), .Relaxed)
+            c.volume.store(std.f32.to_bits(0.5), .Relaxed)
+        }
+        d.sent += p.pull(c, mut d.block, d.period, d.buffer)
+    }
+    assert d.sent == total && p.volume < 1.0 && p.volume > 0.5
+    d.rewind_fade(c, p, total - from, d.period)
+    assert d.sent == from && std.perf.heap_allocs() == before
+    for k in 0..d.period {
+        let frame = ring[from + k].load(.Relaxed)
+        let by = p.volume * (d.period - 1 - k).to_f64() / d.period.to_f64()
+        let got = std.bytes.load_u64_le(d.block, k * 8)
+        assert got == add_side(frame, by, extra[from + k])
+        let dry = scale(frame, by)
+        assert got.to_u32().to_i32().to_i64() + (got >> 32).to_u32().to_i32().to_i64()
+            == dry.to_u32().to_i32().to_i64() + (dry >> 32).to_u32().to_i32().to_i64()
+        if k == 0 { assert got != dry }
+        if from + k >= 1390 && from + k < 1420 { assert got == dry }
+        if k + 1 == d.period { assert got == 0 }
+    }
+}
+
+test "spatial stereo switches on already decoded music without moving a cue, the ring or the clock" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        assert with_engine(memory(48000), { d =>
+            let period: u64 = 1440
+            let frames = period * 16
+            let generation = d.swap(tone(1, 0, frames, 48000, 24), false)
+            assert settle(d, { _ => d.cued(1, generation, 0) && d.core.with({ c => c.last.load(.Acquire) == frames + 1 }) })
+            d.set_spatial(.Auto)
+            assert d.cued(1, generation, 0) && d.captured().is_empty()
+            d.set_spatial(.Off)
+            d.allow(3 * period)
+            d.play()
+            assert settle(d, { s => s.position == 3 * period })
+            d.set_spatial(.Speakers)
+            d.allow(9 * period)
+            assert settle(d, { s => s.position == 9 * period })
+            d.set_spatial(.Off)
+            d.allow(NEVER)
+            assert await(d, { e => e == .Ended { key: 1, generation } })
+            let got = d.captured()
+            assert got.len() == frames * 2 && d.status().position == frames && d.status().xruns == 0
+            assert off(got, 0, 0, period * 3, 48000, 24) == 0
+            assert off(got, period * 6, period * 6, period, 48000, 24) > period / 2
+            assert off(got, period * 12, period * 12, period * 4, 48000, 24) == 0
+            d.core.with({ c =>
+                let ring = c.ring.view_of()
+                for i in 0..frames {
+                    let frame = ring[i + 1].load(.Relaxed)
+                    let (l, r) = wave_frame(i, 48000, 24)
+                    assert frame == pair(l, r)
+                    assert got[2 * i].to_i64() + got[2 * i + 1].to_i64() == l.to_i64() + r.to_i64()
+                }
+            })
+        })
+    }
+}
+
+test "spatial stereo follows one continuous FLAC and WAV signal and starts fresh at a new rate" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        let join: u64 = 3607
+        let count: u64 = 4801
+        for rate in [44100u32, 96000] {
+            assert with_engine(memory(join + count), { d =>
+                d.set_spatial(.Auto)
+                let _ = d.load(tone(1, 0, join))
+                let second = wav_of(wave_pcm(join, count, rate, 24), rate, 24)
+                let g = d.enqueue(Track.new(2, move Source.from_bytes(second), TrackOptions { original_channels: 2 }))
+                d.play()
+                assert await(d, { e => e == .Ended { key: 2, generation: g } })
+                let got = d.captured()
+                assert got.len() == (join + count) * 2 && d.status().position == count
+                let reference = SpatialFilter {}
+                reference.aim(44100, .Auto)
+                for i in 0..join + count {
+                    if i == join && rate != 44100 {
+                        reference = SpatialFilter {}
+                        reference.aim(rate, .Auto)
+                    }
+                    let (l, r) = if i < join { wave_frame(i, 44100, 16) } else { wave_frame(i, rate, 24) }
+                    assert pair(got[i * 2], got[i * 2 + 1]) == reference.apply(pair(l, r), 1.0)
+                }
+                let opens: u64 = if rate == 44100 { 1 } else { 2 }
+                assert d.core.with({ c => c.opens.load(.Relaxed) }) == opens
+            })
+        }
+    }
+}
+
+test "spatial stereo bypasses mono and surround sources even when transcoded to stereo at a gapless join" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, AlsaSys, QueueSys } {
+        let join: u64 = 5003
+        let frames: u64 = 2500
+        for (channels, original) in [(1u8, 0u8), (6, 0), (2, 1), (2, 6)] {
+            let pcm: Vec<u8> = []
+            for i in 0..frames {
+                for ch in 0..channels.to_u64() {
+                    let sample = wave(i, ch, 48000).to_u32()
+                    pcm.push(sample.to_u8())
+                    pcm.push((sample >> 8).to_u8())
+                }
+            }
+            let file = flac.encode(flac.Format { sample_rate: 48000, channels, bits_per_sample: 16 }, pcm)?
+            let source = Source.from_bytes(file.clone())
+            let reader = Reader.new()
+            let dry = listen(mut reader, source)
+            source.close()
+            assert dry.frames.len() == frames
+            assert with_engine(memory(join + frames), { d =>
+                d.set_spatial(.Headphones)
+                let _ = d.load(tone(1, 0, join, 48000))
+                let g = d.enqueue(Track.new(2, move Source.from_bytes(file.clone()), TrackOptions { original_channels: original }))
+                assert settle(d, { _ => d.core.with({ c => c.last.load(.Acquire) == join + frames + 1 }) })
+                d.play()
+                assert await(d, { e => e == .Ended { key: 2, generation: g } })
+                let got = d.captured()
+                assert got.len() == (join + frames) * 2 && d.status().channels == channels
+                assert off(got, 0, 0, join, 48000) > join / 2
+                for i in 0..frames {
+                    let at = (join + i) * 2
+                    assert (got[at], got[at + 1]) == dry.frames[i]
+                }
+            })
+        }
+    }
+}

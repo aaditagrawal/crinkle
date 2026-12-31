@@ -17,6 +17,8 @@ priv const ROW_WORDS: u64 = 8
 
 pub struct Core {
     ring: Vec<Atomic<u64>>
+    /// One bit per frame. A downmix occupies the same two slots as real stereo.
+    stereo: Vec<Atomic<u64>>
     mask: u64
     /// Frames behind `tail` that the writer does not touch: a quarter of the ring.
     hold: u64
@@ -39,6 +41,8 @@ pub struct Core {
     reach: Atomic<u64>
     /// Heap allocations the decoder thread made so far.
     work_allocs: Atomic<u64>
+    /// Only an explicit output type resolves Auto to a particular profile.
+    route: Atomic<u32>
     /// 1 while the row after the table's last describes a song that has no sound yet.
     pending: Atomic<u64>
     rows_seq: Atomic<u64>
@@ -51,6 +55,7 @@ pub struct Core {
     play: Atomic<u32>
     /// Amplitude, as the bits of an `f32`.
     volume: Atomic<u32>
+    spatial: Atomic<u32>
     /// Times the music was told to end for another song, and how many of these the decoder thread has carried out. While
     /// they differ, silence stays silence: what the ring holds is not wanted any more.
     ends_asked: Atomic<u64>
@@ -98,7 +103,7 @@ fn Core.new(ring_frames: u64, tape_frames: u64 = 0) -> Core {
     let size: u64 = 1024
     while size < ring_frames { size *= 2 }
     Core {
-        ring: Vec.zeroed_atomic_u64(size), mask: size - 1, hold: size / 4
+        ring: Vec.zeroed_atomic_u64(size), stereo: Vec.zeroed_atomic_u64(size / 64), mask: size - 1, hold: size / 4
         head: std.sync.CachePadded.new(move Atomic.new(0u64))
         limit: Atomic.new(NEVER), last: Atomic.new(NEVER)
         skip: Atomic.new(0u64), turn: Atomic.new(0u64)
@@ -107,6 +112,7 @@ fn Core.new(ring_frames: u64, tape_frames: u64 = 0) -> Core {
         rows_seq: Atomic.new(0u64), row_count: Atomic.new(0u64)
         rows: Vec.zeroed_atomic_u64((ROWS + 1) * ROW_WORDS)
         play: Atomic.new(0u32), volume: Atomic.new(std.f32.to_bits(1.0)), quit: Atomic.new(0u32), ends_asked: Atomic.new(0u64), ends_done: Atomic.new(0u64), generations: Atomic.new(0u64)
+        spatial: Atomic.new(0u32), route: Atomic.new(0u32)
         tail: std.sync.CachePadded.new(move Atomic.new(0u64))
         pulls: Atomic.new(0u64), napping: Atomic.new(0u32), starved: Atomic.new(0u32), lost: Atomic.new(0u32), left: Atomic.new(0u64)
         clock_seq: Atomic.new(0u64), clock_taken: Atomic.new(0u64), clock_lag: Atomic.new(0u64)
